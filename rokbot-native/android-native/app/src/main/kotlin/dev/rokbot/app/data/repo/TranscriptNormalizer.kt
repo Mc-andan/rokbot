@@ -128,7 +128,11 @@ interface NormalizedChatItem {
         val width: Int? = null,
         val height: Int? = null,
         val peaks: List<Float>? = null,
-        val transcript: String? = null
+        val transcript: String? = null,
+        val reactions: Map<String, List<String>> = emptyMap(),
+        val attachments: List<AttachmentRef> = emptyList(),
+        val batchId: String? = null,
+        val voiceMemo: Boolean = false
     ) : NormalizedChatItem {
         override val key: String get() = "uatt:$entryId"
     }
@@ -190,7 +194,8 @@ interface NormalizedChatItem {
         val secretFieldLabel: String? = null,
         val isCredentialRequest: Boolean = false,
         val resolvedDecision: String? = null,
-        val handoffRequestId: String? = null
+        val handoffRequestId: String? = null,
+        val rulePreview: String? = null
     ) : NormalizedChatItem {
         override val key: String get() = "appr:$entryId"
     }
@@ -212,7 +217,8 @@ interface NormalizedChatItem {
         val allowCustom: Boolean = false,
         val optionItems: List<FormOptionSpec> = emptyList(),
         val steps: List<FormStepSpec> = emptyList(),
-        val dismissed: Boolean = false
+        val dismissed: Boolean = false,
+        val privacyNote: String? = null
     ) : NormalizedChatItem {
         override val key: String get() = "form:$entryId"
     }
@@ -282,6 +288,21 @@ interface NormalizedChatItem {
         override val isDeletable: Boolean = false
     ) : NormalizedChatItem {
         override val key: String get() = "vcall:$entryId"
+    }
+
+    data class RoutineSuggestionCard(
+        override val entryId: String,
+        override val seq: Long,
+        override val timestampMs: Long,
+        val title: String,
+        val description: String? = null,
+        val cron: String = "",
+        val prompt: String = "",
+        val accepted: Boolean = false,
+        val dismissed: Boolean = false,
+        override val isDeletable: Boolean = false
+    ) : NormalizedChatItem {
+        override val key: String get() = "rsug:$entryId"
     }
 }
 
@@ -684,13 +705,15 @@ object TranscriptNormalizer {
                     val isUser = entry.role == "user"
                     val (parsedFromAgent, parsedFromName) = parseAgentRef(entry.fromAgent ?: entry.message?.get("fromAgent"))
                     val parsedToAgent = entry.toAgent ?: parseAgentRef(entry.message?.get("toAgent")).first
+                    val richElem = entry.richText ?: entry.richTextSnake ?: entry.message?.get("richText") ?: entry.message?.get("rich_text")
+                    val resolvedContent = resolveEntryContent(entry.content ?: entry.message?.get("content")?.str ?: entry.message?.get("text")?.str, richElem)
                     out.add(
                         NormalizedChatItem.MessageBubble(
                             entryId = entry.id,
                             seq = entry.seq,
                             timestampMs = entry.effectiveTimestampMs,
                             isUser = isUser,
-                            content = entry.content.orEmpty(),
+                            content = resolvedContent,
                             isStreaming = entry.isStreaming == true,
                             author = entry.author,
                             senderName = entry.senderName,
@@ -718,13 +741,15 @@ object TranscriptNormalizer {
                     val isUser = entry.role == "user"
                     val (parsedFromAgent, parsedFromName) = parseAgentRef(entry.fromAgent ?: entry.message?.get("fromAgent"))
                     val parsedToAgent = entry.toAgent ?: parseAgentRef(entry.message?.get("toAgent")).first
+                    val richElem = entry.richText ?: entry.richTextSnake ?: entry.message?.get("richText") ?: entry.message?.get("rich_text")
+                    val resolvedContent = resolveEntryContent(entry.content ?: entry.message?.get("content")?.str ?: entry.message?.get("text")?.str, richElem)
                     out.add(
                         NormalizedChatItem.MessageBubble(
                             entryId = entry.id,
                             seq = entry.seq,
                             timestampMs = entry.effectiveTimestampMs,
                             isUser = isUser,
-                            content = entry.content ?: entry.message?.get("content")?.str ?: entry.message?.get("text")?.str ?: "",
+                            content = resolvedContent,
                             isStreaming = entry.streaming == true || entry.isStreaming == true,
                             author = entry.author,
                             senderName = entry.senderName,
@@ -765,12 +790,16 @@ object TranscriptNormalizer {
                         msgType == "widget" || msgType == "user-form" -> {
                             out.add(normalizeFormFromWire(entry, msg, msgType))
                         }
+                        msgType == "routine-suggestion" -> {
+                            out.add(normalizeRoutineSuggestion(entry, msg))
+                        }
                         else -> {
-                            val txt = msg?.get("content")?.str
+                            val rawTxt = msg?.get("content")?.str
                                 ?: msg?.get("text")?.str
                                 ?: msg?.get("caption")?.str
                                 ?: entry.content
-                                ?: ""
+                            val richElem = entry.richText ?: entry.richTextSnake ?: msg?.get("richText") ?: msg?.get("rich_text")
+                            val txt = resolveEntryContent(rawTxt, richElem)
                             val (parsedFromAgent, parsedFromName) = parseAgentRef(entry.fromAgent ?: msg?.get("fromAgent"))
                             val parsedToAgent = entry.toAgent ?: parseAgentRef(msg?.get("toAgent")).first
                             out.add(
@@ -808,6 +837,9 @@ object TranscriptNormalizer {
                 "user-attachment" -> {
                     val firstAtt = entry.attachments?.firstOrNull()
                     val msgObj = entry.message
+                    val resolvedFilePath = entry.filePath ?: firstAtt?.resolvedPath.orEmpty()
+                    val resolvedFileName = entry.fileName ?: firstAtt?.resolvedName ?: entry.filePath?.substringAfterLast('/') ?: "attachment"
+                    val resolvedMime = entry.resolvedMimeType ?: firstAtt?.resolvedMime
                     val attSize = entry.resolvedSizeBytes
                         ?: msgObj?.get("sizeBytes")?.longVal
                         ?: msgObj?.get("size_bytes")?.longVal
@@ -824,25 +856,83 @@ object TranscriptNormalizer {
                     val attTranscript = entry.transcript
                         ?: msgObj?.get("transcript")?.str
                         ?: firstAtt?.transcript
-                    out.add(
-                        NormalizedChatItem.UserAttachmentTile(
-                            entryId = entry.id,
-                            seq = entry.seq,
-                            timestampMs = entry.effectiveTimestampMs,
-                            filePath = entry.filePath ?: firstAtt?.resolvedPath.orEmpty(),
-                            fileName = entry.fileName ?: firstAtt?.resolvedName ?: entry.filePath?.substringAfterLast('/') ?: "attachment",
-                            mimeType = entry.resolvedMimeType ?: firstAtt?.resolvedMime,
-                            localStatus = entry.localStatus,
-                            localError = entry.localError,
-                            clientNonce = entry.clientNonce,
-                            sizeBytes = attSize,
-                            durationMs = attDur,
-                            width = attW,
-                            height = attH,
-                            peaks = attPeaks,
-                            transcript = attTranscript
-                        )
+                    val attBatchId = entry.batchId?.takeIf { it.isNotBlank() }
+                        ?: msgObj?.get("batchId")?.str?.takeIf { it.isNotBlank() }
+                        ?: msgObj?.get("batch_id")?.str?.takeIf { it.isNotBlank() }
+                    val extLower = resolvedFileName.substringAfterLast('.', "").lowercase()
+                    val isImage = (resolvedMime?.startsWith("image/", ignoreCase = true) == true) ||
+                        extLower in setOf("png", "jpg", "jpeg", "webp", "gif", "heic", "avif")
+                    val isVoice = entry.voiceMemo || entry.voiceMemoCamel ||
+                        (msgObj?.get("voice_memo")?.boolVal == true) ||
+                        (msgObj?.get("voiceMemo")?.boolVal == true) ||
+                        (attPeaks?.isNotEmpty() == true) ||
+                        (!attTranscript.isNullOrBlank() && (resolvedMime?.startsWith("audio/", ignoreCase = true) == true || extLower in setOf("m4a", "ogg", "opus", "aac", "webm"))) ||
+                        (resolvedFileName.lowercase().startsWith("voice") && extLower in setOf("m4a", "ogg", "opus", "aac", "webm"))
+                    val curRef = AttachmentRef(
+                        path = resolvedFilePath,
+                        fileName = resolvedFileName,
+                        mimeType = resolvedMime,
+                        width = attW,
+                        height = attH,
+                        sizeBytes = attSize,
+                        durationMs = attDur,
+                        peaks = attPeaks,
+                        transcript = attTranscript
                     )
+                    val prevTile = out.lastOrNull() as? NormalizedChatItem.UserAttachmentTile
+                    val prevIsImage = prevTile != null && (
+                        (prevTile.mimeType?.startsWith("image/", ignoreCase = true) == true) ||
+                            prevTile.fileName.substringAfterLast('.', "").lowercase() in setOf("png", "jpg", "jpeg", "webp", "gif", "heic", "avif")
+                        )
+                    val canMergeImageBatch = isImage && prevIsImage && prevTile != null && (
+                        (attBatchId != null && prevTile.batchId == attBatchId) ||
+                            (attBatchId == null && prevTile.batchId == null &&
+                                kotlin.math.abs(entry.effectiveTimestampMs - prevTile.timestampMs) <= 60_000L)
+                        )
+                    if (canMergeImageBatch && prevTile != null) {
+                        val existingRefs = prevTile.attachments.ifEmpty {
+                            listOf(
+                                AttachmentRef(
+                                    path = prevTile.filePath,
+                                    fileName = prevTile.fileName,
+                                    mimeType = prevTile.mimeType,
+                                    width = prevTile.width,
+                                    height = prevTile.height,
+                                    sizeBytes = prevTile.sizeBytes,
+                                    durationMs = prevTile.durationMs,
+                                    peaks = prevTile.peaks,
+                                    transcript = prevTile.transcript
+                                )
+                            )
+                        }
+                        out[out.lastIndex] = prevTile.copy(
+                            attachments = existingRefs + curRef
+                        )
+                    } else {
+                        out.add(
+                            NormalizedChatItem.UserAttachmentTile(
+                                entryId = entry.id,
+                                seq = entry.seq,
+                                timestampMs = entry.effectiveTimestampMs,
+                                filePath = resolvedFilePath,
+                                fileName = resolvedFileName,
+                                mimeType = resolvedMime,
+                                localStatus = entry.localStatus,
+                                localError = entry.localError,
+                                clientNonce = entry.clientNonce,
+                                sizeBytes = attSize,
+                                durationMs = attDur,
+                                width = attW,
+                                height = attH,
+                                peaks = attPeaks,
+                                transcript = attTranscript,
+                                reactions = normalizeReactions(entry.reactions),
+                                attachments = listOf(curRef),
+                                batchId = attBatchId,
+                                voiceMemo = isVoice
+                            )
+                        )
+                    }
                 }
                 "reasoning", "thinking" -> {
                     val body = entry.text ?: entry.content ?: ""
@@ -887,6 +977,9 @@ object TranscriptNormalizer {
                         ?: entry.message?.get("type")?.str
                         ?: if (entry.message?.get("form") != null) "user-form" else "widget"
                     out.add(normalizeFormFromWire(entry, entry.message, wireType))
+                }
+                "routine-suggestion" -> {
+                    out.add(normalizeRoutineSuggestion(entry, entry.message))
                 }
                 "handoff" -> {
                     val reqId = entry.requestId?.takeIf { it.isNotBlank() }
@@ -1067,6 +1160,10 @@ object TranscriptNormalizer {
         val secretPrompt = stateObj?.get("prompt")?.str ?: stateObj?.get("label")?.str ?: msg?.get("prompt")?.str
         val secretFieldLabel = stateObj?.get("fieldLabel")?.str ?: stateObj?.get("key")?.str
         val resolvedDecision = stateObj?.get("decision")?.str ?: stateObj?.get("resolution")?.str
+        val rulePreview = stateObj?.get("rulePreview")?.str
+            ?: stateObj?.get("rule")?.str
+            ?: msg?.get("rulePreview")?.str
+            ?: toolName?.takeIf { it.isNotBlank() }
         return NormalizedChatItem.ApprovalCard(
             entryId = entry.id,
             seq = entry.seq,
@@ -1090,7 +1187,8 @@ object TranscriptNormalizer {
             secretPrompt = secretPrompt,
             secretFieldLabel = secretFieldLabel,
             isCredentialRequest = msgType == "credential-request",
-            resolvedDecision = resolvedDecision
+            resolvedDecision = resolvedDecision,
+            rulePreview = rulePreview
         )
     }
 
@@ -1264,7 +1362,9 @@ object TranscriptNormalizer {
             allowCustom = allowCustom,
             optionItems = optionItems,
             steps = steps,
-            dismissed = dismissed
+            dismissed = dismissed,
+            privacyNote = container?.get("privacyNote")?.str?.takeIf { it.isNotBlank() }
+                ?: msg?.get("privacyNote")?.str?.takeIf { it.isNotBlank() }
         )
     }
 
@@ -1280,5 +1380,208 @@ object TranscriptNormalizer {
             is JsonPrimitive -> elem.content
             else -> elem.toString()
         }
+    }
+
+    private fun normalizeRoutineSuggestion(
+        entry: TranscriptEntry,
+        msg: JsonObject?
+    ): NormalizedChatItem.RoutineSuggestionCard {
+        val container = (msg?.get("suggestion") as? JsonObject) ?: (msg?.get("routine") as? JsonObject) ?: msg
+        val title = container?.get("title")?.str
+            ?: container?.get("name")?.str
+            ?: entry.title
+            ?: entry.name
+            ?: "Routine suggestion"
+        val desc = container?.get("description")?.str
+            ?: container?.get("summary")?.str
+            ?: entry.subtitle
+            ?: entry.summary
+        val cron = container?.get("cron")?.str ?: ""
+        val prompt = container?.get("prompt")?.str ?: entry.prompt ?: entry.content ?: ""
+        val accepted = container?.get("accepted")?.boolVal == true || entry.resolved == true
+        val dismissed = container?.get("dismissed")?.boolVal == true || entry.widgetDismissed == true
+        return NormalizedChatItem.RoutineSuggestionCard(
+            entryId = entry.id,
+            seq = entry.seq,
+            timestampMs = entry.effectiveTimestampMs,
+            title = title,
+            description = desc,
+            cron = cron,
+            prompt = prompt,
+            accepted = accepted,
+            dismissed = dismissed
+        )
+    }
+
+    private fun resolveEntryContent(rawContent: String?, richText: JsonElement?): String {
+        val plain = rawContent.orEmpty()
+        if (richText == null) return plain
+        val converted = prosemirrorRichTextToMarkdown(richText)
+        return when {
+            plain.isBlank() && !converted.isNullOrBlank() -> converted
+            !converted.isNullOrBlank() && richTextContainsStructuredOrMentions(richText) && plain.none { it == '@' || it == '[' || it == '*' || it == '`' } -> converted
+            else -> plain
+        }
+    }
+
+    private fun richTextContainsStructuredOrMentions(elem: JsonElement): Boolean {
+        return when (elem) {
+            is JsonObject -> {
+                val t = elem["type"]?.str
+                if (t == "mention" || t == "codeBlock" || t == "bulletList" || t == "orderedList" || t == "blockquote" || t == "heading") return true
+                val marks = elem["marks"] as? JsonArray
+                if (marks != null && marks.isNotEmpty()) return true
+                val children = elem["content"] as? JsonArray
+                children?.any { richTextContainsStructuredOrMentions(it) } == true
+            }
+            is JsonArray -> elem.any { richTextContainsStructuredOrMentions(it) }
+            else -> false
+        }
+    }
+
+    /**
+     * Converts ProseMirror / TipTap `richText` JSON blocks (`doc`, `paragraph`, `heading`, `bulletList`,
+     * `orderedList`, `blockquote`, `codeBlock`, `mention`, `hardBreak`, `text` + marks) into clean Markdown.
+     */
+    fun prosemirrorRichTextToMarkdown(elem: JsonElement?): String? {
+        if (elem == null) return null
+        if (elem is JsonPrimitive) return elem.contentOrNullCompat()
+        val obj = elem as? JsonObject ?: return null
+
+        fun renderInline(nodes: JsonArray?): String {
+            if (nodes == null) return ""
+            val sb = StringBuilder()
+            for (child in nodes) {
+                val c = child as? JsonObject ?: continue
+                when (c["type"]?.str) {
+                    "text" -> {
+                        var text = c["text"]?.str.orEmpty()
+                        val marks = c["marks"] as? JsonArray
+                        if (marks != null) {
+                            for (m in marks) {
+                                val mo = m as? JsonObject ?: continue
+                                when (mo["type"]?.str) {
+                                    "bold", "strong" -> text = "**$text**"
+                                    "italic", "em" -> text = "*$text*"
+                                    "code" -> text = "`$text`"
+                                    "strike", "s" -> text = "~~$text~~"
+                                    "link" -> {
+                                        val href = (mo["attrs"] as? JsonObject)?.get("href")?.str
+                                        if (!href.isNullOrBlank()) text = "[$text]($href)"
+                                    }
+                                }
+                            }
+                        }
+                        sb.append(text)
+                    }
+                    "mention" -> {
+                        val attrs = c["attrs"] as? JsonObject
+                        val label = attrs?.get("label")?.str?.takeIf { it.isNotBlank() }
+                            ?: attrs?.get("name")?.str?.takeIf { it.isNotBlank() }
+                            ?: attrs?.get("id")?.str.orEmpty()
+                        if (label.isNotBlank()) {
+                            sb.append(if (label.startsWith("@")) label else "@$label")
+                        }
+                    }
+                    "hardBreak" -> sb.append('\n')
+                    else -> {
+                        val sub = c["content"] as? JsonArray
+                        if (sub != null) sb.append(renderInline(sub))
+                    }
+                }
+            }
+            return sb.toString()
+        }
+
+        fun renderBlock(node: JsonObject, indent: String = ""): String {
+            val type = node["type"]?.str.orEmpty()
+            val content = node["content"] as? JsonArray
+            return when (type) {
+                "doc" -> {
+                    content?.mapNotNull { (it as? JsonObject)?.let { ch -> renderBlock(ch, indent) } }
+                        ?.filter { it.isNotBlank() }
+                        ?.joinToString("\n\n")
+                        .orEmpty()
+                }
+                "paragraph" -> renderInline(content)
+                "heading" -> {
+                    val lvl = ((node["attrs"] as? JsonObject)?.get("level")?.intVal ?: 1).coerceIn(1, 6)
+                    "${"#".repeat(lvl)} ${renderInline(content)}"
+                }
+                "bulletList" -> {
+                    content?.mapNotNull { item ->
+                        val itemObj = item as? JsonObject ?: return@mapNotNull null
+                        val inner = renderBlock(itemObj, "$indent  ").trimEnd()
+                        if (inner.isBlank()) null else "$indent- ${inner.removePrefix("$indent  ")}"
+                    }?.joinToString("\n").orEmpty()
+                }
+                "orderedList" -> {
+                    var idx = (node["attrs"] as? JsonObject)?.get("start")?.intVal ?: 1
+                    content?.mapNotNull { item ->
+                        val itemObj = item as? JsonObject ?: return@mapNotNull null
+                        val inner = renderBlock(itemObj, "$indent  ").trimEnd()
+                        if (inner.isBlank()) null else "$indent${idx++}. ${inner.removePrefix("$indent  ")}"
+                    }?.joinToString("\n").orEmpty()
+                }
+                "listItem" -> {
+                    content?.mapNotNull { (it as? JsonObject)?.let { ch -> renderBlock(ch, indent) } }
+                        ?.filter { it.isNotBlank() }
+                        ?.joinToString("\n")
+                        .orEmpty()
+                }
+                "blockquote" -> {
+                    val inner = content?.mapNotNull { (it as? JsonObject)?.let { ch -> renderBlock(ch, "") } }
+                        ?.filter { it.isNotBlank() }
+                        ?.joinToString("\n")
+                        .orEmpty()
+                    inner.lines().joinToString("\n") { "> $it" }
+                }
+                "codeBlock" -> {
+                    val lang = (node["attrs"] as? JsonObject)?.get("language")?.str.orEmpty()
+                    val code = renderInline(content)
+                    "```$lang\n$code\n```"
+                }
+                "horizontalRule" -> "---"
+                else -> renderInline(content)
+            }
+        }
+
+        val rendered = renderBlock(obj).trim()
+        return rendered.takeIf { it.isNotEmpty() }
+    }
+
+    private fun JsonPrimitive.contentOrNullCompat(): String? = if (isString) content else toString()
+
+    /**
+     * Extracts generated CUA / browser screenshot image attachments from a [NormalizedChatItem.ToolGroup]
+     * so suppressed tool pills still surface clean visual media in the transcript.
+     */
+    fun extractCuaScreenshots(toolGroup: NormalizedChatItem.ToolGroup): List<AttachmentRef> {
+        val seen = LinkedHashSet<String>()
+        val out = mutableListOf<AttachmentRef>()
+        val pathRegex = Regex("""(/[^"\s<>]+\.(?:png|jpg|jpeg|webp))""", RegexOption.IGNORE_CASE)
+        val dataUrlRegex = Regex("""(data:image/[a-zA-Z0-9+.-]+;base64,[A-Za-z0-9+/=]+)""")
+        for (tc in toolGroup.items) {
+            val combined = "${tc.inputJson}\n${tc.outputJson.orEmpty()}"
+            for (m in dataUrlRegex.findAll(combined)) {
+                val url = m.groupValues[1]
+                if (seen.add(url)) {
+                    out.add(AttachmentRef(kind = "image", dataUrl = url, fileName = "screenshot.png", mimeType = "image/png"))
+                }
+            }
+            for (m in pathRegex.findAll(combined)) {
+                val path = m.groupValues[1]
+                if (seen.add(path)) {
+                    val name = path.substringAfterLast('/').ifBlank { "screenshot.png" }
+                    val mime = when {
+                        name.endsWith(".jpg", true) || name.endsWith(".jpeg", true) -> "image/jpeg"
+                        name.endsWith(".webp", true) -> "image/webp"
+                        else -> "image/png"
+                    }
+                    out.add(AttachmentRef(kind = "image", path = path, fileName = name, mimeType = mime))
+                }
+            }
+        }
+        return out
     }
 }

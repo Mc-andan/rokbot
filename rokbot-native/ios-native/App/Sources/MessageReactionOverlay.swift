@@ -111,7 +111,7 @@ private let quickLiftReactions: [String] = ["👍", "👎", "❤️", "😂", "�
 
 // MARK: - Persisted reaction pills (under bubbles)
 
-/// Compact interactive `👍 1` pills. Tapping toggles the current user's reaction.
+/// Compact interactive `👍 1` pills with `-8pt` overlap halo (`count > 1` only) + landing flight.
 struct ReactionPillsRow: View {
     let summaries: [ReactionSummary]
     let myReactorId: String
@@ -125,41 +125,81 @@ struct ReactionPillsRow: View {
         let p = RokBotPalette.forScheme(scheme)
         let activeColor = botTint.enabled ? botTint.strong : p.blueAccent
         let activeBg = botTint.enabled ? botTint.pale : p.blueAccent.opacity(0.14)
+        let hasOverlap = summaries.count > 1
 
-        HStack(spacing: 6) {
+        HStack(spacing: hasOverlap ? -8 : 6) {
             if alignTrailing { Spacer(minLength: 0) }
-            ForEach(summaries) { item in
+            ForEach(Array(summaries.enumerated()), id: \.element.id) { idx, item in
                 let mine = item.includes(myReactorId)
-                Button {
-                    RokBotHaptics.emojiPop()
-                    onToggle(item.emoji)
-                } label: {
-                    HStack(spacing: 4) {
-                        Text(item.emoji).font(.system(size: 13))
-                        Text("\(item.count)")
-                            .font(.system(size: 12, weight: .semibold).monospacedDigit())
-                            .foregroundStyle(mine ? activeColor : p.textSecondary)
+                ReactionPillBadge(
+                    item: item,
+                    mine: mine,
+                    hasOverlapHalo: hasOverlap,
+                    activeColor: activeColor,
+                    activeBg: activeBg,
+                    palette: p,
+                    onTap: {
+                        RokBotHaptics.emojiPop()
+                        onToggle(item.emoji)
                     }
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 4)
-                    .background(
-                        Capsule(style: .continuous)
-                            .fill(mine ? activeBg : p.bgSurface2)
-                    )
-                    .overlay(
-                        Capsule(style: .continuous)
-                            .stroke(mine ? activeColor.opacity(0.55) : p.border, lineWidth: 1)
-                    )
-                    .contentShape(Capsule())
-                }
-                .buttonStyle(ReactionPillPressStyle())
-                .accessibilityLabel("\(item.emoji) \(item.count)")
-                .accessibilityAddTraits(mine ? [.isButton, .isSelected] : .isButton)
-                .transition(.scale(scale: 0.6).combined(with: .opacity))
+                )
+                .zIndex(mine ? Double(summaries.count + 2) : Double(summaries.count - idx))
             }
             if !alignTrailing { Spacer(minLength: 0) }
         }
         .animation(.spring(response: 0.3, dampingFraction: 0.72), value: summaries)
+    }
+}
+
+private struct ReactionPillBadge: View {
+    let item: ReactionSummary
+    let mine: Bool
+    let hasOverlapHalo: Bool
+    let activeColor: Color
+    let activeBg: Color
+    let palette: RokBotPalette
+    let onTap: () -> Void
+
+    @State private var landed = false
+
+    var body: some View {
+        Button(action: onTap) {
+            HStack(spacing: 4) {
+                Text(item.emoji).font(.system(size: 13))
+                Text("\(item.count)")
+                    .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(mine ? activeColor : palette.textSecondary)
+            }
+            .padding(.horizontal, 9)
+            .padding(.vertical, 4)
+            .background(
+                Capsule(style: .continuous)
+                    .fill(mine ? activeBg : palette.bgSurface2)
+            )
+            .overlay(
+                Capsule(style: .continuous)
+                    .stroke(mine ? activeColor.opacity(0.55) : palette.border, lineWidth: 1)
+            )
+            .overlay {
+                if hasOverlapHalo {
+                    Capsule(style: .continuous)
+                        .stroke(palette.bgPaper, lineWidth: 2)
+                        .padding(-1.5)
+                }
+            }
+            .contentShape(Capsule())
+        }
+        .buttonStyle(ReactionPillPressStyle())
+        .scaleEffect(landed ? 1.0 : 1.38)
+        .offset(y: landed ? 0 : -12)
+        .opacity(landed ? 1.0 : 0.0)
+        .onAppear {
+            withAnimation(.spring(response: 0.36, dampingFraction: 0.62)) {
+                landed = true
+            }
+        }
+        .accessibilityLabel("\(item.emoji) \(item.count)")
+        .accessibilityAddTraits(mine ? [.isButton, .isSelected] : .isButton)
     }
 }
 
@@ -212,27 +252,35 @@ private struct OverlayTargetFramesKey: PreferenceKey {
     }
 }
 
-/// Dimmed glass scrim + lifted bubble + 6-emoji reaction bar with searchable picker + grouped 3-part action card.
-struct MessageActionOverlay: View {
+/// Dimmed glass scrim + lifted rich row preview + 6-emoji reaction bar + grouped action card.
+struct MessageActionOverlay<Preview: View>: View {
     let entry: TranscriptEntry
     let myReactorId: String
     let actions: MessageOverlayActions
+    var sourceFrame: CGRect? = nil
     var holdDragLocation: CGPoint? = nil
     var holdEndedNonce: Int = 0
     let onDismiss: () -> Void
+    @ViewBuilder let previewContent: () -> Preview
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.botTint) private var botTint
     @State private var appeared = false
+    @State private var isDismissing = false
     @State private var showMore = false
     @State private var recents: [String] = EmojiRecentsStore.load()
     @State private var targetFrames: [String: CGRect] = [:]
+    @State private var reactionBarSize: CGSize = CGSize(width: 280, height: 48)
+    @State private var actionCardSize: CGSize = CGSize(width: 244, height: 220)
+    @State private var previewNaturalSize: CGSize = CGSize(width: 260, height: 80)
     @State private var hoveredEmoji: String? = nil
     @State private var hoveredActionId: String? = nil
+    @State private var holdStartLocation: CGPoint? = nil
     @State private var internalDragLocation: CGPoint? = nil
 
     private var isUser: Bool { entry.role == "user" || entry.kind == "user-attachment" }
-    private var text: String { entry.content ?? "" }
+    private static var minDragThreshold: CGFloat { 40 }
+    private static var moreEmojiTargetKey: String { "__more__" }
 
     private struct ActionRow: Identifiable {
         let id: String
@@ -302,51 +350,83 @@ struct MessageActionOverlay: View {
 
     var body: some View {
         let p = RokBotPalette.forScheme(scheme)
-        ZStack {
-            Rectangle()
-                .fill(.ultraThinMaterial)
-                .overlay(
-                    (scheme == .dark ? Color.black.opacity(0.45) : Color(rokHex: "#F3F4F6").opacity(0.62))
-                )
-                .ignoresSafeArea()
-                .opacity(appeared ? 1 : 0)
-                .contentShape(Rectangle())
-                .onTapGesture { dismiss() }
-                .accessibilityHidden(true)
+        GeometryReader { screenGeo in
+            let layout = computeLayout(in: screenGeo)
 
-            ScrollView(showsIndicators: false) {
-                VStack(alignment: isUser ? .trailing : .leading, spacing: 12) {
-                    Spacer(minLength: 48)
-                    if actions.canReact {
-                        reactionBar(palette: p)
-                    }
-                    liftedBubble(palette: p)
-                    if !groupedRows.isEmpty {
-                        actionCard(palette: p)
-                    }
-                    Spacer(minLength: 32)
+            ZStack(alignment: .topLeading) {
+                Rectangle()
+                    .fill(.ultraThinMaterial)
+                    .overlay(
+                        (scheme == .dark ? Color.black.opacity(0.45) : Color(rokHex: "#F3F4F6").opacity(0.62))
+                    )
+                    .ignoresSafeArea()
+                    .opacity(appeared ? 1 : 0)
+                    .contentShape(Rectangle())
+                    .onTapGesture { dismiss() }
+                    .accessibilityHidden(true)
+
+                // Lifted rich row preview
+                liftedPreviewView(palette: p, layout: layout)
+                    .position(x: layout.bubbleCenterX, y: layout.bubbleTop + layout.scaledHeight / 2.0)
+
+                // 6-emoji reaction bar
+                if actions.canReact {
+                    reactionBar(palette: p)
+                        .background(
+                            GeometryReader { geo in
+                                Color.clear
+                                    .onAppear { reactionBarSize = geo.size }
+                                    .onChange(of: geo.size) { _, s in reactionBarSize = s }
+                            }
+                        )
+                        .position(
+                            x: layout.sideAlignedCenterX(width: reactionBarSize.width),
+                            y: layout.bubbleTop - layout.gap - reactionBarSize.height / 2.0
+                        )
                 }
-                .padding(.horizontal, 18)
-                .frame(maxWidth: .infinity, alignment: isUser ? .trailing : .leading)
+
+                // Grouped action card
+                if !groupedRows.isEmpty {
+                    actionCard(palette: p)
+                        .background(
+                            GeometryReader { geo in
+                                Color.clear
+                                    .onAppear { actionCardSize = geo.size }
+                                    .onChange(of: geo.size) { _, s in actionCardSize = s }
+                            }
+                        )
+                        .position(
+                            x: layout.sideAlignedCenterX(width: actionCardSize.width),
+                            y: layout.bubbleTop + layout.scaledHeight + layout.gap + actionCardSize.height / 2.0
+                        )
+                }
             }
-            .scrollBounceBehavior(.basedOnSize)
+            .frame(width: screenGeo.size.width, height: screenGeo.size.height)
         }
+        .ignoresSafeArea()
         .onPreferenceChange(OverlayTargetFramesKey.self) { frames in
             targetFrames = frames
         }
         .simultaneousGesture(
             DragGesture(minimumDistance: 6, coordinateSpace: .global)
                 .onChanged { val in
+                    if holdStartLocation == nil {
+                        holdStartLocation = val.startLocation
+                    }
                     internalDragLocation = val.location
                     updateHoverTarget(at: val.location)
                 }
                 .onEnded { _ in
                     internalDragLocation = nil
                     commitHoveredTargetIfAny()
+                    holdStartLocation = nil
                 }
         )
         .onChange(of: holdDragLocation) { _, point in
             if let point {
+                if holdStartLocation == nil {
+                    holdStartLocation = point
+                }
                 updateHoverTarget(at: point)
             } else if internalDragLocation == nil {
                 hoveredEmoji = nil
@@ -355,9 +435,10 @@ struct MessageActionOverlay: View {
         }
         .onChange(of: holdEndedNonce) { _, _ in
             commitHoveredTargetIfAny()
+            holdStartLocation = nil
         }
         .onAppear {
-            withAnimation(RokBotMotion.sheet) { appeared = true }
+            withAnimation(.spring(response: 0.34, dampingFraction: 0.82)) { appeared = true }
         }
         .sheet(isPresented: $showMore) {
             EmojiPickerSheet(
@@ -372,24 +453,132 @@ struct MessageActionOverlay: View {
         }
     }
 
-    private func dismiss() {
-        withAnimation(.easeOut(duration: 0.16)) { appeared = false }
-        onDismiss()
+    private struct OverlayLayoutGeometry {
+        let screenWidth: CGFloat
+        let screenHeight: CGFloat
+        let margin: CGFloat
+        let gap: CGFloat
+        let bubbleTop: CGFloat
+        let bubbleCenterX: CGFloat
+        let targetScale: CGFloat
+        let scaledHeight: CGFloat
+
+        func sideAlignedCenterX(width: CGFloat) -> CGFloat {
+            let half = width / 2.0
+            let minX = margin + half
+            let maxX = max(minX, screenWidth - margin - half)
+            let desired: CGFloat = {
+                if bubbleCenterX > screenWidth / 2.0 {
+                    return maxX
+                }
+                return minX
+            }()
+            return min(maxX, max(minX, desired))
+        }
+    }
+
+    private func computeLayout(in screenGeo: GeometryProxy) -> OverlayLayoutGeometry {
+        let screenW = max(1, screenGeo.size.width)
+        let screenH = max(1, screenGeo.size.height)
+        let safeTop = screenGeo.safeAreaInsets.top + 10
+        let safeBottom = screenGeo.safeAreaInsets.bottom + 14
+        let margin: CGFloat = 18
+        let gap: CGFloat = 12
+
+        let reactionBlock = actions.canReact ? (reactionBarSize.height + gap) : 0
+        let cardBlock = groupedRows.isEmpty ? 0 : (actionCardSize.height + gap)
+        let availableBubbleH = max(48, screenH - safeTop - safeBottom - reactionBlock - cardBlock)
+
+        let natH = max(32, previewNaturalSize.height)
+        let fitScale: CGFloat = natH * 1.10 <= availableBubbleH
+            ? 1.10
+            : max(0.1, availableBubbleH / natH)
+        let scaledH = natH * fitScale
+
+        let minTop = safeTop + reactionBlock
+        let maxTop = max(minTop, screenH - safeBottom - cardBlock - scaledH)
+        let startTop = sourceFrame?.minY ?? minTop
+        let fittedTop = min(maxTop, max(minTop, startTop))
+        let animatedTop = appeared ? fittedTop : min(maxTop, max(safeTop, startTop))
+
+        let centerX: CGFloat = {
+            if let src = sourceFrame {
+                let rawCenter = src.midX
+                let halfW = min(screenW / 2 - margin, (previewNaturalSize.width * fitScale) / 2)
+                return min(screenW - margin - halfW, max(margin + halfW, rawCenter))
+            }
+            return isUser ? (screenW - margin - (previewNaturalSize.width * fitScale) / 2) : (margin + (previewNaturalSize.width * fitScale) / 2)
+        }()
+
+        return OverlayLayoutGeometry(
+            screenWidth: screenW,
+            screenHeight: screenH,
+            margin: margin,
+            gap: gap,
+            bubbleTop: animatedTop,
+            bubbleCenterX: centerX,
+            targetScale: fitScale,
+            scaledHeight: scaledH
+        )
+    }
+
+    private func dismiss(completion: (() -> Void)? = nil) {
+        guard !isDismissing else { return }
+        isDismissing = true
+        withAnimation(.spring(response: 0.25, dampingFraction: 1.0)) {
+            appeared = false
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+            completion?()
+            onDismiss()
+        }
     }
 
     private func react(_ emoji: String) {
         RokBotHaptics.emojiPop()
         recents = EmojiRecentsStore.record(emoji)
-        actions.onReact(emoji)
-        dismiss()
+        dismiss {
+            actions.onReact(emoji)
+        }
+    }
+
+    private func hasExceededMinDrag(_ globalPoint: CGPoint) -> Bool {
+        guard let start = holdStartLocation else { return false }
+        return hypot(globalPoint.x - start.x, globalPoint.y - start.y) >= Self.minDragThreshold
+    }
+
+    private func emojiFocusArea(for rect: CGRect) -> CGRect {
+        CGRect(
+            x: rect.minX - 3,
+            y: rect.minY - 20,
+            width: rect.width + 6,
+            height: 136
+        )
     }
 
     private func updateHoverTarget(at globalPoint: CGPoint) {
+        guard hasExceededMinDrag(globalPoint) else {
+            if hoveredEmoji != nil || hoveredActionId != nil {
+                withAnimation(.spring(response: 0.22, dampingFraction: 0.72)) {
+                    hoveredEmoji = nil
+                    hoveredActionId = nil
+                }
+            }
+            return
+        }
+
         var matchedEmoji: String? = nil
-        for emoji in quickLiftReactions {
-            if let rect = targetFrames["emoji:\(emoji)"], rect.insetBy(dx: -4, dy: -10).contains(globalPoint) {
-                matchedEmoji = emoji
-                break
+        if actions.canReact {
+            for emoji in quickLiftReactions {
+                if let rect = targetFrames["emoji:\(emoji)"], emojiFocusArea(for: rect).contains(globalPoint) {
+                    matchedEmoji = emoji
+                    break
+                }
+            }
+            if matchedEmoji == nil,
+               let moreRect = targetFrames["emoji:more"],
+               emojiFocusArea(for: moreRect).contains(globalPoint) {
+                matchedEmoji = Self.moreEmojiTargetKey
             }
         }
         var matchedAction: String? = nil
@@ -419,7 +608,12 @@ struct MessageActionOverlay: View {
         if let emoji = hoveredEmoji {
             hoveredEmoji = nil
             hoveredActionId = nil
-            react(emoji)
+            if emoji == Self.moreEmojiTargetKey {
+                RokBotHaptics.menuSelect()
+                showMore = true
+            } else {
+                react(emoji)
+            }
             return
         }
         if let actionId = hoveredActionId {
@@ -428,8 +622,9 @@ struct MessageActionOverlay: View {
                 hoveredEmoji = nil
                 hoveredActionId = nil
                 RokBotHaptics.menuSelect()
-                row.run()
-                dismiss()
+                dismiss {
+                    row.run()
+                }
                 return
             }
         }
@@ -475,26 +670,35 @@ struct MessageActionOverlay: View {
                 .accessibilityAddTraits(active ? [.isButton, .isSelected] : .isButton)
             }
 
+            let isMoreHovered = hoveredEmoji == Self.moreEmojiTargetKey
             Button {
                 RokBotHaptics.menuSelect()
                 showMore = true
             } label: {
                 Image(systemName: "face.smiling")
                     .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(p.textSecondary)
+                    .foregroundStyle(isMoreHovered ? p.blueAccent : p.textSecondary)
                     .overlay(alignment: .topTrailing) {
                         Image(systemName: "plus")
                             .font(.system(size: 8, weight: .black))
-                            .foregroundStyle(p.textSecondary)
+                            .foregroundStyle(isMoreHovered ? p.blueAccent : p.textSecondary)
                             .offset(x: 4, y: -3)
                     }
                     .frame(width: 34, height: 34)
-                    .background(Circle().fill(p.bgSurface2.opacity(0.95)))
+                    .background(Circle().fill(isMoreHovered ? activeBg : p.bgSurface2.opacity(0.95)))
             }
             .buttonStyle(EmojiPopStyle())
-            .scaleEffect(appeared ? 1 : 0.25)
-            .opacity(appeared ? 1 : 0)
+            .scaleEffect(appeared ? (isMoreHovered ? 1.35 : 1.0) : 0.25)
+            .opacity(appeared ? (hoveredEmoji != nil && !isMoreHovered ? 0.7 : 1.0) : 0)
             .animation(.spring(response: 0.34, dampingFraction: 0.62).delay(0.03 + 6 * 0.024), value: appeared)
+            .background(
+                GeometryReader { geo in
+                    Color.clear.preference(
+                        key: OverlayTargetFramesKey.self,
+                        value: ["emoji:more": geo.frame(in: .global)]
+                    )
+                }
+            )
             .accessibilityLabel(L10n.t("更多表情", "More reactions"))
         }
         .padding(.horizontal, 9)
@@ -506,60 +710,29 @@ struct MessageActionOverlay: View {
         .opacity(appeared ? 1 : 0)
     }
 
-    // MARK: Lifted bubble
+    // MARK: Lifted rich row preview (supports 320ms hold-on-preview -> Select Text)
 
-    @ViewBuilder
-    private func liftedBubble(palette p: RokBotPalette) -> some View {
-        let preview: String = {
-            if !text.isEmpty { return text }
-            if let att = entry.attachments.first { return "📎 \(att.name)" }
-            return L10n.t("[消息]", "[Message]")
-        }()
-        let isAttachmentOnly = text.isEmpty && !entry.attachments.isEmpty
-        let userBg = botTint.enabled ? botTint.strong : p.userBubble
-        let userInk = botTint.enabled ? botTint.onSolid : p.userBubbleText
-
-        ScrollView(showsIndicators: false) {
-            Group {
-                if isUser && !isAttachmentOnly {
-                    Text(preview)
-                        .font(.system(size: 16))
-                        .foregroundStyle(userInk)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 10)
-                        .background(userBg)
-                } else if isAttachmentOnly {
-                    Text(preview)
-                        .font(.system(size: 14, weight: .medium))
-                        .foregroundStyle(p.textPrimary)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 10)
-                        .background(p.bgCard)
-                        .overlay(RoundedRectangle(cornerRadius: RokBotRadius.bubble, style: .continuous).stroke(p.border, lineWidth: 1))
-                } else {
-                    MarkdownRenderer(
-                        text: preview,
-                        textColor: p.assistantBubbleText,
-                        accentColor: botTint.enabled ? botTint.strong : p.blueAccent,
-                        surfaceColor: p.bgSurface2,
-                        borderColor: p.border
-                    )
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 10)
-                    .background(p.assistantBubble)
+    private func liftedPreviewView(palette p: RokBotPalette, layout: OverlayLayoutGeometry) -> some View {
+        previewContent()
+            .background(
+                GeometryReader { geo in
+                    Color.clear
+                        .onAppear { previewNaturalSize = geo.size }
+                        .onChange(of: geo.size) { _, s in previewNaturalSize = s }
+                }
+            )
+            .allowsHitTesting(true)
+            .onLongPressGesture(minimumDuration: 0.32, maximumDistance: 12) {
+                guard actions.canSelectText else { return }
+                RokBotHaptics.longPressTrigger()
+                dismiss {
+                    actions.onSelectText()
                 }
             }
-        }
-        .scrollBounceBehavior(.basedOnSize)
-        .frame(maxHeight: 240)
-        .fixedSize(horizontal: false, vertical: true)
-        .clipShape(RoundedRectangle(cornerRadius: RokBotRadius.bubble, style: .continuous))
-        .shadow(color: Color.black.opacity(scheme == .dark ? 0.12 : 0.08), radius: 18, y: 8)
-        .padding(.leading, isUser ? 40 : 0)
-        .padding(.trailing, isUser ? 0 : 40)
-        .scaleEffect(appeared ? 1.10 : 0.94)
-        .opacity(appeared ? 1 : 0)
-        .animation(.spring(response: 0.36, dampingFraction: 0.78), value: appeared)
+            .shadow(color: Color.black.opacity(scheme == .dark ? 0.14 : 0.09), radius: 18, y: 8)
+            .scaleEffect(appeared ? layout.targetScale : 1.0)
+            .opacity(appeared ? 1 : 0)
+            .animation(.spring(response: 0.34, dampingFraction: 0.80), value: appeared)
     }
 
     // MARK: Grouped Action Card (leading icon + label, hairline dividers between logical groups)
@@ -579,8 +752,9 @@ struct MessageActionOverlay: View {
                     let isHovered = hoveredActionId == row.id
                     Button {
                         RokBotHaptics.menuSelect()
-                        row.run()
-                        dismiss()
+                        dismiss {
+                            row.run()
+                        }
                     } label: {
                         HStack(spacing: 12) {
                             Image(systemName: row.icon)

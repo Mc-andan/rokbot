@@ -369,6 +369,16 @@ private fun RichLinkCardFace(
                         lineHeight = 19.sp
                     )
                 }
+                if (data.description.isNotBlank()) {
+                    Text(
+                        text = data.description,
+                        color = colors.textSecondary,
+                        fontSize = 12.5.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        lineHeight = 17.sp
+                    )
+                }
             }
         }
     }
@@ -413,28 +423,28 @@ private fun LinkCardFace(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            if (faviconModel != null) {
-                AsyncImage(
-                    model = faviconModel,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .size(22.dp)
-                        .clip(RoundedCornerShape(6.dp))
-                )
-            } else {
-                Box(
-                    modifier = Modifier
-                        .size(26.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(colors.bgSurface2),
-                    contentAlignment = Alignment.Center
-                ) {
+            Box(
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(colors.bgSurface2),
+                contentAlignment = Alignment.Center
+            ) {
+                if (faviconModel != null) {
+                    AsyncImage(
+                        model = faviconModel,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clip(RoundedCornerShape(6.dp))
+                    )
+                } else {
                     Icon(
                         imageVector = Icons.Rounded.Link,
                         contentDescription = null,
                         tint = colors.textSecondary,
-                        modifier = Modifier.size(16.dp)
+                        modifier = Modifier.size(20.dp)
                     )
                 }
             }
@@ -447,6 +457,16 @@ private fun LinkCardFace(
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
+                if (data.description.isNotBlank()) {
+                    Text(
+                        text = data.description,
+                        color = colors.textSecondary,
+                        fontSize = 12.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        lineHeight = 16.sp
+                    )
+                }
                 Text(
                     text = siteLabel,
                     color = colors.textMuted,

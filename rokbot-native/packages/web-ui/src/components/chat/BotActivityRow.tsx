@@ -70,15 +70,17 @@ export function resolveToolActivityLabel(
       return bi(rule.zh, rule.en, lang);
     }
   }
-  return bi(`正在执行 ${toolName}…`, `Running ${toolName}…`, lang);
+  return bi('正在处理中…', 'Working on it…', lang);
 }
 
 export function formatElapsedCompact(seconds: number): string {
   const s = Math.max(0, Math.floor(seconds));
-  if (s < 60) return `${s}s`;
-  const m = Math.floor(s / 60);
-  const rem = s % 60;
-  return `${m}m ${String(rem).padStart(2, '0')}s`;
+  if (s < 60) return '';
+  const totalMinutes = Math.floor(s / 60);
+  if (totalMinutes < 60) return `${totalMinutes}m`;
+  const h = Math.floor(totalMinutes / 60);
+  const m = totalMinutes % 60;
+  return m > 0 ? `${h}h ${m}m` : `${h}h`;
 }
 
 export interface ActivityEvaluation {
@@ -227,11 +229,15 @@ export const BotActivityRow: React.FC<BotActivityRowProps> = ({
   const [phraseIdx, setPhraseIdx] = useState(0);
   const [pokeTick, setPokeTick] = useState(0);
 
-  // Debounce tool -> generic reversion by 800ms
-  const [debouncedToolName, setDebouncedToolName] = useState<string | null>(null);
-  const toolHoldTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // Enforce >= 800ms min dwell across ALL step transitions (toolA -> toolB AND tool -> generic)
+  const [displayedToolName, setDisplayedToolName] = useState<string | null>(
+    () => evaluateBotActivity({ entries, isRunning, isComposingMessage, needsUser, hasFailedSend }).activeToolName,
+  );
+  const stepShownAtRef = useRef<number>(Date.now());
+  const stepDwellTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const latestTargetToolRef = useRef<string | null>(displayedToolName);
 
-  // 140ms exit fade + scale
+  // 260ms cubic exit fade + scale
   const [mounted, setMounted] = useState(false);
   const [fadingOut, setFadingOut] = useState(false);
   const exitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -258,25 +264,45 @@ export const BotActivityRow: React.FC<BotActivityRowProps> = ({
     [entries, isRunning, isComposingMessage, needsUser, hasFailedSend, runStartedAtMs, nowMs],
   );
 
-  // 800ms tool -> generic debounce
+  // 800ms minimum dwell across all step transitions (toolA -> toolB, tool -> generic, generic -> tool)
   useEffect(() => {
-    if (toolHoldTimerRef.current) {
-      clearTimeout(toolHoldTimerRef.current);
-      toolHoldTimerRef.current = null;
+    const nextTool = evalResult.activeToolName;
+    latestTargetToolRef.current = nextTool;
+
+    if (stepDwellTimerRef.current) {
+      clearTimeout(stepDwellTimerRef.current);
+      stepDwellTimerRef.current = null;
     }
-    if (evalResult.activeToolName) {
-      setDebouncedToolName(evalResult.activeToolName);
-    } else if (debouncedToolName && evalResult.active) {
-      toolHoldTimerRef.current = setTimeout(() => {
-        setDebouncedToolName(null);
-      }, 800);
+
+    if (!evalResult.active) {
+      setDisplayedToolName(null);
+      return;
+    }
+
+    if (nextTool === displayedToolName) {
+      return;
+    }
+
+    const elapsedDwell = Date.now() - stepShownAtRef.current;
+    if (!mounted || elapsedDwell >= 800) {
+      stepShownAtRef.current = Date.now();
+      setDisplayedToolName(nextTool);
     } else {
-      setDebouncedToolName(null);
+      const remaining = Math.max(16, 800 - elapsedDwell);
+      stepDwellTimerRef.current = setTimeout(() => {
+        stepDwellTimerRef.current = null;
+        stepShownAtRef.current = Date.now();
+        setDisplayedToolName(latestTargetToolRef.current);
+      }, remaining);
     }
+
     return () => {
-      if (toolHoldTimerRef.current) clearTimeout(toolHoldTimerRef.current);
+      if (stepDwellTimerRef.current) {
+        clearTimeout(stepDwellTimerRef.current);
+        stepDwellTimerRef.current = null;
+      }
     };
-  }, [evalResult.activeToolName, evalResult.active]);
+  }, [evalResult.activeToolName, evalResult.active, displayedToolName, mounted]);
 
   // Tick elapsed timer & phrase rotation while active
   useEffect(() => {
@@ -294,8 +320,8 @@ export const BotActivityRow: React.FC<BotActivityRowProps> = ({
     return () => clearInterval(t);
   }, [evalResult.active]);
 
-  const effectiveTool = evalResult.activeToolName ?? debouncedToolName;
-  const effectiveGraceMs = immediate || effectiveTool ? 0 : evalResult.graceMs;
+  const effectiveTool = displayedToolName;
+  const effectiveGraceMs = immediate || evalResult.activeToolName || effectiveTool ? 0 : evalResult.graceMs;
   const elapsedMs = runStartedAtMs ? Math.max(0, nowMs - runStartedAtMs) : 0;
 
   const hasStreamingEntry = entries.some((e) => {
@@ -317,13 +343,16 @@ export const BotActivityRow: React.FC<BotActivityRowProps> = ({
     return () => clearTimeout(t);
   }, [evalResult.active, shouldBeVisible, effectiveGraceMs, elapsedMs]);
 
-  // Immediate hide when streaming or failed send; 140ms cubic exit fade otherwise
+  // Immediate hide when streaming or failed send; 260ms cubic exit fade otherwise
   useEffect(() => {
     if (exitTimerRef.current) {
       clearTimeout(exitTimerRef.current);
       exitTimerRef.current = null;
     }
     if (shouldBeVisible) {
+      if (!mounted) {
+        stepShownAtRef.current = Date.now();
+      }
       setMounted(true);
       setFadingOut(false);
     } else if (hasStreamingEntry || hasFailedSend) {
@@ -334,7 +363,7 @@ export const BotActivityRow: React.FC<BotActivityRowProps> = ({
       exitTimerRef.current = setTimeout(() => {
         setMounted(false);
         setFadingOut(false);
-      }, 140);
+      }, 260);
     }
     return () => {
       if (exitTimerRef.current) clearTimeout(exitTimerRef.current);
@@ -373,7 +402,7 @@ export const BotActivityRow: React.FC<BotActivityRowProps> = ({
   const elapsedSec = Math.floor(elapsedMs / 1000);
   const showTimer =
     runStartedAtMs !== null &&
-    elapsedSec >= 1 &&
+    elapsedSec >= 60 &&
     displayState !== 'turn-failed' &&
     displayState !== 'needs-you';
 
@@ -382,7 +411,7 @@ export const BotActivityRow: React.FC<BotActivityRowProps> = ({
       data-testid="chat-progress-indicator"
       data-activity-state={displayState}
       style={{
-        transition: 'opacity 140ms cubic-bezier(0.22, 1, 0.36, 1), transform 140ms cubic-bezier(0.22, 1, 0.36, 1)',
+        transition: 'opacity 260ms cubic-bezier(0.22, 1, 0.36, 1), transform 260ms cubic-bezier(0.22, 1, 0.36, 1)',
         opacity: fadingOut ? 0 : 1,
         transform: fadingOut ? 'scale(0.92)' : 'scale(1)',
         transformOrigin: 'left center',

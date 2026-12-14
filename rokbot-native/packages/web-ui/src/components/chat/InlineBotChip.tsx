@@ -48,15 +48,14 @@ export const InlineBotChip: React.FC<{
       }}
       style={
         inUserBubble
-          ? { backgroundColor: 'rgba(255, 255, 255, 0.18)' }
+          ? { backgroundColor: 'rgba(255, 255, 255, 0.16)' }
           : {
-              backgroundColor: `color-mix(in srgb, ${hex} 13%, transparent)`,
-              borderColor: `color-mix(in srgb, ${hex} 26%, transparent)`,
+              backgroundColor: `color-mix(in srgb, ${hex} 10%, transparent)`,
               color: hex,
             }
       }
-      className={`inline-flex items-center gap-1 px-1.5 py-0.5 mx-0.5 rounded-full align-middle text-[13px] font-semibold cursor-pointer transition hover:opacity-85 active:opacity-60 ${
-        inUserBubble ? 'text-current' : 'border'
+      className={`inline-flex items-center gap-1 px-1.5 py-[1px] mx-0.5 rounded-full align-baseline text-[13.5px] font-medium cursor-pointer transition hover:opacity-85 active:opacity-60 ${
+        inUserBubble ? 'text-current' : ''
       }`}
     >
       <RokBotLivingAvatar
@@ -67,7 +66,7 @@ export const InlineBotChip: React.FC<{
         avatarColor={(agent as { avatarColor?: string }).avatarColor}
         avatarUrl={agent.avatarUrl}
         avatarDataUrl={agent.avatarDataUrl}
-        size={12}
+        size={15}
       />
       <span>{agent.name}</span>
     </button>
@@ -81,33 +80,96 @@ export const InlineEveryoneChip: React.FC<{ inUserBubble?: boolean }> = ({
   return (
     <span
       data-testid="mention-chip-everyone"
-      className={`inline-flex items-center gap-1 px-1.5 py-0.5 mx-0.5 rounded-full align-middle text-[13px] font-semibold ${
+      className={`inline-flex items-center gap-1 px-1.5 py-[1px] mx-0.5 rounded-full align-baseline text-[13.5px] font-medium ${
         inUserBubble
-          ? 'bg-white/18 text-current'
-          : 'bg-[var(--rok-blue-accent)]/12 text-[var(--rok-blue-accent)] border border-[var(--rok-blue-accent)]/25'
+          ? 'bg-white/16 text-current'
+          : 'bg-[var(--rok-blue-accent)]/10 text-[var(--rok-blue-accent)]'
       }`}
     >
-      <Users className="w-3 h-3 shrink-0" />
+      <Users className="w-3.5 h-3.5 shrink-0" />
       <span>{bi('所有人', 'everyone', lang)}</span>
     </span>
   );
 };
 
+const BARE_URL_RE = /(https?:\/\/[^\s<>)"'`]+)/gi;
+
+function renderTextSegmentWithOptionalUrls(
+  segment: string,
+  query: string | undefined,
+  linkifyUrls: boolean,
+  inUserBubble: boolean,
+): React.ReactNode {
+  if (!linkifyUrls || !segment.includes('http')) {
+    return renderHighlightedText(segment, query);
+  }
+  const parts: React.ReactNode[] = [];
+  let lastIdx = 0;
+  let match: RegExpExecArray | null;
+  let keyIdx = 0;
+  BARE_URL_RE.lastIndex = 0;
+  while ((match = BARE_URL_RE.exec(segment)) !== null) {
+    const rawUrl = match[1]!;
+    const cleaned = rawUrl.replace(/[.,;:!?]+$/, '');
+    const trailing = rawUrl.slice(cleaned.length);
+    if (match.index > lastIdx) {
+      parts.push(
+        <React.Fragment key={`ut-${keyIdx++}`}>
+          {renderHighlightedText(segment.slice(lastIdx, match.index), query)}
+        </React.Fragment>,
+      );
+    }
+    parts.push(
+      <a
+        key={`ua-${keyIdx++}`}
+        href={cleaned}
+        target="_blank"
+        rel="noopener noreferrer"
+        data-testid="bare-url-link"
+        onClick={(e) => e.stopPropagation()}
+        className={`underline underline-offset-2 break-all transition-opacity hover:opacity-80 active:opacity-60 ${
+          inUserBubble ? 'text-current' : 'text-[var(--rok-blue-accent)]'
+        }`}
+      >
+        {renderHighlightedText(cleaned, query)}
+      </a>,
+    );
+    if (trailing) {
+      parts.push(
+        <React.Fragment key={`utr-${keyIdx++}`}>
+          {renderHighlightedText(trailing, query)}
+        </React.Fragment>,
+      );
+    }
+    lastIdx = BARE_URL_RE.lastIndex;
+  }
+  if (lastIdx === 0) return renderHighlightedText(segment, query);
+  if (lastIdx < segment.length) {
+    parts.push(
+      <React.Fragment key={`ut-${keyIdx++}`}>
+        {renderHighlightedText(segment.slice(lastIdx), query)}
+      </React.Fragment>,
+    );
+  }
+  return <>{parts}</>;
+}
+
 /**
- * Splits a plain text string into text fragments (with search highlighting) and clickable
- * 12px avatar-tinted inline `[Bot]` / `@everyone` chips.
+ * Splits a plain text string into text fragments (with optional bare URL linkification & search highlighting)
+ * and clickable 15px avatar-tinted inline `[Bot]` / `@everyone` chips, preventing email false positives.
  */
 export function renderTextWithBotChips(
   text: string,
   agents: readonly AgentSummary[],
-  opts?: { highlightQuery?: string; inUserBubble?: boolean },
+  opts?: { highlightQuery?: string; inUserBubble?: boolean; linkifyUrls?: boolean },
 ): React.ReactNode {
   if (!text) return text;
   const hq = opts?.highlightQuery;
   const inUserBubble = Boolean(opts?.inUserBubble);
+  const linkifyUrls = Boolean(opts?.linkifyUrls);
 
   if (!text.includes('@')) {
-    return renderHighlightedText(text, hq);
+    return renderTextSegmentWithOptionalUrls(text, hq, linkifyUrls, inUserBubble);
   }
 
   // Sort known agent names longest-first so multi-word names match before prefixes
@@ -123,7 +185,11 @@ export function renderTextWithBotChips(
     a.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'),
   );
   const patternParts = ['everyone', '所有人', ...escapedNames];
-  const re = new RegExp(`(@(?:${patternParts.join('|')}))(?=$|[\\s,.;:!?，。；：！？)）\\]】'"\`])`, 'gi');
+  // Require start of string or whitespace / opening punctuation before @ to prevent email false positives (foo@BotName)
+  const re = new RegExp(
+    `(^|[\\s(\\[【"'「（])(@(?:${patternParts.join('|')}))(?=$|[\\s,.;:!?，。；：！？)）\\]】'"\`])`,
+    'gi',
+  );
 
   const out: React.ReactNode[] = [];
   let lastIndex = 0;
@@ -131,14 +197,16 @@ export function renderTextWithBotChips(
   let keyIdx = 0;
 
   while ((m = re.exec(text)) !== null) {
-    if (m.index > lastIndex) {
+    const prefix = m[1] ?? '';
+    const token = m[2]!;
+    const tokenStart = m.index + prefix.length;
+    if (tokenStart > lastIndex) {
       out.push(
         <React.Fragment key={`t-${keyIdx++}`}>
-          {renderHighlightedText(text.slice(lastIndex, m.index), hq)}
+          {renderTextSegmentWithOptionalUrls(text.slice(lastIndex, tokenStart), hq, linkifyUrls, inUserBubble)}
         </React.Fragment>,
       );
     }
-    const token = m[1]!;
     const rawName = token.slice(1).toLowerCase();
     if (rawName === 'everyone' || rawName === '所有人') {
       out.push(<InlineEveryoneChip key={`c-${keyIdx++}`} inUserBubble={inUserBubble} />);
@@ -155,7 +223,7 @@ export function renderTextWithBotChips(
       } else {
         out.push(
           <React.Fragment key={`t-${keyIdx++}`}>
-            {renderHighlightedText(token, hq)}
+            {renderTextSegmentWithOptionalUrls(token, hq, linkifyUrls, inUserBubble)}
           </React.Fragment>,
         );
       }
@@ -164,12 +232,12 @@ export function renderTextWithBotChips(
   }
 
   if (lastIndex === 0) {
-    return renderHighlightedText(text, hq);
+    return renderTextSegmentWithOptionalUrls(text, hq, linkifyUrls, inUserBubble);
   }
   if (lastIndex < text.length) {
     out.push(
       <React.Fragment key={`t-${keyIdx++}`}>
-        {renderHighlightedText(text.slice(lastIndex), hq)}
+        {renderTextSegmentWithOptionalUrls(text.slice(lastIndex), hq, linkifyUrls, inUserBubble)}
       </React.Fragment>,
     );
   }

@@ -270,7 +270,7 @@ export const MessagePopover: React.FC<MessagePopoverProps> = ({
   );
 };
 
-/** Interactive reaction badges rendered under a bubble. */
+/** Interactive reaction badges overlapping the bottom edge of a bubble (-mt-2, count > 1 only). */
 export const ReactionPills: React.FC<{
   pills: Array<{ emoji: string; count: number; mine: boolean }>;
   onToggle: (emoji: string) => void;
@@ -280,7 +280,7 @@ export const ReactionPills: React.FC<{
   return (
     <div
       data-testid="reaction-pills"
-      className={`flex flex-wrap gap-1 mt-1 px-0.5 ${align === 'end' ? 'justify-end' : 'justify-start'}`}
+      className={`relative z-10 -mt-2 flex flex-wrap gap-1 px-1.5 ${align === 'end' ? 'justify-end' : 'justify-start'}`}
     >
       {pills.map((p) => (
         <button
@@ -292,14 +292,14 @@ export const ReactionPills: React.FC<{
             e.stopPropagation();
             onToggle(p.emoji);
           }}
-          className={`rok-reaction-pill h-6 px-2 rounded-full border text-[12px] font-medium flex items-center gap-1 cursor-pointer ${
+          className={`rok-reaction-pill rok-reaction-pill-land h-6 px-2 rounded-full border text-[12px] font-medium flex items-center gap-1 cursor-pointer shadow-2xs ${
             p.mine
-              ? 'bg-[var(--rok-text-primary)]/10 border-[var(--rok-text-primary)]/45 text-[var(--rok-text-primary)]'
-              : 'bg-[var(--rok-bg-surface-2)] border-[var(--rok-border)] text-[var(--rok-text-secondary)] hover:border-[var(--rok-text-muted)]'
+              ? 'bg-[var(--rok-bg-card)] border-[var(--rok-text-primary)]/45 text-[var(--rok-text-primary)]'
+              : 'bg-[var(--rok-bg-card)] border-[var(--rok-border)] text-[var(--rok-text-secondary)] hover:border-[var(--rok-text-muted)]'
           }`}
         >
           <span className="text-[13px] leading-none">{p.emoji}</span>
-          <span className="tabular-nums">{p.count}</span>
+          {p.count > 1 && <span className="tabular-nums">{p.count}</span>}
         </button>
       ))}
     </div>

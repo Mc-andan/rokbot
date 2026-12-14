@@ -17,6 +17,8 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -53,6 +55,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.layoutId
@@ -180,10 +183,12 @@ object EmojiRecentsStore {
 @Stable
 class LiftGestureBridge {
     var isTracking by mutableStateOf(false)
+    var startWindowPos by mutableStateOf<Offset?>(null)
     var pointerWindowPos by mutableStateOf<Offset?>(null)
     var releaseSeq by mutableIntStateOf(0)
 
     fun startTracking(windowPos: Offset) {
+        startWindowPos = windowPos
         pointerWindowPos = windowPos
         isTracking = true
     }
@@ -200,8 +205,37 @@ class LiftGestureBridge {
 
     fun reset() {
         isTracking = false
+        startWindowPos = null
         pointerWindowPos = null
     }
+}
+
+/** Requires >= 40.dp continuous pointer travel before Hold-Slide-Release arms/commits. */
+internal fun hasPassedLiftSlideThreshold(
+    startPos: Offset?,
+    currentPos: Offset?,
+    thresholdPx: Float
+): Boolean {
+    if (startPos == null || currentPos == null) return false
+    val dx = currentPos.x - startPos.x
+    val dy = currentPos.y - startPos.y
+    return (dx * dx + dy * dy) >= (thresholdPx * thresholdPx)
+}
+
+/** Builds the expanded `focusArea` hit rectangle (`x - 3.dp, y - 20.dp, width + 6.dp, height = 136.dp`). */
+internal fun expandReactionFocusArea(
+    cellBounds: Rect,
+    padXPx: Float,
+    padTopPx: Float,
+    focusHeightPx: Float
+): Rect {
+    val top = cellBounds.top - padTopPx
+    return Rect(
+        left = cellBounds.left - padXPx,
+        top = top,
+        right = cellBounds.right + padXPx,
+        bottom = top + focusHeightPx
+    )
 }
 
 /** A message lifted by long-press: the item plus its bubble bounds in *screen* coordinates (px). */
@@ -279,7 +313,7 @@ fun MessageLongPressOverlay(
         targetValue = when {
             !entered -> if (reducedMotion) 1f else 0.94f
             exiting -> if (reducedMotion) 1f else 0.96f
-            else -> 1.06f
+            else -> 1.10f
         },
         animationSpec = if (reducedMotion) snap() else if (exiting) exitSpring else enterSpring,
         label = "overlay_lift"
@@ -321,14 +355,27 @@ fun MessageLongPressOverlay(
         close(immediate = true) { onReact(emoji) }
     }
 
-    // Track continuous hold-slide-release pointer position
+    // Track continuous hold-slide-release pointer position (armed only after >= 40.dp travel)
+    val slideCommitThresholdPx = with(density) { 40.dp.toPx() }
+    val focusPadXPx = with(density) { 3.dp.toPx() }
+    val focusPadTopPx = with(density) { 20.dp.toPx() }
+    val focusHeightPx = with(density) { 136.dp.toPx() }
+    var slideArmed by remember(target.itemKey) { mutableStateOf(false) }
+
     LaunchedEffect(liftBridge?.pointerWindowPos, liftBridge?.isTracking) {
         val pos = liftBridge?.pointerWindowPos
         if (liftBridge == null || !liftBridge.isTracking || pos == null || exiting) {
             return@LaunchedEffect
         }
+        if (!slideArmed) {
+            slideArmed = hasPassedLiftSlideThreshold(liftBridge.startWindowPos, pos, slideCommitThresholdPx)
+            if (!slideArmed) return@LaunchedEffect
+        }
         val nextEmoji = if (target.reactable) {
-            emojiBounds.entries.firstOrNull { (_, r) -> r.contains(pos) }?.key
+            emojiBounds.entries
+                .filter { (_, r) -> expandReactionFocusArea(r, focusPadXPx, focusPadTopPx, focusHeightPx).contains(pos) }
+                .minByOrNull { (_, r) -> kotlin.math.abs(pos.x - r.center.x) }
+                ?.key
         } else null
         val nextAction = if (nextEmoji == null) {
             actionBounds.entries.firstOrNull { (_, r) -> r.contains(pos) }?.key
@@ -346,12 +393,17 @@ fun MessageLongPressOverlay(
     LaunchedEffect(liftBridge?.releaseSeq) {
         val seq = liftBridge?.releaseSeq ?: 0
         if (seq > initialReleaseSeq && !exiting) {
-            val em = hoveredEmoji
-            val act = hoveredActionId
+            val em = if (slideArmed) hoveredEmoji else null
+            val act = if (slideArmed) hoveredActionId else null
             hoveredEmoji = null
             hoveredActionId = null
+            slideArmed = false
             liftBridge?.reset()
             when {
+                em == "__more__" -> {
+                    RokBotHaptics.selection(view)
+                    showPicker = true
+                }
                 em != null -> pickReaction(em)
                 act != null -> {
                     RokBotHaptics.menuSelect(view)
@@ -378,9 +430,11 @@ fun MessageLongPressOverlay(
         val gapPx = with(density) { 10.dp.roundToPx() }
         val marginPx = with(density) { 12.dp.roundToPx() }
 
+        val veilProgress = (scrimAlpha / scrimTarget.coerceAtLeast(0.01f)).coerceIn(0f, 1f)
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .background(colors.bgPaper.copy(alpha = 0.86f * veilProgress))
                 .background(scrimColor.copy(alpha = scrimAlpha))
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
@@ -457,6 +511,37 @@ fun MessageLongPressOverlay(
                                         size = Size(size.width, fadePx),
                                         blendMode = BlendMode.SrcAtop
                                     )
+                                }
+                            }
+                            .pointerInput(target.itemKey, actions) {
+                                val touchSlopSq = viewConfiguration.touchSlop * viewConfiguration.touchSlop
+                                awaitEachGesture {
+                                    val down = awaitFirstDown(requireUnconsumed = false)
+                                    var movedTooFar = false
+                                    var triggered = false
+                                    val timerJob = scope.launch {
+                                        delay(320L)
+                                        if (!movedTooFar && !exiting) {
+                                            triggered = true
+                                            RokBotHaptics.confirm(view)
+                                            close(immediate = true) { onAction("select_text") }
+                                        }
+                                    }
+                                    try {
+                                        while (true) {
+                                            val event = awaitPointerEvent()
+                                            val ch = event.changes.firstOrNull { it.id == down.id } ?: break
+                                            if (!ch.pressed) break
+                                            val delta = ch.position - down.position
+                                            if (delta.x * delta.x + delta.y * delta.y > touchSlopSq) {
+                                                movedTooFar = true
+                                                timerJob.cancel()
+                                            }
+                                            if (triggered) break
+                                        }
+                                    } finally {
+                                        timerJob.cancel()
+                                    }
                                 }
                             }
                             .clickable(
@@ -641,12 +726,23 @@ private fun EmojiReactionPillBar(
                 }
             }
             StaggeredPop(index = QuickReactionEmojis.size, visible = visible, reducedMotion = reducedMotion) {
+                val isMoreHovered = hoveredEmoji == "__more__"
+                val moreScale by animateFloatAsState(
+                    targetValue = if (isMoreHovered) 1.32f else 1f,
+                    animationSpec = RokBotMotion.TactileSpring,
+                    label = "emoji_more_hover"
+                )
                 Box(
                     modifier = Modifier
                         .padding(start = 2.dp)
                         .size(34.dp)
+                        .onGloballyPositioned { coords -> onEmojiBounds("__more__", coords.boundsInWindow()) }
+                        .graphicsLayer {
+                            scaleX = moreScale
+                            scaleY = moreScale
+                        }
                         .clip(CircleShape)
-                        .background(colors.bgSurface2)
+                        .background(if (isMoreHovered) activeBg else colors.bgSurface2)
                         .clickable(onClick = onExpand),
                     contentAlignment = Alignment.Center
                 ) {
@@ -714,7 +810,7 @@ private fun FrostedActionCard(
         shadowElevation = 0.dp,
         tonalElevation = 0.dp,
         modifier = Modifier
-            .width(248.dp)
+            .width(238.dp)
             .rokBotSoftShadow(shapeRadiusDp = 32.dp)
     ) {
         Column(
@@ -990,6 +1086,7 @@ object OverlayActions {
     val MarkUnread = OverlayAction("mark_unread", "标为未读", "Mark as unread", Icons.Rounded.MarkChatUnread, group = 0)
     val BranchThread = OverlayAction("branch", "从此处分支对话", "Branch thread", Icons.Rounded.CallSplit, group = 0)
     val CopyTable = OverlayAction("copy_table", "复制表格", "Copy table", Icons.Rounded.TableChart, group = 0)
+    val CopyMarkdown = OverlayAction("copy_markdown", "复制 Markdown", "Copy Markdown", Icons.Rounded.Code, group = 0)
 
     // Group 1: Copy / Select / Media / Read
     val Copy = OverlayAction("copy", "复制", "Copy", Icons.Rounded.ContentCopy, group = 1)

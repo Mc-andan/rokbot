@@ -1221,6 +1221,7 @@ struct VoiceMemoTranscriptSheet: View {
     let agentId: String
     let http: RokBotHTTPClient
     var initialTranscript: String? = nil
+    var durationSeconds: Double? = nil
     var onTranscriptResolved: ((String) -> Void)? = nil
 
     @Environment(\.dismiss) private var dismiss
@@ -1262,13 +1263,16 @@ struct VoiceMemoTranscriptSheet: View {
                 case .ready(let text):
                     VStack(spacing: 0) {
                         ScrollView {
-                            Text(text)
-                                .font(.system(size: 16))
-                                .lineSpacing(5)
-                                .foregroundStyle(p.textPrimary)
-                                .textSelection(.enabled)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(18)
+                            MarkdownRenderer(
+                                text: text,
+                                textColor: p.textPrimary,
+                                accentColor: p.accent,
+                                surfaceColor: p.bgCard,
+                                borderColor: p.border
+                            )
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(18)
                         }
                         Divider()
                             .overlay(p.borderSubtle)
@@ -1354,7 +1358,7 @@ struct VoiceMemoTranscriptSheet: View {
                 }
             }
             .background(p.bgPaper.ignoresSafeArea())
-            .navigationTitle(L10n.t("语音转文字", "Voice Transcript"))
+            .navigationTitle(transcriptNavigationTitle)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -1365,6 +1369,17 @@ struct VoiceMemoTranscriptSheet: View {
                 await loadTranscript()
             }
         }
+    }
+
+    private var transcriptNavigationTitle: String {
+        if let dur = durationSeconds, dur > 0 {
+            let total = Int(dur.rounded())
+            let m = total / 60
+            let s = total % 60
+            let clock = String(format: "%d:%02d", m, s)
+            return L10n.t("语音转文字 · \(clock)", "Voice Transcript · \(clock)")
+        }
+        return L10n.t("语音转文字", "Voice Transcript")
     }
 
     private func loadTranscript() async {
@@ -1528,12 +1543,13 @@ struct VoiceMemoPellet: View {
                 .buttonStyle(RokBotTactileButtonStyle(pressedScale: 0.90))
                 .accessibilityLabel(isPlaying ? L10n.t("暂停语音", "Pause audio") : L10n.t("播放语音", "Play audio"))
 
-                // Borderless 26pt dual-bar waveform (textPrimary lit, no scrubber dot)
+                // 44 responsive bars inside 26pt waveform; tap opens transcript, horizontal drag scrubs even before playback starts
                 GeometryReader { geo in
-                    let barWidth: CGFloat = 2.5
-                    let barSpacing: CGFloat = 2.0
-                    let step = barWidth + barSpacing
-                    let barCount = max(16, min(42, Int((geo.size.width + barSpacing) / step)))
+                    let barCount = 44
+                    let maxW = max(1, geo.size.width)
+                    let step = maxW / CGFloat(barCount)
+                    let barWidth = max(1.6, min(2.5, step * 0.56))
+                    let barSpacing = max(0.8, (maxW - barWidth * CGFloat(barCount)) / CGFloat(max(1, barCount - 1)))
 
                     HStack(alignment: .center, spacing: barSpacing) {
                         ForEach(0..<barCount, id: \.self) { idx in
@@ -1552,16 +1568,19 @@ struct VoiceMemoPellet: View {
                         showTranscriptSheet = true
                     }
                     .gesture(
-                        DragGesture(minimumDistance: 6)
+                        DragGesture(minimumDistance: 6, coordinateSpace: .local)
                             .onChanged { value in
-                                guard player != nil else { return }
-                                guard abs(value.translation.width) >= 6 else { return }
-                                let width = max(1, geo.size.width)
-                                let frac = min(1.0, max(0.0, Double(value.location.x / width)))
+                                // Yield to vertical scroll unless horizontal drag clearly dominates (or already scrubbing)
                                 if !isScrubbing {
+                                    guard abs(value.translation.width) >= 6,
+                                          abs(value.translation.width) >= abs(value.translation.height) * 1.25 else {
+                                        return
+                                    }
                                     isScrubbing = true
                                     RokBotHaptics.tick()
                                 }
+                                let width = max(1, geo.size.width)
+                                let frac = min(1.0, max(0.0, Double(value.location.x / width)))
                                 scrubFraction = frac
                             }
                             .onEnded { value in
@@ -1573,9 +1592,9 @@ struct VoiceMemoPellet: View {
                             }
                     )
                 }
-                .frame(minWidth: 118, maxWidth: .infinity)
+                .frame(minWidth: 132, maxWidth: .infinity)
                 .frame(height: 26)
-                .accessibilityHint(L10n.t("点按查看语音转文字", "Tap to view voice transcript"))
+                .accessibilityHint(L10n.t("点按查看语音转文字，左右滑动定位进度", "Tap to view voice transcript, drag to scrub"))
 
                 // Vertical speed + countdown stack
                 VStack(alignment: .trailing, spacing: 1) {
@@ -1607,9 +1626,16 @@ struct VoiceMemoPellet: View {
                         .foregroundStyle(palette.textSecondary)
                 }
             }
-            .padding(.horizontal, 4)
-            .padding(.vertical, 4)
+            .padding(.leading, 9)
+            .padding(.trailing, 13)
+            .padding(.vertical, 9)
             .frame(maxWidth: 288)
+            .background(palette.bgCard)
+            .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 26, style: .continuous)
+                    .stroke(palette.border, lineWidth: 0.75)
+            )
             .contentShape(Rectangle())
             .onLongPressGesture(minimumDuration: 0.32, maximumDistance: 12) {
                 if let onLongPress {
@@ -1645,6 +1671,7 @@ struct VoiceMemoPellet: View {
                 agentId: agentId,
                 http: http,
                 initialTranscript: resolvedPresetTranscript,
+                durationSeconds: duration,
                 onTranscriptResolved: { text in
                     cachedTranscript = text
                 }
@@ -1778,6 +1805,7 @@ struct VoiceMemoPellet: View {
 struct FileKindIcon: View {
     let filename: String
     var mimeType: String? = nil
+    var size: CGFloat = 36
 
     private struct KindSpec {
         let color: Color
@@ -1832,30 +1860,33 @@ struct FileKindIcon: View {
 
     var body: some View {
         let info = Self.spec(for: filename, mimeType: mimeType)
+        let width = size * (30.0 / 36.0)
+        let height = size
+        let scale = size / 36.0
         ZStack(alignment: .topTrailing) {
             FoldedPageShape()
                 .fill(info.color)
-                .frame(width: 30, height: 36)
+                .frame(width: width, height: height)
 
             FoldedCornerShape()
                 .fill(Color.white.opacity(0.32))
-                .frame(width: 9, height: 9)
+                .frame(width: 9 * scale, height: 9 * scale)
 
-            VStack(spacing: 2) {
-                Spacer(minLength: 8)
+            VStack(spacing: 2 * scale) {
+                Spacer(minLength: 8 * scale)
                 if let symbol = info.symbol {
                     Image(systemName: symbol)
-                        .font(.system(size: 10, weight: .bold))
+                        .font(.system(size: 10 * scale, weight: .bold))
                         .foregroundStyle(.white.opacity(0.95))
                 }
                 Text(String(info.badge.prefix(4)))
-                    .font(.system(size: 7.5, weight: .heavy, design: .rounded))
+                    .font(.system(size: 7.5 * scale, weight: .heavy, design: .rounded))
                     .foregroundStyle(.white)
                     .lineLimit(1)
                     .minimumScaleFactor(0.75)
-                    .padding(.bottom, 4)
+                    .padding(.bottom, 4 * scale)
             }
-            .frame(width: 30, height: 36)
+            .frame(width: width, height: height)
         }
     }
 }
@@ -1900,6 +1931,7 @@ struct FileAttachmentCard: View {
 
     @State private var loading = false
     @State private var previewURL: URL?
+    @State private var shareURL: URL?
     @State private var showAudioNowPlaying = false
 
     private var isAudioAttachment: Bool {
@@ -1940,10 +1972,10 @@ struct FileAttachmentCard: View {
                 Task { await openPreview() }
             }
         } label: {
-            HStack(spacing: 11) {
-                FileKindIcon(filename: att.name, mimeType: att.mimeType)
+            HStack(spacing: 12) {
+                FileKindIcon(filename: att.name, mimeType: att.mimeType, size: 44)
 
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: 3) {
                     Text(strippedBaseName)
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(palette.textPrimary)
@@ -1951,7 +1983,7 @@ struct FileAttachmentCard: View {
                         .truncationMode(.middle)
                     if !fileSubtitle.isEmpty {
                         Text(fileSubtitle)
-                            .font(.system(size: 11, design: .monospaced))
+                            .font(.system(size: 12, weight: .regular))
                             .monospacedDigit()
                             .foregroundStyle(palette.textSecondary)
                             .lineLimit(1)
@@ -1964,14 +1996,33 @@ struct FileAttachmentCard: View {
                         .scaleEffect(0.75)
                 }
             }
-            .padding(.horizontal, 11)
-            .padding(.vertical, 9)
-            .frame(maxWidth: 268, alignment: .leading)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .frame(maxWidth: 276, alignment: .leading)
             .background(palette.bgCard)
-            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(palette.border, lineWidth: 1))
+            .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 24, style: .continuous)
+                    .stroke(palette.textPrimary.opacity(0.12), lineWidth: 0.5)
+            )
         }
         .buttonStyle(RokBotRowPressStyle())
+        .contextMenu {
+            Button {
+                RokBotHaptics.lightClick()
+                Task { await openShare() }
+            } label: {
+                Label(L10n.t("分享文件", "Share File"), systemImage: "square.and.arrow.up")
+            }
+            if !isAudioAttachment {
+                Button {
+                    RokBotHaptics.lightClick()
+                    Task { await openPreview() }
+                } label: {
+                    Label(L10n.t("预览", "Preview"), systemImage: "eye")
+                }
+            }
+        }
         .sheet(isPresented: $showAudioNowPlaying) {
             AudioNowPlayingSheet(
                 att: att,
@@ -1984,20 +2035,26 @@ struct FileAttachmentCard: View {
         }
         .sheet(isPresented: Binding(get: { previewURL != nil }, set: { if !$0 { previewURL = nil } })) {
             if let previewURL {
-                QuickLookPreviewSheet(url: previewURL)
+                FilePreviewSheet(
+                    filename: att.name,
+                    mimeType: att.mimeType,
+                    sizeBytes: att.sizeBytes,
+                    fileURL: previewURL
+                )
+            }
+        }
+        .sheet(isPresented: Binding(get: { shareURL != nil }, set: { if !$0 { shareURL = nil } })) {
+            if let shareURL {
+                FileAttachmentShareSheet(url: shareURL)
             }
         }
     }
 
-    private func openPreview() async {
-        guard !loading else { return }
-        loading = true
-        defer { loading = false }
+    private func resolveLocalFileURL() async -> URL? {
         let safeName = att.name.replacingOccurrences(of: "/", with: "_")
         let dest = FileManager.default.temporaryDirectory.appendingPathComponent("ql_\(abs((att.path ?? safeName).hashValue))_\(safeName)")
         if FileManager.default.fileExists(atPath: dest.path) {
-            previewURL = dest
-            return
+            return dest
         }
         if let spec = await resolveAttachmentStreamRequest(att: att, agentId: agentId, http: http, download: true) {
             var req = URLRequest(url: spec.url)
@@ -2006,10 +2063,35 @@ struct FileAttachmentCard: View {
                let httpResp = resp as? HTTPURLResponse,
                (200...299).contains(httpResp.statusCode) {
                 try? data.write(to: dest)
-                previewURL = dest
+                return dest
             }
         }
+        return nil
     }
+
+    private func openPreview() async {
+        guard !loading else { return }
+        loading = true
+        defer { loading = false }
+        previewURL = await resolveLocalFileURL()
+    }
+
+    private func openShare() async {
+        guard !loading else { return }
+        loading = true
+        defer { loading = false }
+        shareURL = await resolveLocalFileURL()
+    }
+}
+
+private struct FileAttachmentShareSheet: UIViewControllerRepresentable {
+    let url: URL
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: [url], applicationActivities: nil)
+    }
+
+    func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
 }
 
 struct AudioNowPlayingSheet: View {
@@ -2850,36 +2932,35 @@ struct LibraryFilePreviewModal: View {
 
     @ViewBuilder
     private func documentPreviewSheetBody(palette p: RokBotPalette) -> some View {
-        NavigationStack {
-            Group {
-                if isLoading {
-                    VStack(spacing: 12) {
-                        ProgressView()
-                        Text(L10n.t("正在加载文件…", "Loading file…"))
-                            .font(.subheadline)
-                            .foregroundStyle(p.textSecondary)
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else if let errorMessage {
-                    errorRetryView(errorMessage, darkBackdrop: false, palette: p)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else if let localURL {
-                    QuickLookPreviewSheet(url: localURL)
-                        .ignoresSafeArea(edges: .bottom)
-                }
-            }
-            .background(p.bgPaper.ignoresSafeArea())
-            .navigationTitle(item.name)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button(L10n.t("关闭", "Close")) { onDismiss() }
-                }
-                if let localURL {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        ShareLink(item: localURL) {
-                            Image(systemName: "square.and.arrow.up")
+        if !isLoading, errorMessage == nil, let localURL {
+            FilePreviewSheet(
+                filename: item.name,
+                mimeType: item.contentType,
+                sizeBytes: item.sizeBytes,
+                fileURL: localURL
+            )
+        } else {
+            NavigationStack {
+                Group {
+                    if isLoading {
+                        VStack(spacing: 12) {
+                            ProgressView()
+                            Text(L10n.t("正在加载文件…", "Loading file…"))
+                                .font(.subheadline)
+                                .foregroundStyle(p.textSecondary)
                         }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else if let errorMessage {
+                        errorRetryView(errorMessage, darkBackdrop: false, palette: p)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
+                }
+                .background(p.bgPaper.ignoresSafeArea())
+                .navigationTitle(item.name)
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button(L10n.t("关闭", "Close")) { onDismiss() }
                     }
                 }
             }

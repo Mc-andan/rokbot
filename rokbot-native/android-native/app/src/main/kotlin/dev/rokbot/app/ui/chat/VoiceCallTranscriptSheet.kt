@@ -74,11 +74,21 @@ internal fun dedupeConsecutiveVoiceTurns(turns: List<VoiceCallTurn>): List<Voice
 }
 
 /**
- * In-transcript summary card for a completed voice call (`NormalizedChatItem.VoiceCallReceipt`).
+ * In-transcript summary pill for a completed voice call (`NormalizedChatItem.VoiceCallReceipt`).
+ * Compact centered `VoiceCallReceiptBubble` (`waveform` + summary + `· duration`, `12.dp` radius).
  * Tapping opens [VoiceCallTranscriptSheet] with per-turn playable audio replay.
  */
 @Composable
 fun VoiceCallReceiptCard(
+    item: NormalizedChatItem.VoiceCallReceipt,
+    onOpenSheet: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    VoiceCallReceiptBubble(item = item, onOpenSheet = onOpenSheet, modifier = modifier)
+}
+
+@Composable
+fun VoiceCallReceiptBubble(
     item: NormalizedChatItem.VoiceCallReceipt,
     onOpenSheet: () -> Unit,
     modifier: Modifier = Modifier
@@ -93,98 +103,56 @@ fun VoiceCallReceiptCard(
 
     val uniqueTurns = remember(item.turns) { dedupeConsecutiveVoiceTurns(item.turns) }
     val durationText = formatVoiceCallDuration(item.durationMs, isZh)
-    val previewLine = remember(item.summary, uniqueTurns) {
+    val summaryLabel = remember(item.summary, uniqueTurns, isZh) {
         item.summary?.takeIf { it.isNotBlank() }
             ?: uniqueTurns.firstOrNull { it.text.isNotBlank() }?.text
-            ?: ""
+            ?: if (isZh) "语音通话" else "Voice call"
     }
 
-    Surface(
-        onClick = {
-            haptics.lightClick()
-            onOpenSheet()
-        },
-        interactionSource = cardInteraction,
-        shape = RoundedCornerShape(16.dp),
-        color = colors.bgCard,
-        border = BorderStroke(RokBotSize.border, colors.border),
-        shadowElevation = if (colors.isDark) 0.dp else 2.dp,
-        modifier = modifier
-            .fillMaxWidth()
-            .alpha(if (cardPressed) 0.70f else 1f)
+    Box(
+        modifier = modifier.fillMaxWidth(),
+        contentAlignment = Alignment.Center
     ) {
-        Column(
+        Surface(
+            onClick = {
+                haptics.lightClick()
+                onOpenSheet()
+            },
+            interactionSource = cardInteraction,
+            shape = RoundedCornerShape(12.dp),
+            color = colors.bgSurface2,
+            border = BorderStroke(RokBotSize.border, colors.borderSubtle),
+            shadowElevation = 0.dp,
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 11.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+                .widthIn(max = 310.dp)
+                .alpha(if (cardPressed) 0.70f else 1f)
         ) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(7.dp)
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(30.dp)
-                        .clip(CircleShape)
-                        .background(accent.copy(alpha = 0.14f)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.GraphicEq,
-                        contentDescription = null,
-                        tint = accent,
-                        modifier = Modifier.size(17.dp)
-                    )
-                }
-                Spacer(Modifier.width(10.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = tr("语音通话", "Voice call"),
-                        color = colors.textPrimary,
-                        fontSize = 14.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1
-                    )
-                    Text(
-                        text = durationText,
-                        color = colors.textSecondary,
-                        fontSize = 12.sp,
-                        style = TextStyle(fontFeatureSettings = "tnum"),
-                        maxLines = 1
-                    )
-                }
-                if (uniqueTurns.isNotEmpty()) {
-                    Surface(
-                        shape = RoundedCornerShape(RokBotRadius.pill),
-                        color = colors.bgSurface2
-                    ) {
-                        Text(
-                            text = tr("${uniqueTurns.size} 条对话", "${uniqueTurns.size} turns"),
-                            color = colors.textSecondary,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Medium,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                        )
-                    }
-                    Spacer(Modifier.width(4.dp))
-                }
                 Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                    contentDescription = tr("查看通话记录", "Open voice transcript"),
-                    tint = colors.textMuted,
-                    modifier = Modifier.size(18.dp)
+                    imageVector = Icons.Rounded.GraphicEq,
+                    contentDescription = null,
+                    tint = accent,
+                    modifier = Modifier.size(16.dp)
                 )
-            }
-
-            if (previewLine.isNotBlank()) {
                 Text(
-                    text = previewLine,
-                    color = colors.textSecondary,
+                    text = summaryLabel,
+                    color = colors.textPrimary,
                     fontSize = 13.sp,
-                    lineHeight = 18.sp,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                Text(
+                    text = "· $durationText",
+                    color = colors.textMuted,
+                    fontSize = 12.sp,
+                    style = TextStyle(fontFeatureSettings = "tnum"),
+                    maxLines = 1
                 )
             }
         }

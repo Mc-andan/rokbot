@@ -1259,6 +1259,7 @@ private final class TTSPlayerDelegateBridge: NSObject, AVAudioPlayerDelegate, @u
 @Observable
 public final class AudioHelper {
     public private(set) var isRecording: Bool = false
+    public private(set) var isDictationPaused: Bool = false
     public private(set) var recordingLevel: Float = 0
     public private(set) var recordingDurationSec: TimeInterval = 0
     public private(set) var micPermissionDenied: Bool = false
@@ -1272,6 +1273,7 @@ public final class AudioHelper {
     private var tempFileURL: URL?
     private var meterTask: Task<Void, Never>?
     private var recordingStartedAt: Date?
+    private var accumulatedRecordingSec: TimeInterval = 0
 
     public init() {}
 
@@ -1338,10 +1340,38 @@ public final class AudioHelper {
         recorder = rec
         tempFileURL = url
         recordingStartedAt = Date()
+        accumulatedRecordingSec = 0
         recordingDurationSec = 0
         recordingLevel = 0
+        isDictationPaused = false
         isRecording = true
 
+        startMeterLoop()
+    }
+
+    public func pauseDictationRecording() {
+        guard isRecording, !isDictationPaused, let recorder else { return }
+        if let started = recordingStartedAt {
+            accumulatedRecordingSec += Date().timeIntervalSince(started)
+        }
+        recordingStartedAt = nil
+        recorder.pause()
+        isDictationPaused = true
+        recordingLevel = 0
+        recordingDurationSec = accumulatedRecordingSec
+        meterTask?.cancel()
+        meterTask = nil
+    }
+
+    public func resumeDictationRecording() {
+        guard isRecording, isDictationPaused, let recorder else { return }
+        guard recorder.record() else { return }
+        recordingStartedAt = Date()
+        isDictationPaused = false
+        startMeterLoop()
+    }
+
+    private func startMeterLoop() {
         meterTask?.cancel()
         meterTask = Task { [weak self] in
             while !Task.isCancelled {
@@ -1352,7 +1382,7 @@ public final class AudioHelper {
                 let norm = max(0.0, min(1.0, (db + 52.0) / 48.0))
                 self.recordingLevel = norm
                 if let started = self.recordingStartedAt {
-                    self.recordingDurationSec = Date().timeIntervalSince(started)
+                    self.recordingDurationSec = self.accumulatedRecordingSec + Date().timeIntervalSince(started)
                 }
             }
         }
@@ -1364,8 +1394,10 @@ public final class AudioHelper {
         recorder?.stop()
         recorder = nil
         isRecording = false
+        isDictationPaused = false
         recordingLevel = 0
         recordingDurationSec = 0
+        accumulatedRecordingSec = 0
         recordingStartedAt = nil
         guard let url = tempFileURL else { return nil }
         defer { try? FileManager.default.removeItem(at: url) }
@@ -1379,8 +1411,10 @@ public final class AudioHelper {
         recorder?.stop()
         recorder = nil
         isRecording = false
+        isDictationPaused = false
         recordingLevel = 0
         recordingDurationSec = 0
+        accumulatedRecordingSec = 0
         recordingStartedAt = nil
         if let url = tempFileURL {
             try? FileManager.default.removeItem(at: url)

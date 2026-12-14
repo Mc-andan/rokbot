@@ -1,5 +1,6 @@
 package dev.rokbot.app.ui.chat
 
+import android.annotation.SuppressLint
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.ContentValues
@@ -16,15 +17,26 @@ import android.provider.MediaStore
 import android.util.Base64
 import android.util.LruCache
 import android.view.ViewGroup
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.LocalIndication
@@ -32,12 +44,17 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -93,18 +110,20 @@ import coil3.compose.AsyncImage
 import coil3.network.NetworkHeaders
 import coil3.network.httpHeaders
 import coil3.request.ImageRequest
-import androidx.compose.animation.core.animateFloatAsState
+import dev.rokbot.app.NativeActivityLauncher
 import dev.rokbot.app.data.model.AgentSummary
 import dev.rokbot.app.data.model.AttachmentRef
 import dev.rokbot.app.data.remote.StreamRequestSpec
 import dev.rokbot.app.data.repo.ChatRepository
 import dev.rokbot.app.data.repo.NormalizedChatItem
+import dev.rokbot.app.data.repo.TranscriptNormalizer
 import dev.rokbot.app.ui.components.AgentAvatar
 import dev.rokbot.app.ui.components.AuthorTintScope
 import dev.rokbot.app.ui.components.BotHues
 import dev.rokbot.app.ui.components.LocalAuthorTint
 import dev.rokbot.app.ui.components.LocalBotTint
 import dev.rokbot.app.ui.components.RokBotHaptics
+import dev.rokbot.app.ui.components.ShimmerBox
 import dev.rokbot.app.ui.components.rememberRokBotHaptics
 import dev.rokbot.app.ui.components.RokBotLivingAvatar
 import dev.rokbot.app.ui.theme.LocalIsChinese
@@ -115,6 +134,7 @@ import dev.rokbot.app.ui.theme.tr
 import dev.rokbot.design.tokens.BotAvatarStyle
 import dev.rokbot.design.tokens.RokBotRadius
 import dev.rokbot.design.tokens.RokBotSize
+import dev.rokbot.nativeapp.HostApiClient
 import dev.rokbot.nativeapp.ImageViewerMath
 import dev.rokbot.nativeapp.ZoomImageView
 import kotlinx.coroutines.Dispatchers
@@ -126,8 +146,10 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import java.io.BufferedOutputStream
+import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.FileOutputStream
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -193,6 +215,48 @@ fun computeBubbleShape(
     }
 }
 
+data class AgentCommPeer(
+    val isFrom: Boolean,
+    val peerId: String,
+    val peerAgent: AgentSummary?,
+    val peerName: String
+)
+
+data class CanvasLinkRef(
+    val canvasId: String,
+    val rawUrl: String
+)
+
+private val CANVAS_DEEP_LINK_REGEX = Regex(
+    """(?:grokbot|rokbot)://(?:app/v\d+/)?canvas/([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|[A-Za-z0-9_-]{6,64})""",
+    RegexOption.IGNORE_CASE
+)
+private val CANVAS_HTTP_LINK_REGEX = Regex(
+    """https?://[^\s<>()\[\]"']+/canvas/app/([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})""",
+    RegexOption.IGNORE_CASE
+)
+
+fun extractCanvasLinkRefs(raw: String, maxCount: Int = 2): List<CanvasLinkRef> {
+    if (raw.isBlank()) return emptyList()
+    val seen = LinkedHashSet<String>()
+    val out = mutableListOf<CanvasLinkRef>()
+    for (m in CANVAS_DEEP_LINK_REGEX.findAll(raw)) {
+        val id = m.groupValues[1].lowercase()
+        if (seen.add(id)) {
+            out.add(CanvasLinkRef(id, m.value))
+            if (out.size >= maxCount) return out
+        }
+    }
+    for (m in CANVAS_HTTP_LINK_REGEX.findAll(raw)) {
+        val id = m.groupValues[1].lowercase()
+        if (seen.add(id)) {
+            out.add(CanvasLinkRef(id, m.value))
+            if (out.size >= maxCount) return out
+        }
+    }
+    return out
+}
+
 @Composable
 fun MessageBubbleView(
     item: NormalizedChatItem.MessageBubble,
@@ -217,7 +281,9 @@ fun MessageBubbleView(
     onOpenVoiceMemoTranscript: ((AttachmentRef, String?) -> Unit)? = null,
     isSameRunAsPrev: Boolean = false,
     isSameRunAsNext: Boolean = false,
-    showLinkPreviews: Boolean = true
+    showLinkPreviews: Boolean = true,
+    attributionPeersOverride: List<AgentCommPeer>? = null,
+    suppressAttribution: Boolean = false
 ) {
     val colors = RokBotPalette
     val sand = RokBotSandTokens
@@ -285,71 +351,44 @@ fun MessageBubbleView(
             modifier = Modifier.fillMaxWidth(),
             horizontalAlignment = if (item.isUser) Alignment.End else Alignment.Start
         ) {
-            // Centered inter-bot attribution line ("消息来自 [xs avatar Bot]" / "联系了 [xs avatar Bot]")
-            if (attributionInfo != null) {
-                val (isFrom, peerId, peerPair) = attributionInfo
-                val (peerAgent, peerName) = peerPair
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(bottom = 6.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Surface(
-                        onClick = { onClickAgentAttribution?.invoke(peerId, peerAgent, peerName) },
-                        enabled = onClickAgentAttribution != null,
-                        shape = RoundedCornerShape(RokBotRadius.pill),
-                        color = sand.quaternaryFill
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
-                        ) {
-                            Text(
-                                text = if (isFrom) tr("消息来自", "From") else tr("联系了", "Contacted"),
-                                color = colors.textMuted,
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.Medium
-                            )
-                            if (peerAgent != null) {
-                                AgentAvatar(
-                                    agent = peerAgent,
-                                    allAgents = allAgents,
-                                    gatewayUrl = gatewayUrl,
-                                    size = 16.dp,
-                                    showRunningDot = false
-                                )
-                            } else {
-                                RokBotLivingAvatar(
-                                    id = peerId,
-                                    size = 16.dp
-                                )
-                            }
-                            Text(
-                                text = peerName,
-                                color = colors.textPrimary,
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
+            // Collapsed borderless centered AgentCommEventRow (`18.dp` avatar, `13.sp` textSecondary, `gap = 5.dp`)
+            val resolvedAttributionPeers = remember(attributionPeersOverride, suppressAttribution, attributionInfo) {
+                when {
+                    suppressAttribution -> emptyList()
+                    attributionPeersOverride != null -> attributionPeersOverride
+                    attributionInfo != null -> {
+                        val (isFrom, peerId, peerPair) = attributionInfo
+                        listOf(AgentCommPeer(isFrom, peerId, peerPair.first, peerPair.second))
                     }
+                    else -> emptyList()
                 }
             }
+            if (resolvedAttributionPeers.isNotEmpty()) {
+                AgentCommEventRow(
+                    peers = resolvedAttributionPeers,
+                    allAgents = allAgents,
+                    gatewayUrl = gatewayUrl,
+                    onClick = onClickAgentAttribution?.let { cb ->
+                        {
+                            val primary = resolvedAttributionPeers.first()
+                            cb(primary.peerId, primary.peerAgent, primary.peerName)
+                        }
+                    }
+                )
+            }
 
-            // Muted / author-tinted sender name above the bubble
-            if (showGroupAuthor && !item.isUser && !authorDisplayName.isNullOrBlank()) {
+            // Muted / author-tinted sender name ONLY on first bubble of run (`!isSameRunAsPrev`)
+            val shouldRenderAuthorName = showGroupAuthor && !isSameRunAsPrev && !item.isUser && !authorDisplayName.isNullOrBlank()
+            if (shouldRenderAuthorName) {
                 Text(
-                    text = authorDisplayName,
+                    text = authorDisplayName!!,
                     color = authorTint?.strong ?: colors.textSecondary,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier
-                        .padding(start = if (renderGroupAvatarGutter) 36.dp else 4.dp, bottom = 3.dp)
+                        .padding(start = if (renderGroupAvatarGutter) 39.dp else 4.dp, bottom = 3.dp)
                         .then(
                             if (onClickGroupMember != null) {
                                 Modifier.clickable { onClickGroupMember(speakerBot, authorDisplayName) }
@@ -364,10 +403,10 @@ fun MessageBubbleView(
                 verticalAlignment = if (renderGroupAvatarGutter) Alignment.Bottom else Alignment.Top
             ) {
                 if (renderGroupAvatarGutter) {
-                    if (showGroupAuthor) {
+                    if (!isSameRunAsNext) {
                         Box(
                             modifier = Modifier
-                                .padding(end = 8.dp, bottom = 2.dp)
+                                .padding(end = 7.dp, bottom = 2.dp)
                                 .clip(CircleShape)
                                 .then(
                                     if (onClickGroupMember != null) {
@@ -382,17 +421,17 @@ fun MessageBubbleView(
                                     agent = speakerBot,
                                     allAgents = allAgents,
                                     gatewayUrl = gatewayUrl,
-                                    size = 24.dp
+                                    size = 20.dp
                                 )
                             } else {
                                 RokBotLivingAvatar(
                                     id = item.author?.id?.takeIf { it.isNotBlank() } ?: authorDisplayName ?: item.entryId,
-                                    size = 24.dp
+                                    size = 20.dp
                                 )
                             }
                         }
                     } else {
-                        Spacer(Modifier.width(32.dp))
+                        Spacer(Modifier.width(27.dp))
                     }
                 }
 
@@ -611,6 +650,9 @@ fun MessageBubbleView(
                                                     StandaloneTableCard(
                                                         table = seg.table,
                                                         textColor = textColor,
+                                                        allAgents = allAgents,
+                                                        gatewayUrl = gatewayUrl,
+                                                        onClickBotChip = onClickBotChip,
                                                         findQuery = findQuery,
                                                         isActiveFindEntry = isActiveFind,
                                                         activeOccurrenceIndex = findHighlights.activeOccurrenceIndex,
@@ -646,10 +688,31 @@ fun MessageBubbleView(
                             }
                         }
 
+                        // Inline Canvas preview cards for completed messages containing canvas links
+                        val canvasRefs = remember(item.content, item.isStreaming, showLinkPreviews) {
+                            if (showLinkPreviews && !item.isStreaming) extractCanvasLinkRefs(item.content) else emptyList()
+                        }
+                        if (canvasRefs.isNotEmpty()) {
+                            Column(
+                                modifier = Modifier
+                                    .padding(top = 6.dp)
+                                    .widthIn(max = minOf(bubbleMaxWidth, 320.dp)),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                canvasRefs.forEach { cRef ->
+                                    CanvasPreviewCard(ref = cRef)
+                                }
+                            }
+                        }
+
                         // Link preview cards directly below bubble when message finished streaming
-                        if (showLinkPreviews && !item.isStreaming && linkLift.urls.isNotEmpty()) {
+                        val externalPreviewUrls = remember(linkLift.urls, canvasRefs) {
+                            val canvasUrls = canvasRefs.map { it.rawUrl }.toSet()
+                            linkLift.urls.filterNot { u -> u in canvasUrls || u.contains("/canvas/app/", ignoreCase = true) }
+                        }
+                        if (showLinkPreviews && !item.isStreaming && externalPreviewUrls.isNotEmpty()) {
                             MessageLinkPreviewsColumn(
-                                content = item.content,
+                                content = externalPreviewUrls.joinToString("\n"),
                                 isStreaming = false,
                                 repository = repository,
                                 modifier = Modifier
@@ -663,6 +726,7 @@ fun MessageBubbleView(
                                 reactions = item.reactions,
                                 currentUserId = currentUserId,
                                 alignEnd = item.isUser,
+                                overlapBubbleBottom = hasTextBubble || imageAttachments.isNotEmpty() || nonImageAttachments.isNotEmpty(),
                                 onToggle = onToggleReaction
                             )
                         }
@@ -807,8 +871,291 @@ private fun ReplyQuotePill(
 }
 
 /**
- * Persisted reaction pills (`👍 1`, `❤️ 2`) rendered directly under a bubble.
- * Pills the current user already reacted with are highlighted; tapping toggles immediately.
+ * Borderless centered cross-bot attribution row (`18.dp` avatar, `13.sp` textSecondary, `gap = 5.dp`;
+ * overlapping up-to-3 avatar stack with `-5.dp` overlap + ring for multi-peer).
+ */
+@Composable
+fun AgentCommEventRow(
+    peers: List<AgentCommPeer>,
+    allAgents: List<AgentSummary>,
+    gatewayUrl: String?,
+    onClick: (() -> Unit)? = null,
+    modifier: Modifier = Modifier
+) {
+    if (peers.isEmpty()) return
+    val colors = RokBotPalette
+    val primary = peers.first()
+    val distinctPeers = remember(peers) { peers.distinctBy { it.peerId }.take(3) }
+    val directionLabel = if (primary.isFrom) tr("消息来自", "From") else tr("联系了", "Contacted")
+    val namesText = remember(distinctPeers) {
+        distinctPeers.joinToString(", ") { it.peerName }
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(bottom = 6.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Row(
+            modifier = Modifier
+                .clip(RoundedCornerShape(RokBotRadius.pill))
+                .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+                .padding(horizontal = 8.dp, vertical = 3.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Text(
+                text = directionLabel,
+                color = colors.textSecondary,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Normal
+            )
+            if (distinctPeers.size == 1) {
+                val p = distinctPeers.first()
+                if (p.peerAgent != null) {
+                    AgentAvatar(
+                        agent = p.peerAgent,
+                        allAgents = allAgents,
+                        gatewayUrl = gatewayUrl,
+                        size = 18.dp,
+                        showRunningDot = false
+                    )
+                } else {
+                    RokBotLivingAvatar(id = p.peerId, size = 18.dp)
+                }
+            } else {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy((-5).dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    distinctPeers.forEach { p ->
+                        Box(
+                            modifier = Modifier
+                                .size(21.dp)
+                                .clip(CircleShape)
+                                .background(colors.bgPaper)
+                                .padding(1.5.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (p.peerAgent != null) {
+                                AgentAvatar(
+                                    agent = p.peerAgent,
+                                    allAgents = allAgents,
+                                    gatewayUrl = gatewayUrl,
+                                    size = 18.dp,
+                                    showRunningDot = false
+                                )
+                            } else {
+                                RokBotLivingAvatar(id = p.peerId, size = 18.dp)
+                            }
+                        }
+                    }
+                }
+            }
+            Text(
+                text = namesText,
+                color = colors.textSecondary,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+/**
+ * Scaled sandboxed inline preview card for Canvas artifacts/links (`grokbot://app/v1/canvas/...` or
+ * `<host>/canvas/app/<uuid>`). Renders scaled sandboxed preview with bottom fade + `PagePreviewFooter`;
+ * tapping opens `CanvasActivity`.
+ */
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+fun CanvasPreviewCard(
+    ref: CanvasLinkRef,
+    modifier: Modifier = Modifier
+) {
+    val colors = RokBotPalette
+    val sand = RokBotSandTokens
+    val context = LocalContext.current
+    val haptics = rememberRokBotHaptics()
+    var title by remember(ref.canvasId) { mutableStateOf<String?>(null) }
+    var frameHtml by remember(ref.canvasId, colors.isDark) { mutableStateOf<String?>(null) }
+    var loading by remember(ref.canvasId) { mutableStateOf(true) }
+
+    LaunchedEffect(ref.canvasId, colors.isDark) {
+        loading = true
+        val res = withContext(Dispatchers.IO) {
+            val metaTitle = runCatching {
+                HostApiClient.getCanvas(context, ref.canvasId).optString("title").takeIf { it.isNotBlank() }
+            }.getOrNull()
+            val html = runCatching {
+                HostApiClient.fetchCanvasFrame(context, ref.canvasId, colors.isDark)
+            }.getOrNull()
+            metaTitle to html
+        }
+        title = res.first
+        frameHtml = res.second
+        loading = false
+    }
+
+    val displayTitle = title ?: tr("交互式画布", "Interactive Canvas")
+    Surface(
+        onClick = {
+            haptics.tick()
+            NativeActivityLauncher.launchCanvas(context, ref.canvasId, displayTitle)
+        },
+        shape = RoundedCornerShape(16.dp),
+        color = colors.bgCard,
+        border = BorderStroke(RokBotSize.border, colors.border),
+        shadowElevation = if (colors.isDark) 0.dp else 1.5.dp,
+        modifier = modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(156.dp)
+                    .background(colors.bgSurface2)
+            ) {
+                when {
+                    loading -> ShimmerBox(modifier = Modifier.fillMaxSize())
+                    !frameHtml.isNullOrBlank() -> {
+                        val safeHtml = remember(frameHtml) {
+                            wrapCanvasSandboxedHtml(frameHtml.orEmpty())
+                        }
+                        AndroidView(
+                            factory = { ctx ->
+                                WebView(ctx).apply {
+                                    setBackgroundColor(android.graphics.Color.TRANSPARENT)
+                                    settings.javaScriptEnabled = true
+                                    settings.allowFileAccess = false
+                                    settings.allowContentAccess = false
+                                    settings.domStorageEnabled = false
+                                    settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                                    settings.useWideViewPort = true
+                                    settings.loadWithOverviewMode = true
+                                    setInitialScale(50)
+                                    webViewClient = object : WebViewClient() {
+                                        override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean = true
+                                        override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
+                                            val u = request?.url?.toString().orEmpty()
+                                            if (u.startsWith("about:") || u.startsWith("data:")) return null
+                                            return WebResourceResponse("text/plain", "UTF-8", ByteArrayInputStream(ByteArray(0)))
+                                        }
+                                    }
+                                    loadDataWithBaseURL("about:blank", safeHtml, "text/html", "UTF-8", null)
+                                }
+                            },
+                            update = { wv ->
+                                val tagKey = "${ref.canvasId}:${colors.isDark}"
+                                if (wv.tag != tagKey) {
+                                    wv.tag = tagKey
+                                    wv.loadDataWithBaseURL("about:blank", safeHtml, "text/html", "UTF-8", null)
+                                }
+                            },
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                    else -> {
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.Web,
+                                contentDescription = null,
+                                tint = colors.textMuted,
+                                modifier = Modifier.size(32.dp)
+                            )
+                        }
+                    }
+                }
+                // Intercept touch & apply bottom gradient fade into PagePreviewFooter
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clickable {
+                            haptics.tick()
+                            NativeActivityLauncher.launchCanvas(context, ref.canvasId, displayTitle)
+                        }
+                )
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .height(42.dp)
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(Color.Transparent, colors.bgCard)
+                            )
+                        )
+                )
+            }
+            HorizontalDivider(thickness = 0.5.dp, color = sand.strokeSoft)
+            // PagePreviewFooter
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(22.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(colors.blueAccent.copy(alpha = 0.14f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.AutoAwesome,
+                        contentDescription = null,
+                        tint = colors.blueAccent,
+                        modifier = Modifier.size(14.dp)
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = displayTitle,
+                        color = colors.textPrimary,
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = tr("画布 · 点击全屏交互", "Canvas · Tap to open"),
+                        color = colors.textMuted,
+                        fontSize = 11.sp,
+                        maxLines = 1
+                    )
+                }
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                    contentDescription = null,
+                    tint = colors.textMuted,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        }
+    }
+}
+
+private fun wrapCanvasSandboxedHtml(rawHtml: String): String {
+    val csp = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; frame-src 'none'; form-action 'none'"
+    val headTag = "<meta http-equiv=\"Content-Security-Policy\" content=\"$csp\">"
+    val headIdx = rawHtml.indexOf("<head>", ignoreCase = true)
+    return if (headIdx >= 0) {
+        rawHtml.substring(0, headIdx + 6) + headTag + rawHtml.substring(headIdx + 6)
+    } else {
+        "$headTag$rawHtml"
+    }
+}
+
+/**
+ * Persisted reaction pills (`👍`, `❤️ 2`) rendered directly under a bubble:
+ * - Overlaps bubble bottom edge by `-8.dp` with `2.dp` `bgPaper` halo cutout
+ * - Hides count when `count == 1`
+ * - 2-stage landing flight animation
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -816,61 +1163,85 @@ fun MessageReactionBar(
     reactions: Map<String, List<String>>,
     currentUserId: String,
     alignEnd: Boolean,
+    overlapBubbleBottom: Boolean = true,
     onToggle: ((String) -> Unit)?
 ) {
     val colors = RokBotPalette
     val botTint = LocalBotTint.current
     val view = LocalView.current
+    val density = LocalDensity.current
     val activeAccent = if (botTint.enabled) botTint.strong else colors.blueAccent
     val activeFill = if (botTint.enabled) botTint.pale else colors.blueAccent.copy(alpha = if (colors.isDark) 0.26f else 0.14f)
+    val liftY = if (overlapBubbleBottom) (-8).dp else 4.dp
 
     FlowRow(
         modifier = Modifier
-            .padding(top = 4.dp, start = 4.dp, end = 4.dp)
+            .offset(y = liftY)
+            .zIndex(2f)
+            .padding(start = 6.dp, end = 6.dp)
             .widthIn(max = 320.dp),
-        horizontalArrangement = Arrangement.spacedBy(6.dp, if (alignEnd) Alignment.End else Alignment.Start),
+        horizontalArrangement = Arrangement.spacedBy(5.dp, if (alignEnd) Alignment.End else Alignment.Start),
         verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         reactions.forEach { (emoji, users) ->
             if (users.isEmpty()) return@forEach
             val mine = currentUserId.isNotBlank() && currentUserId in users
-            val popAnim = remember(emoji) { Animatable(0.6f) }
+            val popAnim = remember(emoji) { Animatable(0.55f) }
+            val flightY = remember(emoji) { Animatable(-with(density) { 8.dp.toPx() }) }
             LaunchedEffect(emoji, users.size, mine) {
-                if (popAnim.value >= 1f) popAnim.snapTo(0.86f)
-                popAnim.animateTo(1f, spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium))
+                launch {
+                    flightY.animateTo(0f, spring(dampingRatio = 0.72f, stiffness = 420f))
+                }
+                if (popAnim.value >= 1f) popAnim.snapTo(0.84f)
+                popAnim.animateTo(1.16f, tween(durationMillis = 120, easing = FastOutSlowInEasing))
+                popAnim.animateTo(1f, spring(dampingRatio = 0.65f, stiffness = 480f))
             }
             val pop = popAnim.value
-            Surface(
-                shape = RoundedCornerShape(RokBotRadius.pill),
-                color = if (mine) activeFill else colors.bgSurface2,
-                border = BorderStroke(
-                    if (mine) 1.dp else 0.5.dp,
-                    if (mine) activeAccent.copy(alpha = 0.55f) else colors.border
-                ),
+            Box(
                 modifier = Modifier
-                    .scale(pop)
+                    .graphicsLayer {
+                        scaleX = pop
+                        scaleY = pop
+                        translationY = flightY.value
+                    }
                     .clip(RoundedCornerShape(RokBotRadius.pill))
-                    .then(
-                        if (onToggle != null) {
-                            Modifier.clickable {
-                                RokBotHaptics.emojiPop(view)
-                                onToggle(emoji)
-                            }
-                        } else Modifier
-                    )
+                    .border(2.dp, colors.bgPaper, RoundedCornerShape(RokBotRadius.pill))
+                    .padding(2.dp)
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                Surface(
+                    shape = RoundedCornerShape(RokBotRadius.pill),
+                    color = if (mine) activeFill else colors.bgSurface2,
+                    border = BorderStroke(
+                        if (mine) 1.dp else 0.5.dp,
+                        if (mine) activeAccent.copy(alpha = 0.55f) else colors.border
+                    ),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(RokBotRadius.pill))
+                        .then(
+                            if (onToggle != null) {
+                                Modifier.clickable {
+                                    RokBotHaptics.emojiPop(view)
+                                    onToggle(emoji)
+                                }
+                            } else Modifier
+                        )
                 ) {
-                    Text(emoji, fontSize = 14.sp)
-                    Spacer(Modifier.width(4.dp))
-                    Text(
-                        text = users.size.toString(),
-                        color = if (mine) activeAccent else colors.textSecondary,
-                        fontSize = 12.sp,
-                        fontWeight = if (mine) FontWeight.SemiBold else FontWeight.Medium
-                    )
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(emoji, fontSize = 14.sp)
+                        if (users.size > 1) {
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                text = users.size.toString(),
+                                color = if (mine) activeAccent else colors.textSecondary,
+                                fontSize = 12.sp,
+                                fontWeight = if (mine) FontWeight.SemiBold else FontWeight.Medium,
+                                style = TextStyle(fontFeatureSettings = "tnum")
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -994,7 +1365,10 @@ fun UserAttachmentTileView(
     repository: ChatRepository,
     onOpenImage: (String) -> Unit,
     onOpenImageGallery: ((List<MediaLightboxItem>, Int) -> Unit)? = null,
-    onOpenVoiceMemoTranscript: ((AttachmentRef, String?) -> Unit)? = null
+    onOpenVoiceMemoTranscript: ((AttachmentRef, String?) -> Unit)? = null,
+    currentUserId: String = "",
+    onToggleReaction: ((String) -> Unit)? = null,
+    bubbleModifier: Modifier = Modifier
 ) {
     val ref = remember(item) {
         AttachmentRef(
@@ -1009,20 +1383,33 @@ fun UserAttachmentTileView(
             transcript = item.transcript
         )
     }
-    Row(
+    val allRefs = remember(item, ref) {
+        if (item.attachments.isNotEmpty()) item.attachments else listOf(ref)
+    }
+    Column(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.End
+        horizontalAlignment = Alignment.End
     ) {
-        Box(modifier = Modifier.widthIn(max = 292.dp)) {
+        Box(modifier = bubbleModifier.widthIn(max = 292.dp)) {
             AttachmentListSection(
-                attachments = listOf(ref),
+                attachments = allRefs,
                 agentId = agentId,
                 gatewayUrl = gatewayUrl,
                 repository = repository,
                 onOpenImage = onOpenImage,
                 onOpenImageGallery = onOpenImageGallery,
-                isVoiceMemo = false,
+                isVoiceMemo = item.voiceMemo,
+                transcriptOverride = item.transcript,
                 onOpenVoiceMemoTranscript = onOpenVoiceMemoTranscript
+            )
+        }
+        if (item.reactions.isNotEmpty()) {
+            MessageReactionBar(
+                reactions = item.reactions,
+                currentUserId = currentUserId,
+                alignEnd = true,
+                overlapBubbleBottom = true,
+                onToggle = onToggleReaction
             )
         }
     }
@@ -1213,7 +1600,9 @@ private fun ImagePairPile(
 }
 
 /**
- * Swipable fanned `ImageFanPile` for 3+ images (`200×280.dp`, `16/10.dp` step, `5°` tilt, `22.dp` counter pill).
+ * Swipable fanned `ImageFanPile` for 3+ images (`200×280.dp`, `16/10.dp` step, `lean * slot * 5f` tilt,
+ * `0.035f` scale step, `[1f, 0.93f, 0.87f]` opacity, live drag tracking `8.dp` / `52.dp`,
+ * tappable `1 / N` counter pill -> `ImageStackGridScreen`).
  */
 @Composable
 private fun ImageFanPile(
@@ -1223,43 +1612,84 @@ private fun ImageFanPile(
     resolvedMap: MutableMap<Int, Pair<String, Map<String, String>>>,
     onOpenAt: (Int, String) -> Unit
 ) {
+    val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
     val haptics = rememberRokBotHaptics()
     var frontIndex by remember(imageRefs) { mutableIntStateOf(0) }
-    var dragAccum by remember { mutableFloatStateOf(0f) }
+    var leanSign by remember(imageRefs) { mutableFloatStateOf(1f) }
+    val dragOffsetAnim = remember { Animatable(0f) }
+    var showStackGrid by remember { mutableStateOf(false) }
+
+    val turnActivationPx = with(density) { 8.dp.toPx() }
+    val commitTravelPx = with(density) { 52.dp.toPx() }
+    val layerOpacities = remember { floatArrayOf(1f, 0.93f, 0.87f) }
 
     Box(
         modifier = Modifier
             .size(width = 248.dp, height = 292.dp)
             .pointerInput(imageRefs.size) {
-                detectHorizontalDragGestures(
-                    onDragEnd = {
-                        if (dragAccum < -40f) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    var totalDx = 0f
+                    var totalDy = 0f
+                    var dragging = false
+                    while (true) {
+                        val ev = awaitPointerEvent()
+                        val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                        if (!ch.pressed) break
+                        val dx = ch.position.x - ch.previousPosition.x
+                        val dy = ch.position.y - ch.previousPosition.y
+                        if (!dragging) {
+                            totalDx += dx
+                            totalDy += dy
+                            if (abs(totalDy) > turnActivationPx && abs(totalDy) > abs(totalDx)) {
+                                break
+                            }
+                            if (abs(totalDx) >= turnActivationPx && abs(totalDx) > abs(totalDy) * 1.2f) {
+                                dragging = true
+                                ch.consume()
+                                val live = totalDx.coerceIn(-commitTravelPx * 1.6f, commitTravelPx * 1.6f)
+                                leanSign = if (live < 0f) -1f else 1f
+                                scope.launch { dragOffsetAnim.snapTo(live) }
+                            }
+                        } else {
+                            ch.consume()
+                            val next = (dragOffsetAnim.value + dx).coerceIn(-commitTravelPx * 1.6f, commitTravelPx * 1.6f)
+                            if (abs(next) > 4f) leanSign = if (next < 0f) -1f else 1f
+                            scope.launch { dragOffsetAnim.snapTo(next) }
+                        }
+                    }
+                    if (dragging) {
+                        val finalDx = dragOffsetAnim.value
+                        if (finalDx <= -commitTravelPx) {
                             haptics.tick()
                             frontIndex = (frontIndex + 1) % imageRefs.size
-                        } else if (dragAccum > 40f) {
+                        } else if (finalDx >= commitTravelPx) {
                             haptics.tick()
                             frontIndex = (frontIndex - 1 + imageRefs.size) % imageRefs.size
                         }
-                        dragAccum = 0f
-                    },
-                    onDragCancel = { dragAccum = 0f }
-                ) { _, dragAmount ->
-                    dragAccum += dragAmount
+                        scope.launch {
+                            dragOffsetAnim.animateTo(0f, spring(dampingRatio = 0.82f, stiffness = 380f))
+                        }
+                    }
                 }
             },
         contentAlignment = Alignment.CenterStart
     ) {
         val visibleLayers = minOf(3, imageRefs.size)
-        for (layer in (visibleLayers - 1) downTo 0) {
-            val itemIdx = (frontIndex + layer) % imageRefs.size
+        val liveDrag = dragOffsetAnim.value
+        val dragFrac = (abs(liveDrag) / commitTravelPx).coerceIn(0f, 1f)
+        for (slot in (visibleLayers - 1) downTo 0) {
+            val itemIdx = (frontIndex + slot) % imageRefs.size
             val ref = imageRefs[itemIdx]
-            val offsetX = (layer * 16).dp
-            val offsetY = (layer * 10).dp
-            val tiltDeg = when (layer) {
-                0 -> 0f
-                1 -> 5f
-                else -> -5f
-            }
+            val baseX = (slot * 16).dp
+            val baseY = (slot * 10).dp
+            val baseScale = 1f - (slot * 0.035f)
+            val baseOpacity = layerOpacities.getOrElse(slot) { 0.87f }
+            val tiltDeg = leanSign * slot * 5f + if (slot == 0) (liveDrag / commitTravelPx) * 6f else 0f
+            val cardScale = if (slot == 0) baseScale else baseScale + dragFrac * 0.025f
+            val cardAlpha = if (slot == 0) (1f - dragFrac * 0.12f) else baseOpacity
+
             AttachmentImageCard(
                 ref = ref,
                 agentId = agentId,
@@ -1267,15 +1697,25 @@ private fun ImageFanPile(
                 onResolved = { src, headers -> resolvedMap[itemIdx] = src to headers },
                 onOpenImage = { resolvedSrc -> onOpenAt(itemIdx, resolvedSrc) },
                 modifier = Modifier
-                    .zIndex((visibleLayers - layer).toFloat())
-                    .offset(x = offsetX, y = offsetY)
-                    .graphicsLayer { rotationZ = tiltDeg }
+                    .zIndex((visibleLayers - slot).toFloat())
+                    .offset(x = baseX, y = baseY)
+                    .graphicsLayer {
+                        if (slot == 0) translationX = liveDrag
+                        rotationZ = tiltDeg
+                        scaleX = cardScale
+                        scaleY = cardScale
+                        alpha = cardAlpha
+                    }
                     .size(width = 200.dp, height = 280.dp)
             )
         }
 
-        // 22.dp counter pill
+        // Tappable 22.dp counter pill -> opens ImageStackGridScreen
         Surface(
+            onClick = {
+                haptics.tick()
+                showStackGrid = true
+            },
             shape = CircleShape,
             color = Color.Black.copy(alpha = 0.65f),
             modifier = Modifier
@@ -1295,6 +1735,90 @@ private fun ImageFanPile(
                     fontWeight = FontWeight.SemiBold,
                     style = TextStyle(fontFeatureSettings = "tnum")
                 )
+            }
+        }
+    }
+
+    if (showStackGrid) {
+        ImageStackGridScreen(
+            imageRefs = imageRefs,
+            agentId = agentId,
+            repository = repository,
+            resolvedMap = resolvedMap,
+            onSelectIndex = { idx ->
+                showStackGrid = false
+                val src = resolvedMap[idx]?.first ?: imageRefs[idx].dataUrl.orEmpty()
+                onOpenAt(idx, src)
+            },
+            onDismiss = { showStackGrid = false }
+        )
+    }
+}
+
+@Composable
+private fun ImageStackGridScreen(
+    imageRefs: List<AttachmentRef>,
+    agentId: String,
+    repository: ChatRepository,
+    resolvedMap: MutableMap<Int, Pair<String, Map<String, String>>>,
+    onSelectIndex: (Int) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val colors = RokBotPalette
+    val haptics = rememberRokBotHaptics()
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
+    ) {
+        BackHandler { onDismiss() }
+        Surface(modifier = Modifier.fillMaxSize(), color = colors.bgPaper) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(onClick = onDismiss) {
+                        Icon(Icons.Rounded.Close, contentDescription = tr("关闭", "Close"), tint = colors.textPrimary)
+                    }
+                    Text(
+                        text = tr("全部图片 (${imageRefs.size})", "All Photos (${imageRefs.size})"),
+                        color = colors.textPrimary,
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                HorizontalDivider(thickness = RokBotSize.divider, color = colors.borderSubtle)
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(3),
+                    contentPadding = PaddingValues(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    itemsIndexed(imageRefs) { idx, ref ->
+                        AttachmentImageCard(
+                            ref = ref,
+                            agentId = agentId,
+                            repository = repository,
+                            onResolved = { src, headers -> resolvedMap[idx] = src to headers },
+                            onOpenImage = {
+                                haptics.tick()
+                                onSelectIndex(idx)
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .aspectRatio(1f)
+                        )
+                    }
+                }
             }
         }
     }
@@ -1450,6 +1974,12 @@ private fun AttachmentImageCard(
     val colors = RokBotPalette
     val imageShape = RoundedCornerShape(16.dp)
     val unavailable = (resolveDone && resolvedSource == null) || imageDecodeError
+    var imageLoaded by remember(model) { mutableStateOf(false) }
+    val arrivalAlpha by animateFloatAsState(
+        targetValue = if (imageLoaded) 1f else 0f,
+        animationSpec = tween(durationMillis = 220),
+        label = "media_arrival_fade"
+    )
 
     Box(
         modifier = modifier
@@ -1492,16 +2022,22 @@ private fun AttachmentImageCard(
                 }
             }
             model != null -> {
+                if (!imageLoaded) {
+                    ShimmerBox(modifier = Modifier.fillMaxSize())
+                }
                 AsyncImage(
                     model = model,
                     contentDescription = ref.resolvedName,
                     contentScale = ContentScale.Crop,
+                    onSuccess = { imageLoaded = true },
                     onError = { imageDecodeError = true },
-                    modifier = Modifier.fillMaxSize()
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer { alpha = arrivalAlpha }
                 )
             }
             else -> {
-                CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
+                ShimmerBox(modifier = Modifier.fillMaxSize())
             }
         }
     }
@@ -1676,7 +2212,8 @@ private suspend fun exportAttachmentToMediaStoreOrShare(
     val p = ref.resolvedPath ?: return false
     val mime = ref.resolvedMime?.takeIf { it.isNotBlank() } ?: inferMimeFromExtension(ref.resolvedName)
     val safeName = ref.resolvedName.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "attachment.bin" }
-    val tempFile = File(context.cacheDir, "export_${p.hashCode()}_$safeName")
+    val shareDir = File(context.cacheDir, "shared_media").apply { mkdirs() }
+    val tempFile = File(shareDir, "export_${p.hashCode()}_$safeName")
     val downloaded = withContext(Dispatchers.IO) {
         if (tempFile.exists() && tempFile.length() > 0L) {
             true
@@ -2054,197 +2591,27 @@ private fun extractToolScreenshotPath(tc: NormalizedChatItem.ToolCallItem): Stri
 @Composable
 fun ToolGroupView(
     item: NormalizedChatItem.ToolGroup,
-    onOpenComputer: ((String?) -> Unit)? = null
+    onOpenComputer: ((String?) -> Unit)? = null,
+    agentId: String = "",
+    gatewayUrl: String? = null,
+    repository: ChatRepository? = null,
+    onOpenImage: (String) -> Unit = {},
+    onOpenImageGallery: ((List<MediaLightboxItem>, Int) -> Unit)? = null
 ) {
-    val colors = RokBotPalette
-    val context = LocalContext.current
-    val isZh = LocalIsChinese.current
-    val haptics = rememberRokBotHaptics()
-    var showDetailSheet by remember { mutableStateOf(false) }
-    val anyRunning = item.items.any { it.status == "running" || it.status == "in_progress" }
-    val anyError = item.items.any { it.isError }
-    val firstToolName = item.items.firstOrNull()?.name.orEmpty()
-    val title = if (item.items.size == 1) {
-        firstToolName
-    } else {
-        tr("调用了 ${item.items.size} 个工具", "${item.items.size} tool calls")
+    val cuaScreenshots = remember(item.items) {
+        TranscriptNormalizer.extractCuaScreenshots(item)
     }
-    val cuaThumbPath = remember(item.items) {
-        item.items.firstNotNullOfOrNull { extractToolScreenshotPath(it) }
+    if (cuaScreenshots.isEmpty() || repository == null) {
+        return
     }
-    val interactionSource = remember { MutableInteractionSource() }
-    val pressed by interactionSource.collectIsPressedAsState()
-
-    Surface(
-        onClick = {
-            haptics.tick()
-            showDetailSheet = true
-        },
-        interactionSource = interactionSource,
-        shape = RoundedCornerShape(14.dp),
-        color = colors.toolBubble,
-        modifier = Modifier.alpha(if (pressed) 0.70f else 1f)
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Icon(
-                imageVector = toolIconForName(firstToolName),
-                contentDescription = null,
-                tint = if (anyError) colors.danger else colors.textSecondary,
-                modifier = Modifier.size(15.dp)
-            )
-            Spacer(Modifier.width(8.dp))
-            Text(
-                text = title,
-                color = colors.textPrimary,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false)
-            )
-            if (!cuaThumbPath.isNullOrBlank()) {
-                val localThumb = File(cuaThumbPath)
-                if (localThumb.exists() && localThumb.canRead()) {
-                    Spacer(Modifier.width(8.dp))
-                    AsyncImage(
-                        model = localThumb,
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .size(22.dp)
-                            .clip(RoundedCornerShape(5.dp))
-                    )
-                }
-            }
-            Spacer(Modifier.width(8.dp))
-            when {
-                anyRunning -> CircularProgressIndicator(modifier = Modifier.size(13.dp), strokeWidth = 2.dp)
-                anyError -> Icon(Icons.Rounded.ErrorOutline, contentDescription = null, tint = colors.danger, modifier = Modifier.size(15.dp))
-                else -> Icon(Icons.Rounded.CheckCircleOutline, contentDescription = null, tint = colors.success, modifier = Modifier.size(15.dp))
-            }
-        }
-    }
-
-    if (showDetailSheet) {
-        ModalBottomSheet(
-            onDismissRequest = { showDetailSheet = false },
-            containerColor = colors.bgHeader,
-            shape = RoundedCornerShape(topStart = RokBotRadius.sheet, topEnd = RokBotRadius.sheet)
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 560.dp)
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = tr("工具详情", "Tool Details"),
-                        color = colors.textPrimary,
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.weight(1f)
-                    )
-                    val isComputerTool = item.items.any { tc ->
-                        val n = tc.name.lowercase()
-                        n.contains("computer") || n.contains("click") || n.contains("screen") || n.contains("gui") || n.contains("box") || n.contains("browser")
-                    }
-                    if (isComputerTool && onOpenComputer != null) {
-                        TextButton(
-                            onClick = {
-                                haptics.lightClick()
-                                showDetailSheet = false
-                                val reqId = item.items.firstOrNull()?.toolCallId?.takeIf { it.isNotBlank() } ?: item.entryId
-                                onOpenComputer(reqId)
-                            }
-                        ) {
-                            Icon(Icons.Rounded.Computer, contentDescription = null, modifier = Modifier.size(15.dp), tint = colors.blueAccent)
-                            Spacer(Modifier.width(4.dp))
-                            Text(tr("查看电脑", "Open Computer"), color = colors.blueAccent, fontSize = 13.sp)
-                        }
-                    }
-                    TextButton(
-                        onClick = {
-                            haptics.tick()
-                            val jsonDump = item.items.joinToString("\n\n") { tc ->
-                                "// ${tc.name} (${tc.status})\nInput:\n${tc.inputJson}\nOutput:\n${tc.outputJson.orEmpty()}"
-                            }
-                            copyToClipboard(context, jsonDump)
-                            Toast.makeText(context, if (isZh) "已复制 JSON" else "Copied JSON", Toast.LENGTH_SHORT).show()
-                        }
-                    ) {
-                        Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(15.dp), tint = colors.blueAccent)
-                        Spacer(Modifier.width(4.dp))
-                        Text(tr("复制 JSON", "Copy JSON"), color = colors.blueAccent, fontSize = 13.sp)
-                    }
-                }
-                item.items.forEach { tc ->
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = colors.bgCard,
-                        border = BorderStroke(RokBotSize.border, colors.border)
-                    ) {
-                        Column(modifier = Modifier.fillMaxWidth().padding(12.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(
-                                    imageVector = toolIconForName(tc.name),
-                                    contentDescription = null,
-                                    tint = colors.textSecondary,
-                                    modifier = Modifier.size(15.dp)
-                                )
-                                Spacer(Modifier.width(6.dp))
-                                Text(tc.name, color = colors.textPrimary, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                                Text(
-                                    text = localizedToolStatus(tc.status, tc.isError, isZh),
-                                    color = if (tc.isError) colors.danger else colors.textMuted,
-                                    fontSize = 12.sp
-                                )
-                            }
-                            if (tc.inputJson.isNotBlank()) {
-                                Spacer(Modifier.height(6.dp))
-                                Text(tr("输入", "Input"), color = colors.textMuted, fontSize = 11.sp)
-                                Surface(color = colors.bgSurface2, shape = RoundedCornerShape(8.dp), modifier = Modifier.fillMaxWidth()) {
-                                    SelectionContainer {
-                                        Text(
-                                            text = tc.inputJson,
-                                            color = colors.textPrimary,
-                                            fontFamily = FontFamily.Monospace,
-                                            fontSize = 12.sp,
-                                            modifier = Modifier.padding(8.dp)
-                                        )
-                                    }
-                                }
-                            }
-                            if (!tc.outputJson.isNullOrBlank()) {
-                                Spacer(Modifier.height(6.dp))
-                                Text(tr("输出", "Output"), color = colors.textMuted, fontSize = 11.sp)
-                                Surface(color = colors.bgSurface2, shape = RoundedCornerShape(8.dp), modifier = Modifier.fillMaxWidth()) {
-                                    SelectionContainer {
-                                        Text(
-                                            text = tc.outputJson,
-                                            color = if (tc.isError) colors.danger else colors.textPrimary,
-                                            fontFamily = FontFamily.Monospace,
-                                            fontSize = 12.sp,
-                                            modifier = Modifier.padding(8.dp)
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                Spacer(Modifier.height(20.dp))
-            }
-        }
-    }
+    AttachmentListSection(
+        attachments = cuaScreenshots,
+        agentId = agentId,
+        gatewayUrl = gatewayUrl,
+        repository = repository,
+        onOpenImage = onOpenImage,
+        onOpenImageGallery = onOpenImageGallery
+    )
 }
 
 @Composable
@@ -2268,13 +2635,52 @@ fun FormCardView(
     )
 }
 
+@SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun HandoffBannerView(
     item: NormalizedChatItem.HandoffBanner,
-    onTakeOver: (String?) -> Unit
+    onTakeOver: (String?) -> Unit,
+    agentId: String = "",
+    repository: ChatRepository? = null
 ) {
     val colors = RokBotPalette
     val haptics = rememberRokBotHaptics()
+    var liveVncUrl by remember(agentId, item.entryId, item.resolved) { mutableStateOf<String?>(null) }
+    var snapshotDataUrl by remember(agentId, item.entryId, item.resolved) { mutableStateOf<String?>(null) }
+    var boxState by remember(agentId, item.entryId, item.resolved) { mutableStateOf("") }
+
+    LaunchedEffect(agentId, item.resolved, repository) {
+        if (!item.resolved && repository != null && agentId.isNotBlank()) {
+            while (true) {
+                runCatching { repository.api.getForeverBoxStatus(agentId) }.onSuccess { status ->
+                    boxState = status.state
+                    liveVncUrl = status.vncUrl?.takeIf { it.isNotBlank() }
+                        ?: status.windows.firstOrNull { it.vncUrl.isNotBlank() }?.vncUrl
+                    val handoffObj = status.handoff
+                    val snap = (handoffObj?.get("snapshot") as? JsonPrimitive)?.content
+                        ?: (handoffObj?.get("holdFrameDataUrl") as? JsonPrimitive)?.content
+                        ?: (handoffObj?.get("screenshot") as? JsonPrimitive)?.content
+                        ?: (handoffObj?.get("imageUrl") as? JsonPrimitive)?.content
+                    if (!snap.isNullOrBlank()) {
+                        snapshotDataUrl = snap
+                    }
+                }
+                delay(6000L)
+            }
+        }
+    }
+
+    val decodedSnapshotBitmap = remember(snapshotDataUrl) {
+        val raw = snapshotDataUrl ?: return@remember null
+        if (!raw.startsWith("data:image/")) return@remember null
+        val commaIdx = raw.indexOf(',')
+        if (commaIdx <= 0) return@remember null
+        runCatching {
+            val bytes = Base64.decode(raw.substring(commaIdx + 1), Base64.DEFAULT)
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+        }.getOrNull()
+    }
+
     Surface(
         shape = RoundedCornerShape(RokBotRadius.card),
         color = colors.bgCard,
@@ -2282,52 +2688,408 @@ fun HandoffBannerView(
             RokBotSize.border,
             if (item.resolved) colors.border else colors.warning.copy(alpha = 0.6f)
         ),
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier
+            .fillMaxWidth()
+            .animateContentSize(tween(260, easing = FastOutSlowInEasing))
     ) {
-        Row(
-            modifier = Modifier.padding(14.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Icon(
-                imageVector = if (item.resolved) Icons.Rounded.CheckCircle else Icons.Rounded.Computer,
-                contentDescription = null,
-                tint = if (item.resolved) colors.success else colors.warning,
-                modifier = Modifier.size(24.dp)
-            )
-            Spacer(Modifier.width(12.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = if (item.resolved) tr("已完成人工接管", "Computer handoff completed") else tr("接管电脑", "Take over computer"),
-                    color = colors.textPrimary,
-                    fontWeight = FontWeight.SemiBold
-                )
-                if (item.reason.isNotBlank()) {
-                    Text(item.reason, color = colors.textSecondary, fontSize = 13.sp)
+        Column(modifier = Modifier.fillMaxWidth()) {
+            if (!item.resolved) {
+                val targetReqId = item.handoffRequestId ?: item.entryId
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(142.dp)
+                        .background(colors.bgSurface2)
+                        .clickable {
+                            haptics.lightClick()
+                            onTakeOver(targetReqId)
+                        }
+                ) {
+                    when {
+                        decodedSnapshotBitmap != null -> {
+                            Image(
+                                bitmap = decodedSnapshotBitmap,
+                                contentDescription = null,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+                        !snapshotDataUrl.isNullOrBlank() -> {
+                            AsyncImage(
+                                model = snapshotDataUrl,
+                                contentDescription = null,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+                        !liveVncUrl.isNullOrBlank() -> {
+                            val vnc = liveVncUrl!!
+                            val separator = if ('?' in vnc) '&' else '?'
+                            val viewOnlyUrl = "${vnc}${separator}viewOnly=1&preview=1"
+                            AndroidView(
+                                factory = { ctx ->
+                                    WebView(ctx).apply {
+                                        settings.javaScriptEnabled = true
+                                        settings.useWideViewPort = true
+                                        settings.loadWithOverviewMode = true
+                                        settings.domStorageEnabled = false
+                                        settings.allowFileAccess = false
+                                        settings.allowContentAccess = false
+                                        settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                                        isClickable = false
+                                        isFocusable = false
+                                        webViewClient = WebViewClient()
+                                        loadUrl(viewOnlyUrl)
+                                    }
+                                },
+                                update = { wv ->
+                                    if (wv.url != viewOnlyUrl) {
+                                        wv.loadUrl(viewOnlyUrl)
+                                    }
+                                },
+                                modifier = Modifier.fillMaxSize()
+                            )
+                            // Intercept touch over WebView so tapping anywhere takes over
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .clickable {
+                                        haptics.lightClick()
+                                        onTakeOver(targetReqId)
+                                    }
+                            )
+                        }
+                        else -> {
+                            ShimmerBox(modifier = Modifier.fillMaxSize())
+                            Column(
+                                modifier = Modifier.align(Alignment.Center),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Computer,
+                                    contentDescription = null,
+                                    tint = colors.textMuted,
+                                    modifier = Modifier.size(28.dp)
+                                )
+                                Text(
+                                    text = tr("实时桌面画面", "Live desktop preview"),
+                                    color = colors.textMuted,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
+                        }
+                    }
+
+                    // Bottom gradient scrim + subtle tap hint
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(44.dp)
+                            .align(Alignment.BottomCenter)
+                            .background(
+                                Brush.verticalGradient(
+                                    listOf(Color.Transparent, Color.Black.copy(alpha = 0.45f))
+                                )
+                            )
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(RokBotRadius.pill),
+                        color = Color.Black.copy(alpha = 0.56f),
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        if (boxState.equals("running", ignoreCase = true) || !liveVncUrl.isNullOrBlank()) {
+                                            colors.success
+                                        } else {
+                                            colors.warning
+                                        }
+                                    )
+                            )
+                            Text(
+                                text = tr("等待人工接管", "LIVE HANDOFF"),
+                                color = Color.White,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = tr("点击接管桌面", "Tap to take over"),
+                            color = Color.White.copy(alpha = 0.92f),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Icon(
+                            imageVector = Icons.Rounded.OpenInFull,
+                            contentDescription = null,
+                            tint = Color.White.copy(alpha = 0.92f),
+                            modifier = Modifier.size(13.dp)
+                        )
+                    }
                 }
             }
-            if (item.resolved) {
-                Surface(
-                    shape = RoundedCornerShape(RokBotRadius.pill),
-                    color = colors.success.copy(alpha = 0.14f)
-                ) {
+
+            Row(
+                modifier = Modifier.padding(14.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = if (item.resolved) Icons.Rounded.CheckCircle else Icons.Rounded.Computer,
+                    contentDescription = null,
+                    tint = if (item.resolved) colors.success else colors.warning,
+                    modifier = Modifier.size(22.dp)
+                )
+                Spacer(Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = tr("已接管", "Resolved"),
-                        color = colors.success,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                        text = if (item.resolved) tr("已完成人工接管", "Computer handoff completed") else tr("接管电脑", "Take over computer"),
+                        color = colors.textPrimary,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    if (item.reason.isNotBlank()) {
+                        Text(item.reason, color = colors.textSecondary, fontSize = 13.sp)
+                    }
+                }
+                if (item.resolved) {
+                    Surface(
+                        shape = RoundedCornerShape(RokBotRadius.pill),
+                        color = colors.success.copy(alpha = 0.14f)
+                    ) {
+                        Text(
+                            text = tr("已接管", "Resolved"),
+                            color = colors.success,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                        )
+                    }
+                } else {
+                    Button(
+                        onClick = {
+                            haptics.lightClick()
+                            onTakeOver(item.handoffRequestId ?: item.entryId)
+                        },
+                        shape = RoundedCornerShape(RokBotRadius.pill),
+                        colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.accentText)
+                    ) {
+                        Text(tr("打开", "Open"))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun RoutineSuggestionCardView(
+    item: NormalizedChatItem.RoutineSuggestionCard,
+    agentId: String,
+    repository: ChatRepository
+) {
+    val colors = RokBotPalette
+    val isZh = LocalIsChinese.current
+    val haptics = rememberRokBotHaptics()
+    val scope = rememberCoroutineScope()
+    var localState by remember(item.entryId, item.accepted, item.dismissed) {
+        mutableStateOf(
+            when {
+                item.accepted -> "added"
+                item.dismissed -> "dismissed"
+                else -> "pending"
+            }
+        )
+    }
+    var submitting by remember { mutableStateOf(false) }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
+
+    Surface(
+        shape = RoundedCornerShape(RokBotRadius.card),
+        color = colors.bgCard,
+        border = BorderStroke(RokBotSize.border, colors.border),
+        modifier = Modifier
+            .fillMaxWidth()
+            .animateContentSize(tween(260, easing = FastOutSlowInEasing))
+    ) {
+        AnimatedContent(
+            targetState = localState,
+            transitionSpec = {
+                fadeIn(tween(260, easing = FastOutSlowInEasing)) togetherWith
+                    fadeOut(tween(260, easing = FastOutSlowInEasing))
+            },
+            label = "routineSuggestionState"
+        ) { state ->
+            if (state != "pending") {
+                val added = state == "added"
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        imageVector = if (added) Icons.Rounded.CheckCircle else Icons.Rounded.Close,
+                        contentDescription = null,
+                        tint = if (added) colors.success else colors.textMuted,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = if (added) {
+                            tr("已添加到定时任务：${item.title}", "Added routine: ${item.title}")
+                        } else {
+                            tr("已忽略建议：${item.title}", "Dismissed: ${item.title}")
+                        },
+                        color = if (added) colors.textPrimary else colors.textMuted,
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
                     )
                 }
             } else {
-                Button(
-                    onClick = {
-                        haptics.lightClick()
-                        onTakeOver(item.handoffRequestId ?: item.entryId)
-                    },
-                    shape = RoundedCornerShape(RokBotRadius.pill),
-                    colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.accentText)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Text(tr("打开", "Open"))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = colors.blueAccent.copy(alpha = 0.14f)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Schedule,
+                                contentDescription = null,
+                                tint = colors.blueAccent,
+                                modifier = Modifier
+                                    .padding(8.dp)
+                                    .size(18.dp)
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = item.title.ifBlank { tr("建议定时任务", "Suggested Routine") },
+                                color = colors.textPrimary,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (item.cron.isNotBlank()) {
+                                Text(
+                                    text = item.cron,
+                                    color = colors.textMuted,
+                                    fontSize = 12.sp,
+                                    fontFamily = FontFamily.Monospace
+                                )
+                            }
+                        }
+                    }
+
+                    if (!item.description.isNullOrBlank()) {
+                        Text(
+                            text = item.description.orEmpty(),
+                            color = colors.textSecondary,
+                            fontSize = 13.5.sp,
+                            lineHeight = 19.sp
+                        )
+                    }
+
+                    if (!errorMsg.isNullOrBlank()) {
+                        Text(
+                            text = errorMsg!!,
+                            color = colors.danger,
+                            fontSize = 12.sp
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(
+                            onClick = {
+                                if (submitting) return@Button
+                                haptics.confirm()
+                                errorMsg = null
+                                submitting = true
+                                scope.launch {
+                                    runCatching {
+                                        repository.api.createAgentAutomation(
+                                            agentId = agentId,
+                                            name = item.title.ifBlank { if (isZh) "定时任务" else "Routine" },
+                                            cron = item.cron,
+                                            prompt = item.prompt.ifBlank { item.description.orEmpty() }
+                                        )
+                                    }.onSuccess {
+                                        submitting = false
+                                        localState = "added"
+                                    }.onFailure { err ->
+                                        submitting = false
+                                        errorMsg = err.message ?: if (isZh) "添加失败" else "Failed to add routine"
+                                    }
+                                }
+                            },
+                            enabled = !submitting,
+                            shape = RoundedCornerShape(RokBotRadius.pill),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = colors.accent,
+                                contentColor = colors.accentText
+                            ),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            if (submitting) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(15.dp),
+                                    strokeWidth = 2.dp,
+                                    color = colors.accentText
+                                )
+                            } else {
+                                Text(tr("添加", "Add"), fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+
+                        OutlinedButton(
+                            onClick = {
+                                if (submitting) return@OutlinedButton
+                                haptics.tick()
+                                localState = "dismissed"
+                            },
+                            enabled = !submitting,
+                            shape = RoundedCornerShape(RokBotRadius.pill),
+                            border = BorderStroke(RokBotSize.border, colors.border),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.textSecondary),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(tr("忽略", "Dismiss"), fontWeight = FontWeight.Medium)
+                        }
+                    }
                 }
             }
         }

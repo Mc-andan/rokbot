@@ -4,21 +4,29 @@ import {
   ArrowUp,
   Command,
   Disc,
-  FilePlus,
+  Image as ImageIcon,
   Loader2,
+  Lock,
+  Maximize2,
   Mic,
   MicOff,
+  Minimize2,
   Paperclip,
+  Pause,
   Phone,
+  Play,
   Plus,
   RefreshCw,
+  Send,
   Sparkles,
   Square,
+  Users,
   X,
   Zap,
 } from 'lucide-react';
 import type { AgentSummary, SuggestionsResponse } from '@rokbot/protocol';
 import { bi } from '@/lib/i18n';
+import { EMOJI_CATALOG } from '@/lib/reactions';
 import { generateNonce, useChatStore } from '@/stores/chat-store';
 import { useRosterStore } from '@/stores/roster-store';
 import { useSessionStore } from '@/stores/session-store';
@@ -26,12 +34,138 @@ import { useUiStore } from '@/stores/ui-store';
 import type { AgentDraft } from '@/storage/local-cache';
 import { api } from '@/transport';
 import { RokBotLivingAvatar } from '@/components/common/LivingAvatar';
+import { Modal } from '@/components/common/Modal';
 import { PluginSlotRenderer, usePluginRuntime } from '@/components/plugins/PluginSlotRenderer';
+import {
+  DocumentPreviewModal,
+  FileKindIcon,
+  VideoDurationPill,
+  detectDocumentPreviewKind,
+} from './AttachmentPreview';
 
 const CHUNK_SIZE = 512 * 1024; // 512 KiB per API_CONTRACT §2.3
 const MAX_FILE_BYTES = 25 * 1024 * 1024;
 const MAX_VIDEO_BYTES = 200 * 1024 * 1024;
+const MAX_MEDIA_ATTACHMENTS = 6;
+const MAX_TOTAL_ATTACHMENTS = 20;
 const VIDEO_EXT = /\.(mp4|mov|webm|mkv|avi|m4v|mpeg|mpg|ogv)$/i;
+const IMAGE_EXT = /\.(png|jpe?g|webp|gif|svg|heic|ico)$/i;
+
+export interface ComposerEmojiShortcode {
+  code: string;
+  emoji: string;
+  keywords: string;
+}
+
+export const COMPOSER_EMOJI_SHORTCODES: ComposerEmojiShortcode[] = [
+  { code: 'thumbsup', emoji: '👍', keywords: 'thumbsup +1 like yes approve' },
+  { code: 'thumbsdown', emoji: '👎', keywords: 'thumbsdown -1 dislike no' },
+  { code: 'heart', emoji: '❤️', keywords: 'heart love red like' },
+  { code: 'fire', emoji: '🔥', keywords: 'fire hot lit flame' },
+  { code: 'joy', emoji: '😂', keywords: 'joy laugh tears haha lol' },
+  { code: 'smile', emoji: '😄', keywords: 'smile happy grin' },
+  { code: 'rocket', emoji: '🚀', keywords: 'rocket launch ship deploy' },
+  { code: 'tada', emoji: '🎉', keywords: 'tada party celebrate congrats' },
+  { code: 'clap', emoji: '👏', keywords: 'clap applause bravo' },
+  { code: 'pray', emoji: '🙏', keywords: 'pray please thanks' },
+  { code: '100', emoji: '💯', keywords: '100 hundred perfect' },
+  { code: 'thinking', emoji: '🤔', keywords: 'thinking hmm question' },
+  { code: 'eyes', emoji: '👀', keywords: 'eyes look watching' },
+  { code: 'check', emoji: '✅', keywords: 'check white_check_mark done ok' },
+  { code: 'x', emoji: '❌', keywords: 'x cross cancel wrong' },
+  { code: 'star', emoji: '⭐', keywords: 'star favorite' },
+  { code: 'sparkles', emoji: '✨', keywords: 'sparkles magic shine' },
+  { code: 'bulb', emoji: '💡', keywords: 'bulb idea light' },
+  { code: 'wave', emoji: '👋', keywords: 'wave hello hi bye' },
+  { code: 'coffee', emoji: '☕', keywords: 'coffee tea break' },
+  ...EMOJI_CATALOG.map((item) => ({
+    code: item.keywords.split(/\s+/)[0] || item.emoji,
+    emoji: item.emoji,
+    keywords: item.keywords,
+  })),
+].filter((item, idx, arr) => arr.findIndex((x) => x.emoji === item.emoji) === idx);
+
+export type ComposerTrigger =
+  | { kind: 'mention'; query: string; startIndex: number; endIndex: number }
+  | { kind: 'slash'; query: string; startIndex: number; endIndex: number }
+  | { kind: 'emoji'; query: string; startIndex: number; endIndex: number };
+
+/** Caret-aware trigger scanner operating on `text.slice(0, caret)`. */
+export function scanComposerTrigger(text: string, caret: number): ComposerTrigger | null {
+  const safeCaret = Math.max(0, Math.min(caret, text.length));
+  const before = text.slice(0, safeCaret);
+
+  const mentionMatch = /(^|\s)(@[^\s@]*)$/.exec(before);
+  if (mentionMatch) {
+    const token = mentionMatch[2]!;
+    return {
+      kind: 'mention',
+      query: token.slice(1).toLowerCase(),
+      startIndex: safeCaret - token.length,
+      endIndex: safeCaret,
+    };
+  }
+
+  const slashMatch = /(^|\s)(\/[^\s/]*)$/.exec(before);
+  if (slashMatch) {
+    const token = slashMatch[2]!;
+    return {
+      kind: 'slash',
+      query: token.toLowerCase(),
+      startIndex: safeCaret - token.length,
+      endIndex: safeCaret,
+    };
+  }
+
+  const emojiMatch = /(^|\s)(:[a-zA-Z0-9_+-]+)$/.exec(before);
+  if (emojiMatch) {
+    const token = emojiMatch[2]!;
+    return {
+      kind: 'emoji',
+      query: token.slice(1).toLowerCase(),
+      startIndex: safeCaret - token.length,
+      endIndex: safeCaret,
+    };
+  }
+
+  return null;
+}
+
+/** Finds an atomic `@BotName`, `@everyone`, `@所有人`, or `/command` token ending right at `caret` for Backspace deletion. */
+export function findAtomicChipRangeBeforeCaret(
+  text: string,
+  caret: number,
+  validMentionNames: readonly string[],
+  validCommands: readonly string[],
+): { start: number; end: number } | null {
+  if (caret <= 0 || caret > text.length) return null;
+  const before = text.slice(0, caret);
+  const trailingSpace = before.endsWith(' ') ? 1 : 0;
+  const trimmedEnd = before.slice(0, before.length - trailingSpace);
+  if (!trimmedEnd) return null;
+
+  for (const name of ['everyone', '所有人', ...validMentionNames]) {
+    const tok = `@${name}`;
+    if (trimmedEnd.toLowerCase().endsWith(tok.toLowerCase())) {
+      const start = trimmedEnd.length - tok.length;
+      if (start === 0 || /[\s(\[【"'「（]/.test(trimmedEnd[start - 1]!)) {
+        return { start, end: caret };
+      }
+    }
+  }
+
+  for (const cmd of validCommands) {
+    const tok = cmd.startsWith('/') ? cmd : `/${cmd}`;
+    if (trimmedEnd.toLowerCase().endsWith(tok.toLowerCase())) {
+      const start = trimmedEnd.length - tok.length;
+      if (start === 0 || /\s/.test(trimmedEnd[start - 1]!)) {
+        return { start, end: caret };
+      }
+    }
+  }
+
+  return null;
+}
 
 export const COMPLETION_MIN_CHARS = 2;
 export const COMPLETION_LRU_MAX = 60;
@@ -201,19 +335,21 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
   const addDraftAttachment = useChatStore((s) => s.addDraftAttachment);
   const updateDraftAttachment = useChatStore((s) => s.updateDraftAttachment);
   const removeDraftAttachment = useChatStore((s) => s.removeDraftAttachment);
+  const reorderDraftAttachments = useChatStore((s) => s.reorderDraftAttachments);
   const flushDraftSave = useChatStore((s) => s.flushDraftSave);
   const sendMessage = useChatStore((s) => s.sendMessage);
   const interruptRun = useChatStore((s) => s.interruptRun);
   const entries = useChatStore((s) => s.entriesByAgent[agent.id] ?? EMPTY_ENTRIES);
 
   const setPendingJumpEntryId = useUiStore((s) => s.setPendingJumpEntryId);
+  const openLightbox = useUiStore((s) => s.openLightbox);
   const voiceCallAgentId = useUiStore((s) => s.voiceCallAgentId);
   const setVoiceCallAgentId = useUiStore((s) => s.setVoiceCallAgentId);
   const setVoiceCallMeta = useUiStore((s) => s.setVoiceCallMeta);
   const pushToast = useUiStore((s) => s.pushToast);
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const ghostOverlayRef = useRef<HTMLDivElement>(null);
+  const mirrorOverlayRef = useRef<HTMLDivElement>(null);
   const lastTextareaHeightRef = useRef<number | null>(null);
   const attachContainerRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -221,12 +357,30 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
   const completionAbortRef = useRef<AbortController | null>(null);
   const recorderRef = useRef<MediaRecorder | null>(null);
   const dictationCancelledRef = useRef(false);
+  const dictationAutoSendRef = useRef(false);
   const lastDictationBlobRef = useRef<Blob | null>(null);
   const attachmentFilesRef = useRef<Map<string, File>>(new Map());
+  const holdTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pointerHoldRef = useRef<{ startX: number; startY: number; active: boolean } | null>(null);
+  const dragIdxRef = useRef<number | null>(null);
   const lastPrefetchAtRef = useRef<number>(0);
   const wasRunningRef = useRef<boolean>(false);
 
   const [attachOpen, setAttachOpen] = useState(false);
+  const [caretPos, setCaretPos] = useState(draft.text.length);
+  const [activeMenuIndex, setActiveMenuIndex] = useState(0);
+  const [dismissedTriggerKey, setDismissedTriggerKey] = useState<string | null>(null);
+  const [showExpandToggle, setShowExpandToggle] = useState(false);
+  const [fullscreenEditorOpen, setFullscreenEditorOpen] = useState(false);
+  const [stagedDocPreview, setStagedDocPreview] = useState<{
+    name: string;
+    mimeType?: string;
+    path?: string;
+    file?: File;
+  } | null>(null);
+  const [videoMetaMap, setVideoMetaMap] = useState<
+    Record<string, { blobUrl: string; posterUrl?: string; durationSec?: number }>
+  >({});
 
   // Dismiss `+` attach popover on outside click or Escape
   useEffect(() => {
@@ -247,6 +401,9 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
     };
   }, [attachOpen]);
   const [dictating, setDictating] = useState(false);
+  const [dictationPaused, setDictationPaused] = useState(false);
+  const [dictationLocked, setDictationLocked] = useState(false);
+  const [holdSlideCancel, setHoldSlideCancel] = useState(false);
   const [dictationElapsedSec, setDictationElapsedSec] = useState(0);
   const [dictationTranscribing, setDictationTranscribing] = useState(false);
   const [dictationError, setDictationError] = useState<string | null>(null);
@@ -304,35 +461,39 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
   const syncCaretAtEnd = useCallback(() => {
     const el = textareaRef.current;
     if (!el) return;
-    const atEnd = el.selectionStart === el.value.length && el.selectionEnd === el.value.length;
+    const pos = el.selectionStart ?? el.value.length;
+    setCaretPos(pos);
+    const atEnd = pos === el.value.length && el.selectionEnd === el.value.length;
     setCaretAtEnd(atEnd);
     if (!atEnd) setGhostCompletion('');
   }, []);
 
-  const syncGhostScrollTop = useCallback(() => {
+  const syncMirrorScrollTop = useCallback(() => {
     const el = textareaRef.current;
-    const overlay = ghostOverlayRef.current;
+    const overlay = mirrorOverlayRef.current;
     if (el && overlay) {
       overlay.scrollTop = el.scrollTop;
     }
   }, []);
 
-  // Auto-grow textarea up to 6 lines without layout jitter or unchanged height writes
+  // Auto-grow textarea up to 240px without layout jitter; show expand button at >= 4 lines
   useLayoutEffect(() => {
     const el = textareaRef.current;
     if (!el) return;
     const prevHeight = lastTextareaHeightRef.current;
     const prevInline = el.style.height;
     el.style.height = 'auto';
-    const nextHeight = Math.min(el.scrollHeight, 144);
+    const nextHeight = Math.min(el.scrollHeight, 240);
     if (prevHeight === nextHeight && prevInline === `${nextHeight}px`) {
       el.style.height = prevInline;
     } else {
       el.style.height = `${nextHeight}px`;
       lastTextareaHeightRef.current = nextHeight;
     }
-    syncGhostScrollTop();
-  }, [draft.text, syncGhostScrollTop]);
+    const lineCount = draft.text.split('\n').length;
+    setShowExpandToggle(lineCount >= 4 || el.scrollHeight >= 96);
+    syncMirrorScrollTop();
+  }, [draft.text, syncMirrorScrollTop]);
 
   // 140ms shimmer grace period so fast suggestion responses never flash skeletons
   useEffect(() => {
@@ -516,16 +677,19 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
     };
   }, [agent.id, draft.text, lang, isComposing, caretAtEnd, dismissedGhostForText]);
 
-  // `@` mention and `/` plugin menus
-  const mentionQuery = useMemo(() => {
-    const m = /(?:^|\s)@([^\s@]*)$/.exec(draft.text);
-    return m ? m[1]!.toLowerCase() : null;
-  }, [draft.text]);
+  // Caret-aware `@` mention, `/` slash, and `:` emoji triggers
+  const activeTrigger = useMemo(() => {
+    const effectiveCaret = Math.min(caretPos, draft.text.length);
+    const trig = scanComposerTrigger(draft.text, effectiveCaret);
+    if (!trig) return null;
+    const key = `${trig.kind}:${trig.startIndex}:${trig.query}`;
+    if (dismissedTriggerKey === key) return null;
+    return trig;
+  }, [caretPos, draft.text, dismissedTriggerKey]);
 
-  const slashQuery = useMemo(() => {
-    if (!draft.text.startsWith('/') || draft.text.includes(' ')) return null;
-    return draft.text.toLowerCase();
-  }, [draft.text]);
+  const mentionQuery = activeTrigger?.kind === 'mention' ? activeTrigger.query : null;
+  const slashQuery = activeTrigger?.kind === 'slash' ? activeTrigger.query : null;
+  const emojiQuery = activeTrigger?.kind === 'emoji' ? activeTrigger.query : null;
 
   const groupMembers = useMemo(() => {
     if (!agent.isGroup || !agent.memberIds?.length) return [];
@@ -535,31 +699,148 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
       .filter((a): a is AgentSummary => Boolean(a));
   }, [agent.isGroup, agent.memberIds, agents]);
 
-  const mentionCandidates = useMemo(() => {
+  type MentionCandidate =
+    | { kind: 'everyone'; id: string; name: string; label: string }
+    | { kind: 'agent'; id: string; name: string; agent: AgentSummary };
+
+  const mentionCandidates = useMemo<MentionCandidate[]>(() => {
     if (mentionQuery === null) return [];
     const matches = (a: AgentSummary) => a.name.toLowerCase().includes(mentionQuery);
-    if (agent.isGroup && groupMembers.length > 0) {
-      const memberSet = new Set(groupMembers.map((m) => m.id));
-      const matchedMembers = groupMembers.filter(matches);
-      const otherBots = mentionQuery
-        ? agents.filter((a) => !a.isGroup && !memberSet.has(a.id) && matches(a))
-        : [];
-      return [...matchedMembers, ...otherBots].slice(0, 6);
+    if (agent.isGroup) {
+      const list: MentionCandidate[] = [];
+      // Prepend @everyone ONLY when group has >= 2 members
+      if (
+        groupMembers.length >= 2 &&
+        (!mentionQuery || 'everyone'.includes(mentionQuery) || '所有人'.includes(mentionQuery))
+      ) {
+        list.push({
+          kind: 'everyone',
+          id: 'everyone',
+          name: 'everyone',
+          label: bi('所有人', 'everyone', lang),
+        });
+      }
+      // Scope group @ candidates strictly to group members
+      for (const m of groupMembers.filter(matches)) {
+        list.push({ kind: 'agent', id: m.id, name: m.name, agent: m });
+      }
+      return list.slice(0, 8);
     }
-    return agents.filter((a) => !a.isGroup && matches(a)).slice(0, 6);
-  }, [mentionQuery, agent.isGroup, groupMembers, agents]);
+    // DM: exclude current DM agent itself
+    return agents
+      .filter((a) => !a.isGroup && a.id !== agent.id && matches(a))
+      .slice(0, 6)
+      .map((a) => ({ kind: 'agent' as const, id: a.id, name: a.name, agent: a }));
+  }, [mentionQuery, agent.isGroup, agent.id, groupMembers, agents, lang]);
 
   const insertQuickMention = (memberName: string) => {
     const cur = draft.text;
     const prefix = cur.length > 0 && !/\s$/.test(cur) ? `${cur} ` : cur;
-    setDraftText(agent.id, `${prefix}@${memberName} `);
+    const next = `${prefix}@${memberName} `;
+    setDraftText(agent.id, next);
+    setCaretPos(next.length);
     textareaRef.current?.focus();
   };
 
   const slashCandidates = useMemo(() => {
     if (slashQuery === null) return [];
-    return pluginCommands.filter((c) => c.cmd.toLowerCase().startsWith(slashQuery)).slice(0, 6);
+    return pluginCommands.filter((c) => c.cmd.toLowerCase().startsWith(slashQuery)).slice(0, 8);
   }, [slashQuery, pluginCommands]);
+
+  const emojiCandidates = useMemo(() => {
+    if (emojiQuery === null) return [];
+    return COMPOSER_EMOJI_SHORTCODES.filter(
+      (item) =>
+        item.code.toLowerCase().includes(emojiQuery) ||
+        item.keywords.toLowerCase().includes(emojiQuery),
+    ).slice(0, 8);
+  }, [emojiQuery]);
+
+  const activeMenuCount =
+    mentionCandidates.length > 0
+      ? mentionCandidates.length
+      : slashCandidates.length > 0
+        ? slashCandidates.length
+        : emojiCandidates.length;
+
+  useEffect(() => {
+    setActiveMenuIndex(0);
+  }, [activeTrigger?.kind, activeTrigger?.startIndex, activeTrigger?.query]);
+
+  const replaceTriggerRange = useCallback(
+    (replacement: string) => {
+      if (!activeTrigger) return;
+      const before = draft.text.slice(0, activeTrigger.startIndex);
+      const after = draft.text.slice(activeTrigger.endIndex);
+      const nextText = `${before}${replacement}${after}`;
+      const nextCaret = before.length + replacement.length;
+      setDraftText(agent.id, nextText);
+      setCaretPos(nextCaret);
+      setDismissedTriggerKey(null);
+      requestAnimationFrame(() => {
+        const el = textareaRef.current;
+        if (el) {
+          el.focus();
+          el.setSelectionRange(nextCaret, nextCaret);
+        }
+      });
+    },
+    [activeTrigger, agent.id, draft.text, setDraftText],
+  );
+
+  const selectMentionCandidate = useCallback(
+    (cand: MentionCandidate) => {
+      replaceTriggerRange(`@${cand.name} `);
+    },
+    [replaceTriggerRange],
+  );
+
+  const selectSlashCandidate = useCallback(
+    (c: (typeof pluginCommands)[number]) => {
+      if (c.pluginId && c.actionId) {
+        if (activeTrigger) {
+          const before = draft.text.slice(0, activeTrigger.startIndex);
+          const after = draft.text.slice(activeTrigger.endIndex);
+          setDraftText(agent.id, `${before}${after}`.trim());
+        } else {
+          setDraftText(agent.id, '');
+        }
+        void api
+          .executePluginAction(c.pluginId, {
+            actionId: c.actionId,
+            agentId: agent.id,
+          })
+          .then((res) => {
+            if (res.insertText) {
+              setDraftText(agent.id, res.insertText);
+              setCaretPos(res.insertText.length);
+            }
+            if (res.toast) {
+              pushToast(
+                lang === 'zh' ? res.toast.zh || res.toast.en : res.toast.en || res.toast.zh,
+                'success',
+              );
+            }
+          })
+          .catch((err) =>
+            pushToast(err instanceof Error ? err.message : 'Action failed', 'danger'),
+          );
+        textareaRef.current?.focus();
+      } else if (c.insertText) {
+        replaceTriggerRange(c.insertText);
+      } else {
+        replaceTriggerRange(`${c.cmd} `);
+      }
+    },
+    [activeTrigger, agent.id, draft.text, lang, pushToast, replaceTriggerRange, setDraftText],
+  );
+
+  const selectEmojiCandidate = useCallback(
+    (item: ComposerEmojiShortcode) => {
+      replaceTriggerRange(`${item.emoji} `);
+    },
+    [replaceTriggerRange],
+  );
 
   const uploadSingleAttachment = useCallback(
     async (attId: string, file: File) => {
@@ -627,8 +908,34 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
     const fileArr = files ? Array.from(files) : [];
     if (fileArr.length === 0) return;
     setAttachOpen(false);
+    const curAtts = useChatStore.getState().draftByAgent[agent.id]?.attachments ?? draft.attachments;
+    let totalCount = curAtts.length;
+    let mediaCount = curAtts.filter(
+      (a) => a.mimeType.startsWith('image/') || a.mimeType.startsWith('video/') || IMAGE_EXT.test(a.name) || VIDEO_EXT.test(a.name),
+    ).length;
+
     for (const file of fileArr) {
-      const limit = VIDEO_EXT.test(file.name) ? MAX_VIDEO_BYTES : MAX_FILE_BYTES;
+      if (totalCount >= MAX_TOTAL_ATTACHMENTS) {
+        pushToast(
+          bi(`最多添加 ${MAX_TOTAL_ATTACHMENTS} 个附件`, `Maximum ${MAX_TOTAL_ATTACHMENTS} attachments allowed`, lang),
+          'warning',
+        );
+        break;
+      }
+      const isVideo = file.type.startsWith('video/') || VIDEO_EXT.test(file.name);
+      const isImage = file.type.startsWith('image/') || IMAGE_EXT.test(file.name);
+      if (isVideo || isImage) {
+        if (mediaCount >= MAX_MEDIA_ATTACHMENTS) {
+          pushToast(
+            bi(`最多添加 ${MAX_MEDIA_ATTACHMENTS} 个照片或视频`, `Maximum ${MAX_MEDIA_ATTACHMENTS} photos or videos allowed`, lang),
+            'warning',
+          );
+          continue;
+        }
+        mediaCount += 1;
+      }
+
+      const limit = isVideo ? MAX_VIDEO_BYTES : MAX_FILE_BYTES;
       if (file.size > limit) {
         pushToast(
           bi(`${file.name} 超出大小限制`, `${file.name} exceeds size limit`, lang),
@@ -637,10 +944,51 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
         continue;
       }
 
+      totalCount += 1;
       const attId = generateNonce();
       let previewDataUrl: string | undefined;
-      if (file.type.startsWith('image/') && typeof URL.createObjectURL === 'function') {
+      if (isImage && typeof URL.createObjectURL === 'function') {
         previewDataUrl = URL.createObjectURL(file);
+      } else if (isVideo && typeof URL.createObjectURL === 'function') {
+        const blobUrl = URL.createObjectURL(file);
+        setVideoMetaMap((prev) => ({ ...prev, [attId]: { blobUrl } }));
+        if (typeof document !== 'undefined') {
+          const vid = document.createElement('video');
+          vid.preload = 'metadata';
+          vid.muted = true;
+          vid.playsInline = true;
+          vid.src = blobUrl;
+          vid.onloadedmetadata = () => {
+            const dur = Number.isFinite(vid.duration) ? vid.duration : undefined;
+            setVideoMetaMap((prev) => ({
+              ...prev,
+              [attId]: { ...(prev[attId] ?? { blobUrl }), durationSec: dur },
+            }));
+            try {
+              vid.currentTime = Math.min(0.2, (dur ?? 1) * 0.1);
+            } catch {
+              // ignore seek errors
+            }
+          };
+          vid.onseeked = () => {
+            try {
+              const canvas = document.createElement('canvas');
+              canvas.width = 176;
+              canvas.height = 176;
+              const ctx = canvas.getContext('2d');
+              if (ctx && vid.videoWidth > 0 && vid.videoHeight > 0) {
+                ctx.drawImage(vid, 0, 0, 176, 176);
+                const posterUrl = canvas.toDataURL('image/jpeg', 0.75);
+                setVideoMetaMap((prev) => ({
+                  ...prev,
+                  [attId]: { ...(prev[attId] ?? { blobUrl }), posterUrl },
+                }));
+              }
+            } catch {
+              // ignore canvas errors
+            }
+          };
+        }
       }
 
       attachmentFilesRef.current.set(attId, file);
@@ -672,22 +1020,26 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
 
   // Dictation timer & live waveform visualizer
   useEffect(() => {
-    if (!dictating) return;
-    setDictationElapsedSec(0);
+    if (!dictating || dictationPaused) return;
     const secTimer = setInterval(() => {
       setDictationElapsedSec((s) => s + 1);
     }, 1000);
     return () => clearInterval(secTimer);
-  }, [dictating]);
+  }, [dictating, dictationPaused]);
 
-  const transcribeDictationBlob = async (blob: Blob) => {
+  const transcribeDictationBlob = async (blob: Blob, autoSend = false) => {
     setDictationTranscribing(true);
     setDictationError(null);
     try {
       const b64 = arrayBufferToBase64(await readBlobAsArrayBuffer(blob));
       const res = await api.transcribeAudio(b64, blob.type || 'audio/webm');
       if (res.text) {
-        setDraftText(agent.id, draftTextRef.current ? `${draftTextRef.current} ${res.text}` : res.text);
+        const merged = draftTextRef.current ? `${draftTextRef.current} ${res.text}` : res.text;
+        setDraftText(agent.id, merged);
+        if (autoSend && merged.trim()) {
+          recordRecentSent(agent.id, merged);
+          void sendMessage(agent.id);
+        }
       }
       lastDictationBlobRef.current = null;
     } catch (err) {
@@ -701,20 +1053,32 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
 
   const cancelDictation = () => {
     dictationCancelledRef.current = true;
+    dictationAutoSendRef.current = false;
     setDictating(false);
+    setDictationPaused(false);
+    setDictationLocked(false);
+    setHoldSlideCancel(false);
+    setDictationElapsedSec(0);
     setDictationError(null);
     if (recorderRef.current && recorderRef.current.state !== 'inactive') {
       recorderRef.current.stop();
     }
   };
 
-  const toggleDictation = async () => {
-    if (dictating && recorderRef.current) {
-      dictationCancelledRef.current = false;
-      recorderRef.current.stop();
-      setDictating(false);
-      return;
+  const toggleDictationPause = () => {
+    const rec = recorderRef.current as (MediaRecorder & { pause?: () => void; resume?: () => void }) | null;
+    if (!rec) return;
+    if (dictationPaused) {
+      rec.resume?.();
+      setDictationPaused(false);
+    } else {
+      rec.pause?.();
+      setDictationPaused(true);
     }
+  };
+
+  const startDictationRecording = async () => {
+    if (dictating) return;
     if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
       const msg = bi('浏览器不支持录音', 'Microphone recording unavailable', lang);
       setDictationError(msg);
@@ -722,6 +1086,8 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
       return;
     }
     setDictationError(null);
+    setDictationElapsedSec(0);
+    setDictationPaused(false);
     dictationCancelledRef.current = false;
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
@@ -766,7 +1132,9 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
         }
         const blob = new Blob(chunks, { type: recorder.mimeType || 'audio/webm' });
         lastDictationBlobRef.current = blob;
-        await transcribeDictationBlob(blob);
+        const autoSend = dictationAutoSendRef.current;
+        dictationAutoSendRef.current = false;
+        await transcribeDictationBlob(blob, autoSend);
       };
       recorderRef.current = recorder;
       recorder.start();
@@ -778,27 +1146,102 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
     }
   };
 
+  const stopDictation = (autoSend = false) => {
+    dictationCancelledRef.current = false;
+    dictationAutoSendRef.current = autoSend;
+    setDictating(false);
+    setDictationPaused(false);
+    setDictationLocked(false);
+    setHoldSlideCancel(false);
+    if (recorderRef.current && recorderRef.current.state !== 'inactive') {
+      recorderRef.current.stop();
+    }
+  };
+
+  const toggleDictation = async () => {
+    if (dictating && recorderRef.current) {
+      stopDictation(false);
+      return;
+    }
+    await startDictationRecording();
+  };
+
   const localMatchedSuggestions = useMemo(() => {
     const q = draft.text.trim().toLowerCase();
     if (!q) return suggestions;
-    if (mentionQuery !== null || slashQuery !== null) return [];
+    if (mentionQuery !== null || slashQuery !== null || emojiQuery !== null) return [];
     return suggestions.filter((c) => {
       const lower = c.text.toLowerCase();
       return lower.includes(q) && lower !== q;
     });
-  }, [draft.text, mentionQuery, slashQuery, suggestions]);
+  }, [draft.text, mentionQuery, slashQuery, emojiQuery, suggestions]);
 
   const showSuggestionsBar =
     composerFocused &&
     !suggestionsDismissed &&
     mentionCandidates.length === 0 &&
     slashCandidates.length === 0 &&
+    emojiCandidates.length === 0 &&
     ((draft.text.trim().length === 0 && suggestionsShimmerVisible && suggestions.length === 0) ||
       localMatchedSuggestions.length > 0);
 
-  const lastNewline = draft.text.lastIndexOf('\n');
-  const beforeLastLine = lastNewline >= 0 ? draft.text.slice(0, lastNewline + 1) : '';
-  const activeLine = lastNewline >= 0 ? draft.text.slice(lastNewline + 1) : draft.text;
+  const validMentionNames = useMemo(() => {
+    const list = agent.isGroup ? groupMembers : agents.filter((a) => !a.isGroup && a.id !== agent.id);
+    return list.map((a) => a.name).filter(Boolean).sort((a, b) => b.length - a.length);
+  }, [agent.isGroup, agent.id, groupMembers, agents]);
+
+  const validCommandNames = useMemo(
+    () => pluginCommands.map((c) => c.cmd).sort((a, b) => b.length - a.length),
+    [pluginCommands],
+  );
+
+  // Highlighted mirror tokens for `@BotName` / `@everyone` (`blueAccent`) and `/skill` (`#FF9800`)
+  const highlightedMirrorNodes = useMemo(() => {
+    const txt = draft.text;
+    if (!txt) return null;
+    const escapedMentions = ['everyone', '所有人', ...validMentionNames].map((n) =>
+      n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'),
+    );
+    const escapedCmds = validCommandNames.map((c) =>
+      (c.startsWith('/') ? c : `/${c}`).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'),
+    );
+    const parts: string[] = [];
+    if (escapedMentions.length > 0) parts.push(`@(?:${escapedMentions.join('|')})`);
+    if (escapedCmds.length > 0) parts.push(`(?:${escapedCmds.join('|')})`);
+    parts.push('\\/[a-zA-Z0-9_-]+');
+    const re = new RegExp(`(^|[\\s(\\[【"'「（])(${parts.join('|')})(?=$|[\\s,.;:!?，。；：！？)）\\]】'"\`])`, 'gi');
+    const nodes: React.ReactNode[] = [];
+    let lastIdx = 0;
+    let m: RegExpExecArray | null;
+    let key = 0;
+    while ((m = re.exec(txt)) !== null) {
+      const prefix = m[1] ?? '';
+      const tok = m[2]!;
+      const tokStart = m.index + prefix.length;
+      if (tokStart > lastIdx) {
+        nodes.push(<React.Fragment key={`n-${key++}`}>{txt.slice(lastIdx, tokStart)}</React.Fragment>);
+      }
+      if (tok.startsWith('@')) {
+        nodes.push(
+          <span key={`m-${key++}`} className="text-[var(--rok-blue-accent)] font-medium">
+            {tok}
+          </span>,
+        );
+      } else {
+        nodes.push(
+          <span key={`s-${key++}`} className="text-[#FF9800] font-medium">
+            {tok}
+          </span>,
+        );
+      }
+      lastIdx = re.lastIndex;
+    }
+    if (lastIdx < txt.length) {
+      nodes.push(<React.Fragment key={`n-${key++}`}>{txt.slice(lastIdx)}</React.Fragment>);
+    }
+    return nodes;
+  }, [draft.text, validMentionNames, validCommandNames]);
+
   const dictationClock = `${Math.floor(dictationElapsedSec / 60)}:${String(dictationElapsedSec % 60).padStart(2, '0')}`;
 
   return (
@@ -835,7 +1278,7 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
       }`}
     >
       {/* Zero-jitter floating overlays anchored above composer (position: absolute; bottom: 100%) */}
-      {(showSuggestionsBar || mentionCandidates.length > 0 || slashCandidates.length > 0) && (
+      {(showSuggestionsBar || mentionCandidates.length > 0 || slashCandidates.length > 0 || emojiCandidates.length > 0) && (
         <div
           style={{ position: 'absolute', bottom: '100%' }}
           className="left-3 right-3 sm:left-5 sm:right-5 pb-2 z-30 flex flex-col gap-2 pointer-events-none"
@@ -923,35 +1366,53 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
           {mentionCandidates.length > 0 && (
             <div
               data-testid="composer-mention-menu"
+              role="listbox"
               className="rok-composer-overlay pointer-events-auto w-80 max-w-full bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] rounded-[16px] shadow-[0_12px_36px_rgba(0,0,0,0.14)] p-1.5 overflow-hidden"
             >
-              {mentionCandidates.map((m) => (
-                <button
-                  key={m.id}
-                  type="button"
-                  onClick={() => {
-                    const updated = draft.text.replace(/@([^\s@]*)$/, `@${m.name} `);
-                    setDraftText(agent.id, updated);
-                    textareaRef.current?.focus();
-                  }}
-                  className="w-full px-2.5 py-1.5 rounded-[10px] text-left text-[13.5px] hover:bg-[#1c1c1c0d] dark:hover:bg-white/10 flex items-center justify-between gap-2 cursor-pointer transition"
-                >
-                  <span className="flex items-center gap-2 font-medium min-w-0">
-                    <RokBotLivingAvatar
-                      id={m.id}
-                      name={m.name}
-                      avatarStyle={(m as { avatarStyle?: string }).avatarStyle}
-                      avatarShape={(m as { avatarShape?: string }).avatarShape}
-                      avatarColor={(m as { avatarColor?: string }).avatarColor}
-                      avatarUrl={m.avatarUrl}
-                      avatarDataUrl={m.avatarDataUrl}
-                      size={22}
-                    />
-                    <span className="truncate text-[var(--rok-text-primary)]">{m.name}</span>
-                  </span>
-                  <span className="text-[12px] text-[#8e8e93] shrink-0">Bot</span>
-                </button>
-              ))}
+              {mentionCandidates.map((m, idx) => {
+                const isActive = idx === activeMenuIndex;
+                return (
+                  <button
+                    key={m.id}
+                    type="button"
+                    role="option"
+                    aria-selected={isActive}
+                    data-testid={`composer-mention-option-${m.id}`}
+                    onMouseEnter={() => setActiveMenuIndex(idx)}
+                    onClick={() => selectMentionCandidate(m)}
+                    className={`w-full px-2.5 py-1.5 rounded-[10px] text-left text-[13.5px] flex items-center justify-between gap-2 cursor-pointer transition ${
+                      isActive
+                        ? 'bg-[#1c1c1c12] dark:bg-white/14'
+                        : 'hover:bg-[#1c1c1c0d] dark:hover:bg-white/10'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2 font-medium min-w-0">
+                      {m.kind === 'everyone' ? (
+                        <span className="w-[22px] h-[22px] rounded-full bg-[var(--rok-blue-accent)]/15 text-[var(--rok-blue-accent)] flex items-center justify-center shrink-0">
+                          <Users className="w-3.5 h-3.5" />
+                        </span>
+                      ) : (
+                        <RokBotLivingAvatar
+                          id={m.agent.id}
+                          name={m.agent.name}
+                          avatarStyle={(m.agent as { avatarStyle?: string }).avatarStyle}
+                          avatarShape={(m.agent as { avatarShape?: string }).avatarShape}
+                          avatarColor={(m.agent as { avatarColor?: string }).avatarColor}
+                          avatarUrl={m.agent.avatarUrl}
+                          avatarDataUrl={m.agent.avatarDataUrl}
+                          size={22}
+                        />
+                      )}
+                      <span className="truncate text-[var(--rok-text-primary)]">
+                        {m.kind === 'everyone' ? `@everyone · ${m.label}` : m.name}
+                      </span>
+                    </span>
+                    <span className="text-[12px] text-[#8e8e93] shrink-0">
+                      {m.kind === 'everyone' ? bi('全员', 'All', lang) : 'Bot'}
+                    </span>
+                  </button>
+                );
+              })}
             </div>
           )}
 
@@ -959,54 +1420,74 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
           {slashCandidates.length > 0 && (
             <div
               data-testid="composer-slash-menu"
+              role="listbox"
               className="rok-composer-overlay pointer-events-auto w-80 max-w-full bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] rounded-[16px] shadow-[0_12px_36px_rgba(0,0,0,0.14)] p-1.5 overflow-hidden"
             >
-              {slashCandidates.map((c) => (
-                <button
-                  key={c.cmd}
-                  type="button"
-                  onClick={() => {
-                    if (c.pluginId && c.actionId) {
-                      setDraftText(agent.id, '');
-                      void api
-                        .executePluginAction(c.pluginId, {
-                          actionId: c.actionId,
-                          agentId: agent.id,
-                        })
-                        .then((res) => {
-                          if (res.insertText) {
-                            setDraftText(agent.id, res.insertText);
-                          }
-                          if (res.toast) {
-                            pushToast(
-                              lang === 'zh' ? res.toast.zh || res.toast.en : res.toast.en || res.toast.zh,
-                              'success',
-                            );
-                          }
-                        })
-                        .catch((err) =>
-                          pushToast(err instanceof Error ? err.message : 'Action failed', 'danger'),
-                        );
-                    } else if (c.insertText) {
-                      setDraftText(agent.id, c.insertText);
-                    } else {
-                      setDraftText(agent.id, `${c.cmd} `);
-                    }
-                    textareaRef.current?.focus();
-                  }}
-                  className="w-full px-3 py-2 rounded-[10px] text-left text-[13.5px] hover:bg-[#1c1c1c0d] dark:hover:bg-white/10 flex items-center justify-between gap-3 cursor-pointer transition"
-                >
-                  <span className="flex items-center gap-2 min-w-0">
-                    <Command className="w-3.5 h-3.5 text-[#8e8e93] shrink-0" />
-                    <span className="font-medium truncate text-[var(--rok-text-primary)]">
-                      {c.desc || c.cmd}
+              {slashCandidates.map((c, idx) => {
+                const isActive = idx === activeMenuIndex;
+                return (
+                  <button
+                    key={c.cmd}
+                    type="button"
+                    role="option"
+                    aria-selected={isActive}
+                    data-testid={`composer-slash-option-${c.cmd.replace(/^\//, '')}`}
+                    onMouseEnter={() => setActiveMenuIndex(idx)}
+                    onClick={() => selectSlashCandidate(c)}
+                    className={`w-full px-3 py-2 rounded-[10px] text-left text-[13.5px] flex items-center justify-between gap-3 cursor-pointer transition ${
+                      isActive
+                        ? 'bg-[#1c1c1c12] dark:bg-white/14'
+                        : 'hover:bg-[#1c1c1c0d] dark:hover:bg-white/10'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2 min-w-0">
+                      <Command className="w-3.5 h-3.5 text-[#FF9800] shrink-0" />
+                      <span className="font-medium truncate text-[var(--rok-text-primary)]">
+                        {c.desc || c.cmd}
+                      </span>
                     </span>
-                  </span>
-                  <span className="text-[12px] text-[#8e8e93] shrink-0">
-                    {c.cmd.replace(/^\//, '')}
-                  </span>
-                </button>
-              ))}
+                    <span className="text-[12px] font-mono text-[#FF9800] shrink-0">
+                      {c.cmd}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {/* `:` emoji shortcode autocomplete popup */}
+          {emojiCandidates.length > 0 && (
+            <div
+              data-testid="composer-emoji-menu"
+              role="listbox"
+              className="rok-composer-overlay pointer-events-auto w-72 max-w-full bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] rounded-[16px] shadow-[0_12px_36px_rgba(0,0,0,0.14)] p-1.5 overflow-hidden"
+            >
+              {emojiCandidates.map((em, idx) => {
+                const isActive = idx === activeMenuIndex;
+                return (
+                  <button
+                    key={em.code}
+                    type="button"
+                    role="option"
+                    aria-selected={isActive}
+                    data-testid={`composer-emoji-option-${em.code}`}
+                    onMouseEnter={() => setActiveMenuIndex(idx)}
+                    onClick={() => selectEmojiCandidate(em)}
+                    className={`w-full px-2.5 py-1.5 rounded-[10px] text-left text-[13.5px] flex items-center justify-between gap-2 cursor-pointer transition ${
+                      isActive
+                        ? 'bg-[#1c1c1c12] dark:bg-white/14'
+                        : 'hover:bg-[#1c1c1c0d] dark:hover:bg-white/10'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2 min-w-0">
+                      <span className="text-[16px] leading-none">{em.emoji}</span>
+                      <span className="font-mono text-[12.5px] text-[var(--rok-text-primary)] truncate">
+                        :{em.code}:
+                      </span>
+                    </span>
+                  </button>
+                );
+              })}
             </div>
           )}
         </div>
@@ -1114,8 +1595,33 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
                 >
                   {dictationClock}
                 </span>
+                {holdSlideCancel && (
+                  <span className="text-[11.5px] text-[var(--rok-danger)] font-medium">
+                    {bi('松开取消', 'Release to cancel', lang)}
+                  </span>
+                )}
               </div>
               <div className="flex items-center gap-1.5 shrink-0">
+                {!dictationLocked && (
+                  <button
+                    type="button"
+                    data-testid="composer-dictation-lock"
+                    onClick={() => setDictationLocked(true)}
+                    aria-label={bi('锁定录音', 'Lock recording', lang)}
+                    className="w-7 h-7 rounded-full bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-secondary)] hover:text-[var(--rok-text-primary)] flex items-center justify-center cursor-pointer"
+                  >
+                    <Lock className="w-3.5 h-3.5" />
+                  </button>
+                )}
+                <button
+                  type="button"
+                  data-testid="composer-dictation-pause"
+                  onClick={toggleDictationPause}
+                  aria-label={dictationPaused ? bi('继续', 'Resume', lang) : bi('暂停', 'Pause', lang)}
+                  className="w-7 h-7 rounded-full bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-primary)] flex items-center justify-center cursor-pointer"
+                >
+                  {dictationPaused ? <Play className="w-3.5 h-3.5" /> : <Pause className="w-3.5 h-3.5" />}
+                </button>
                 <button
                   type="button"
                   data-testid="composer-dictation-cancel"
@@ -1124,14 +1630,26 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
                 >
                   {bi('取消', 'Cancel', lang)}
                 </button>
-                <button
-                  type="button"
-                  data-testid="composer-dictation-stop"
-                  onClick={() => void toggleDictation()}
-                  className="h-7 px-2.5 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-[12px] font-semibold cursor-pointer"
-                >
-                  {bi('完成', 'Done', lang)}
-                </button>
+                {dictationLocked ? (
+                  <button
+                    type="button"
+                    data-testid="composer-dictation-send"
+                    onClick={() => stopDictation(true)}
+                    className="h-7 px-3 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-[12px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <Send className="w-3 h-3" />
+                    <span>{bi('发送', 'Send', lang)}</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    data-testid="composer-dictation-stop"
+                    onClick={() => void toggleDictation()}
+                    className="h-7 px-2.5 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-[12px] font-semibold cursor-pointer"
+                  >
+                    {bi('完成', 'Done', lang)}
+                  </button>
+                )}
               </div>
             </>
           )}
@@ -1163,66 +1681,146 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
         </div>
       )}
 
-      {/* Attachment preview row */}
+      {/* Staged 88×88 attachment tray with drag-reorder, video poster, FileKindIcon & click-to-preview */}
       {draft.attachments.length > 0 && (
-        <div className="mb-2 flex items-center gap-2 overflow-x-auto pb-1">
-          {draft.attachments.map((att) => (
-            <div
-              key={att.id}
-              data-testid={`composer-attachment-${att.id}`}
-              className={`relative w-16 h-16 rounded-[12px] border bg-[var(--rok-bg-card)] overflow-hidden shrink-0 flex items-center justify-center ${
-                att.status === 'error' ? 'border-[var(--rok-danger)]' : 'border-[var(--rok-border)]'
-              }`}
-            >
-              {att.previewDataUrl ? (
-                <img src={att.previewDataUrl} alt={att.name} className="w-full h-full object-cover" />
-              ) : (
-                <div className="p-1.5 text-center">
-                  <FilePlus className="w-4 h-4 mx-auto text-[var(--rok-text-muted)]" />
-                  <div className="text-[10px] truncate w-12 mt-0.5">{att.name}</div>
-                </div>
-              )}
+        <div
+          data-testid="composer-staged-tray"
+          className="mb-2 flex items-center gap-2 overflow-x-auto pb-1"
+        >
+          {draft.attachments.map((att, idx) => {
+            const isVideo = att.mimeType.startsWith('video/') || VIDEO_EXT.test(att.name);
+            const isImage = att.mimeType.startsWith('image/') || IMAGE_EXT.test(att.name);
+            const vMeta = videoMetaMap[att.id];
+            const previewKind = detectDocumentPreviewKind(att.name, att.mimeType);
+            const canPreview = isImage || isVideo || Boolean(previewKind);
 
-              {att.status === 'uploading' && (
-                <div className="absolute inset-0 bg-black/50 text-white flex flex-col items-center justify-center text-[10px] font-mono">
-                  <Loader2 className="w-4 h-4 animate-spin mb-0.5" />
-                  <span>{att.uploadProgress ?? 0}%</span>
-                </div>
-              )}
+            const handlePreviewTile = () => {
+              if (isImage && att.previewDataUrl) {
+                const imgItems = draft.attachments
+                  .filter((a) => (a.mimeType.startsWith('image/') || IMAGE_EXT.test(a.name)) && a.previewDataUrl)
+                  .map((a) => ({ id: a.id, name: a.name, src: a.previewDataUrl! }));
+                const imgIdx = Math.max(0, imgItems.findIndex((x) => x.id === att.id));
+                if (imgItems.length > 0) openLightbox(imgItems, imgIdx);
+              } else if (isVideo && vMeta?.blobUrl) {
+                openLightbox(
+                  [
+                    {
+                      id: att.id,
+                      name: att.name,
+                      src: vMeta.blobUrl,
+                      kind: 'video',
+                      posterUrl: vMeta.posterUrl,
+                    },
+                  ],
+                  0,
+                );
+              } else if (previewKind) {
+                setStagedDocPreview({
+                  name: att.name,
+                  mimeType: att.mimeType,
+                  path: att.committedPath,
+                  file: attachmentFilesRef.current.get(att.id),
+                });
+              }
+            };
 
-              {att.status === 'error' && (
+            return (
+              <div
+                key={att.id}
+                draggable
+                onDragStart={() => {
+                  dragIdxRef.current = idx;
+                }}
+                onDragOver={(e) => {
+                  e.preventDefault();
+                }}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  if (dragIdxRef.current !== null && dragIdxRef.current !== idx) {
+                    reorderDraftAttachments(agent.id, dragIdxRef.current, idx);
+                  }
+                  dragIdxRef.current = null;
+                }}
+                data-testid={`composer-attachment-${att.id}`}
+                className={`relative w-[88px] h-[88px] rounded-[14px] border bg-[var(--rok-bg-card)] overflow-hidden shrink-0 flex items-center justify-center group/tile ${
+                  att.status === 'error' ? 'border-[var(--rok-danger)]' : 'border-[var(--rok-border)]'
+                }`}
+              >
                 <button
                   type="button"
-                  data-testid={`composer-attachment-retry-${att.id}`}
-                  title={att.error || bi('点击重试上传', 'Retry upload', lang)}
-                  onClick={() => {
-                    const file = attachmentFilesRef.current.get(att.id);
-                    if (file) {
-                      void uploadSingleAttachment(att.id, file);
-                    } else {
-                      pushToast(att.error || bi('请重新选择文件上传', 'Please re-attach file to retry', lang), 'warning');
-                    }
-                  }}
-                  className="absolute inset-0 bg-[var(--rok-danger)]/80 text-white flex flex-col items-center justify-center text-[10px] font-semibold cursor-pointer hover:bg-[var(--rok-danger)]/90 transition"
+                  onClick={canPreview ? handlePreviewTile : undefined}
+                  className={`w-full h-full flex flex-col items-center justify-center p-1.5 ${
+                    canPreview ? 'cursor-pointer' : 'cursor-default'
+                  }`}
                 >
-                  <RefreshCw className="w-3.5 h-3.5 mb-0.5" />
-                  <span>{bi('重试', 'Retry', lang)}</span>
+                  {att.previewDataUrl ? (
+                    <img src={att.previewDataUrl} alt={att.name} className="w-full h-full object-cover rounded-[10px]" />
+                  ) : isVideo ? (
+                    <div className="relative w-full h-full rounded-[10px] bg-black/90 overflow-hidden flex items-center justify-center">
+                      {vMeta?.posterUrl ? (
+                        <img src={vMeta.posterUrl} alt={att.name} className="w-full h-full object-cover" />
+                      ) : (
+                        <FileKindIcon filename={att.name} mimeType={att.mimeType} size="sm" />
+                      )}
+                      <VideoDurationPill
+                        durationSec={vMeta?.durationSec}
+                        className="absolute bottom-1 left-1"
+                      />
+                    </div>
+                  ) : (
+                    <>
+                      <FileKindIcon filename={att.name} mimeType={att.mimeType} size="sm" />
+                      <div className="text-[10px] truncate w-[74px] mt-1 text-center text-[var(--rok-text-secondary)]">
+                        {att.name}
+                      </div>
+                    </>
+                  )}
                 </button>
-              )}
 
-              <button
-                type="button"
-                onClick={() => {
-                  attachmentFilesRef.current.delete(att.id);
-                  removeDraftAttachment(agent.id, att.id);
-                }}
-                aria-label="Remove attachment"
-                className="absolute top-0.5 right-0.5 w-5 h-5 rounded-full bg-black/70 text-white flex items-center justify-center cursor-pointer z-10"
-              >
-                <X className="w-3 h-3" />
-              </button>
-            </div>
-          ))}
+                {att.status === 'uploading' && (
+                  <div className="absolute inset-0 bg-black/50 text-white flex flex-col items-center justify-center text-[10px] font-mono">
+                    <Loader2 className="w-4 h-4 animate-spin mb-0.5" />
+                    <span>{att.uploadProgress ?? 0}%</span>
+                  </div>
+                )}
+
+                {att.status === 'error' && (
+                  <button
+                    type="button"
+                    data-testid={`composer-attachment-retry-${att.id}`}
+                    title={att.error || bi('点击重试上传', 'Retry upload', lang)}
+                    onClick={() => {
+                      const file = attachmentFilesRef.current.get(att.id);
+                      if (file) {
+                        void uploadSingleAttachment(att.id, file);
+                      } else {
+                        pushToast(att.error || bi('请重新选择文件上传', 'Please re-attach file to retry', lang), 'warning');
+                      }
+                    }}
+                    className="absolute inset-0 bg-[var(--rok-danger)]/80 text-white flex flex-col items-center justify-center text-[10px] font-semibold cursor-pointer hover:bg-[var(--rok-danger)]/90 transition"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5 mb-0.5" />
+                    <span>{bi('重试', 'Retry', lang)}</span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    attachmentFilesRef.current.delete(att.id);
+                    if (vMeta?.blobUrl && typeof URL.revokeObjectURL === 'function') {
+                      URL.revokeObjectURL(vMeta.blobUrl);
+                    }
+                    removeDraftAttachment(agent.id, att.id);
+                  }}
+                  aria-label="Remove attachment"
+                  className="absolute top-1 right-1 w-5 h-5 rounded-full bg-black/70 text-white flex items-center justify-center cursor-pointer z-10 hover:bg-black"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </div>
+            );
+          })}
         </div>
       )}
 
@@ -1256,8 +1854,20 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
           {attachOpen && (
             <div
               data-testid="composer-attach-popover"
-              className="rok-pop-glass rok-pop-spring absolute bottom-11 left-0 w-48 rounded-[16px] p-1.5 z-30 text-[13.5px] overflow-hidden"
+              className="rok-pop-glass rok-pop-spring absolute bottom-11 left-0 w-52 rounded-[16px] p-1.5 z-30 text-[13.5px] overflow-hidden"
             >
+              <button
+                type="button"
+                data-testid="composer-attach-media-btn"
+                onClick={() => {
+                  setAttachOpen(false);
+                  imageInputRef.current?.click();
+                }}
+                className="w-full px-2.5 py-2 rounded-[10px] flex items-center gap-2.5 hover:bg-[#1c1c1c0d] dark:hover:bg-white/10 text-left cursor-pointer transition"
+              >
+                <ImageIcon className="w-4 h-4 text-[var(--rok-blue-accent)] shrink-0" />
+                <span className="text-[var(--rok-text-primary)]">{bi('照片或视频', 'Photo or video', lang)}</span>
+              </button>
               <button
                 type="button"
                 data-testid="composer-attach-file-btn"
@@ -1268,7 +1878,7 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
                 className="w-full px-2.5 py-2 rounded-[10px] flex items-center gap-2.5 hover:bg-[#1c1c1c0d] dark:hover:bg-white/10 text-left cursor-pointer transition"
               >
                 <Paperclip className="w-4 h-4 text-[#8e8e93] shrink-0" />
-                <span className="text-[var(--rok-text-primary)]">{bi('添加附件', 'Add attachment', lang)}</span>
+                <span className="text-[var(--rok-text-primary)]">{bi('选择文件', 'Choose file', lang)}</span>
               </button>
               <button
                 type="button"
@@ -1336,8 +1946,20 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
           }}
         />
 
-        {/* Textarea + inline mirrored ghost completion overlay */}
+        {/* Textarea + inline highlight mirror (@BotName / /skill / ghost completion) + 4-line expand toggle */}
         <div className="flex-1 min-w-0 relative py-1.5">
+          {showExpandToggle && (
+            <button
+              type="button"
+              data-testid="composer-expand-btn"
+              onClick={() => setFullscreenEditorOpen(true)}
+              aria-label={bi('全屏编辑', 'Expand editor', lang)}
+              title={bi('全屏编辑', 'Expand editor', lang)}
+              className="absolute top-1 right-0 z-30 w-6 h-6 rounded-full bg-[var(--rok-bg-surface-2)]/90 text-[var(--rok-text-muted)] hover:text-[var(--rok-text-primary)] flex items-center justify-center cursor-pointer transition"
+            >
+              <Maximize2 className="w-3.5 h-3.5" />
+            </button>
+          )}
           <textarea
             ref={textareaRef}
             data-testid="composer-input"
@@ -1351,7 +1973,7 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
               setIsComposing(false);
               syncCaretAtEnd();
             }}
-            onScroll={syncGhostScrollTop}
+            onScroll={syncMirrorScrollTop}
             onPaste={(e) => {
               const pastedImages: File[] = [];
               if (e.clipboardData?.files && e.clipboardData.files.length > 0) {
@@ -1378,10 +2000,12 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
             onKeyUp={syncCaretAtEnd}
             onChange={(e) => {
               const next = e.target.value;
+              const nextCaret = e.target.selectionStart ?? next.length;
               setDraftText(agent.id, next);
+              setCaretPos(nextCaret);
               setDismissedGhostForText(null);
-              const atEnd =
-                e.target.selectionStart === next.length && e.target.selectionEnd === next.length;
+              setDismissedTriggerKey(null);
+              const atEnd = nextCaret === next.length && (e.target.selectionEnd ?? next.length) === next.length;
               setCaretAtEnd(atEnd);
               if (!atEnd) {
                 setGhostCompletion('');
@@ -1401,10 +2025,72 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
                   setGhostCompletion('');
                 }
               }
-              syncGhostScrollTop();
+              syncMirrorScrollTop();
             }}
             onKeyDown={(e) => {
               const composing = isComposing || e.nativeEvent.isComposing;
+
+              // Keyboard navigation in @ / : autocomplete popups
+              if (!composing && activeMenuCount > 0) {
+                if (e.key === 'ArrowDown') {
+                  e.preventDefault();
+                  setActiveMenuIndex((i) => (i + 1) % activeMenuCount);
+                  return;
+                }
+                if (e.key === 'ArrowUp') {
+                  e.preventDefault();
+                  setActiveMenuIndex((i) => (i - 1 + activeMenuCount) % activeMenuCount);
+                  return;
+                }
+                if (e.key === 'Enter' || e.key === 'Tab') {
+                  e.preventDefault();
+                  if (mentionCandidates.length > 0) {
+                    const picked = mentionCandidates[Math.min(activeMenuIndex, mentionCandidates.length - 1)];
+                    if (picked) selectMentionCandidate(picked);
+                  } else if (slashCandidates.length > 0) {
+                    const picked = slashCandidates[Math.min(activeMenuIndex, slashCandidates.length - 1)];
+                    if (picked) selectSlashCandidate(picked);
+                  } else if (emojiCandidates.length > 0) {
+                    const picked = emojiCandidates[Math.min(activeMenuIndex, emojiCandidates.length - 1)];
+                    if (picked) selectEmojiCandidate(picked);
+                  }
+                  return;
+                }
+                if (e.key === 'Escape' && activeTrigger) {
+                  e.preventDefault();
+                  setDismissedTriggerKey(
+                    `${activeTrigger.kind}:${activeTrigger.startIndex}:${activeTrigger.query}`,
+                  );
+                  return;
+                }
+              }
+
+              // Atomic Backspace chip delete
+              if (!composing && e.key === 'Backspace') {
+                const el = e.currentTarget;
+                const selStart = el.selectionStart ?? 0;
+                const selEnd = el.selectionEnd ?? 0;
+                if (selStart === selEnd && selStart > 0) {
+                  const chipRange = findAtomicChipRangeBeforeCaret(
+                    draft.text,
+                    selStart,
+                    validMentionNames,
+                    validCommandNames,
+                  );
+                  if (chipRange) {
+                    e.preventDefault();
+                    const updated =
+                      draft.text.slice(0, chipRange.start) + draft.text.slice(chipRange.end);
+                    setDraftText(agent.id, updated);
+                    setCaretPos(chipRange.start);
+                    requestAnimationFrame(() => {
+                      el.setSelectionRange(chipRange.start, chipRange.start);
+                    });
+                    return;
+                  }
+                }
+              }
+
               if (e.key === 'Escape' && ghostCompletion) {
                 e.preventDefault();
                 setDismissedGhostForText(draft.text);
@@ -1426,39 +2112,43 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
               }
             }}
             placeholder={bi(`给 ${agent.name} 发消息`, `Message ${agent.name}`, lang)}
-            className="relative z-10 w-full bg-transparent text-[15px] leading-[1.45] outline-none resize-none max-h-[144px] placeholder:text-[#8e8e93] block"
+            className={`relative z-10 w-full bg-transparent text-[15px] leading-[1.45] outline-none resize-none max-h-[240px] placeholder:text-[#8e8e93] block ${
+              showExpandToggle ? 'pr-7' : ''
+            } ${draft.text ? 'text-transparent caret-[var(--rok-text-primary)] selection:bg-[var(--rok-blue-accent)]/25' : ''}`}
           />
-          {ghostCompletion && !isComposing && caretAtEnd && (
+
+          {/* Synchronized highlight mirror + ghost completion overlay */}
+          {(draft.text || (ghostCompletion && !isComposing && caretAtEnd)) && (
             <div
-              ref={ghostOverlayRef}
-              data-testid="composer-ghost-overlay"
+              ref={mirrorOverlayRef}
+              data-testid="composer-highlight-mirror"
               aria-hidden="true"
-              className="pointer-events-none absolute inset-0 py-1.5 z-20 overflow-hidden text-[15px] leading-[1.45]"
+              className={`pointer-events-none absolute inset-0 py-1.5 z-0 overflow-hidden text-[15px] leading-[1.45] whitespace-pre-wrap break-words text-[var(--rok-text-primary)] ${
+                showExpandToggle ? 'pr-7' : ''
+              }`}
             >
-              {beforeLastLine && (
-                <span className="invisible whitespace-pre-wrap break-words block">{beforeLastLine}</span>
-              )}
-              <div className="flex items-baseline min-w-0 whitespace-nowrap overflow-hidden">
-                <span className="invisible whitespace-pre shrink-0">{activeLine}</span>
-                <span
-                  data-testid="composer-ghost-text"
-                  onClick={acceptGhostCompletion}
-                  style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
-                  className="pointer-events-auto cursor-pointer text-[var(--rok-text-muted)]/60 min-w-0"
-                >
-                  {ghostCompletion}
+              {highlightedMirrorNodes}
+              {ghostCompletion && !isComposing && caretAtEnd && (
+                <span data-testid="composer-ghost-overlay" className="inline">
+                  <span
+                    data-testid="composer-ghost-text"
+                    onClick={acceptGhostCompletion}
+                    className="pointer-events-auto cursor-pointer text-[var(--rok-text-muted)]/60"
+                  >
+                    {ghostCompletion}
+                  </span>
+                  <button
+                    type="button"
+                    tabIndex={-1}
+                    data-testid="composer-ghost-tab-hint"
+                    onClick={acceptGhostCompletion}
+                    aria-label={bi('接受补全', 'Accept completion', lang)}
+                    className="pointer-events-auto cursor-pointer ml-1.5 inline-flex items-center px-1.5 py-0 rounded border border-[var(--rok-border)] bg-[var(--rok-bg-surface-2)]/85 text-[10.5px] leading-[1.4] font-mono text-[var(--rok-text-muted)] align-baseline hover:text-[var(--rok-text-primary)]"
+                  >
+                    Tab
+                  </button>
                 </span>
-                <button
-                  type="button"
-                  tabIndex={-1}
-                  data-testid="composer-ghost-tab-hint"
-                  onClick={acceptGhostCompletion}
-                  aria-label={bi('接受补全', 'Accept completion', lang)}
-                  className="pointer-events-auto cursor-pointer ml-1.5 shrink-0 inline-flex items-center px-1.5 py-0 rounded border border-[var(--rok-border)] bg-[var(--rok-bg-surface-2)]/85 text-[10.5px] leading-[1.4] font-mono text-[var(--rok-text-muted)] align-baseline hover:text-[var(--rok-text-primary)]"
-                >
-                  Tab
-                </button>
-              </div>
+              )}
             </div>
           )}
         </div>
@@ -1493,9 +2183,56 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
               key="mic"
               type="button"
               data-testid="composer-mic-btn"
-              onClick={() => void toggleDictation()}
+              onPointerDown={(e) => {
+                if (dictating || e.button !== 0) return;
+                pointerHoldRef.current = { startX: e.clientX, startY: e.clientY, active: false };
+                if (holdTimerRef.current) clearTimeout(holdTimerRef.current);
+                holdTimerRef.current = setTimeout(() => {
+                  if (!pointerHoldRef.current) return;
+                  pointerHoldRef.current.active = true;
+                  void startDictationRecording();
+                }, 220);
+              }}
+              onPointerMove={(e) => {
+                const h = pointerHoldRef.current;
+                if (!h || !h.active) return;
+                const dx = e.clientX - h.startX;
+                const dy = e.clientY - h.startY;
+                setHoldSlideCancel(dx < -60);
+                if (dy < -48) {
+                  setDictationLocked(true);
+                  pointerHoldRef.current = null;
+                }
+              }}
+              onPointerUp={() => {
+                if (holdTimerRef.current) {
+                  clearTimeout(holdTimerRef.current);
+                  holdTimerRef.current = null;
+                }
+                const h = pointerHoldRef.current;
+                pointerHoldRef.current = null;
+                if (h?.active) {
+                  if (holdSlideCancel) {
+                    cancelDictation();
+                  } else {
+                    stopDictation(false);
+                  }
+                }
+              }}
+              onPointerCancel={() => {
+                if (holdTimerRef.current) {
+                  clearTimeout(holdTimerRef.current);
+                  holdTimerRef.current = null;
+                }
+                pointerHoldRef.current = null;
+                setHoldSlideCancel(false);
+              }}
+              onClick={() => {
+                if (pointerHoldRef.current?.active) return;
+                void toggleDictation();
+              }}
               aria-label={bi('语音输入', 'Dictate', lang)}
-              title={bi('语音输入', 'Voice dictation', lang)}
+              title={bi('点按或长按语音输入', 'Tap or hold to dictate', lang)}
               className={`rok-spring-pop w-8 h-8 rounded-full flex items-center justify-center transition cursor-pointer shrink-0 ${
                 dictating
                   ? 'bg-[var(--rok-danger)] text-white animate-pulse'
@@ -1507,6 +2244,67 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
           ) : null}
         </div>
       </div>
+
+      {/* Fullscreen Editor Modal (>= 4 lines) */}
+      <Modal
+        open={fullscreenEditorOpen}
+        onClose={() => setFullscreenEditorOpen(false)}
+        title={bi(`编辑发给 ${agent.name} 的消息`, `Compose message to ${agent.name}`, lang)}
+        maxWidthClass="max-w-2xl"
+        testId="composer-fullscreen-modal"
+      >
+        <div className="p-4 space-y-3">
+          <textarea
+            data-testid="composer-fullscreen-input"
+            rows={12}
+            value={draft.text}
+            onChange={(e) => setDraftText(agent.id, e.target.value)}
+            placeholder={bi(`给 ${agent.name} 发消息`, `Message ${agent.name}`, lang)}
+            className="w-full p-3 rounded-[14px] bg-[var(--rok-bg-surface-2)] text-[15px] leading-[1.5] outline-none resize-y border border-[var(--rok-border-subtle)]"
+          />
+          <div className="flex items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={() => setFullscreenEditorOpen(false)}
+              className="h-9 px-3.5 rounded-full bg-[var(--rok-bg-surface-2)] text-[13px] font-medium inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <Minimize2 className="w-3.5 h-3.5" />
+              <span>{bi('收起', 'Collapse', lang)}</span>
+            </button>
+            <button
+              type="button"
+              data-testid="composer-fullscreen-send-btn"
+              disabled={!canSend}
+              onClick={() => {
+                setFullscreenEditorOpen(false);
+                handleSend();
+              }}
+              className="h-9 px-4 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-[13px] font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-40"
+            >
+              <ArrowUp className="w-4 h-4" />
+              <span>{bi('发送', 'Send', lang)}</span>
+            </button>
+          </div>
+        </div>
+      </Modal>
+
+      {/* Staged File Preview Modal */}
+      {stagedDocPreview && (
+        <DocumentPreviewModal
+          open
+          onClose={() => setStagedDocPreview(null)}
+          agentId={agent.id}
+          name={stagedDocPreview.name}
+          mimeType={stagedDocPreview.mimeType}
+          path={stagedDocPreview.path}
+          loadBase64={
+            stagedDocPreview.file
+              ? async () => arrayBufferToBase64(await readBlobAsArrayBuffer(stagedDocPreview.file!))
+              : undefined
+          }
+          lang={lang}
+        />
+      )}
     </div>
   );
 };

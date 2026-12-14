@@ -172,9 +172,17 @@ internal fun buildVisibleWhitespaceCode(raw: String, codeColor: Color, markerCol
     }
 }
 
+data class ApprovalStackPagerState(
+    val current: Int,
+    val total: Int,
+    val onPrev: () -> Unit,
+    val onNext: () -> Unit
+)
+
 /**
- * Stack pager wrapping 2+ consecutive pending [NormalizedChatItem.ApprovalCard] items
- * with `‹ 1 / N ›` stepper and `"Allow all N"` support in [CardSplitAction].
+ * Stack pager wrapping 2+ consecutive [NormalizedChatItem.ApprovalCard] items:
+ * - Embeds `‹ 1 / N ›` stepper into CardActions leading slot
+ * - Collapses a fully settled stack into a single batch [CardSettledRow]
  */
 @Composable
 fun ApprovalStackCard(
@@ -197,97 +205,104 @@ fun ApprovalStackCard(
     val colors = RokBotPalette
     val haptics = rememberRokBotHaptics()
     var activeIndex by remember(items.size) { mutableIntStateOf(0) }
+    val localStatuses = remember(items.map { it.entryId }) { mutableStateMapOf<String, Pair<String, String?>>() }
+    var showBatchSheet by remember { mutableStateOf(false) }
+
+    val allSettled = items.all { card ->
+        (localStatuses[card.entryId]?.first ?: card.status) != "pending"
+    }
+    if (allSettled) {
+        val approvedCount = items.count { (localStatuses[it.entryId]?.first ?: it.status) == "approved" }
+        val batchStatus = if (approvedCount == items.size) "approved" else "denied"
+        val firstCard = items.first()
+        val firstMeta = resolveApprovalSourceMeta(firstCard.approvalType, firstCard.connectorName)
+        Surface(
+            shape = RoundedCornerShape(RokBotRadius.card),
+            color = colors.bgCard,
+            border = BorderStroke(RokBotSize.border, colors.border),
+            modifier = modifier.fillMaxWidth()
+        ) {
+            CardSettledRow(
+                title = tr(
+                    "已处理 ${items.size} 项操作 ($approvedCount 项允许)",
+                    "Settled ${items.size} approvals ($approvedCount allowed)"
+                ),
+                status = batchStatus,
+                decision = null,
+                icon = firstMeta.icon,
+                onClick = {
+                    haptics.tick()
+                    showBatchSheet = true
+                }
+            )
+        }
+        if (showBatchSheet) {
+            ApprovalDetailSheet(
+                item = items.first().copy(
+                    status = batchStatus,
+                    title = tr("${items.size} 项操作摘要", "${items.size} Actions Summary")
+                ),
+                codeText = items.joinToString("\n\n") { it.title + (it.command?.let { c -> "\n$c" } ?: "") },
+                onDismiss = { showBatchSheet = false }
+            )
+        }
+        return
+    }
+
     val safeIdx = activeIndex.coerceIn(0, items.lastIndex)
     val activeItem = items[safeIdx]
-
-    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Text(
-                text = tr("${items.size} 项待确认操作", "${items.size} pending approvals"),
-                color = colors.textSecondary,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.SemiBold
-            )
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Surface(
-                    onClick = {
-                        if (safeIdx > 0) {
-                            haptics.tick()
-                            activeIndex = safeIdx - 1
-                        }
-                    },
-                    enabled = safeIdx > 0,
-                    shape = CircleShape,
-                    color = colors.bgSurface2,
-                    modifier = Modifier.size(26.dp)
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            Icons.Rounded.ChevronLeft,
-                            contentDescription = tr("上一项", "Previous"),
-                            tint = if (safeIdx > 0) colors.textPrimary else colors.textMuted.copy(alpha = 0.4f),
-                            modifier = Modifier.size(16.dp)
-                        )
-                    }
-                }
-                Text(
-                    text = "${safeIdx + 1} / ${items.size}",
-                    color = colors.textSecondary,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    style = TextStyle(fontFeatureSettings = "tnum")
-                )
-                Surface(
-                    onClick = {
-                        if (safeIdx < items.lastIndex) {
-                            haptics.tick()
-                            activeIndex = safeIdx + 1
-                        }
-                    },
-                    enabled = safeIdx < items.lastIndex,
-                    shape = CircleShape,
-                    color = colors.bgSurface2,
-                    modifier = Modifier.size(26.dp)
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            Icons.Rounded.ChevronRight,
-                            contentDescription = tr("下一项", "Next"),
-                            tint = if (safeIdx < items.lastIndex) colors.textPrimary else colors.textMuted.copy(alpha = 0.4f),
-                            modifier = Modifier.size(16.dp)
-                        )
-                    }
-                }
+    val pendingCount = items.count { (localStatuses[it.entryId]?.first ?: it.status) == "pending" }
+    val pager = ApprovalStackPagerState(
+        current = safeIdx + 1,
+        total = items.size,
+        onPrev = {
+            if (safeIdx > 0) {
+                haptics.tick()
+                activeIndex = safeIdx - 1
+            }
+        },
+        onNext = {
+            if (safeIdx < items.lastIndex) {
+                haptics.tick()
+                activeIndex = safeIdx + 1
             }
         }
+    )
 
-        ApprovalCardView(
-            item = activeItem,
-            totalPendingInStack = items.size,
-            onResolveAsync = { decision, extra ->
-                if (decision == "allow-all") {
-                    var lastRes: Result<Unit> = Result.success(Unit)
-                    for (pending in items) {
+    ApprovalCardView(
+        item = activeItem,
+        totalPendingInStack = pendingCount.coerceAtLeast(1),
+        stackPager = pager,
+        onResolveAsync = { decision, extra ->
+            if (decision == "allow-all") {
+                var lastRes: Result<Unit> = Result.success(Unit)
+                for (pending in items) {
+                    if ((localStatuses[pending.entryId]?.first ?: pending.status) == "pending") {
                         lastRes = onResolve(pending, "allow-once", extra)
-                        if (lastRes.isFailure) break
+                        if (lastRes.isSuccess) {
+                            localStatuses[pending.entryId] = "approved" to "allow-once"
+                        } else {
+                            break
+                        }
                     }
-                    lastRes
-                } else {
-                    onResolve(activeItem, decision, extra)
                 }
-            },
-            onOpenComputer = onOpenComputer
-        )
-    }
+                lastRes
+            } else {
+                val res = onResolve(activeItem, decision, extra)
+                if (res.isSuccess) {
+                    val settledSt = if (decision == "deny") "denied" else "approved"
+                    localStatuses[activeItem.entryId] = settledSt to decision
+                    val nextPending = items.indexOfFirst {
+                        it.entryId != activeItem.entryId && (localStatuses[it.entryId]?.first ?: it.status) == "pending"
+                    }
+                    if (nextPending >= 0) activeIndex = nextPending
+                }
+                res
+            }
+        },
+        onOpenComputer = onOpenComputer,
+        modifier = modifier
+    )
 }
 
 @Composable
@@ -295,6 +310,7 @@ fun ApprovalCardView(
     item: NormalizedChatItem.ApprovalCard,
     onResolve: (decision: String) -> Unit = {},
     totalPendingInStack: Int = 1,
+    stackPager: ApprovalStackPagerState? = null,
     onResolveAsync: (suspend (decision: String, extraPayload: JsonObject?) -> Result<Unit>)? = null,
     onOpenComputer: ((String?) -> Unit)? = null,
     modifier: Modifier = Modifier
@@ -388,8 +404,8 @@ fun ApprovalCardView(
         AnimatedContent(
             targetState = effectiveStatus != "pending",
             transitionSpec = {
-                fadeIn(tween(220, easing = FastOutSlowInEasing)) togetherWith
-                    fadeOut(tween(160, easing = FastOutSlowInEasing))
+                fadeIn(tween(260, easing = FastOutSlowInEasing)) togetherWith
+                    fadeOut(tween(260, easing = FastOutSlowInEasing))
             },
             label = "approval_settled_crossfade"
         ) { isSettled ->
@@ -398,6 +414,7 @@ fun ApprovalCardView(
                     title = item.title,
                     status = effectiveStatus,
                     decision = effectiveDecision,
+                    icon = sourceMeta.icon,
                     onClick = {
                         haptics.tick()
                         showDetailSheet = true
@@ -463,22 +480,49 @@ fun ApprovalCardView(
                         )
                     }
 
-                    // Code / Detail box with SelectionContainer + Copy + visible leading/trailing whitespace
+                    // Collapsible ApprovalDetails toggle + code box (no inline SelectionContainer)
                     if (codeText.isNotBlank()) {
                         Spacer(Modifier.height(10.dp))
-                        val codeColor = if (colors.isDark) APPROVAL_CODE_DARK else APPROVAL_CODE_LIGHT
-                        val markerColor = colors.textMuted.copy(alpha = 0.7f)
-                        val annotatedCode = remember(codeText, codeColor, markerColor) {
-                            buildVisibleWhitespaceCode(codeText, codeColor, markerColor)
-                        }
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = colors.bgSurface2,
-                            border = BorderStroke(RokBotSize.border, colors.border),
-                            modifier = Modifier.fillMaxWidth()
+                        var detailsExpanded by remember(item.entryId) { mutableStateOf(true) }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    haptics.tick()
+                                    detailsExpanded = !detailsExpanded
+                                }
+                                .padding(vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Box(modifier = Modifier.fillMaxWidth()) {
-                                SelectionContainer {
+                            Text(
+                                text = tr("详情", "Details"),
+                                color = colors.textMuted,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Icon(
+                                imageVector = if (detailsExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                contentDescription = null,
+                                tint = colors.textMuted,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                        androidx.compose.animation.AnimatedVisibility(visible = detailsExpanded) {
+                            val codeColor = if (colors.isDark) APPROVAL_CODE_DARK else APPROVAL_CODE_LIGHT
+                            val markerColor = colors.textMuted.copy(alpha = 0.7f)
+                            val annotatedCode = remember(codeText, codeColor, markerColor) {
+                                buildVisibleWhitespaceCode(codeText, codeColor, markerColor)
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = colors.bgSurface2,
+                                border = BorderStroke(RokBotSize.border, colors.border),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 6.dp)
+                            ) {
+                                Box(modifier = Modifier.fillMaxWidth()) {
                                     Text(
                                         text = annotatedCode,
                                         fontFamily = FontFamily.Monospace,
@@ -488,24 +532,24 @@ fun ApprovalCardView(
                                             .fillMaxWidth()
                                             .padding(start = 12.dp, end = 40.dp, top = 10.dp, bottom = 10.dp)
                                     )
-                                }
-                                IconButton(
-                                    onClick = {
-                                        haptics.tick()
-                                        copyToClipboard(context, codeText)
-                                        Toast.makeText(context, if (isZh) "已复制" else "Copied", Toast.LENGTH_SHORT).show()
-                                    },
-                                    modifier = Modifier
-                                        .align(Alignment.TopEnd)
-                                        .padding(2.dp)
-                                        .size(32.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.ContentCopy,
-                                        contentDescription = tr("复制", "Copy"),
-                                        tint = colors.textMuted,
-                                        modifier = Modifier.size(15.dp)
-                                    )
+                                    IconButton(
+                                        onClick = {
+                                            haptics.tick()
+                                            copyToClipboard(context, codeText)
+                                            Toast.makeText(context, if (isZh) "已复制" else "Copied", Toast.LENGTH_SHORT).show()
+                                        },
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .padding(2.dp)
+                                            .size(32.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.ContentCopy,
+                                            contentDescription = tr("复制", "Copy"),
+                                            tint = colors.textMuted,
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -694,6 +738,9 @@ fun ApprovalCardView(
                             }
                         } else if (isNarrow) {
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                if (stackPager != null) {
+                                    StackPagerLeadingSlot(pager = stackPager)
+                                }
                                 CardSplitAction(
                                     primaryLabel = tr("允许一次", "Allow once"),
                                     height = btnHeight,
@@ -702,6 +749,7 @@ fun ApprovalCardView(
                                     primaryInk = primaryOnTint,
                                     answerLock = answerLock,
                                     totalPendingInStack = totalPendingInStack,
+                                    rulePreview = item.rulePreview,
                                     onPrimary = { triggerResolve("allow-once") },
                                     onAlways = { triggerResolve("always") },
                                     onAllowAll = { triggerResolve("allow-all") }
@@ -719,6 +767,10 @@ fun ApprovalCardView(
                                 horizontalArrangement = Arrangement.End,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
+                                if (stackPager != null) {
+                                    StackPagerLeadingSlot(pager = stackPager)
+                                    Spacer(Modifier.weight(1f))
+                                }
                                 GhostDenyButton(
                                     height = btnHeight,
                                     answerLock = answerLock,
@@ -733,6 +785,7 @@ fun ApprovalCardView(
                                     primaryInk = primaryOnTint,
                                     answerLock = answerLock,
                                     totalPendingInStack = totalPendingInStack,
+                                    rulePreview = item.rulePreview,
                                     onPrimary = { triggerResolve("allow-once") },
                                     onAlways = { triggerResolve("always") },
                                     onAllowAll = { triggerResolve("allow-all") }
@@ -810,6 +863,7 @@ fun CardSplitAction(
     primaryInk: Color,
     answerLock: ApprovalAnswerLock,
     totalPendingInStack: Int,
+    rulePreview: String? = null,
     onPrimary: () -> Unit,
     onAlways: () -> Unit,
     onAllowAll: () -> Unit
@@ -934,7 +988,7 @@ fun CardSplitAction(
                             )
                             SplitPopoverRow(
                                 title = tr("始终允许", "Allow always"),
-                                subtitle = tr("添加到你的允许规则", "Adds to your Allow rules"),
+                                subtitle = rulePreview?.takeIf { it.isNotBlank() } ?: tr("添加到你的允许规则", "Adds to your Allow rules"),
                                 icon = Icons.Rounded.VerifiedUser,
                                 onClick = {
                                     showMenu = false
@@ -1013,10 +1067,60 @@ private fun SplitPopoverRow(
 }
 
 @Composable
+private fun StackPagerLeadingSlot(pager: ApprovalStackPagerState) {
+    val colors = RokBotPalette
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Surface(
+            onClick = pager.onPrev,
+            enabled = pager.current > 1,
+            shape = CircleShape,
+            color = colors.bgSurface2,
+            modifier = Modifier.size(28.dp)
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    Icons.Rounded.ChevronLeft,
+                    contentDescription = tr("上一项", "Previous"),
+                    tint = if (pager.current > 1) colors.textPrimary else colors.textMuted.copy(alpha = 0.4f),
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+        }
+        Text(
+            text = "${pager.current}/${pager.total}",
+            color = colors.textSecondary,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold,
+            style = TextStyle(fontFeatureSettings = "tnum")
+        )
+        Surface(
+            onClick = pager.onNext,
+            enabled = pager.current < pager.total,
+            shape = CircleShape,
+            color = colors.bgSurface2,
+            modifier = Modifier.size(28.dp)
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    Icons.Rounded.ChevronRight,
+                    contentDescription = tr("下一项", "Next"),
+                    tint = if (pager.current < pager.total) colors.textPrimary else colors.textMuted.copy(alpha = 0.4f),
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
 fun CardSettledRow(
     title: String,
     status: String,
     decision: String?,
+    icon: ImageVector? = null,
     onClick: () -> Unit
 ) {
     val colors = RokBotPalette
@@ -1041,7 +1145,7 @@ fun CardSettledRow(
         verticalAlignment = Alignment.CenterVertically
     ) {
         Icon(
-            imageVector = if (status == "approved") Icons.Rounded.CheckCircle else Icons.Rounded.Block,
+            imageVector = icon ?: if (status == "approved") Icons.Rounded.CheckCircle else Icons.Rounded.Block,
             contentDescription = null,
             tint = if (status == "approved") colors.success else colors.textMuted,
             modifier = Modifier.size(18.dp)

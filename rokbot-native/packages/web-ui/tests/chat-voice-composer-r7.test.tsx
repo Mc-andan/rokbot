@@ -635,7 +635,8 @@ describe('Wave 21B 1:1 Desktop Shell, Sidebar, Cmd-K Search, Floating Chat Heade
 
     // Composer compact + menu items
     await userEvent.click(screen.getByTestId('composer-attach-btn'));
-    expect(screen.getByTestId('composer-attach-file-btn')).toHaveTextContent('添加附件');
+    expect(screen.getByTestId('composer-attach-file-btn')).toHaveTextContent('选择文件');
+    expect(screen.getByTestId('composer-attach-media-btn')).toHaveTextContent('照片或视频');
     expect(screen.getByTestId('composer-teach-task-btn')).toHaveTextContent('教它做一项任务');
     await userEvent.click(screen.getByTestId('composer-teach-task-btn'));
     expect((screen.getByTestId('composer-input') as HTMLTextAreaElement).value).toContain(
@@ -897,7 +898,7 @@ describe('Round 15 Web & Desktop Composer Cleanup, Header Phone, Phone-Call Moda
       />,
     );
 
-    expect(screen.getByTestId('audio-waveform-timer')).toHaveTextContent('0:00 / 0:04');
+    expect(screen.getByTestId('audio-waveform-timer')).toHaveTextContent('0:04');
     const track = screen.getByTestId('waveform-scrub-track');
 
     // Horizontal scrubbing drag (>= 6px) must NOT trigger transcript modal

@@ -14,6 +14,7 @@
 		74DB855CC26E62D70A9DE5DC /* BotDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 722A9DF475A36721A26FD93A /* BotDetailView.swift */; };
 		D69B95F6DF9FF84046C0CFD5 /* ChatView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3F62EF9046BE969AB3A26E01 /* ChatView.swift */; };
 		E0460A8101BFE0EBB12E074D /* ConnectorsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F4AB29E3B9EBB7C16C92A62B /* ConnectorsView.swift */; };
+		8F713F7310EDFE1967B81E79 /* FilePreviewSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6EBB5B199E81AB19E40457E9 /* FilePreviewSheet.swift */; };
 		5682A7E1070F8B640640FCC1 /* HomeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9C666FDBDED74B7E3B21DC87 /* HomeView.swift */; };
 		E87FD3BA9291B63F065CD7C9 /* LivingBrandViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = C337F1F52860CDFAC1F0EBA1 /* LivingBrandViews.swift */; };
 		1F5D3C6A4588A90D7C9018B5 /* MarkdownRenderer.swift in Sources */ = {isa = PBXBuildFile; fileRef = B248673DD5521D922E0666E1 /* MarkdownRenderer.swift */; };
@@ -40,6 +41,7 @@
 		722A9DF475A36721A26FD93A /* BotDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "BotDetailView.swift"; sourceTree = "<group>"; };
 		3F62EF9046BE969AB3A26E01 /* ChatView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ChatView.swift"; sourceTree = "<group>"; };
 		F4AB29E3B9EBB7C16C92A62B /* ConnectorsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ConnectorsView.swift"; sourceTree = "<group>"; };
+		6EBB5B199E81AB19E40457E9 /* FilePreviewSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "FilePreviewSheet.swift"; sourceTree = "<group>"; };
 		9C666FDBDED74B7E3B21DC87 /* HomeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "HomeView.swift"; sourceTree = "<group>"; };
 		C337F1F52860CDFAC1F0EBA1 /* LivingBrandViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "LivingBrandViews.swift"; sourceTree = "<group>"; };
 		B248673DD5521D922E0666E1 /* MarkdownRenderer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "MarkdownRenderer.swift"; sourceTree = "<group>"; };
@@ -94,6 +96,7 @@
 				722A9DF475A36721A26FD93A /* BotDetailView.swift */,
 				3F62EF9046BE969AB3A26E01 /* ChatView.swift */,
 				F4AB29E3B9EBB7C16C92A62B /* ConnectorsView.swift */,
+				6EBB5B199E81AB19E40457E9 /* FilePreviewSheet.swift */,
 				9C666FDBDED74B7E3B21DC87 /* HomeView.swift */,
 				C337F1F52860CDFAC1F0EBA1 /* LivingBrandViews.swift */,
 				B248673DD5521D922E0666E1 /* MarkdownRenderer.swift */,
@@ -217,6 +220,7 @@
 				74DB855CC26E62D70A9DE5DC /* BotDetailView.swift in Sources */,
 				D69B95F6DF9FF84046C0CFD5 /* ChatView.swift in Sources */,
 				E0460A8101BFE0EBB12E074D /* ConnectorsView.swift in Sources */,
+				8F713F7310EDFE1967B81E79 /* FilePreviewSheet.swift in Sources */,
 				5682A7E1070F8B640640FCC1 /* HomeView.swift in Sources */,
 				E87FD3BA9291B63F065CD7C9 /* LivingBrandViews.swift in Sources */,
 				1F5D3C6A4588A90D7C9018B5 /* MarkdownRenderer.swift in Sources */,

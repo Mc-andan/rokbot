@@ -8,6 +8,7 @@ import {
   FolderDown,
   Forward,
   Layers,
+  ListTree,
   Loader2,
   Monitor,
   MoreHorizontal,
@@ -42,7 +43,7 @@ import { PluginSlotRenderer } from '@/components/plugins/PluginSlotRenderer';
 import { ChatFindBar } from './ChatFindBar';
 import { Composer } from './Composer';
 import { downloadImagesAsZip } from './LightboxModal';
-import { ToolDetailDrawer } from './ToolDetailDrawer';
+import { ToolDetailDrawer, RunInspectorDrawer, type RunInspectorStep } from './ToolDetailDrawer';
 import { TranscriptList } from './TranscriptList';
 import {
   HiddenCallButton,
@@ -115,6 +116,8 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
     call: ToolCallTranscriptEntry;
     result?: ToolResultTranscriptEntry;
   } | null>(null);
+  const [inspectorOpen, setInspectorOpen] = useState(false);
+  const [toolSteps, setToolSteps] = useState<RunInspectorStep[]>([]);
 
   const agent = useMemo(
     () => agents.find((a) => a.id === selectedAgentId) ?? null,
@@ -795,6 +798,18 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
                 )}
                 <button
                   type="button"
+                  data-testid="chat-menu-inspector-btn"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    setInspectorOpen(true);
+                  }}
+                  className="w-full px-3.5 py-2 flex items-center gap-2.5 hover:bg-[var(--rok-bg-surface-2)] text-left cursor-pointer"
+                >
+                  <ListTree className="w-4 h-4" />
+                  <span>{bi('大纲与运行记录', 'Outline & Run Inspector', lang)}</span>
+                </button>
+                <button
+                  type="button"
                   onClick={() => {
                     setMenuOpen(false);
                     openDetailTab('context');
@@ -958,6 +973,7 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
         isGroup={agent.isGroup}
         highlightQuery={findOpen ? findQuery.trim() : ''}
         onOpenToolDrawer={(call, result) => setDrawerTool({ call, result })}
+        onToolStepsChange={setToolSteps}
         onOpenDetailTab={(tab) => {
           if (tab === 'computer') {
             openComputerModal(agent.id, { initialInteractive: true });
@@ -1059,6 +1075,16 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
             ))}
         </div>
       </Modal>
+
+      {/* Secondary Outline & Run Inspector drawer */}
+      <RunInspectorDrawer
+        open={inspectorOpen}
+        onClose={() => setInspectorOpen(false)}
+        steps={toolSteps}
+        entries={entries}
+        onInspectTool={(call, result) => setDrawerTool({ call, result })}
+        onJumpToEntry={(entryId) => setPendingJumpEntryId(entryId)}
+      />
 
       {/* Tool detail drawer */}
       <ToolDetailDrawer

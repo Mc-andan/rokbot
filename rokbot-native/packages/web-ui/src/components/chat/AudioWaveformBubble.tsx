@@ -4,10 +4,48 @@ import { bi } from '@/lib/i18n';
 import { Modal } from '@/components/common/Modal';
 import { MarkdownContent } from './MarkdownContent';
 
-export const WAVEFORM_BARS = [
-  0.34, 0.58, 0.42, 0.86, 0.65, 0.48, 0.92, 0.74, 0.52, 0.38, 0.79, 0.95,
-  0.62, 0.44, 0.84, 0.68, 0.51, 0.89, 0.71, 0.46, 0.63, 0.49, 0.76, 0.41,
-];
+export const WAVEFORM_BARS_44: number[] = Array.from({ length: 44 }, (_, i) => {
+  const seed = [
+    0.34, 0.58, 0.42, 0.86, 0.65, 0.48, 0.92, 0.74, 0.52, 0.38, 0.79, 0.95,
+    0.62, 0.44, 0.84, 0.68, 0.51, 0.89, 0.71, 0.46, 0.63, 0.49,
+  ];
+  return seed[i % seed.length]!;
+});
+
+export const WAVEFORM_BARS = WAVEFORM_BARS_44;
+
+export function resampleWaveformBars(peaks: number[] | undefined, targetCount = 44): number[] {
+  if (!peaks || peaks.length === 0) return WAVEFORM_BARS_44;
+  if (peaks.length === targetCount) {
+    return peaks.map((p) => (Number.isFinite(p) ? Math.min(1, Math.max(0.08, p)) : 0.2));
+  }
+  return Array.from({ length: targetCount }, (_, i) => {
+    const srcIdx = Math.min(peaks.length - 1, Math.floor((i / targetCount) * peaks.length));
+    const p = peaks[srcIdx] ?? 0.2;
+    return Number.isFinite(p) ? Math.min(1, Math.max(0.08, p)) : 0.2;
+  });
+}
+
+/** CJK-safe word/character segmentation for karaoke transcript highlighting. */
+export function segmentTranscriptWords(text: string): string[] {
+  const trimmed = text.trim();
+  if (!trimmed) return [];
+  const IntlAny = Intl as unknown as {
+    Segmenter?: new (
+      locale?: string,
+      opts?: { granularity: 'grapheme' | 'word' | 'sentence' },
+    ) => { segment: (input: string) => Iterable<{ segment: string }> };
+  };
+  if (typeof Intl !== 'undefined' && typeof IntlAny.Segmenter === 'function') {
+    const seg = new IntlAny.Segmenter(undefined, { granularity: 'word' });
+    const tokens: string[] = [];
+    for (const part of seg.segment(trimmed)) {
+      if (part.segment) tokens.push(part.segment);
+    }
+    return tokens;
+  }
+  return trimmed.match(/[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]|[^\s\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]+|\s+/g) ?? [trimmed];
+}
 
 export type WaveformSpeed = 1 | 1.5 | 2;
 
@@ -275,7 +313,7 @@ export const WaveformScrubBars: React.FC<WaveformBarsProps> = ({
           onSeekRatio(Math.max(0, clamped - 0.1));
         }
       }}
-      className={`flex items-center gap-[2.5px] ${heightClass} select-none touch-none ${
+      className={`flex items-center gap-[2px] ${heightClass} select-none touch-none ${
         onSeekRatio || onTap ? 'cursor-pointer' : ''
       }`}
     >
@@ -301,8 +339,8 @@ export const WaveformScrubBars: React.FC<WaveformBarsProps> = ({
               }
               onSeekRatio?.(barRatio);
             }}
-            style={{ height: `${Math.round(4 + amp * 16)}px` }}
-            className={`w-[2.5px] rounded-full transition-colors duration-150 ${
+            style={{ height: `${Math.round(3 + amp * 17)}px` }}
+            className={`w-[2px] rounded-full transition-colors duration-150 shrink-0 ${
               tone === 'textPrimary'
                 ? active
                   ? 'bg-current'
@@ -355,6 +393,7 @@ export const AudioWaveformBubble: React.FC<AudioWaveformBubbleProps> = ({
   const [currentTime, setCurrentTime] = useState(0);
   const [speed, setSpeed] = useState<WaveformSpeed>(1);
   const [inlineModalOpen, setInlineModalOpen] = useState(false);
+  const [ttsPlaying, setTtsPlaying] = useState(false);
 
   useEffect(() => {
     setAudioError(false);
@@ -366,12 +405,41 @@ export const AudioWaveformBubble: React.FC<AudioWaveformBubbleProps> = ({
     }
   }, [durationMs]);
 
-  const resolvedBars = useMemo(() => {
-    if (!peaks || peaks.length === 0) return WAVEFORM_BARS;
-    return peaks.map((p) => (Number.isFinite(p) ? Math.min(1, Math.max(0.08, p)) : 0.2));
-  }, [peaks]);
+  useEffect(() => {
+    return () => {
+      if (ttsPlaying && typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        window.speechSynthesis.cancel();
+      }
+    };
+  }, [ttsPlaying]);
+
+  const resolvedBars = useMemo(() => resampleWaveformBars(peaks, 44), [peaks]);
+  const isTextOnlyTts = Boolean(voiceMemo && !src && transcript && transcript.trim().length > 0);
+  const canPlay = Boolean(src || isTextOnlyTts);
+  const effectivePlaying = playing || ttsPlaying;
 
   const togglePlay = () => {
+    if (isTextOnlyTts && transcript) {
+      if (ttsPlaying) {
+        if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+          window.speechSynthesis.cancel();
+        }
+        setTtsPlaying(false);
+        return;
+      }
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window && typeof SpeechSynthesisUtterance !== 'undefined') {
+        const utt = new SpeechSynthesisUtterance(transcript);
+        utt.rate = speed;
+        utt.onend = () => setTtsPlaying(false);
+        utt.onerror = () => setTtsPlaying(false);
+        window.speechSynthesis.cancel();
+        window.speechSynthesis.speak(utt);
+        setTtsPlaying(true);
+      } else {
+        setTtsPlaying(true);
+      }
+      return;
+    }
     const el = audioRef.current;
     if (!el || !src) return;
     setAudioError(false);
@@ -419,17 +487,28 @@ export const AudioWaveformBubble: React.FC<AudioWaveformBubbleProps> = ({
 
   const progress = duration > 0 ? Math.min(1, currentTime / duration) : 0;
   const karaokeWords = useMemo(
-    () => (transcript ? transcript.trim().split(/\s+/).filter(Boolean) : []),
+    () => (transcript ? segmentTranscriptWords(transcript) : []),
     [transcript],
   );
+  const nonSpaceIndices = useMemo(() => {
+    const map: number[] = [];
+    let count = 0;
+    for (const seg of karaokeWords) {
+      if (/^\s+$/.test(seg)) {
+        map.push(-1);
+      } else {
+        map.push(count);
+        count += 1;
+      }
+    }
+    return { map, total: count };
+  }, [karaokeWords]);
   const activeWordCount =
-    karaokeWords.length > 0 ? Math.round(progress * karaokeWords.length) : 0;
+    nonSpaceIndices.total > 0 ? Math.round(progress * nonSpaceIndices.total) : 0;
 
   if (voiceMemo) {
-    const countdownText =
-      (playing || currentTime > 0) && duration > 0
-        ? `-${formatMediaClock(Math.max(0, duration - currentTime))}`
-        : `${formatMediaClock(currentTime)}${duration > 0 ? ` / ${formatMediaClock(duration)}` : ''}`;
+    const remainingSec = duration > 0 ? Math.max(0, duration - currentTime) : currentTime;
+    const countdownText = formatMediaClock(remainingSec);
 
     return (
       <>
@@ -437,9 +516,8 @@ export const AudioWaveformBubble: React.FC<AudioWaveformBubbleProps> = ({
           data-testid="audio-waveform-bubble"
           data-voice-memo="true"
           data-pellet="true"
-          className={`flex flex-col gap-1.5 min-w-[236px] max-w-[340px] py-1 px-1 ${
-            isUser ? 'text-current' : 'text-[var(--rok-text-primary)]'
-          }`}
+          data-tts-fallback={isTextOnlyTts ? 'true' : undefined}
+          className="flex flex-col rounded-[26px] border border-[var(--rok-border)] bg-[var(--rok-bg-card)] text-[var(--rok-text-primary)] shadow-xs min-w-[260px] max-w-[360px] px-2.5 py-1.5"
         >
           {src && (
             <audio
@@ -473,41 +551,41 @@ export const AudioWaveformBubble: React.FC<AudioWaveformBubbleProps> = ({
               type="button"
               data-testid="audio-waveform-play-btn"
               onClick={togglePlay}
-              disabled={!src}
-              aria-label={playing ? 'Pause' : 'Play'}
-              className="w-[38px] h-[38px] rounded-full bg-transparent hover:bg-current/10 flex items-center justify-center shrink-0 cursor-pointer transition active:scale-95 disabled:opacity-40 disabled:cursor-default"
+              disabled={!canPlay}
+              aria-label={effectivePlaying ? 'Pause' : 'Play'}
+              className="w-[38px] h-[38px] rounded-full bg-transparent hover:bg-black/5 dark:hover:bg-white/10 flex items-center justify-center shrink-0 cursor-pointer transition active:scale-95 disabled:opacity-40 disabled:cursor-default"
             >
-              {playing ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4 ml-0.5" />}
+              {effectivePlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4 ml-0.5" />}
             </button>
 
             <div
-              className={`flex-1 min-w-0 ${handleWaveformTap ? 'cursor-pointer' : ''}`}
+              className={`flex-1 min-w-0 overflow-hidden ${handleWaveformTap ? 'cursor-pointer' : ''}`}
               title={handleWaveformTap ? bi('点击查看语音转文字', 'Tap for transcript', lang) : undefined}
             >
               <WaveformScrubBars
                 progress={progress}
                 bars={resolvedBars}
                 label={name}
-                playing={playing}
-                tone="textPrimary"
+                playing={effectivePlaying}
+                tone="accent"
                 onSeekRatio={src ? seekByRatio : undefined}
                 onTap={handleWaveformTap}
               />
             </div>
 
-            {/* Vertical speed + countdown stack */}
+            {/* Vertical speed + clean m:ss countdown */}
             <div className="flex flex-col items-end justify-center gap-0.5 shrink-0">
               <button
                 type="button"
                 data-testid="audio-waveform-speed-btn"
                 onClick={handleCycleSpeed}
-                className="h-5 px-1.5 rounded-full text-[10px] font-mono tabular-nums font-semibold cursor-pointer bg-current/10 hover:bg-current/15 transition"
+                className="h-5 px-1.5 rounded-full text-[10px] font-mono tabular-nums font-semibold cursor-pointer bg-[var(--rok-bg-surface-2)] hover:opacity-80 transition"
               >
                 {formatWaveformSpeed(speed)}
               </button>
               <span
                 data-testid="audio-waveform-timer"
-                className="text-[10.5px] font-mono tabular-nums opacity-75 leading-tight"
+                className="text-[10.5px] font-mono tabular-nums text-[var(--rok-text-muted)] leading-tight"
               >
                 {countdownText}
               </span>
@@ -518,7 +596,7 @@ export const AudioWaveformBubble: React.FC<AudioWaveformBubbleProps> = ({
                 type="button"
                 data-testid="voice-memo-karaoke-toggle"
                 aria-pressed={karaokeOpen}
-                aria-label={bi('切换卡拉OK字幕', 'Toggle live transcript', lang)}
+                aria-label={bi('切换字幕', 'Toggle inline transcript', lang)}
                 title={bi('字幕', 'Transcript', lang)}
                 onClick={() => {
                   if (transcript) {
@@ -528,7 +606,7 @@ export const AudioWaveformBubble: React.FC<AudioWaveformBubbleProps> = ({
                   }
                 }}
                 className={`w-7 h-7 rounded-full flex items-center justify-center shrink-0 cursor-pointer transition ${
-                  karaokeOpen ? 'bg-current/15' : 'hover:bg-current/10 opacity-75'
+                  karaokeOpen ? 'bg-[var(--rok-bg-surface-2)]' : 'hover:bg-[var(--rok-bg-surface-2)] opacity-75'
                 }`}
               >
                 <Captions className="w-3.5 h-3.5" />
@@ -539,7 +617,7 @@ export const AudioWaveformBubble: React.FC<AudioWaveformBubbleProps> = ({
           {audioError && (
             <div
               data-testid="voice-memo-error-row"
-              className="flex items-center justify-between gap-2 px-2 py-1 rounded-[10px] bg-[var(--rok-danger)]/15 text-[var(--rok-danger)] text-[11.5px]"
+              className="mt-1 flex items-center justify-between gap-2 px-2 py-1 rounded-[10px] bg-[var(--rok-danger)]/15 text-[var(--rok-danger)] text-[11.5px]"
             >
               <span>{bi('音频加载失败', 'Audio playback failed', lang)}</span>
               <button
@@ -554,23 +632,28 @@ export const AudioWaveformBubble: React.FC<AudioWaveformBubbleProps> = ({
             </div>
           )}
 
+          {/* Expandable inline transcript well with divider & bottom scroll-fade mask */}
           {karaokeOpen && karaokeWords.length > 0 && (
             <div
               data-testid="voice-memo-karaoke-view"
-              className="px-2 pt-1 text-[13px] leading-[1.45] select-text"
+              className="mt-1.5 pt-2 px-2 pb-2 border-t border-[var(--rok-border-subtle)] max-h-[140px] overflow-y-auto rok-transcript-well-mask text-[13px] leading-[1.5] select-text"
             >
-              {karaokeWords.map((word, idx) => (
-                <React.Fragment key={idx}>
+              {karaokeWords.map((seg, idx) => {
+                const tokenIdx = nonSpaceIndices.map[idx]!;
+                if (tokenIdx < 0) return <React.Fragment key={idx}>{seg}</React.Fragment>;
+                return (
                   <span
+                    key={idx}
                     className={
-                      idx < activeWordCount ? 'font-semibold opacity-100' : 'opacity-60'
+                      tokenIdx < activeWordCount
+                        ? 'font-semibold text-[var(--rok-text-primary)]'
+                        : 'text-[var(--rok-text-secondary)]'
                     }
                   >
-                    {word}
+                    {seg}
                   </span>
-                  {idx < karaokeWords.length - 1 ? ' ' : ''}
-                </React.Fragment>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>

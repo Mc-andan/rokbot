@@ -634,6 +634,14 @@ public actor RokBotHTTPClient {
         ]))
     }
 
+    public func submitSecret(agentId: String, entryId: String, value: String) async throws {
+        _ = try await rpc("submitSecret", args: .object([
+            "agentId": .string(agentId),
+            "entryId": .string(entryId),
+            "value": .string(value),
+        ]))
+    }
+
     // MARK: - Chunked Attachment Upload & Readback (§2.3)
 
     public static func sanitizeFilename(_ raw: String) -> String {
@@ -873,6 +881,49 @@ public actor RokBotHTTPClient {
             "id": .string(id),
             "automationId": .string(automationId),
         ]))
+    }
+
+    // MARK: - Canvases
+
+    public func listCanvases(agentId: String) async throws -> [CanvasItem] {
+        let json = try await getJSON("/local/canvases?agentId=\(urlEscaped(agentId))")
+        return (json["canvases"]?.array ?? []).compactMap(CanvasItem.init(json:))
+    }
+
+    public func getCanvas(id: String) async throws -> CanvasItem? {
+        let json = try await getJSON("/local/canvases/\(urlEscaped(id))")
+        if let inner = json["canvas"] {
+            return CanvasItem(json: inner)
+        }
+        return CanvasItem(json: json)
+    }
+
+    public func fetchCanvasFrameHTML(canvasId: String, theme: String = "light") async throws -> String? {
+        guard let base = await currentBaseURL() else { return nil }
+        guard var comps = URLComponents(url: base.appendingPathComponent("canvas/app/\(canvasId)/frame"), resolvingAgainstBaseURL: false) else { return nil }
+        comps.queryItems = [URLQueryItem(name: "theme", value: theme)]
+        guard let url = comps.url else { return nil }
+        var req = URLRequest(url: url)
+        if let token = await currentToken(), !token.isEmpty {
+            req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        }
+        let (data, resp) = try await URLSession.shared.data(for: req)
+        if let http = resp as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+            return nil
+        }
+        return String(data: data, encoding: .utf8)
+    }
+
+    public func fetchPublicCanvasHTML(token: String, theme: String = "light") async throws -> String? {
+        guard let base = await currentBaseURL() else { return nil }
+        guard var comps = URLComponents(url: base.appendingPathComponent("canvas/\(token)"), resolvingAgainstBaseURL: false) else { return nil }
+        comps.queryItems = [URLQueryItem(name: "theme", value: theme)]
+        guard let url = comps.url else { return nil }
+        let (data, resp) = try await URLSession.shared.data(for: URLRequest(url: url))
+        if let http = resp as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+            return nil
+        }
+        return String(data: data, encoding: .utf8)
     }
 
     // MARK: - `/local/*` Routes (§3)

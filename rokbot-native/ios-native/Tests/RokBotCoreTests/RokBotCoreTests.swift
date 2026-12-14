@@ -734,3 +734,154 @@ struct ConnectorsAndCuaModelTests {
         }
     }
 }
+
+@Suite("iOS Chat Redesign & Parity Helpers")
+struct ChatRedesignParityTests {
+    @Test("MarkdownBlockParser.segmentBlocks preserves prose -> table -> prose ordering")
+    func tableOrderingSegmentation() {
+        let md = """
+        Intro paragraph before table.
+
+        | Name | Role |
+        | --- | --- |
+        | Ada | Lead |
+
+        Closing paragraph after table.
+        """
+        let segments = MarkdownBlockParser.segmentBlocks(from: md)
+        #expect(segments.count == 3)
+        if case .prose(_, let head) = segments[0] {
+            #expect(head.count == 1)
+        } else {
+            Issue.record("Expected leading prose segment")
+        }
+        if case .table(_, let headers, _, let rows) = segments[1] {
+            #expect(headers == ["Name", "Role"])
+            #expect(rows == [["Ada", "Lead"]])
+        } else {
+            Issue.record("Expected middle table segment")
+        }
+        if case .prose(_, let tail) = segments[2] {
+            #expect(tail.count == 1)
+        } else {
+            Issue.record("Expected trailing prose segment")
+        }
+    }
+
+    @Test("MarkdownBlockParser parses nested lists")
+    func nestedListParsing() {
+        let md = """
+        - Parent
+          - Child A
+            - Grandchild
+        - Second
+        """
+        let blocks = MarkdownBlockParser.parse(md)
+        #expect(blocks.count == 1)
+        if case .nestedList(_, let items) = blocks[0] {
+            #expect(items.count == 4)
+            #expect(items[0].indentLevel == 0)
+            #expect(items[1].indentLevel == 1)
+            #expect(items[2].indentLevel == 2)
+            #expect(items[3].indentLevel == 0)
+        } else {
+            Issue.record("Expected nestedList block")
+        }
+    }
+
+    @Test("CleanroomSyntaxTokenizer keeps URL strings out of comment styling")
+    func singlePassSyntaxTokenizer() {
+        let code = "let url = \"https://rokbot.dev/docs\" // trailing comment"
+        let tokens = CleanroomSyntaxTokenizer.tokenize(code: code, lang: "swift")
+        let stringTokens = tokens.filter { $0.kind == .string }
+        let commentTokens = tokens.filter { $0.kind == .comment }
+        #expect(stringTokens.map(\.text) == ["\"https://rokbot.dev/docs\""])
+        #expect(commentTokens.map(\.text) == ["// trailing comment"])
+    }
+
+    @Test("InlineMathParser splits math spans while ignoring currency amounts")
+    func inlineMathSplitting() {
+        let mathSegments = InlineMathParser.splitSegments("Energy is $E = mc^2$ here.")
+        #expect(mathSegments.contains(where: { $0.isMath && $0.text == "E = mc^2" }))
+
+        let currencySegments = InlineMathParser.splitSegments("Costs $10 and $20 today.")
+        #expect(currencySegments.allSatisfy { !$0.isMath })
+    }
+
+    @Test("ProseMirrorRichTextParser converts doc JSON to Markdown")
+    func proseMirrorConversion() {
+        let raw = """
+        {"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"Hi "},{"type":"mention","attrs":{"label":"Alex"}},{"type":"text","text":" see "},{"type":"text","text":"docs","marks":[{"type":"link","attrs":{"href":"https://rokbot.dev"}}]}]}]}
+        """
+        let md = ProseMirrorRichTextParser.parseIfJSON(raw)
+        #expect(md == "Hi @Alex see [docs](https://rokbot.dev)")
+    }
+
+    @Test("BotMentionBoundaryHelper enforces email-safe boundaries and caret query")
+    func mentionBoundaryAndCaret() {
+        #expect(BotMentionBoundaryHelper.activeMentionQuery(in: "alice@example.com", caretUTF16Offset: 17) == nil)
+        let match = BotMentionBoundaryHelper.activeMentionQuery(in: "Hello @al world", caretUTF16Offset: 9)
+        #expect(match?.query == "al")
+        #expect(match?.replacementRangeUTF16 == NSRange(location: 6, length: 3))
+    }
+
+    @Test("ActiveThinkingFormatter hides < 60s and formats >= 60s")
+    func activeThinkingElapsed() {
+        #expect(ActiveThinkingFormatter.formatElapsed(0) == nil)
+        #expect(ActiveThinkingFormatter.formatElapsed(59) == nil)
+        #expect(ActiveThinkingFormatter.formatElapsed(60) == "1m")
+        #expect(ActiveThinkingFormatter.formatElapsed(3900) == "1h 5m")
+    }
+
+    @Test("ImageSizing & LightboxPanMath compute exact bounds")
+    func imageSizingAndPanClamp() {
+        let unknown = ImageSizing.boxSize(width: nil, height: nil, isPad: false)
+        #expect(unknown == CGSize(width: 200, height: 140))
+
+        let wide = ImageSizing.boxSize(width: 2000, height: 100, isPad: false)
+        #expect(wide.width == 260)
+        #expect(wide.height >= 85 && wide.height <= 90)
+
+        let clamped = LightboxPanMath.clampOffset(
+            CGSize(width: 500, height: -500),
+            imageDisplaySize: CGSize(width: 300, height: 400),
+            pageSize: CGSize(width: 390, height: 844),
+            scale: 2.0
+        )
+        #expect(clamped.width == 105)
+        #expect(clamped.height == 0)
+    }
+
+    @Test("TranscriptNormaliser decodes routine-suggestion and credential-request approval")
+    func routineAndCredentialNormalisation() {
+        let routineJson: JSONValue = [
+            "id": "r-1",
+            "kind": "routine-suggestion",
+            "timestampMs": 1700000000000.0,
+            "suggestion": [
+                "id": "sug-1",
+                "name": "Morning Digest",
+                "cron": "0 8 * * *",
+                "prompt": "Summarize overnight updates",
+                "accepted": false,
+                "dismissed": false
+            ]
+        ]
+        let routineEntry = TranscriptNormaliser.normalise(routineJson)
+        #expect(routineEntry?.kind == "routine-suggestion")
+        #expect(routineEntry?.routineSuggestion?.name == "Morning Digest")
+        #expect(routineEntry?.routineSuggestion?.cron == "0 8 * * *")
+
+        let credJson: JSONValue = [
+            "id": "ap-1",
+            "kind": "approval",
+            "timestampMs": 1700000000000.0,
+            "approvalType": "credential-request",
+            "title": "Provide API Key",
+            "status": "pending"
+        ]
+        let credEntry = TranscriptNormaliser.normalise(credJson)
+        #expect(credEntry?.approval?.approvalType == "credential-request")
+        #expect(credEntry?.approval?.status == .pending)
+    }
+}

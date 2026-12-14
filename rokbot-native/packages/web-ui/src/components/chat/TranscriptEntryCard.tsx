@@ -1,11 +1,11 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Bot,
+  CalendarClock,
   Check,
   CheckCircle2,
   ChevronDown,
-  ChevronRight,
   Copy,
   ExternalLink,
   GitBranch,
@@ -16,16 +16,16 @@ import {
   Monitor,
   MoreHorizontal,
   Pencil,
+  Play,
+  Plus,
   RefreshCw,
   Reply,
   RotateCcw,
   Smile,
   Sparkles,
   SquareCheck,
-  Terminal,
   Trash2,
   Volume2,
-  Wrench,
   XCircle,
 } from 'lucide-react';
 import {
@@ -55,6 +55,8 @@ import {
   DocumentPreviewModal,
   FileAttachmentCard,
   ImageFanPile,
+  VideoDurationPill,
+  buildSandboxedHtmlSrcDoc,
   detectDocumentPreviewKind,
 } from './AttachmentPreview';
 import {
@@ -76,7 +78,7 @@ import { isVoiceCallReceiptEntry, VoiceCallReceiptCard } from './VoiceCallReceip
 
 export { ApprovalCard, ApprovalStackCard, resolveWidgetOptionLabel, resolveWidgetOptionValue };
 
-function extractToolScreenshotUrl(result?: ToolResultTranscriptEntry): string | null {
+export function extractToolScreenshotUrl(result?: ToolResultTranscriptEntry): string | null {
   if (!result) return null;
   const r = result as Record<string, unknown>;
   const candidates = [r, r.output, r.result, r.metadata];
@@ -95,51 +97,382 @@ function extractToolScreenshotUrl(result?: ToolResultTranscriptEntry): string | 
 
 const linkPreviewCache = new Map<string, LinkPreview | null>();
 
-export function extractFirstPreviewableUrl(text: string): string | null {
-  if (!text) return null;
-  // Strip fenced code blocks so code examples don't trigger link previews
+export function extractPreviewableUrls(text: string, max = 3): string[] {
+  if (!text) return [];
   const cleaned = text.replace(/```[\s\S]*?```/g, ' ');
-  const m = /https?:\/\/[^\s<>)"'`]+/i.exec(cleaned);
-  if (!m) return null;
-  const candidate = m[0].replace(/[.,;:!?]+$/, '');
-  if (/\.(png|jpe?g|gif|webp|svg|mp4|mov|webm|mp3|wav)(\?.*)?$/i.test(candidate)) {
-    return null;
+  const re = /https?:\/\/[^\s<>)"'`]+/gi;
+  const seen = new Set<string>();
+  const urls: string[] = [];
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(cleaned)) !== null) {
+    const candidate = m[0].replace(/[.,;:!?]+$/, '');
+    if (/\.(png|jpe?g|gif|webp|svg|mp4|mov|webm|mp3|wav)(\?.*)?$/i.test(candidate)) {
+      continue;
+    }
+    if (/\/canvas(?:es)?\//i.test(candidate)) {
+      continue;
+    }
+    if (!seen.has(candidate)) {
+      seen.add(candidate);
+      urls.push(candidate);
+      if (urls.length >= max) break;
+    }
   }
-  return candidate;
+  return urls;
+}
+
+export function extractFirstPreviewableUrl(text: string): string | null {
+  return extractPreviewableUrls(text, 1)[0] ?? null;
+}
+
+export function isLoneLinksMessage(text: string, urls: readonly string[]): boolean {
+  if (urls.length === 0) return false;
+  let leftover = text.trim();
+  for (const u of urls) {
+    leftover = leftover.split(u).join(' ');
+  }
+  leftover = leftover.replace(/[<>[\]()\s,.;:!?]+/g, '');
+  return leftover.length === 0;
 }
 
 export function clearLinkPreviewCacheForTesting(): void {
   linkPreviewCache.clear();
 }
 
-const LinkPreviewCard: React.FC<{ url: string }> = ({ url }) => {
+/** Parses incoming ProseMirror `entry.richText` JSON blocks cleanly into markdown/text. */
+export function extractProseMirrorText(richText: unknown): string {
+  if (!richText) return '';
+  let node: unknown = richText;
+  if (typeof node === 'string') {
+    const trimmed = node.trim();
+    if (!trimmed.startsWith('{') && !trimmed.startsWith('[')) return trimmed;
+    try {
+      node = JSON.parse(trimmed);
+    } catch {
+      return trimmed;
+    }
+  }
+
+  const walk = (n: unknown): string => {
+    if (!n || typeof n !== 'object') return '';
+    if (Array.isArray(n)) return n.map(walk).join('');
+    const rec = n as {
+      type?: string;
+      text?: string;
+      attrs?: Record<string, unknown>;
+      marks?: Array<{ type?: string; attrs?: Record<string, unknown> }>;
+      content?: unknown[];
+    };
+    const children = Array.isArray(rec.content) ? rec.content.map(walk).join('') : '';
+    switch (rec.type) {
+      case 'text': {
+        let out = rec.text ?? '';
+        for (const m of rec.marks ?? []) {
+          if (m.type === 'code') out = `\`${out}\``;
+          else if (m.type === 'bold' || m.type === 'strong') out = `**${out}**`;
+          else if (m.type === 'italic' || m.type === 'em') out = `*${out}*`;
+          else if (m.type === 'link' && typeof m.attrs?.href === 'string') {
+            out = `[${out}](${m.attrs.href})`;
+          }
+        }
+        return out;
+      }
+      case 'mention': {
+        const label = String(rec.attrs?.label ?? rec.attrs?.name ?? rec.attrs?.id ?? '').trim();
+        return label ? (label.startsWith('@') ? label : `@${label}`) : '';
+      }
+      case 'hardBreak':
+        return '\n';
+      case 'paragraph':
+        return `${children}\n`;
+      case 'heading': {
+        const lvl = Math.min(6, Math.max(1, Number(rec.attrs?.level ?? 2)));
+        return `${'#'.repeat(lvl)} ${children}\n`;
+      }
+      case 'blockquote':
+        return children
+          .trimEnd()
+          .split('\n')
+          .map((l) => `> ${l}`)
+          .join('\n') + '\n';
+      case 'codeBlock': {
+        const lang = typeof rec.attrs?.language === 'string' ? rec.attrs.language : '';
+        return `\`\`\`${lang}\n${children}\n\`\`\`\n`;
+      }
+      case 'listItem':
+        return `- ${children.trim()}\n`;
+      case 'bulletList':
+      case 'orderedList':
+      case 'doc':
+        return children;
+      default:
+        return children || (typeof rec.text === 'string' ? rec.text : '');
+    }
+  };
+
+  return walk(node).trim();
+}
+
+export interface CanvasPreviewTarget {
+  id: string;
+  title: string;
+  url?: string;
+  html?: string;
+}
+
+export function extractCanvasTargets(
+  text: string,
+  attachments: ReadonlyArray<{ kind?: string; name: string; url?: string; html?: string }>,
+  rawCanvas?: unknown,
+): CanvasPreviewTarget[] {
+  const targets: CanvasPreviewTarget[] = [];
+  const seen = new Set<string>();
+
+  if (rawCanvas && typeof rawCanvas === 'object') {
+    const c = rawCanvas as { id?: string; title?: string; appUrl?: string; url?: string; html?: string };
+    const key = c.id || c.appUrl || c.url || 'canvas';
+    if (!seen.has(key)) {
+      seen.add(key);
+      targets.push({
+        id: c.id || 'canvas',
+        title: c.title || 'Interactive Canvas',
+        url: c.appUrl || c.url,
+        html: c.html,
+      });
+    }
+  }
+
+  for (const att of attachments) {
+    if (att.kind === 'canvas') {
+      const key = att.url || att.name;
+      if (!seen.has(key)) {
+        seen.add(key);
+        targets.push({ id: key, title: att.name, url: att.url, html: att.html });
+      }
+    }
+  }
+
+  if (text) {
+    const re = /(?:rokbot-canvas:\/\/[^\s<>)"']+|(?:grokbot|rokbot):\/\/canvas\/[^\s<>)"']+|https?:\/\/[^\s<>)"']*\/canvas(?:es)?\/[^\s<>)"']+)/gi;
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(text)) !== null) {
+      const url = m[0];
+      if (!seen.has(url)) {
+        seen.add(url);
+        const slug = url.split('/').filter(Boolean).pop() || 'Canvas';
+        targets.push({ id: slug, title: slug, url });
+      }
+    }
+  }
+
+  return targets;
+}
+
+const CanvasPreviewCard: React.FC<{ target: CanvasPreviewTarget }> = ({ target }) => {
+  const lang = useSessionStore((s) => s.lang);
+  const [modalOpen, setModalOpen] = useState(false);
+
+  const srcDoc = useMemo(
+    () => (target.html ? buildSandboxedHtmlSrcDoc(target.html) : undefined),
+    [target.html],
+  );
+  const resolvedUrl = target.url ? api.transport.assetUrl(target.url) : undefined;
+
+  return (
+    <>
+      <button
+        type="button"
+        data-testid="canvas-preview-card"
+        onClick={() => setModalOpen(true)}
+        className="mt-2 block w-full max-w-md rounded-[16px] border border-[var(--rok-border)] bg-[var(--rok-bg-card)] overflow-hidden text-left shadow-xs hover:border-[var(--rok-blue-accent)]/50 transition cursor-pointer group/canvas"
+      >
+        <div className="relative h-40 w-full overflow-hidden bg-white">
+          {srcDoc ? (
+            <iframe
+              title={target.title}
+              sandbox="allow-scripts"
+              srcDoc={srcDoc}
+              className="w-[200%] h-[200%] origin-top-left scale-50 border-0 pointer-events-none"
+            />
+          ) : resolvedUrl ? (
+            <iframe
+              title={target.title}
+              sandbox="allow-scripts"
+              src={resolvedUrl}
+              className="w-[200%] h-[200%] origin-top-left scale-50 border-0 pointer-events-none"
+            />
+          ) : (
+            <div className="w-full h-full flex items-center justify-center bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-muted)] text-xs">
+              Canvas
+            </div>
+          )}
+          <div className="absolute inset-x-0 bottom-0 h-14 bg-gradient-to-t from-[var(--rok-bg-card)] via-[var(--rok-bg-card)]/70 to-transparent pointer-events-none" />
+        </div>
+        <div className="px-3.5 py-2.5 flex items-center justify-between gap-2 border-t border-[var(--rok-border-subtle)] bg-[var(--rok-bg-card)]">
+          <div className="min-w-0">
+            <div className="text-[13.5px] font-semibold text-[var(--rok-text-primary)] truncate">
+              {target.title}
+            </div>
+            <div className="text-[11.5px] text-[var(--rok-text-muted)]">
+              {bi('交互式画布 · 点击打开', 'Interactive Canvas · Tap to open', lang)}
+            </div>
+          </div>
+          <span className="h-7 px-2.5 rounded-full bg-[var(--rok-bg-surface-2)] group-hover/canvas:bg-[var(--rok-accent)] group-hover/canvas:text-[var(--rok-accent-text)] text-[11.5px] font-semibold inline-flex items-center gap-1 shrink-0 transition">
+            <Maximize2 className="w-3 h-3" />
+            <span>{bi('打开', 'Open', lang)}</span>
+          </span>
+        </div>
+      </button>
+
+      <Modal
+        open={modalOpen}
+        onClose={() => setModalOpen(false)}
+        title={target.title}
+        maxWidthClass="max-w-4xl"
+        testId="canvas-interactive-modal"
+      >
+        <div className="p-3">
+          {srcDoc ? (
+            <iframe
+              title={target.title}
+              sandbox="allow-scripts"
+              srcDoc={srcDoc}
+              className="w-full h-[70vh] rounded-[12px] border border-[var(--rok-border)] bg-white"
+            />
+          ) : resolvedUrl ? (
+            <iframe
+              title={target.title}
+              sandbox="allow-scripts"
+              src={resolvedUrl}
+              className="w-full h-[70vh] rounded-[12px] border border-[var(--rok-border)] bg-white"
+            />
+          ) : null}
+        </div>
+      </Modal>
+    </>
+  );
+};
+
+const LinkPreviewCard: React.FC<{ url: string; fullWidth?: boolean }> = ({ url, fullWidth = false }) => {
+  const lang = useSessionStore((s) => s.lang);
   const [preview, setPreview] = useState<LinkPreview | null>(() =>
     linkPreviewCache.has(url) ? (linkPreviewCache.get(url) ?? null) : null,
   );
+  const [loading, setLoading] = useState(() => !linkPreviewCache.has(url));
+  const [failed, setFailed] = useState(false);
+  const [retrySeq, setRetrySeq] = useState(0);
 
   useEffect(() => {
-    if (linkPreviewCache.has(url)) {
+    if (linkPreviewCache.has(url) && retrySeq === 0) {
       setPreview(linkPreviewCache.get(url) ?? null);
+      setLoading(false);
       return;
     }
     let cancelled = false;
+    setLoading(true);
+    setFailed(false);
     void api
       .getLinkPreview(url)
       .then((res) => {
         const p = res?.ok && res.preview ? res.preview : null;
         linkPreviewCache.set(url, p);
-        if (!cancelled) setPreview(p);
+        if (!cancelled) {
+          setPreview(p);
+          setLoading(false);
+        }
       })
       .catch(() => {
-        linkPreviewCache.set(url, null);
-        if (!cancelled) setPreview(null);
+        if (!cancelled) {
+          setFailed(true);
+          setLoading(false);
+        }
       });
     return () => {
       cancelled = true;
     };
-  }, [url]);
+  }, [url, retrySeq]);
+
+  if (loading) {
+    return (
+      <div
+        data-testid="link-preview-loading"
+        className={`mt-2 ${fullWidth ? 'w-full' : 'max-w-md'} rounded-[14px] border border-[var(--rok-border)] bg-[var(--rok-bg-card)] p-3 space-y-2`}
+      >
+        <div className="h-3 w-24 rounded rok-shimmer" />
+        <div className="h-4 w-48 rounded rok-shimmer" />
+        <div className="h-3 w-64 rounded rok-shimmer" />
+      </div>
+    );
+  }
+
+  if (failed) {
+    return (
+      <div
+        data-testid="link-preview-retry"
+        className={`mt-2 ${fullWidth ? 'w-full' : 'max-w-md'} rounded-[14px] border border-[var(--rok-border)] bg-[var(--rok-bg-card)] px-3 py-2 flex items-center justify-between gap-2 text-[12px]`}
+      >
+        <span className="truncate text-[var(--rok-text-muted)]">{url}</span>
+        <button
+          type="button"
+          onClick={() => {
+            linkPreviewCache.delete(url);
+            setRetrySeq((n) => n + 1);
+          }}
+          className="inline-flex items-center gap-1 font-semibold text-[var(--rok-blue-accent)] shrink-0 cursor-pointer"
+        >
+          <RefreshCw className="w-3 h-3" />
+          <span>{bi('重试', 'Retry', lang)}</span>
+        </button>
+      </div>
+    );
+  }
 
   if (!preview || (!preview.title && !preview.description)) return null;
+
+  // Full-width RichLinkCardFace when hero image exists
+  if (preview.imageDataUrl) {
+    return (
+      <a
+        href={preview.canonicalUrl || preview.url}
+        target="_blank"
+        rel="noopener noreferrer"
+        data-testid="link-preview-card"
+        data-rich-face="true"
+        className="mt-2 block w-full max-w-md rounded-[16px] border border-[var(--rok-border)] bg-[var(--rok-bg-card)] hover:bg-[var(--rok-bg-surface-2)]/70 active:opacity-60 transition overflow-hidden no-underline text-left shadow-xs"
+      >
+        <img
+          src={preview.imageDataUrl}
+          alt={preview.title || preview.hostname}
+          className="w-full max-h-48 object-cover block border-b border-[var(--rok-border-subtle)]"
+        />
+        <div className="p-3 space-y-1">
+          <div className="flex items-center gap-1.5 text-[11px] text-[var(--rok-text-muted)]">
+            {preview.faviconDataUrl ? (
+              <img
+                src={preview.faviconDataUrl}
+                alt=""
+                className="w-3.5 h-3.5 rounded-xs shrink-0 object-contain"
+              />
+            ) : (
+              <Globe className="w-3 h-3 shrink-0" />
+            )}
+            <span className="truncate">{preview.siteName || preview.hostname}</span>
+            <ExternalLink className="w-2.5 h-2.5 shrink-0 opacity-70" />
+          </div>
+          {preview.title && (
+            <div className="text-[14px] font-semibold text-[var(--rok-text-primary)] line-clamp-1">
+              {preview.title}
+            </div>
+          )}
+          {preview.description && (
+            <div className="text-[12.5px] text-[var(--rok-text-secondary)] line-clamp-2">
+              {preview.description}
+            </div>
+          )}
+        </div>
+      </a>
+    );
+  }
 
   return (
     <a
@@ -147,7 +480,7 @@ const LinkPreviewCard: React.FC<{ url: string }> = ({ url }) => {
       target="_blank"
       rel="noopener noreferrer"
       data-testid="link-preview-card"
-      className="mt-2 block max-w-md rounded-[12px] border border-[var(--rok-border)] bg-[var(--rok-bg-card)] hover:bg-[var(--rok-bg-surface-2)]/70 active:opacity-60 transition overflow-hidden no-underline text-left"
+      className="mt-2 block max-w-md rounded-[14px] border border-[var(--rok-border)] bg-[var(--rok-bg-card)] hover:bg-[var(--rok-bg-surface-2)]/70 active:opacity-60 transition overflow-hidden no-underline text-left"
     >
       <div className="flex items-stretch gap-2.5 p-2.5">
         <div className="flex-1 min-w-0 space-y-0.5">
@@ -175,13 +508,6 @@ const LinkPreviewCard: React.FC<{ url: string }> = ({ url }) => {
             </div>
           )}
         </div>
-        {preview.imageDataUrl && (
-          <img
-            src={preview.imageDataUrl}
-            alt={preview.title || preview.hostname}
-            className="w-16 h-16 rounded-[8px] object-cover shrink-0 border border-[var(--rok-border-subtle)]"
-          />
-        )}
       </div>
     </a>
   );
@@ -213,19 +539,36 @@ const UserTextWithMentions: React.FC<{ text: string; highlightQuery?: string }> 
   highlightQuery,
 }) => {
   const agents = useRosterStore((s) => s.agents);
-  return <>{renderTextWithBotChips(text, agents, { highlightQuery, inUserBubble: true })}</>;
+  return (
+    <>
+      {renderTextWithBotChips(text, agents, {
+        highlightQuery,
+        inUserBubble: true,
+        linkifyUrls: true,
+      })}
+    </>
+  );
 };
 
-export interface ToolGroupItem {
-  kind: 'tool-group';
+export interface ToolMediaItem {
+  kind: 'tool-media';
   id: string;
   timestampMs: number;
-  calls: Array<{ call: ToolCallTranscriptEntry; result?: ToolResultTranscriptEntry }>;
+  imageUrl: string;
+  name: string;
+}
+
+export interface AgentCommGroupItem {
+  kind: 'agent-comm-group';
+  id: string;
+  timestampMs: number;
+  entries: TolerantTranscriptEntry[];
 }
 
 export type RenderRowItem =
   | { kind: 'entry'; entry: TolerantTranscriptEntry }
-  | ToolGroupItem;
+  | ToolMediaItem
+  | AgentCommGroupItem;
 
 interface EntryCardProps {
   agentId: string;
@@ -242,6 +585,7 @@ interface EntryCardProps {
   onOpenToolDrawer: (call: ToolCallTranscriptEntry, result?: ToolResultTranscriptEntry) => void;
   onJumpToEntry?: (entryId: string) => void;
   onOpenDetailTab?: (tab: RightPanelTab) => void;
+  onPeekSwipeChange?: (peekPx: number) => void;
 }
 
 function uint8ArrayToBase64(bytes: Uint8Array): string {
@@ -317,11 +661,16 @@ const AttachmentImage: React.FC<{
   name: string;
   onClick: (resolvedSrc: string) => void;
 }> = ({ agentId, path, src, name, onClick }) => {
+  const lang = useSessionStore((s) => s.lang);
   const [dataUrl, setDataUrl] = useState<string>(src ?? '');
+  const [loaded, setLoaded] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [retryTick, setRetryTick] = useState(0);
 
   useEffect(() => {
     if (dataUrl || !path) return;
     let cancelled = false;
+    setLoadFailed(false);
     void api
       .readAttachmentImage(path)
       .then((res) => {
@@ -339,11 +688,35 @@ const AttachmentImage: React.FC<{
     return () => {
       cancelled = true;
     };
-  }, [agentId, path, dataUrl]);
+  }, [agentId, path, dataUrl, retryTick]);
+
+  if (loadFailed) {
+    return (
+      <div
+        data-testid="attachment-image-error"
+        className="w-[220px] h-[120px] rounded-[16px] border border-[var(--rok-border)] bg-[var(--rok-bg-surface-2)] flex flex-col items-center justify-center gap-2 text-xs text-[var(--rok-text-muted)]"
+      >
+        <span className="truncate max-w-[180px]">{name}</span>
+        <button
+          type="button"
+          data-testid="attachment-image-retry"
+          onClick={() => {
+            setLoadFailed(false);
+            setLoaded(false);
+            setRetryTick((t) => t + 1);
+          }}
+          className="h-7 px-3 rounded-full bg-[var(--rok-bg-card)] border border-[var(--rok-border)] text-[var(--rok-text-primary)] font-semibold inline-flex items-center gap-1 cursor-pointer"
+        >
+          <RefreshCw className="w-3 h-3" />
+          <span>{bi('重试', 'Retry', lang)}</span>
+        </button>
+      </div>
+    );
+  }
 
   if (!dataUrl) {
     return (
-      <div className="w-40 h-32 rounded-[16px] rok-shimmer border border-[var(--rok-border)] flex items-center justify-center text-xs text-[var(--rok-text-muted)]">
+      <div className="w-[220px] h-[160px] rounded-[16px] rok-shimmer border border-[var(--rok-border)] flex items-center justify-center text-xs text-[var(--rok-text-muted)]">
         {name}
       </div>
     );
@@ -353,12 +726,24 @@ const AttachmentImage: React.FC<{
     <button
       type="button"
       onClick={() => onClick(dataUrl)}
-      className="group/img block rounded-[16px] overflow-hidden border border-[var(--rok-border)] shadow-xs cursor-zoom-in focus:outline-none bg-[var(--rok-bg-card)]"
+      className="group/img relative block rounded-[16px] overflow-hidden border border-[var(--rok-border)] shadow-xs cursor-zoom-in focus:outline-none bg-[var(--rok-bg-card)] max-w-[260px] max-h-[300px] sm:max-w-[380px] sm:max-h-[380px]"
     >
+      {!loaded && (
+        <div
+          aria-hidden="true"
+          className="w-[220px] h-[160px] rok-shimmer"
+        />
+      )}
       <img
+        key={retryTick}
         src={dataUrl}
         alt={name}
-        className="max-h-64 max-w-full object-cover block transition-transform duration-200 group-hover/img:scale-[1.02]"
+        onLoad={() => setLoaded(true)}
+        onError={() => setLoadFailed(true)}
+        style={{ aspectRatio: 'auto' }}
+        className={`max-w-[260px] max-h-[300px] sm:max-w-[380px] sm:max-h-[380px] min-w-[80px] min-h-[80px] object-cover block transition-transform duration-200 group-hover/img:scale-[1.02] ${
+          loaded ? 'opacity-100' : 'opacity-0 absolute inset-0'
+        }`}
       />
     </button>
   );
@@ -383,127 +768,137 @@ function inferAttachmentKind(name: string, mime?: string, explicitKind?: string)
   return 'file';
 }
 
-interface ParsedBoxExecPayload {
-  id?: string;
-  exitCode?: number;
-  stdout?: string;
-  stderr?: string;
-}
-
-function tryParseBoxExecPayload(text: string): ParsedBoxExecPayload | null {
-  const trimmed = text.trim();
-  if (!trimmed.startsWith('{') || !trimmed.endsWith('}')) return null;
-  if (!trimmed.includes('"stdout"') && !trimmed.includes('"exitCode"')) return null;
-  try {
-    const obj = JSON.parse(trimmed) as Record<string, unknown>;
-    if (
-      typeof obj === 'object' &&
-      obj !== null &&
-      ('stdout' in obj || 'stderr' in obj || 'exitCode' in obj) &&
-      ('id' in obj || 'exitCode' in obj)
-    ) {
-      return {
-        id: typeof obj.id === 'string' ? obj.id : undefined,
-        exitCode: typeof obj.exitCode === 'number' ? obj.exitCode : undefined,
-        stdout: typeof obj.stdout === 'string' ? obj.stdout : undefined,
-        stderr: typeof obj.stderr === 'string' ? obj.stderr : undefined,
-      };
-    }
-  } catch {
-    // not valid JSON
-  }
-  return null;
-}
-
-const RawBoxExecCard: React.FC<{ payload: ParsedBoxExecPayload; label?: string }> = ({ payload, label }) => {
-  const [expanded, setExpanded] = useState(false);
-  const [copied, setCopied] = useState(false);
+const RoutineSuggestionCard: React.FC<{
+  agentId: string;
+  suggestion: { name: string; cron?: string; prompt: string; triggerType?: 'cron' | 'webhook' };
+}> = ({ agentId, suggestion }) => {
   const lang = useSessionStore((s) => s.lang);
-  const ok = payload.exitCode === undefined || payload.exitCode === 0;
-  const output = [payload.stdout, payload.stderr].filter(Boolean).join('\n').trim();
+  const pushToast = useUiStore((s) => s.pushToast);
+  const [creating, setCreating] = useState(false);
+  const [created, setCreated] = useState(false);
 
-  const handleCopyExec = async (e: React.MouseEvent) => {
-    e.stopPropagation();
-    const toCopy = output || label || '';
-    if (!toCopy) return;
+  const handleCreate = async () => {
+    if (creating || created) return;
+    setCreating(true);
     try {
-      await navigator.clipboard?.writeText(toCopy);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1400);
-    } catch {
-      // ignore
+      await api.createAgentAutomation(agentId, {
+        name: suggestion.name,
+        prompt: suggestion.prompt,
+        cron: suggestion.cron || '0 9 * * *',
+        triggerType: suggestion.triggerType || 'cron',
+        schedule:
+          suggestion.triggerType === 'webhook'
+            ? { kind: 'webhook' }
+            : { kind: 'cron', cron: suggestion.cron || '0 9 * * *' },
+        enabled: true,
+      });
+      setCreated(true);
+      pushToast(bi('已创建例行任务', 'Routine created', lang), 'success');
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : bi('创建失败', 'Create failed', lang), 'danger');
+    } finally {
+      setCreating(false);
     }
   };
 
   return (
     <div
-      data-testid="box-exec-formatted-card"
-      className="my-1.5 max-w-full bg-[var(--rok-tool-bubble)] rounded-[14px] border border-[var(--rok-border)] overflow-hidden"
+      data-testid="routine-suggestion-card"
+      className="my-2 max-w-md p-3.5 rounded-[18px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] shadow-xs space-y-2.5"
     >
-      <div className="px-3 py-1.5 flex items-center justify-between gap-2 text-[12.5px] font-medium text-[var(--rok-text-primary)]">
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2 min-w-0">
+          <span className="w-7 h-7 rounded-[9px] bg-[var(--rok-blue-accent)]/12 text-[var(--rok-blue-accent)] flex items-center justify-center shrink-0">
+            <CalendarClock className="w-4 h-4" />
+          </span>
+          <div className="min-w-0">
+            <div className="text-[14px] font-semibold text-[var(--rok-text-primary)] truncate">
+              {suggestion.name}
+            </div>
+            {suggestion.cron && (
+              <div className="text-[11px] font-mono text-[var(--rok-text-muted)]">
+                {suggestion.cron}
+              </div>
+            )}
+          </div>
+        </div>
         <button
           type="button"
-          onClick={() => setExpanded((v) => !v)}
-          className="flex items-center gap-2 min-w-0 flex-1 text-left cursor-pointer"
+          data-testid="routine-suggestion-create-btn"
+          disabled={creating || created}
+          onClick={() => void handleCreate()}
+          className={`h-8 px-3 rounded-full text-[12px] font-semibold inline-flex items-center gap-1 shrink-0 cursor-pointer transition ${
+            created
+              ? 'bg-[var(--rok-success)]/15 text-[var(--rok-success)]'
+              : 'bg-[var(--rok-accent)] text-[var(--rok-accent-text)] hover:opacity-90'
+          }`}
         >
-          <Terminal className="w-3.5 h-3.5 text-[var(--rok-text-secondary)] shrink-0" />
-          <span className="font-mono truncate">{label || 'box_exec'}</span>
-          {payload.exitCode !== undefined && (
-            <span
-              data-testid="box-exec-exit-code"
-              className={`text-[10.5px] px-1.5 py-0.5 rounded-full font-mono font-semibold shrink-0 ${
-                ok
-                  ? 'bg-[var(--rok-success)]/15 text-[var(--rok-success)]'
-                  : 'bg-[var(--rok-danger)]/15 text-[var(--rok-danger)]'
-              }`}
-            >
-              exit {payload.exitCode}
-            </span>
+          {creating ? (
+            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+          ) : created ? (
+            <Check className="w-3.5 h-3.5" />
+          ) : (
+            <Plus className="w-3.5 h-3.5" />
           )}
+          <span>
+            {created
+              ? bi('已创建', 'Created', lang)
+              : bi('创建例行任务', 'Create Routine', lang)}
+          </span>
         </button>
-        <div className="flex items-center gap-1 shrink-0">
-          <button
-            type="button"
-            data-testid="box-exec-copy-btn"
-            onClick={(e) => void handleCopyExec(e)}
-            aria-label={bi('复制输出', 'Copy output', lang)}
-            className="w-6 h-6 rounded-full hover:bg-[var(--rok-bg-surface-2)] flex items-center justify-center text-[var(--rok-text-muted)] hover:text-[var(--rok-text-primary)] cursor-pointer transition"
-          >
-            {copied ? <Check className="w-3 h-3 text-[var(--rok-success)]" /> : <Copy className="w-3 h-3" />}
-          </button>
-          <button
-            type="button"
-            onClick={() => setExpanded((v) => !v)}
-            aria-label={bi('展开', 'Toggle', lang)}
-            className="w-6 h-6 rounded-full hover:bg-[var(--rok-bg-surface-2)] flex items-center justify-center cursor-pointer"
-          >
-            <ChevronDown className={`w-3.5 h-3.5 text-[var(--rok-text-muted)] transition-transform ${expanded ? 'rotate-180' : ''}`} />
-          </button>
-        </div>
       </div>
-      {expanded && (
-        <div className="border-t border-[var(--rok-border)] divide-y divide-[var(--rok-border)] max-h-64 overflow-auto">
-          {payload.stdout && (
-            <pre className="px-3 py-2 text-[12px] font-mono text-[var(--rok-text-secondary)] whitespace-pre-wrap break-words m-0">
-              {payload.stdout}
-            </pre>
-          )}
-          {payload.stderr && (
-            <pre
-              data-testid="box-exec-stderr"
-              className="px-3 py-2 text-[12px] font-mono text-[var(--rok-danger)] bg-[var(--rok-danger)]/8 whitespace-pre-wrap break-words m-0"
-            >
-              {payload.stderr}
-            </pre>
-          )}
-          {!payload.stdout && !payload.stderr && (
-            <pre className="px-3 py-2 text-[12px] font-mono text-[var(--rok-text-muted)] m-0">
-              {bi('无输出', 'No output', lang)}
-            </pre>
-          )}
-        </div>
-      )}
+      <div className="text-[12.5px] text-[var(--rok-text-secondary)] line-clamp-2">
+        {suggestion.prompt}
+      </div>
     </div>
+  );
+};
+
+const VideoPosterTile: React.FC<{
+  src: string;
+  posterUrl?: string;
+  durationMs?: number;
+  name: string;
+  onOpen: () => void;
+}> = ({ src, posterUrl, durationMs, name, onOpen }) => {
+  const [durationSec, setDurationSec] = useState<number | undefined>(
+    durationMs && durationMs > 0 ? durationMs / 1000 : undefined,
+  );
+  const videoSrc = !posterUrl && !src.includes('#') ? `${src}#t=0.1` : src;
+
+  return (
+    <button
+      type="button"
+      data-testid="video-attachment-card"
+      onClick={onOpen}
+      aria-label={name}
+      className="group/vid relative rounded-[16px] overflow-hidden border border-[var(--rok-border)] bg-black/95 w-[240px] sm:w-[300px] h-[170px] sm:h-[200px] shadow-xs cursor-pointer block focus:outline-none"
+    >
+      {posterUrl ? (
+        <img src={posterUrl} alt={name} className="w-full h-full object-cover" />
+      ) : (
+        <video
+          preload="metadata"
+          muted
+          playsInline
+          src={videoSrc}
+          onLoadedMetadata={(e) => {
+            const d = e.currentTarget.duration;
+            if (Number.isFinite(d) && d > 0) setDurationSec(d);
+          }}
+          className="w-full h-full object-cover pointer-events-none"
+        />
+      )}
+      <div className="absolute inset-0 bg-black/20 group-hover/vid:bg-black/30 transition flex items-center justify-center">
+        <span className="w-11 h-11 rounded-full bg-black/65 text-white flex items-center justify-center shadow-md group-hover/vid:scale-105 transition-transform">
+          <Play className="w-5 h-5 fill-current ml-0.5" />
+        </span>
+      </div>
+      <VideoDurationPill
+        durationSec={durationSec}
+        className="absolute bottom-2 right-2"
+      />
+    </button>
   );
 };
 
@@ -519,9 +914,10 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
   isHighlighted = false,
   highlightQuery = '',
   enterAnimation,
-  onOpenToolDrawer,
+  onOpenToolDrawer: _onOpenToolDrawer,
   onJumpToEntry,
   onOpenDetailTab,
+  onPeekSwipeChange,
 }) => {
   const lang = useSessionStore((s) => s.lang);
   const hostSettings = useSessionStore((s) => s.hostSettings);
@@ -545,8 +941,8 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
   const pushToast = useUiStore((s) => s.pushToast);
 
   const [thinkingOpen, setThinkingOpen] = useState(false);
-  const [toolsExpanded, setToolsExpanded] = useState(false);
   const [subagentOpen, setSubagentOpen] = useState(false);
+  const [commPeerMenuOpen, setCommPeerMenuOpen] = useState(false);
   const [contextMenu, setContextMenu] = useState<{ anchor: Rect; align: 'start' | 'end'; reactionsOnly?: boolean } | null>(null);
   const [editing, setEditing] = useState(false);
   const [editDraft, setEditDraft] = useState('');
@@ -592,10 +988,13 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
   const [isSwiping, setIsSwiping] = useState(false);
   const swipeStartRef = useRef<{ x: number; y: number; locked: 'h' | 'v' | null } | null>(null);
   const wheelResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const longPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastTapRef = useRef<{ time: number; x: number; y: number } | null>(null);
 
   useEffect(() => {
     return () => {
       if (wheelResetTimerRef.current) clearTimeout(wheelResetTimerRef.current);
+      if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current);
     };
   }, []);
 
@@ -605,112 +1004,135 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
   const effectiveBotColorInChat =
     hostBotColorFlag !== undefined ? hostBotColorFlag : botColorInChatEnabled;
 
-  if (item.kind === 'tool-group') {
-    const runningCount = item.calls.filter(
-      (c) => !c.result && (c.call.status === 'running' || c.call.status === 'pending' || !c.call.status),
-    ).length;
-    const errorCount = item.calls.filter(
-      (c) => c.result?.isError || c.call.status === 'error' || c.call.status === 'failed',
-    ).length;
+  if (item.kind === 'tool-media') {
+    return (
+      <div className={`my-1.5 ${multiSelectMode ? 'opacity-50' : ''}`}>
+        <button
+          type="button"
+          data-testid={`tool-screenshot-${item.id}`}
+          onClick={() =>
+            openLightbox(
+              [{ id: `tool-${item.id}`, src: item.imageUrl, name: item.name, agentId }],
+              0,
+            )
+          }
+          className="block rounded-[14px] overflow-hidden border border-[var(--rok-border)] cursor-zoom-in shadow-xs"
+        >
+          <img
+            src={item.imageUrl}
+            alt={item.name}
+            className="max-w-[260px] sm:max-w-[380px] max-h-[300px] sm:max-h-[380px] object-contain"
+          />
+        </button>
+      </div>
+    );
+  }
+
+  if (item.kind === 'agent-comm-group') {
+    const peers = new Map<string, { id: string; name: string; direction: 'from' | 'to'; agent?: (typeof agents)[number] }>();
+    for (const e of item.entries) {
+      const raw = e as { fromAgent?: unknown; toAgent?: unknown };
+      const ref = resolvePeerRef(raw.fromAgent) ?? resolvePeerRef(raw.toAgent);
+      if (!ref) continue;
+      const dir: 'from' | 'to' = resolvePeerRef(raw.fromAgent) ? 'from' : 'to';
+      const matched = agents.find(
+        (a) => (ref.id && a.id === ref.id) || (ref.name && a.name === ref.name),
+      );
+      const pid = matched?.id ?? ref.id ?? ref.name ?? '';
+      const pname = matched?.name ?? ref.name ?? ref.id ?? '';
+      if (!pname) continue;
+      const key = pid || pname;
+      if (!peers.has(key)) {
+        peers.set(key, { id: pid, name: pname, direction: dir, agent: matched });
+      }
+    }
+    const peerList = Array.from(peers.values());
+    if (peerList.length === 0) return null;
+    const stackPeers = peerList.slice(0, 3);
+    const allFrom = peerList.every((p) => p.direction === 'from');
+    const summaryText =
+      peerList.length === 1
+        ? `${allFrom ? bi('消息来自', 'Message from', lang) : bi('联系了', 'Contacted', lang)} ${peerList[0]!.name}`
+        : bi(
+            `${allFrom ? '与' : '联系了'} ${peerList[0]!.name} 等 ${peerList.length} 个 Bot`,
+            `${allFrom ? 'Exchanged with' : 'Contacted'} ${peerList[0]!.name} +${peerList.length - 1}`,
+            lang,
+          );
 
     return (
-      <div
-        data-testid={`tool-group-${item.id}`}
-        className={`my-1.5 ${multiSelectMode ? 'opacity-50' : ''}`}
-      >
-        <div className="inline-block max-w-full bg-[var(--rok-tool-bubble)] rounded-[14px] border border-[var(--rok-border)] overflow-hidden">
+      <>
+        <div
+          data-testid={`agent-comm-group-${item.id}`}
+          className="relative my-2 flex flex-col items-center justify-center"
+        >
           <button
             type="button"
-            onClick={() => setToolsExpanded((v) => !v)}
-            className="px-3 py-1.5 flex items-center gap-2 text-[12.5px] font-medium text-[var(--rok-text-primary)] cursor-pointer"
+            data-testid={`agent-comm-row-btn-${item.id}`}
+            onClick={() => {
+              if (peerList.length === 1) {
+                const p = peerList[0]!;
+                setExchangeTarget({ agentId, peerAgentId: p.id, peerName: p.name });
+              } else {
+                setCommPeerMenuOpen((o) => !o);
+              }
+            }}
+            className="inline-flex items-center gap-2 px-2 py-0.5 text-[13px] text-[var(--rok-text-secondary)] hover:text-[var(--rok-text-primary)] cursor-pointer transition-colors"
           >
-            {runningCount > 0 ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--rok-blue-accent)]" />
-            ) : errorCount > 0 ? (
-              <AlertTriangle className="w-3.5 h-3.5 text-[var(--rok-danger)]" />
-            ) : (
-              <Wrench className="w-3.5 h-3.5 text-[var(--rok-text-secondary)]" />
-            )}
-            <span>
-              {item.calls.length === 1
-                ? item.calls[0]!.call.name ?? item.calls[0]!.call.toolName ?? 'Tool'
-                : bi(`${item.calls.length} 次工具调用`, `${item.calls.length} tool calls`, lang)}
+            <span className="inline-flex items-center">
+              {stackPeers.map((p, idx) => (
+                <span
+                  key={p.id || p.name}
+                  className={idx > 0 ? '-ml-[5px] rounded-full ring-2 ring-[var(--rok-bg-paper)]' : 'rounded-full'}
+                >
+                  <RokBotLivingAvatar
+                    id={p.id || p.name}
+                    name={p.name}
+                    avatarStyle={(p.agent as { avatarStyle?: string } | undefined)?.avatarStyle}
+                    avatarShape={(p.agent as { avatarShape?: string } | undefined)?.avatarShape}
+                    avatarColor={(p.agent as { avatarColor?: string } | undefined)?.avatarColor}
+                    avatarUrl={p.agent?.avatarUrl}
+                    avatarDataUrl={p.agent?.avatarDataUrl}
+                    size={18}
+                  />
+                </span>
+              ))}
             </span>
-            <ChevronDown
-              className={`w-3.5 h-3.5 text-[var(--rok-text-muted)] transition-transform ${
-                toolsExpanded ? 'rotate-180' : ''
-              }`}
-            />
+            <span>{summaryText}</span>
           </button>
 
-          {toolsExpanded && (
-            <div className="border-t border-[var(--rok-border)] divide-y divide-[var(--rok-border)]">
-              {item.calls.map(({ call, result }) => {
-                const name = call.name ?? call.toolName ?? call.title ?? 'tool';
-                const hasErr = result?.isError || call.status === 'error';
-                const isRun = !result && (call.status === 'running' || call.status === 'pending');
-                const shotUrl = extractToolScreenshotUrl(result);
-                return (
-                  <div key={call.id}>
-                    <button
-                      type="button"
-                      data-testid={`tool-row-${call.id}`}
-                      onClick={() => onOpenToolDrawer(call, result)}
-                      className="w-full px-3 py-1.5 flex items-center justify-between gap-3 text-left text-[12.5px] hover:bg-[var(--rok-bg-surface-2)] cursor-pointer"
-                    >
-                      <span className="font-mono truncate">{name}</span>
-                      <span className="flex items-center gap-1 shrink-0 text-[11px] text-[var(--rok-text-muted)]">
-                        {isRun ? (
-                          <Loader2 className="w-3 h-3 animate-spin" />
-                        ) : hasErr ? (
-                          <XCircle className="w-3 h-3 text-[var(--rok-danger)]" />
-                        ) : (
-                          <CheckCircle2 className="w-3 h-3 text-[var(--rok-success)]" />
-                        )}
-                        <ChevronRight className="w-3 h-3" />
-                      </span>
-                    </button>
-                    {shotUrl && (
-                      <div className="px-3 pb-2.5">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            openLightbox([{ id: `tool-${call.id}`, src: shotUrl, name: `${name}.png` }], 0)
-                          }
-                          className="block rounded-[10px] overflow-hidden border border-[var(--rok-border)] cursor-zoom-in"
-                        >
-                          <img src={shotUrl} alt={name} className="max-h-44 object-contain" />
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
+          {commPeerMenuOpen && peerList.length > 1 && (
+            <div
+              data-testid={`agent-comm-peer-menu-${item.id}`}
+              className="mt-1.5 z-20 min-w-[180px] rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] shadow-lg p-1"
+            >
+              {peerList.map((p) => (
+                <button
+                  key={p.id || p.name}
+                  type="button"
+                  onClick={() => {
+                    setCommPeerMenuOpen(false);
+                    setExchangeTarget({ agentId, peerAgentId: p.id, peerName: p.name });
+                  }}
+                  className="w-full px-2.5 py-1.5 rounded-[10px] flex items-center gap-2 text-left text-[13px] hover:bg-[var(--rok-bg-surface-2)] cursor-pointer"
+                >
+                  <RokBotLivingAvatar
+                    id={p.id || p.name}
+                    name={p.name}
+                    avatarStyle={(p.agent as { avatarStyle?: string } | undefined)?.avatarStyle}
+                    avatarShape={(p.agent as { avatarShape?: string } | undefined)?.avatarShape}
+                    avatarColor={(p.agent as { avatarColor?: string } | undefined)?.avatarColor}
+                    avatarUrl={p.agent?.avatarUrl}
+                    avatarDataUrl={p.agent?.avatarDataUrl}
+                    size={18}
+                  />
+                  <span className="truncate font-medium text-[var(--rok-text-primary)]">{p.name}</span>
+                </button>
+              ))}
             </div>
           )}
         </div>
-        {/* Always surface CUA screenshot thumbnail inline even when tool pill is collapsed */}
-        {!toolsExpanded &&
-          item.calls
-            .map(({ call, result }) => ({ call, url: extractToolScreenshotUrl(result) }))
-            .filter((x): x is { call: ToolCallTranscriptEntry; url: string } => Boolean(x.url))
-            .map(({ call, url }) => (
-              <button
-                key={`inline-${call.id}`}
-                type="button"
-                data-testid={`tool-screenshot-${call.id}`}
-                onClick={() =>
-                  openLightbox(
-                    [{ id: `tool-${call.id}`, src: url, name: `${call.name ?? 'screenshot'}.png` }],
-                    0,
-                  )
-                }
-                className="mt-1.5 block rounded-[12px] overflow-hidden border border-[var(--rok-border)] cursor-zoom-in"
-              >
-                <img src={url} alt={call.name ?? 'Screenshot'} className="max-h-52 object-contain" />
-              </button>
-            ))}
-      </div>
+        <AgentExchangeDrawer target={exchangeTarget} onClose={() => setExchangeTarget(null)} />
+      </>
     );
   }
 
@@ -768,8 +1190,15 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
   }
 
   if (entry.kind === 'handoff') {
-    const h = entry as HandoffTranscriptEntry;
+    const h = entry as HandoffTranscriptEntry & {
+      screenshotUrl?: string;
+      snapshotUrl?: string;
+      thumbnailUrl?: string;
+      previewUrl?: string;
+    };
     const isResolved = Boolean(h.resolved || h.status === 'resolved');
+    const rawSnapshot = h.snapshotUrl ?? h.screenshotUrl ?? h.thumbnailUrl ?? h.previewUrl;
+    const snapshotSrc = rawSnapshot ? api.transport.assetUrl(rawSnapshot) : undefined;
     const handleTakeOver = () => {
       if (onOpenDetailTab) {
         onOpenDetailTab('computer');
@@ -780,36 +1209,52 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
     return (
       <div
         data-testid={`handoff-card-${entry.id}`}
-        className="my-2 p-3.5 rounded-[var(--rok-radius-card)] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] flex items-center justify-between gap-3"
+        className="my-2 p-3.5 rounded-[var(--rok-radius-card)] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] space-y-2.5 shadow-xs"
       >
-        <div className="flex items-center gap-2.5 min-w-0">
-          <div className="w-8 h-8 rounded-[10px] bg-[var(--rok-blue-accent)]/12 text-[var(--rok-blue-accent)] flex items-center justify-center shrink-0">
-            <Monitor className="w-4 h-4" />
-          </div>
-          <div className="min-w-0">
-            <div className="flex items-center gap-2">
-              <span className="text-[14px] font-semibold">
-                {bi('请求接管电脑', 'Computer takeover requested', lang)}
-              </span>
-              {isResolved && (
-                <span className="text-[11px] px-2 py-0.5 rounded-full bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-muted)]">
-                  {bi('已结束', 'Resolved', lang)}
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-8 h-8 rounded-[10px] bg-[var(--rok-blue-accent)]/12 text-[var(--rok-blue-accent)] flex items-center justify-center shrink-0">
+              <Monitor className="w-4 h-4" />
+            </div>
+            <div className="min-w-0">
+              <div className="flex items-center gap-2">
+                <span className="text-[14px] font-semibold">
+                  {bi('请求接管电脑', 'Computer takeover requested', lang)}
                 </span>
-              )}
-            </div>
-            <div className="text-[12.5px] text-[var(--rok-text-secondary)] line-clamp-2">
-              {h.reason || bi('点击右侧「接管电脑」即可查看并操作实时桌面', 'Click "Take over" to open the live desktop view', lang)}
+                {isResolved && (
+                  <span className="text-[11px] px-2 py-0.5 rounded-full bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-muted)]">
+                    {bi('已结束', 'Resolved', lang)}
+                  </span>
+                )}
+              </div>
+              <div className="text-[12.5px] text-[var(--rok-text-secondary)] line-clamp-2">
+                {h.reason || bi('点击右侧「接管电脑」即可查看并操作实时桌面', 'Click "Take over" to open the live desktop view', lang)}
+              </div>
             </div>
           </div>
+          <button
+            type="button"
+            data-testid={`handoff-takeover-${entry.id}`}
+            onClick={handleTakeOver}
+            className="h-8 px-3.5 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-[12.5px] font-semibold shrink-0 cursor-pointer hover:opacity-90"
+          >
+            {isResolved ? bi('打开云电脑', 'Open Cloud Computer', lang) : bi('接管电脑', 'Take over', lang)}
+          </button>
         </div>
-        <button
-          type="button"
-          data-testid={`handoff-takeover-${entry.id}`}
-          onClick={handleTakeOver}
-          className="h-8 px-3.5 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-[12.5px] font-semibold shrink-0 cursor-pointer hover:opacity-90"
-        >
-          {isResolved ? bi('查看桌面', 'Open VNC', lang) : bi('接管电脑', 'Take over', lang)}
-        </button>
+        {snapshotSrc && (
+          <button
+            type="button"
+            data-testid={`handoff-snapshot-${entry.id}`}
+            onClick={handleTakeOver}
+            className="block w-full rounded-[12px] overflow-hidden border border-[var(--rok-border)] cursor-pointer hover:opacity-95 transition"
+          >
+            <img
+              src={snapshotSrc}
+              alt={bi('桌面快照', 'Desktop snapshot', lang)}
+              className="w-full max-h-44 object-cover"
+            />
+          </button>
+        )}
       </div>
     );
   }
@@ -928,18 +1373,59 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
     );
   }
 
+  const rawRoutine =
+    (entry as { kind?: string; routineSuggestion?: { name: string; cron?: string; prompt: string; triggerType?: 'cron' | 'webhook' } })
+      .routineSuggestion ??
+    (entry.kind === 'routine-suggestion'
+      ? (entry as unknown as { name: string; cron?: string; prompt: string; triggerType?: 'cron' | 'webhook' })
+      : undefined) ??
+    (entry.kind === 'send-message' &&
+    (entry as { message?: { type?: string; name?: string; cron?: string; prompt?: string; triggerType?: 'cron' | 'webhook' } })
+      .message?.type === 'routine-suggestion'
+      ? (entry as { message: { name?: string; cron?: string; prompt?: string; triggerType?: 'cron' | 'webhook' } }).message
+      : undefined);
+  if (rawRoutine && rawRoutine.name && rawRoutine.prompt) {
+    return (
+      <RoutineSuggestionCard
+        agentId={agentId}
+        suggestion={{
+          name: rawRoutine.name,
+          cron: rawRoutine.cron,
+          prompt: rawRoutine.prompt,
+          triggerType: rawRoutine.triggerType,
+        }}
+      />
+    );
+  }
+
+  // Tool silence: never render inline tool-call pills or RawBoxExecCard JSON in stream;
+  // only surface generated screenshots as clean media.
   if (entry.kind === 'tool-result' || entry.kind === 'tool-call') {
-    const tr = entry as { name?: string; toolName?: string; content?: string; output?: unknown; result?: unknown };
-    const rawStr =
-      typeof tr.content === 'string'
-        ? tr.content
-        : typeof tr.output === 'string'
-          ? tr.output
-          : JSON.stringify(tr.output ?? tr.result ?? '');
-    const parsedExec = tryParseBoxExecPayload(rawStr);
-    if (parsedExec) {
-      return <RawBoxExecCard payload={parsedExec} label={tr.name ?? tr.toolName ?? 'box_exec'} />;
+    const shotUrl =
+      entry.kind === 'tool-result'
+        ? extractToolScreenshotUrl(entry as ToolResultTranscriptEntry)
+        : null;
+    if (shotUrl) {
+      return (
+        <div className="my-1.5">
+          <button
+            type="button"
+            data-testid={`tool-screenshot-${entry.id}`}
+            onClick={() =>
+              openLightbox([{ id: `tool-${entry.id}`, src: shotUrl, name: 'screenshot.png', agentId }], 0)
+            }
+            className="block rounded-[14px] overflow-hidden border border-[var(--rok-border)] cursor-zoom-in shadow-xs"
+          >
+            <img
+              src={shotUrl}
+              alt="Screenshot"
+              className="max-w-[260px] sm:max-w-[380px] max-h-[300px] sm:max-h-[380px] object-contain"
+            />
+          </button>
+        </div>
+      );
     }
+    return null;
   }
 
   // Message, send-message, agent-message, user-attachment
@@ -966,6 +1452,8 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
     transcript?: string;
     durationMs?: number;
     peaks?: number[];
+    posterUrl?: string;
+    html?: string;
   }> = [];
 
   const readPeaks = (raw: unknown): number[] | undefined =>
@@ -983,6 +1471,8 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
       transcript?: string;
       durationMs?: number;
       peaks?: number[];
+      posterUrl?: string;
+      thumbnailUrl?: string;
     };
     const mime = ua.mimeType ?? ua.mime_type ?? '';
     const kind = inferAttachmentKind(ua.file_name, mime);
@@ -996,20 +1486,27 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
       transcript: typeof ua.transcript === 'string' ? ua.transcript : undefined,
       durationMs: typeof ua.durationMs === 'number' && Number.isFinite(ua.durationMs) ? ua.durationMs : undefined,
       peaks: readPeaks(ua.peaks),
+      posterUrl: ua.posterUrl ?? ua.thumbnailUrl,
     });
   } else if (entry.kind === 'send-message') {
     const sm = entry as {
       streaming?: boolean;
+      richText?: unknown;
       message?: {
         type?: string;
         content?: string;
         text?: string;
         caption?: string;
+        richText?: unknown;
         attachments?: Array<Record<string, unknown>>;
       };
     };
     isStreaming = Boolean(sm.streaming);
-    textContent = sm.message?.content ?? sm.message?.text ?? sm.message?.caption ?? '';
+    textContent =
+      sm.message?.content ??
+      sm.message?.text ??
+      sm.message?.caption ??
+      extractProseMirrorText(sm.message?.richText ?? sm.richText);
     if (Array.isArray(sm.message?.attachments)) {
       for (const att of sm.message.attachments) {
         const path = typeof att.path === 'string' ? att.path : undefined;
@@ -1032,18 +1529,26 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
               ? att.durationMs
               : undefined,
           peaks: readPeaks(att.peaks),
+          posterUrl:
+            typeof att.posterUrl === 'string'
+              ? att.posterUrl
+              : typeof att.thumbnailUrl === 'string'
+                ? att.thumbnailUrl
+                : undefined,
+          html: typeof att.html === 'string' ? att.html : undefined,
         });
       }
     }
   } else {
     const msg = entry as {
       content?: string;
+      richText?: unknown;
       isStreaming?: boolean;
       attachments?: Array<Record<string, unknown>>;
       images?: Array<Record<string, unknown>>;
     };
     isStreaming = Boolean(msg.isStreaming);
-    textContent = msg.content ?? '';
+    textContent = msg.content || extractProseMirrorText(msg.richText);
     for (const arr of [msg.attachments, msg.images]) {
       if (!Array.isArray(arr)) continue;
       for (const att of arr) {
@@ -1067,6 +1572,13 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
               ? att.durationMs
               : undefined,
           peaks: readPeaks(att.peaks),
+          posterUrl:
+            typeof att.posterUrl === 'string'
+              ? att.posterUrl
+              : typeof att.thumbnailUrl === 'string'
+                ? att.thumbnailUrl
+                : undefined,
+          html: typeof att.html === 'string' ? att.html : undefined,
         });
       }
     }
@@ -1101,7 +1613,9 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
     rawAuthor.senderName ||
     rawAuthor.authorName ||
     matchedAuthor?.name;
-  const showGroupSpeaker = !isUser && Boolean(showAuthorHeader || isGroup) && Boolean(senderLabel);
+  const showGroupSpeakerName = isGroup && !isUser && !groupedWithPrev && Boolean(senderLabel);
+  const showGroupAvatar = isGroup && !isUser && !groupedWithNext && Boolean(senderLabel);
+  void showAuthorHeader;
 
   // Resolve Bot color for Group Chat per-author hue & botColorInChat accent
   const speakerColorTarget = matchedAuthor ?? (!isGroup ? currentAgent : undefined);
@@ -1113,7 +1627,22 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
       )
     : undefined;
   const isEdited = Boolean((entry as { editedAtMs?: number }).editedAtMs);
-  const previewUrl = !isStreaming ? extractFirstPreviewableUrl(textContent) : null;
+  const previewUrls = !isStreaming ? extractPreviewableUrls(textContent, 3) : [];
+  const loneLinkMsg = !editing && previewUrls.length > 0 && isLoneLinksMessage(textContent, previewUrls);
+  const canvasTargets =
+    !isStreaming && !editing
+      ? extractCanvasTargets(textContent, attachments, (entry as { canvas?: unknown }).canvas)
+      : [];
+
+  const handleReplyCode = (code: string, codeLang?: string) => {
+    if (!entry.id) return;
+    const fence = codeLang ? `\`\`\`${codeLang}` : '```';
+    setQuote(agentId, {
+      entryId: entry.id,
+      excerpt: `${fence}\n${code.slice(0, 140)}\n\`\`\``,
+      authorName: senderLabel,
+    });
+  };
 
   const handleCopy = async () => {
     try {
@@ -1332,62 +1861,71 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
     }
   };
 
-  const menuActions: MessagePopoverAction[] = [
-    {
-      id: 'copy',
-      label: bi('复制', 'Copy', lang),
-      icon: <Copy className="w-4 h-4" />,
-      onSelect: () => void handleCopy(),
-    },
-    ...(deletable
-      ? [
-          {
-            id: 'quote',
-            label: bi('引用', 'Quote', lang),
-            icon: <Reply className="w-4 h-4" />,
-            onSelect: handleQuote,
-          },
-        ]
-      : []),
-    ...(canEdit
-      ? [
-          {
-            id: 'edit',
-            label: bi('编辑', 'Edit', lang),
-            icon: <Pencil className="w-4 h-4" />,
-            onSelect: () => {
-              setEditDraft(textContent);
-              setEditing(true);
+  // Harmonized grouped action menu order:
+  // Group 1: Quote / Copy / Edit / Regenerate / Branch
+  // Group 2: Read aloud / Open full screen
+  // Group 3: Mark as unread / Select / Retry
+  // Group 4: Delete
+  const menuActions: MessagePopoverAction[] = (() => {
+    const group1: MessagePopoverAction[] = [
+      ...(deletable
+        ? [
+            {
+              id: 'quote',
+              label: bi('引用', 'Quote', lang),
+              icon: <Reply className="w-4 h-4" />,
+              onSelect: handleQuote,
             },
-          },
-        ]
-      : []),
-    ...(canRegenerate
-      ? [
-          {
-            id: 'regenerate',
-            label: bi('重新生成', 'Regenerate', lang),
-            icon: <RefreshCw className="w-4 h-4" />,
-            onSelect: () => void regenerateMessage(agentId, entry.id!),
-          },
-        ]
-      : []),
-    ...(canBranch
-      ? [
-          {
-            id: 'branch',
-            label: bi('从此分支', 'Branch from here', lang),
-            icon: <GitBranch className="w-4 h-4" />,
-            onSelect: () => void branchConversation(agentId, entry.id!),
-          },
-        ]
-      : []),
-    ...(textContent.trim()
+          ]
+        : []),
+      {
+        id: 'copy',
+        label: bi('复制', 'Copy', lang),
+        icon: <Copy className="w-4 h-4" />,
+        onSelect: () => void handleCopy(),
+      },
+      ...(canEdit
+        ? [
+            {
+              id: 'edit',
+              label: bi('编辑', 'Edit', lang),
+              icon: <Pencil className="w-4 h-4" />,
+              onSelect: () => {
+                setEditDraft(textContent);
+                setEditing(true);
+              },
+            },
+          ]
+        : []),
+      ...(canRegenerate
+        ? [
+            {
+              id: 'regenerate',
+              label: bi('重新生成', 'Regenerate', lang),
+              icon: <RefreshCw className="w-4 h-4" />,
+              onSelect: () => void regenerateMessage(agentId, entry.id!),
+            },
+          ]
+        : []),
+      ...(canBranch
+        ? [
+            {
+              id: 'branch',
+              label: bi('从此分支', 'Branch from here', lang),
+              icon: <GitBranch className="w-4 h-4" />,
+              onSelect: () => void branchConversation(agentId, entry.id!),
+            },
+          ]
+        : []),
+    ];
+
+    const group2: MessagePopoverAction[] = textContent.trim()
       ? [
           {
             id: 'speak',
             label: bi('朗读', 'Read aloud', lang),
             icon: <Volume2 className="w-4 h-4" />,
+            dividerBefore: group1.length > 0,
             onSelect: () => void handleReadAloud(),
           },
           {
@@ -1397,50 +1935,60 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
             onSelect: () => setFullscreenReaderOpen(true),
           },
         ]
-      : []),
-    ...(entry.id
-      ? [
-          {
-            id: 'mark-unread',
-            label: bi('标为未读', 'Mark as unread', lang),
-            icon: <MailCheck className="w-4 h-4" />,
-            onSelect: () => markAsUnreadFromEntry(agentId, entry.id!),
-          },
-        ]
-      : []),
-    ...(deletable && entry.id
-      ? [
-          {
-            id: 'select',
-            label: bi('多选', 'Select', lang),
-            icon: <SquareCheck className="w-4 h-4" />,
-            onSelect: () => enterMultiSelect(entry.id!),
-          },
-        ]
-      : []),
-    ...(retryPrompt && isUser
-      ? [
-          {
-            id: 'retry',
-            label: bi('重试', 'Retry', lang),
-            icon: <RotateCcw className="w-4 h-4" />,
-            onSelect: () => void retryMessage(agentId, retryPrompt),
-          },
-        ]
-      : []),
-    ...(deletable && entry.id
-      ? [
-          {
-            id: 'delete',
-            label: bi('删除', 'Delete', lang),
-            icon: <Trash2 className="w-4 h-4" />,
-            danger: true,
-            dividerBefore: true,
-            onSelect: () => setConfirmDeleteOpen(true),
-          },
-        ]
-      : []),
-  ];
+      : [];
+
+    const group3Raw: MessagePopoverAction[] = [
+      ...(entry.id
+        ? [
+            {
+              id: 'mark-unread',
+              label: bi('标为未读', 'Mark as unread', lang),
+              icon: <MailCheck className="w-4 h-4" />,
+              onSelect: () => markAsUnreadFromEntry(agentId, entry.id!),
+            },
+          ]
+        : []),
+      ...(deletable && entry.id
+        ? [
+            {
+              id: 'select',
+              label: bi('多选', 'Select', lang),
+              icon: <SquareCheck className="w-4 h-4" />,
+              onSelect: () => enterMultiSelect(entry.id!),
+            },
+          ]
+        : []),
+      ...(retryPrompt && isUser
+        ? [
+            {
+              id: 'retry',
+              label: bi('重试', 'Retry', lang),
+              icon: <RotateCcw className="w-4 h-4" />,
+              onSelect: () => void retryMessage(agentId, retryPrompt),
+            },
+          ]
+        : []),
+    ];
+    const group3 = group3Raw.map((a, idx) =>
+      idx === 0 && (group1.length > 0 || group2.length > 0) ? { ...a, dividerBefore: true } : a,
+    );
+
+    const group4: MessagePopoverAction[] =
+      deletable && entry.id
+        ? [
+            {
+              id: 'delete',
+              label: bi('删除', 'Delete', lang),
+              icon: <Trash2 className="w-4 h-4" />,
+              danger: true,
+              dividerBefore: group1.length + group2.length + group3.length > 0,
+              onSelect: () => setConfirmDeleteOpen(true),
+            },
+          ]
+        : [];
+
+    return [...group1, ...group2, ...group3, ...group4];
+  })();
 
   const imageAtts = attachments.filter((a) => a.kind === 'image');
   const otherAtts = attachments.filter((a) => a.kind !== 'image');
@@ -1483,10 +2031,9 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
           ? 'rounded-[20px] rounded-tl-[8px]'
           : 'rounded-[20px]';
 
-  const parsedExecPayload =
-    !isUser && !isStreaming && textContent ? tryParseBoxExecPayload(textContent) : null;
+  // Enable live streaming table segmentation so tables render directly without popping at end of stream.
   const markdownSegments =
-    !isUser && !editing && textContent && !parsedExecPayload && !isStreaming
+    !isUser && !editing && textContent && !loneLinkMsg
       ? splitMarkdownTableSegments(textContent)
       : null;
 
@@ -1495,9 +2042,26 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
     return Boolean(target.closest('.rok-table-wrap, pre, input, textarea, select'));
   };
 
+  const clearLongPress = () => {
+    if (longPressTimerRef.current) {
+      clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+  };
+
   const handleRowPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (multiSelectMode || editing || e.button !== 0 || isInsideHorizScroll(e.target)) return;
     swipeStartRef.current = { x: e.clientX, y: e.clientY, locked: null };
+    if (e.pointerType === 'touch') {
+      const cx = e.clientX;
+      const cy = e.clientY;
+      clearLongPress();
+      longPressTimerRef.current = setTimeout(() => {
+        longPressTimerRef.current = null;
+        swipeStartRef.current = null;
+        setContextMenu({ anchor: pointAnchor(cx, cy), align: isUser ? 'end' : 'start' });
+      }, 320);
+    }
   };
 
   const handleRowPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -1505,6 +2069,9 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
     if (!start) return;
     const dx = e.clientX - start.x;
     const dy = e.clientY - start.y;
+    if (Math.abs(dx) > 8 || Math.abs(dy) > 8) {
+      clearLongPress();
+    }
     if (!start.locked) {
       if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
       start.locked = Math.abs(dx) > Math.abs(dy) * 1.2 ? 'h' : 'v';
@@ -1512,17 +2079,42 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
     if (start.locked !== 'h') return;
     setIsSwiping(true);
     if (dx < 0) {
-      setSwipeX(-computeDampedLeftPeek(-dx));
+      const peek = computeDampedLeftPeek(-dx);
+      setSwipeX(-peek);
+      onPeekSwipeChange?.(peek);
     } else if (deletable) {
+      onPeekSwipeChange?.(0);
       setSwipeX(Math.min(54, dx * 0.72));
     }
   };
 
-  const handleRowPointerEnd = () => {
+  const handleRowPointerEnd = (e?: React.PointerEvent<HTMLDivElement>) => {
+    clearLongPress();
     const start = swipeStartRef.current;
     swipeStartRef.current = null;
     if (!start || start.locked !== 'h') {
       setIsSwiping(false);
+      // Touch / mobile double-tap ❤️ quick react
+      if (
+        e &&
+        !multiSelectMode &&
+        !editing &&
+        canReact &&
+        (e.pointerType === 'touch' || (typeof window !== 'undefined' && window.innerWidth < 768))
+      ) {
+        const now = Date.now();
+        const prev = lastTapRef.current;
+        if (
+          prev &&
+          now - prev.time < 280 &&
+          Math.hypot(e.clientX - prev.x, e.clientY - prev.y) < 32
+        ) {
+          lastTapRef.current = null;
+          void handleReact('❤️');
+        } else {
+          lastTapRef.current = { time: now, x: e.clientX, y: e.clientY };
+        }
+      }
       return;
     }
     if (swipeX >= 34 && deletable) {
@@ -1530,22 +2122,26 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
     }
     setIsSwiping(false);
     setSwipeX(0);
+    onPeekSwipeChange?.(0);
   };
 
   const handleRowWheel = (e: React.WheelEvent<HTMLDivElement>) => {
     if (multiSelectMode || editing || isInsideHorizScroll(e.target)) return;
     if (Math.abs(e.deltaX) <= Math.abs(e.deltaY) || Math.abs(e.deltaX) < 3) return;
-    // Trackpad swipe-left (deltaX > 0) reveals timestamp on the right
+    // Trackpad swipe-left (deltaX > 0) reveals timestamp on the right across ClockLane
     if (e.deltaX > 0) {
       setIsSwiping(true);
       setSwipeX((cur) => {
         const nextRaw = Math.max(0, -cur + e.deltaX * 0.65);
-        return -computeDampedLeftPeek(nextRaw);
+        const peek = computeDampedLeftPeek(nextRaw);
+        onPeekSwipeChange?.(peek);
+        return -peek;
       });
       if (wheelResetTimerRef.current) clearTimeout(wheelResetTimerRef.current);
       wheelResetTimerRef.current = setTimeout(() => {
         setIsSwiping(false);
         setSwipeX(0);
+        onPeekSwipeChange?.(0);
       }, 220);
     }
   };
@@ -1589,9 +2185,9 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
                 const items =
                   allImages.length > 0
                     ? allImages.map((x, j) =>
-                        j === idx && resolvedSrc ? { ...x, src: resolvedSrc } : x,
+                        j === idx && resolvedSrc ? { ...x, src: resolvedSrc, agentId } : { ...x, agentId },
                       )
-                    : [{ id: String(i), src: resolvedSrc, name: img.name, path: img.path }];
+                    : [{ id: String(i), src: resolvedSrc, name: img.name, path: img.path, agentId }];
                 openLightbox(items, Math.max(0, idx));
               }}
             />
@@ -1651,24 +2247,30 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
           );
         }
         if (att.kind === 'video' && streamUrl) {
-          const posterUrl = (att as { posterUrl?: string; thumbnailUrl?: string }).posterUrl
-            ?? (att as { thumbnailUrl?: string }).thumbnailUrl;
-          const videoSrc = !posterUrl && !streamUrl.includes('#') ? `${streamUrl}#t=0.1` : streamUrl;
           return (
-            <div
+            <VideoPosterTile
               key={idx}
-              data-testid="video-attachment-card"
-              className="rounded-[14px] overflow-hidden border border-[var(--rok-border)] bg-black/95 max-w-[320px] shadow-xs"
-            >
-              <video
-                controls
-                playsInline
-                preload="metadata"
-                poster={posterUrl}
-                src={videoSrc}
-                className="max-w-full max-h-[288px] w-full object-contain block bg-black"
-              />
-            </div>
+              src={streamUrl}
+              posterUrl={att.posterUrl}
+              durationMs={att.durationMs}
+              name={att.name}
+              onOpen={() =>
+                openLightbox(
+                  [
+                    {
+                      id: `vid-${entry.id ?? 'v'}-${idx}`,
+                      kind: 'video',
+                      src: streamUrl,
+                      name: att.name,
+                      path: att.path,
+                      posterUrl: att.posterUrl,
+                      agentId,
+                    },
+                  ],
+                  0,
+                )
+              }
+            />
           );
         }
         const docPreviewKind = detectDocumentPreviewKind(att.name, att.mimeType);
@@ -1720,7 +2322,7 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
       onPointerDown={handleRowPointerDown}
       onPointerMove={handleRowPointerMove}
       onPointerUp={handleRowPointerEnd}
-      onPointerCancel={handleRowPointerEnd}
+      onPointerCancel={() => handleRowPointerEnd()}
       onWheel={handleRowWheel}
       style={isHighlighted ? { transformOrigin: isUser ? '100% 50%' : '0% 50%' } : undefined}
       className={`group relative overflow-x-clip flex flex-col ${
@@ -1731,9 +2333,9 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
           : ''
       }`}
     >
-      {/* Centered inter-bot attribution pill: 消息来自 [xs avatar Bot] / 联系了 [xs avatar Bot] */}
+      {/* Borderless centered AgentCommEventRow */}
       {interBotAttr && interBotPeerName && (
-        <div className="flex justify-center mb-2">
+        <div className="flex justify-center mb-1.5">
           <button
             type="button"
             data-testid={`interbot-pill-${interBotAttr.direction}-${entry.id}`}
@@ -1745,13 +2347,8 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
                 peerName: interBotPeerName,
               });
             }}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[var(--rok-bg-surface-2)]/90 border border-[var(--rok-border-subtle)] hover:bg-[var(--rok-bg-surface-2)] text-[12px] text-[var(--rok-text-secondary)] cursor-pointer transition"
+            className="inline-flex items-center gap-1.5 px-2 py-0.5 text-[13px] text-[var(--rok-text-secondary)] hover:text-[var(--rok-text-primary)] cursor-pointer transition-colors"
           >
-            <span>
-              {interBotAttr.direction === 'from'
-                ? bi('消息来自', 'Message from', lang)
-                : bi('联系了', 'Contacted', lang)}
-            </span>
             <RokBotLivingAvatar
               id={interBotPeerId || interBotPeerName}
               name={interBotPeerName}
@@ -1760,9 +2357,14 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
               avatarColor={(interBotPeerAgent as { avatarColor?: string } | undefined)?.avatarColor}
               avatarUrl={interBotPeerAgent?.avatarUrl}
               avatarDataUrl={interBotPeerAgent?.avatarDataUrl}
-              size={16}
+              size={18}
             />
-            <span className="font-semibold text-[var(--rok-text-primary)]">
+            <span>
+              {interBotAttr.direction === 'from'
+                ? bi('消息来自', 'Message from', lang)
+                : bi('联系了', 'Contacted', lang)}
+            </span>
+            <span className="font-medium text-[var(--rok-text-primary)]">
               {interBotPeerName}
             </span>
           </button>
@@ -1783,13 +2385,16 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
         </div>
       )}
 
-      {/* Swipe-left right-margin timestamp peek */}
+      {/* Swipe-left right-margin timestamp peek (shared ClockLane CSS var + row swipe) */}
       {entry.timestampMs && (
         <div
           data-testid="row-timestamp-peek"
           aria-hidden={timestampPeekPx < 8}
           style={{
-            opacity: Math.min(1, timestampPeekPx / 36),
+            opacity:
+              swipeX < 0
+                ? Math.min(1, timestampPeekPx / 36)
+                : ('var(--rok-peek-opacity, 0)' as unknown as number),
             transition: isSwiping ? 'none' : 'opacity 435ms cubic-bezier(0.22, 1, 0.36, 1)',
           }}
           className="pointer-events-none absolute right-1 top-1/2 -translate-y-1/2 text-[11.5px] text-[var(--rok-text-muted)] tabular-nums select-none"
@@ -1800,7 +2405,12 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
 
       <div
         style={{
-          transform: swipeX !== 0 ? `translateX(${swipeX}px)` : undefined,
+          transform:
+            swipeX > 0
+              ? `translateX(${swipeX}px)`
+              : swipeX < 0
+                ? `translateX(${swipeX}px)`
+                : 'translateX(var(--rok-peek-x, 0px))',
           transition: isSwiping ? 'none' : 'transform 435ms cubic-bezier(0.22, 1, 0.36, 1)',
         }}
         className={`flex items-end gap-2 w-full ${
@@ -1865,33 +2475,38 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
           </div>
         )}
 
-        {showGroupSpeaker && senderLabel && (
-          <div
-            data-testid={`group-speaker-avatar-${matchedAuthor?.id ?? authorId ?? senderLabel}`}
-            className="self-end mb-1 shrink-0"
-          >
-            <RokBotLivingAvatar
-              id={matchedAuthor?.id ?? authorId ?? senderLabel}
-              name={senderLabel}
-              avatarStyle={(matchedAuthor as { avatarStyle?: string } | undefined)?.avatarStyle}
-              avatarShape={(matchedAuthor as { avatarShape?: string } | undefined)?.avatarShape}
-              avatarColor={(matchedAuthor as { avatarColor?: string } | undefined)?.avatarColor}
-              avatarUrl={matchedAuthor?.avatarUrl}
-              avatarDataUrl={matchedAuthor?.avatarDataUrl}
-              size={24}
-            />
+        {isGroup && !isUser && (
+          <div className="w-[27px] self-end mb-0.5 shrink-0 flex items-end justify-start">
+            {showGroupAvatar && senderLabel && (
+              <div
+                data-testid={`group-speaker-avatar-${matchedAuthor?.id ?? authorId ?? senderLabel}`}
+                className="shrink-0"
+              >
+                <RokBotLivingAvatar
+                  id={matchedAuthor?.id ?? authorId ?? senderLabel}
+                  name={senderLabel}
+                  avatarStyle={(matchedAuthor as { avatarStyle?: string } | undefined)?.avatarStyle}
+                  avatarShape={(matchedAuthor as { avatarShape?: string } | undefined)?.avatarShape}
+                  avatarColor={(matchedAuthor as { avatarColor?: string } | undefined)?.avatarColor}
+                  avatarUrl={matchedAuthor?.avatarUrl}
+                  avatarDataUrl={matchedAuthor?.avatarDataUrl}
+                  size={20}
+                />
+              </div>
+            )}
           </div>
         )}
 
         <div
           className={`flex flex-col min-w-0 ${
-            isUser ? 'items-end gap-1.5 max-w-[78%]' : 'items-start max-w-[86%]'
+            isUser ? 'items-end gap-1.5 max-w-[78%]' : 'items-start max-w-[90%]'
           }`}
         >
-          {showGroupSpeaker && senderLabel && (
+          {showGroupSpeakerName && senderLabel && (
             <div
               data-testid="group-speaker-header"
-              className="flex items-center gap-1.5 mb-1 px-1"
+              style={{ paddingLeft: 12 }}
+              className="flex items-center gap-1.5 mb-1"
             >
               <span
                 data-testid="group-speaker-name"
@@ -1905,7 +2520,6 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
             </div>
           )}
 
-          {isUser && renderImagesBlock('mb-1')}
           {isUser && otherAtts.length > 0 && renderOtherAttachmentsBlock()}
 
           {/* ReplyQuote OUTSIDE above bubble */}
@@ -1926,73 +2540,77 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
           )}
 
           {isUser ? (
-            hasUserTextBubble && (
-              <div
-                className={`max-w-full min-w-0 ${bubbleCornersClass} px-3.5 py-2 bg-[var(--rok-user-bubble)] text-[var(--rok-user-bubble-text)]`}
-              >
-                {editing ? (
-                  <div data-testid={`edit-message-form-${entry.id}`} className="space-y-2 min-w-[240px]">
-                    <textarea
-                      data-testid={`edit-message-input-${entry.id}`}
-                      value={editDraft}
-                      onChange={(e) => setEditDraft(e.target.value)}
-                      rows={3}
-                      autoFocus
-                      onKeyDown={(e) => {
-                        if (e.key === 'Escape') {
-                          e.preventDefault();
-                          setEditing(false);
-                        } else if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
-                          e.preventDefault();
-                          void handleSaveEdit(true);
-                        }
-                      }}
-                      className="w-full p-2 rounded-[10px] bg-white/15 text-inherit text-[14.5px] leading-[1.45] outline-none resize-y border border-white/25"
-                    />
-                    <div className="flex items-center justify-end gap-1.5 text-[12px]">
-                      <button
-                        type="button"
-                        data-testid={`edit-message-cancel-${entry.id}`}
-                        disabled={editBusy}
-                        onClick={() => setEditing(false)}
-                        className="h-7 px-2.5 rounded-full bg-white/15 hover:bg-white/25 cursor-pointer"
-                      >
-                        {bi('取消', 'Cancel', lang)}
-                      </button>
-                      <button
-                        type="button"
-                        data-testid={`edit-message-save-only-${entry.id}`}
-                        disabled={editBusy || !editDraft.trim()}
-                        onClick={() => void handleSaveEdit(false)}
-                        className="h-7 px-2.5 rounded-full bg-white/20 hover:bg-white/30 cursor-pointer disabled:opacity-40"
-                      >
-                        {bi('仅保存', 'Save', lang)}
-                      </button>
-                      <button
-                        type="button"
-                        data-testid={`edit-message-save-rerun-${entry.id}`}
-                        disabled={editBusy || !editDraft.trim()}
-                        onClick={() => void handleSaveEdit(true)}
-                        className="h-7 px-3 rounded-full bg-white text-black font-semibold hover:opacity-90 cursor-pointer disabled:opacity-40"
-                      >
-                        {bi('保存并重新生成', 'Save & Rerun', lang)}
-                      </button>
+            <>
+              {hasUserTextBubble && !loneLinkMsg && (
+                <div
+                  className={`max-w-full min-w-0 ${bubbleCornersClass} px-3.5 py-2 bg-[var(--rok-user-bubble)] text-[var(--rok-user-bubble-text)]`}
+                >
+                  {editing ? (
+                    <div data-testid={`edit-message-form-${entry.id}`} className="space-y-2 min-w-[240px]">
+                      <textarea
+                        data-testid={`edit-message-input-${entry.id}`}
+                        value={editDraft}
+                        onChange={(e) => setEditDraft(e.target.value)}
+                        rows={3}
+                        autoFocus
+                        onKeyDown={(e) => {
+                          if (e.key === 'Escape') {
+                            e.preventDefault();
+                            setEditing(false);
+                          } else if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+                            e.preventDefault();
+                            void handleSaveEdit(true);
+                          }
+                        }}
+                        className="w-full p-2 rounded-[10px] bg-white/15 text-inherit text-[14.5px] leading-[1.45] outline-none resize-y border border-white/25"
+                      />
+                      <div className="flex items-center justify-end gap-1.5 text-[12px]">
+                        <button
+                          type="button"
+                          data-testid={`edit-message-cancel-${entry.id}`}
+                          disabled={editBusy}
+                          onClick={() => setEditing(false)}
+                          className="h-7 px-2.5 rounded-full bg-white/15 hover:bg-white/25 cursor-pointer"
+                        >
+                          {bi('取消', 'Cancel', lang)}
+                        </button>
+                        <button
+                          type="button"
+                          data-testid={`edit-message-save-only-${entry.id}`}
+                          disabled={editBusy || !editDraft.trim()}
+                          onClick={() => void handleSaveEdit(false)}
+                          className="h-7 px-2.5 rounded-full bg-white/20 hover:bg-white/30 cursor-pointer disabled:opacity-40"
+                        >
+                          {bi('仅保存', 'Save', lang)}
+                        </button>
+                        <button
+                          type="button"
+                          data-testid={`edit-message-save-rerun-${entry.id}`}
+                          disabled={editBusy || !editDraft.trim()}
+                          onClick={() => void handleSaveEdit(true)}
+                          className="h-7 px-3 rounded-full bg-white text-black font-semibold hover:opacity-90 cursor-pointer disabled:opacity-40"
+                        >
+                          {bi('保存并重新生成', 'Save & Rerun', lang)}
+                        </button>
+                      </div>
                     </div>
-                  </div>
-                ) : (
-                  textContent && (
-                    <div className="text-[17px] leading-[24px] tracking-[0.01em] whitespace-pre-wrap break-words">
-                      <UserTextWithMentions text={textContent} highlightQuery={highlightQuery} />
+                  ) : (
+                    textContent && (
+                      <div className="text-[17px] leading-[24px] md:text-[15px] md:leading-[22px] tracking-[0.01em] whitespace-pre-wrap break-words">
+                        <UserTextWithMentions text={textContent} highlightQuery={highlightQuery} />
+                      </div>
+                    )
+                  )}
+                  {isEdited && !editing && (
+                    <div className="mt-1 text-[10.5px] opacity-65 text-right">
+                      {bi('已编辑', 'edited', lang)}
                     </div>
-                  )
-                )}
-                {isEdited && !editing && (
-                  <div className="mt-1 text-[10.5px] opacity-65 text-right">
-                    {bi('已编辑', 'edited', lang)}
-                  </div>
-                )}
-              </div>
-            )
+                  )}
+                </div>
+              )}
+              {/* AfterBubbleImages BELOW user bubble */}
+              {renderImagesBlock('mt-0.5')}
+            </>
           ) : (
             <>
               {otherAtts.length > 0 && (
@@ -2001,7 +2619,7 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
 
               {editing ? (
                 <div
-                  className={`max-w-full min-w-0 ${bubbleCornersClass} px-3.5 py-2 bg-[var(--rok-assistant-bubble)] text-[var(--rok-assistant-bubble-text)]`}
+                  className={`max-w-full min-w-0 ${bubbleCornersClass} px-3.5 py-2 bg-[var(--sand-transcript-bubble-agent-fill,var(--rok-assistant-bubble))] text-[var(--rok-assistant-bubble-text)]`}
                 >
                   <div data-testid={`edit-message-form-${entry.id}`} className="space-y-2 min-w-[240px]">
                     <textarea
@@ -2043,16 +2661,16 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
                     </div>
                   </div>
                 </div>
-              ) : parsedExecPayload ? (
-                <RawBoxExecCard payload={parsedExecPayload} />
-              ) : markdownSegments && markdownSegments.length > 0 ? (
+              ) : loneLinkMsg ? null : markdownSegments && markdownSegments.length > 0 ? (
                 <div className="max-w-full min-w-0 space-y-1.5">
                   {markdownSegments.map((seg, segIdx) =>
                     seg.type === 'table' ? (
                       <MarkdownContent
                         key={`tbl-${segIdx}`}
                         content={seg.content}
+                        streaming={isStreaming}
                         highlightQuery={highlightQuery}
+                        onReplyCode={handleReplyCode}
                       />
                     ) : (
                       <div
@@ -2061,17 +2679,17 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
                         style={
                           effectiveBotColorInChat && botColorHex
                             ? {
-                                borderWidth: 1,
-                                borderStyle: 'solid',
-                                borderColor: `color-mix(in srgb, ${botColorHex} 24%, transparent)`,
+                                backgroundColor: `color-mix(in srgb, ${botColorHex} 9%, var(--sand-transcript-bubble-agent-fill, var(--rok-assistant-bubble)))`,
                               }
                             : undefined
                         }
-                        className={`max-w-full min-w-0 ${bubbleCornersClass} px-3.5 py-2 bg-[var(--rok-assistant-bubble)] text-[var(--rok-assistant-bubble-text)]`}
+                        className={`max-w-full min-w-0 ${bubbleCornersClass} px-3.5 py-2 bg-[var(--sand-transcript-bubble-agent-fill,var(--rok-assistant-bubble))] text-[var(--rok-assistant-bubble-text)]`}
                       >
                         <MarkdownContent
                           content={seg.content}
+                          streaming={isStreaming}
                           highlightQuery={highlightQuery}
+                          onReplyCode={handleReplyCode}
                         />
                         {isEdited && segIdx === markdownSegments.length - 1 && (
                           <div className="mt-1 text-[10.5px] opacity-65 text-right">
@@ -2090,18 +2708,17 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
                     style={
                       effectiveBotColorInChat && botColorHex
                         ? {
-                            borderWidth: 1,
-                            borderStyle: 'solid',
-                            borderColor: `color-mix(in srgb, ${botColorHex} 24%, transparent)`,
+                            backgroundColor: `color-mix(in srgb, ${botColorHex} 9%, var(--sand-transcript-bubble-agent-fill, var(--rok-assistant-bubble)))`,
                           }
                         : undefined
                     }
-                    className={`max-w-full min-w-0 ${bubbleCornersClass} px-3.5 py-2 bg-[var(--rok-assistant-bubble)] text-[var(--rok-assistant-bubble-text)]`}
+                    className={`max-w-full min-w-0 ${bubbleCornersClass} px-3.5 py-2 bg-[var(--sand-transcript-bubble-agent-fill,var(--rok-assistant-bubble))] text-[var(--rok-assistant-bubble-text)]`}
                   >
                     <MarkdownContent
                       content={textContent}
                       streaming={isStreaming}
                       highlightQuery={highlightQuery}
+                      onReplyCode={handleReplyCode}
                     />
                     {isEdited && (
                       <div className="mt-1 text-[10.5px] opacity-65 text-right">
@@ -2112,11 +2729,22 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
                 )
               )}
 
+              {/* Inline Canvas Preview Cards */}
+              {canvasTargets.map((ct) => (
+                <CanvasPreviewCard key={ct.id} target={ct} />
+              ))}
+
               {/* AfterBubbleImages OUTSIDE below assistant bubble */}
               {renderImagesBlock('mt-1.5')}
             </>
           )}
-          {previewUrl && !editing && <LinkPreviewCard url={previewUrl} />}
+          {previewUrls.length > 0 && !editing && (
+            <div className="w-full space-y-1.5">
+              {previewUrls.map((u) => (
+                <LinkPreviewCard key={u} url={u} fullWidth={loneLinkMsg} />
+              ))}
+            </div>
+          )}
           <ReactionPills
             pills={reactionPills}
             onToggle={handleReact}

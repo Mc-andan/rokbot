@@ -415,10 +415,11 @@ describe('Phase A Parity (Domains 2–4)', () => {
     await userEvent.click(screen.getByTestId('approval-card-apr-settled'));
     expect(screen.getByTestId('approval-detail-modal')).toBeInTheDocument();
 
-    // Stack pager 1 / 2 -> 2 / 2 + Allow all 2
+    // Stack pager 1 / 2 -> 2 / 2 + Allow all 2 inside split menu
     expect(screen.getByTestId('approval-stack-counter')).toHaveTextContent('1 / 2');
     await userEvent.click(screen.getByTestId('approval-stack-next'));
     expect(screen.getByTestId('approval-stack-counter')).toHaveTextContent('2 / 2');
+    await userEvent.click(screen.getByTestId('approval-split-toggle-apr-stack-2'));
     expect(screen.getByTestId('approval-allow-all')).toHaveTextContent('Allow all 2');
 
     // ToolDetailDrawer Copy JSON/command & stderr + Reasoning Markdown + Subagent AgentExchangeDrawer

@@ -55,6 +55,13 @@ private struct IdentifiableString: Identifiable, Hashable {
     let id: String
 }
 
+private struct MessageRowFramesKey: PreferenceKey {
+    static let defaultValue: [String: CGRect] = [:]
+    static func reduce(value: inout [String: CGRect], nextValue: () -> [String: CGRect]) {
+        value.merge(nextValue(), uniquingKeysWith: { _, new in new })
+    }
+}
+
 private struct ChatContentView: View {
     let agentId: String
     @Bindable var session: AppSessionViewModel
@@ -63,12 +70,14 @@ private struct ChatContentView: View {
 
     @State private var vm: ChatViewModel
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.botTint) private var botTint
 
     @State private var showPhotosPicker = false
     @State private var showCameraPicker = false
     @State private var selectedPhotoItems: [PhotosPickerItem] = []
     @State private var showFileImporter = false
+    @State private var previewQueuedAttachment: ComposerAttachment? = nil
     @State private var showTaskProgressCard = false
     @State private var showStartFreshConfirm = false
     @State private var showDeleteConfirm = false
@@ -88,6 +97,8 @@ private struct ChatContentView: View {
     @State private var isUserDraggingScroll: Bool = false
     @State private var forceScrollTrigger: Int = 0
     @State private var overlayEntryId: String?
+    @State private var liftedHiddenEntryId: String? = nil
+    @State private var rowFrames: [String: CGRect] = [:]
     @State private var jumpTargetId: String?
     @State private var jumpPulseDelayNs: UInt64 = 0
     @State private var jumpHighlightTask: Task<Void, Never>? = nil
@@ -99,6 +110,7 @@ private struct ChatContentView: View {
     @State private var activityLivingState: ActivityLivingState = .working
     @State private var activityDisplayTool: String? = nil
     @State private var activityStartedAt: Date = Date()
+    @State private var activityStepChangedAt: Date = .distantPast
     @State private var activityGraceTask: Task<Void, Never>? = nil
     @State private var activityToolDebounceTask: Task<Void, Never>? = nil
     @State private var headerFinishedHold: Bool = false
@@ -118,16 +130,22 @@ private struct ChatContentView: View {
     @State private var scrolledEntryId: String? = nil
     @State private var showMicDeniedAlert = false
     @State private var isHoldDictating = false
+    @State private var isDictationLocked = false
     @State private var dictationDragTranslation: CGSize = .zero
+    @State private var dictationCancelHapticFired = false
+    @State private var dictationLockHapticFired = false
     @State private var fullScreenReaderEntry: TranscriptEntry? = nil
     @State private var showMultiSelectForwardSheet = false
     @State private var holdOverlayDragPoint: CGPoint? = nil
     @State private var holdOverlayEndedNonce: Int = 0
     @State private var composerTextFieldWidth: CGFloat = 240
+    @State private var composerCaretOffset: Int = 0
+    @State private var composerMeasuredHeight: CGFloat = 36
+    @State private var isComposerExpanded: Bool = false
     @State private var activeApprovalDetail: NormalisedApproval? = nil
     @State private var isTableDragActive: Bool = false
 
-    @FocusState private var composerFocused: Bool
+    @State private var composerFocused: Bool = false
 
     init(agentId: String, session: AppSessionViewModel, onBack: @escaping () -> Void, onOpenDetail: @escaping (String) -> Void) {
         self.agentId = agentId
@@ -199,43 +217,80 @@ private struct ChatContentView: View {
 
     private enum TranscriptRenderItem: Identifiable {
         case single(TranscriptEntry)
-        case toolGroup(id: String, entries: [TranscriptEntry])
         case approvalStack(id: String, entries: [TranscriptEntry])
+        case cuaMedia(id: String, entry: TranscriptEntry, attachments: [AttachmentRef])
 
         var id: String {
             switch self {
             case .single(let e): return e.id
-            case .toolGroup(let id, _): return id
             case .approvalStack(let id, _): return id
+            case .cuaMedia(let id, _, _): return id
             }
         }
 
         var representativeEntry: TranscriptEntry {
             switch self {
             case .single(let e): return e
-            case .toolGroup(_, let list): return list[0]
             case .approvalStack(_, let list): return list[0]
+            case .cuaMedia(_, let e, _): return e
             }
         }
     }
 
+    private func cuaAttachments(for entry: TranscriptEntry, seenCallIds: inout Set<String>) -> [AttachmentRef] {
+        var found: [AttachmentRef] = []
+        var seenKeys = Set<String>()
+
+        func appendIfNew(_ att: AttachmentRef) {
+            let key = att.path ?? att.dataUrl ?? att.id
+            guard seenKeys.insert(key).inserted else { return }
+            found.append(att)
+        }
+
+        for att in entry.attachments where attachmentKindResolved(att) == "image" {
+            appendIfNew(att)
+        }
+        if entry.kind == "tool-call", let callId = entry.toolCallId, !callId.isEmpty {
+            seenCallIds.insert(callId)
+            if let res = vm.toolResultsByCallId[callId] {
+                for att in res.attachments where attachmentKindResolved(att) == "image" {
+                    appendIfNew(att)
+                }
+                if let out = res.toolOutput, out.contains("data:image/") {
+                    appendIfNew(AttachmentRef(
+                        kind: "image",
+                        name: "\(entry.toolName ?? "cua").png",
+                        dataUrl: out.trimmingCharacters(in: .whitespacesAndNewlines)
+                    ))
+                }
+            }
+        } else if entry.kind == "tool-result" {
+            if let callId = entry.toolCallId, seenCallIds.contains(callId) {
+                return []
+            }
+            if let out = entry.toolOutput, out.contains("data:image/") {
+                appendIfNew(AttachmentRef(
+                    kind: "image",
+                    name: "\(entry.toolName ?? "cua").png",
+                    dataUrl: out.trimmingCharacters(in: .whitespacesAndNewlines)
+                ))
+            }
+        }
+        return found
+    }
+
     private func buildRenderItems(from entries: [TranscriptEntry]) -> [TranscriptRenderItem] {
         var out: [TranscriptRenderItem] = []
+        var seenCuaCallIds = Set<String>()
         var i = 0
         while i < entries.count {
             let current = entries[i]
-            if current.kind == "tool-call" {
-                var j = i + 1
-                while j < entries.count && entries[j].kind == "tool-call" {
-                    j += 1
+            if current.kind == "tool-call" || current.kind == "tool-result" {
+                let mediaAtts = cuaAttachments(for: current, seenCallIds: &seenCuaCallIds)
+                if !mediaAtts.isEmpty {
+                    out.append(.cuaMedia(id: "cua-\(current.id)", entry: current, attachments: mediaAtts))
                 }
-                let slice = Array(entries[i..<j])
-                if slice.count >= 2 {
-                    out.append(.toolGroup(id: "tg-\(slice[0].id)", entries: slice))
-                } else {
-                    out.append(.single(current))
-                }
-                i = j
+                i += 1
             } else if current.kind == "approval", current.approval?.status == .pending {
                 var j = i + 1
                 while j < entries.count, entries[j].kind == "approval", entries[j].approval?.status == .pending {
@@ -362,179 +417,28 @@ private struct ChatContentView: View {
                                 let queuedDividerId = vm.queuedDividerEntryId
 
                                 ForEach(Array(renderItems.enumerated()), id: \.element.id) { index, renderItem in
-                                    let entry = renderItem.representativeEntry
-                                    let prev = index > 0 ? renderItems[index - 1].representativeEntry : nil
-                                    let next = index + 1 < renderItems.count ? renderItems[index + 1].representativeEntry : nil
-                                    let showTs = shouldShowTimestamp(entry: entry, previous: prev)
-                                    let firstInRun = showTs || !isSameSenderRun(entry, prev)
-                                    let lastInRun = (next.map { shouldShowTimestamp(entry: $0, previous: entry) } ?? true) || !isSameSenderRun(entry, next)
-
-                                    if showTs {
-                                        Text(RokBotDateFormatter.chatSeparator(entry.timestampMs))
-                                            .font(.system(size: RokBotType.timestampSize))
-                                            .foregroundStyle(p.textMuted)
-                                            .padding(.top, prev == nil ? 6 : 20)
-                                            .padding(.bottom, 12)
-                                    } else {
-                                        Spacer().frame(height: firstInRun ? 12 : 8)
-                                    }
-
-                                    if vm.firstNewEntryId == entry.id {
-                                        newDivider(palette: p)
-                                            .padding(.vertical, 6)
-                                    }
-
-                                    if queuedDividerId == entry.id {
-                                        queuedDivider(palette: p)
-                                            .padding(.vertical, 6)
-                                    }
-
-                                    switch renderItem {
-                                    case .toolGroup(_, let groupEntries):
-                                        ToolGroupCard(
-                                            entries: groupEntries,
-                                            toolResultsByCallId: vm.toolResultsByCallId,
-                                            agentId: agentId,
-                                            http: session.http,
-                                            palette: p,
-                                            onOpenImage: { att, img in
-                                                openImageLightbox(entryId: groupEntries[0].id, attachment: att, tappedImage: img)
-                                            }
-                                        )
-                                        .id(groupEntries[0].id)
-
-                                    case .approvalStack(_, let stackEntries):
-                                        ApprovalStackCard(
-                                            entries: stackEntries,
-                                            resolvingIds: vm.resolvingApprovalIds,
-                                            errorsByEntryId: vm.approvalErrorByEntryId,
-                                            palette: p,
-                                            onResolve: { target, decision in
-                                                await vm.resolveApproval(target, decision: decision)
-                                            },
-                                            onResolveAll: { decision in
-                                                await vm.resolveAllApprovals(stackEntries, decision: decision)
-                                            },
-                                            onExpire: { targetId in
-                                                withAnimation(.easeOut(duration: 0.26)) {
-                                                    vm.expireApproval(entryId: targetId)
-                                                }
-                                            },
-                                            onOpenDetail: { apr in
-                                                activeApprovalDetail = apr
-                                            }
-                                        )
-                                        .id(stackEntries[0].id)
-
-                                    case .single:
-                                        let speakerAgent = entry.author.flatMap { session.home.agent(for: $0.id) }
-                                        let isGroup = agent?.isGroup ?? false
-                                        let quotedEntry = entry.replyTo.flatMap { vm.entry(withId: $0) }
-                                        let activeMatch = activeFindMatch
-
-                                        TranscriptRowView(
-                                            entry: entry,
-                                            agent: agent,
-                                            authorAgent: speakerAgent,
-                                            quotedEntry: quotedEntry,
-                                            knownBots: knownBots,
-                                            globalStyle: session.globalAvatarStyle,
-                                            isGroup: isGroup,
-                                            isFirstInRun: firstInRun,
-                                            isLastInRun: lastInRun,
-                                            showGroupAuthor: shouldShowGroupAuthor(entry: entry, previous: prev),
-                                            showGroupBottomAvatar: shouldShowGroupBottomAvatar(entry: entry, next: next),
-                                            toolResult: entry.toolCallId.flatMap { vm.toolResultsByCallId[$0] },
-                                            pendingApprovalsCount: pendingApprovals.count,
-                                            isResolvingApproval: vm.resolvingApprovalIds.contains(entry.id),
-                                            approvalError: vm.approvalErrorByEntryId[entry.id],
-                                            isMultiSelect: vm.isMultiSelectMode,
-                                            isSelected: vm.selectedIds.contains(entry.id),
-                                            isTableDragActive: isTableDragActive,
-                                            timestampPeekOffset: timestampPeekOffset,
-                                            findQuery: showFindBar ? findQuery : "",
-                                            isActiveFindEntry: activeMatch?.entryId == entry.id,
-                                            activeFindOccurrence: activeMatch?.entryId == entry.id ? activeMatch?.occurrenceInEntry ?? 0 : 0,
-                                            animateEntrance: hasSeededEntries && !settledEntryIds.contains(entry.id),
-                                            vm: vm,
-                                            http: session.http,
-                                            onEntranceAnimated: { settledEntryIds.insert(entry.id) },
-                                            onToggleSelect: { vm.toggleSelect(entry) },
-                                            onQuote: {
-                                                vm.quoteEntry(entry)
-                                                composerFocused = true
-                                            },
-                                            onTapReplyQuote: { targetId in
-                                                Task { await jumpToEntryId(targetId) }
-                                            },
-                                            onDoubleTapHeart: {
-                                                guard entry.localSendStatus == nil else { return }
-                                                RokBotHaptics.emojiPop()
-                                                Task { await vm.toggleReaction(entryId: entry.id, emoji: "❤️") }
-                                            },
-                                            onTapMemberAvatar: { member in
-                                                RokBotHaptics.lightClick()
-                                                memberQuickMenuAgent = member
-                                            },
-                                            onTapBotChip: { bot in
-                                                session.activeChatAgentId = bot.id
-                                            },
-                                            onOpenDeepLink: { url in
-                                                session.handleMarkdownDeepLink(url)
-                                            },
-                                            onTableDragActive: { active in
-                                                isTableDragActive = active
-                                            },
-                                            onOpenExchange: { peerId in
-                                                exchangePeerAgentId = IdentifiableString(id: peerId)
-                                            },
-                                            onOpenVoiceReceipt: { receipt in
-                                                activeVoiceReceipt = receipt
-                                            },
-                                            myReactorId: vm.myReactorId,
-                                            isHighlighted: highlightedEntryId == entry.id,
-                                            onToggleReaction: { emoji in Task { await vm.toggleReaction(entryId: entry.id, emoji: emoji) } },
-                                            onLongPress: {
-                                                holdOverlayDragPoint = nil
-                                                withAnimation(.spring(response: 0.36, dampingFraction: 0.82)) {
-                                                    overlayEntryId = entry.id
-                                                }
-                                            },
-                                            onHoldDragChanged: { pt in
-                                                holdOverlayDragPoint = pt
-                                            },
-                                            onHoldDragEnded: {
-                                                holdOverlayDragPoint = nil
-                                                holdOverlayEndedNonce += 1
-                                            },
-                                            onRetryFailed: { Task { await vm.retryFailedEntry(entry) } },
-                                            onCancelSending: { Task { await vm.cancelSendingEntry(entry) } },
-                                            onResolveApproval: { decision in await vm.resolveApproval(entry, decision: decision) },
-                                            onResolveAllApprovals: { decision in await vm.resolveAllApprovals(pendingApprovals, decision: decision) },
-                                            onExpireApproval: {
-                                                withAnimation(.easeOut(duration: 0.26)) {
-                                                    vm.expireApproval(entryId: entry.id)
-                                                }
-                                            },
-                                            onOpenApprovalDetail: { apr in
-                                                activeApprovalDetail = apr
-                                            },
-                                            onRespondWidget: { val in await vm.respondWidget(entry, value: val) },
-                                            onDismissWidget: { await vm.dismissWidget(entry) },
-                                            onSubmitForm: { vals in await vm.submitForm(entry, values: vals) },
-                                            onTakeOverComputer: { Task { await openComputerVNC(interactive: true) } },
-                                            onOpenImage: { att, img in
-                                                openImageLightbox(entryId: entry.id, attachment: att, tappedImage: img)
-                                            },
-                                            onCopyUrlToast: { session.showToast(L10n.t("已复制链接", "Link copied")) }
-                                        )
-                                        .authorTintScope(speaker: speakerAgent, enabled: isGroup)
-                                        .id(entry.id)
-                                    }
+                                    renderItemRow(
+                                        renderItem: renderItem,
+                                        index: index,
+                                        renderItems: renderItems,
+                                        knownBots: knownBots,
+                                        pendingApprovals: pendingApprovals,
+                                        queuedDividerId: queuedDividerId,
+                                        palette: p
+                                    )
                                 }
 
                                 // In-Transcript Bottom-Left Living Bot Activity Row (hidden immediately when streaming!)
                                 if !vm.isMultiSelectMode && showInTranscriptActivity && !vm.isStreamingAssistantText && !vm.tailUserMessageFailed {
+                                    let isActivityOccluded = scenePhase != .active
+                                        || overlayEntryId != nil
+                                        || lightboxSession != nil
+                                        || showTaskProgressCard
+                                        || showContextSheet
+                                        || fullScreenReaderEntry != nil
+                                        || exchangePeerAgentId != nil
+                                        || activeApprovalDetail != nil
+                                        || activeVoiceReceipt != nil
                                     ActiveThinkingStatusRow(
                                         agent: agent,
                                         agentId: agentId,
@@ -544,6 +448,7 @@ private struct ChatContentView: View {
                                         livingState: activityLivingState,
                                         toolName: activityDisplayTool,
                                         startedAt: activityStartedAt,
+                                        isOccluded: isActivityOccluded,
                                         palette: p
                                     )
                                     .padding(.top, 10)
@@ -552,7 +457,7 @@ private struct ChatContentView: View {
                                             insertion: .scale(scale: 0.72, anchor: .leading)
                                                 .combined(with: .opacity)
                                                 .animation(.spring(response: 0.34, dampingFraction: 0.72)),
-                                            removal: .opacity.animation(.easeOut(duration: 0.14))
+                                            removal: .opacity.animation(.timingCurve(0.22, 1.0, 0.36, 1.0, duration: 0.26))
                                         )
                                     )
                                     .id("in-transcript-activity")
@@ -613,8 +518,10 @@ private struct ChatContentView: View {
                                             isPinnedToBottom = false
                                             vm.isReaderPinnedToBottom = false
                                         }
-                                    } else if !vm.isMultiSelectMode && !isTableDragActive && val.translation.width < -12 && abs(val.translation.width) > abs(val.translation.height) * 1.5 {
-                                        timestampPeekOffset = rokBotRubberBand(val.translation.width * 0.72, limit: 88)
+                                    } else if overlayEntryId == nil && !vm.isMultiSelectMode && !isTableDragActive && val.translation.width < -12 && abs(val.translation.width) > abs(val.translation.height) * 1.5 {
+                                        let rawX = max(0, -val.translation.width - 12)
+                                        let damped = rawX <= 68 ? rawX : 68 + 20 * (1 - exp(-(rawX - 68) / 28))
+                                        timestampPeekOffset = -min(88, damped)
                                     }
                                 }
                                 .onEnded { _ in
@@ -843,6 +750,7 @@ private struct ChatContentView: View {
             }
         }
         .background(p.bgPaper.ignoresSafeArea())
+        .onPreferenceChange(MessageRowFramesKey.self) { rowFrames = $0 }
         .overlay { messageOverlay }
         .navigationBarBackButtonHidden(true)
         .enableInteractivePopGesture(
@@ -939,7 +847,7 @@ private struct ChatContentView: View {
                 jumpHighlightTask?.cancel()
                 vm.onDisappear()
             }
-            .photosPicker(isPresented: $showPhotosPicker, selection: $selectedPhotoItems, maxSelectionCount: 5, matching: .any(of: [.images, .videos]))
+            .photosPicker(isPresented: $showPhotosPicker, selection: $selectedPhotoItems, maxSelectionCount: 6, matching: .any(of: [.images, .videos]))
             .onChange(of: selectedPhotoItems) { _, items in
                 handleSelectedPhotoItems(items)
             }
@@ -965,6 +873,9 @@ private struct ChatContentView: View {
             }
             .fileImporter(isPresented: $showFileImporter, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
                 handleFileImporterResult(result)
+            }
+            .sheet(item: $previewQueuedAttachment) { att in
+                QueuedAttachmentPreviewSheet(att: att)
             }
             .fullScreenCover(item: $vncPayload) { payload in
                 VNCWebViewSheet(
@@ -1321,14 +1232,213 @@ private struct ChatContentView: View {
         await session.refreshPluginRuntime(agentId: agentId)
     }
 
+    @ViewBuilder
+    private func renderItemRow(
+        renderItem: TranscriptRenderItem,
+        index: Int,
+        renderItems: [TranscriptRenderItem],
+        knownBots: [AgentSummary],
+        pendingApprovals: [TranscriptEntry],
+        queuedDividerId: String?,
+        palette p: RokBotPalette
+    ) -> some View {
+        let entry = renderItem.representativeEntry
+        let prev = index > 0 ? renderItems[index - 1].representativeEntry : nil
+        let next = index + 1 < renderItems.count ? renderItems[index + 1].representativeEntry : nil
+        let showTs = shouldShowTimestamp(entry: entry, previous: prev)
+        let firstInRun = showTs || !isSameSenderRun(entry, prev)
+        let lastInRun = (next.map { shouldShowTimestamp(entry: $0, previous: entry) } ?? true) || !isSameSenderRun(entry, next)
+
+        if showTs {
+            Text(RokBotDateFormatter.chatSeparator(entry.timestampMs))
+                .font(.system(size: RokBotType.timestampSize))
+                .foregroundStyle(p.textMuted)
+                .padding(.top, prev == nil ? 6 : 20)
+                .padding(.bottom, 12)
+        } else {
+            Spacer().frame(height: firstInRun ? 12 : 8)
+        }
+
+        if vm.firstNewEntryId == entry.id {
+            newDivider(palette: p)
+                .padding(.vertical, 6)
+        }
+
+        if queuedDividerId == entry.id {
+            queuedDivider(palette: p)
+                .padding(.vertical, 6)
+        }
+
+        switch renderItem {
+        case .cuaMedia(_, let cuaEntry, let cuaAtts):
+            HStack {
+                AttachmentBubbleList(
+                    attachments: cuaAtts,
+                    agentId: agentId,
+                    isUser: false,
+                    http: session.http,
+                    palette: p,
+                    onOpenImage: { att, img in
+                        openImageLightbox(entryId: cuaEntry.id, attachment: att, tappedImage: img)
+                    }
+                )
+                Spacer(minLength: 36)
+            }
+            .padding(.leading, (agent?.isGroup ?? false) ? 36 : 0)
+            .id(renderItem.id)
+
+        case .approvalStack(_, let stackEntries):
+            ApprovalStackCard(
+                entries: stackEntries,
+                resolvingIds: vm.resolvingApprovalIds,
+                errorsByEntryId: vm.approvalErrorByEntryId,
+                palette: p,
+                onResolve: { target, decision in
+                    await vm.resolveApproval(target, decision: decision)
+                },
+                onResolveAll: { decision in
+                    await vm.resolveAllApprovals(stackEntries, decision: decision)
+                },
+                onSubmitSecret: { target, secret in
+                    await vm.submitSecret(target, value: secret)
+                },
+                onExpire: { targetId in
+                    withAnimation(.easeOut(duration: 0.26)) {
+                        vm.expireApproval(entryId: targetId)
+                    }
+                },
+                onOpenDetail: { apr in
+                    activeApprovalDetail = apr
+                }
+            )
+            .id(stackEntries[0].id)
+
+        case .single:
+            let speakerAgent = entry.author.flatMap { session.home.agent(for: $0.id) }
+            let isGroup = agent?.isGroup ?? false
+            let quotedEntry = entry.replyTo.flatMap { vm.entry(withId: $0) }
+            let activeMatch = activeFindMatch
+
+            TranscriptRowView(
+                entry: entry,
+                agent: agent,
+                authorAgent: speakerAgent,
+                quotedEntry: quotedEntry,
+                knownBots: knownBots,
+                globalStyle: session.globalAvatarStyle,
+                isGroup: isGroup,
+                isFirstInRun: firstInRun,
+                isLastInRun: lastInRun,
+                showGroupAuthor: shouldShowGroupAuthor(entry: entry, previous: prev),
+                showGroupBottomAvatar: shouldShowGroupBottomAvatar(entry: entry, next: next),
+                toolResult: entry.toolCallId.flatMap { vm.toolResultsByCallId[$0] },
+                pendingApprovalsCount: pendingApprovals.count,
+                isResolvingApproval: vm.resolvingApprovalIds.contains(entry.id),
+                approvalError: vm.approvalErrorByEntryId[entry.id],
+                isMultiSelect: vm.isMultiSelectMode,
+                isSelected: vm.selectedIds.contains(entry.id),
+                isTableDragActive: isTableDragActive,
+                isOverlayActive: overlayEntryId != nil,
+                timestampPeekOffset: timestampPeekOffset,
+                findQuery: showFindBar ? findQuery : "",
+                isActiveFindEntry: activeMatch?.entryId == entry.id,
+                activeFindOccurrence: activeMatch?.entryId == entry.id ? activeMatch?.occurrenceInEntry ?? 0 : 0,
+                animateEntrance: hasSeededEntries && !settledEntryIds.contains(entry.id),
+                vm: vm,
+                http: session.http,
+                onEntranceAnimated: { settledEntryIds.insert(entry.id) },
+                onToggleSelect: { vm.toggleSelect(entry) },
+                onQuote: {
+                    vm.quoteEntry(entry)
+                    composerFocused = true
+                },
+                onTapReplyQuote: { targetId in
+                    Task { await jumpToEntryId(targetId) }
+                },
+                onDoubleTapHeart: {
+                    guard entry.localSendStatus == nil else { return }
+                    RokBotHaptics.emojiPop()
+                    Task { await vm.toggleReaction(entryId: entry.id, emoji: "❤️") }
+                },
+                onTapMemberAvatar: { member in
+                    RokBotHaptics.lightClick()
+                    memberQuickMenuAgent = member
+                },
+                onTapBotChip: { bot in
+                    session.activeChatAgentId = bot.id
+                },
+                onOpenDeepLink: { url in
+                    session.handleMarkdownDeepLink(url)
+                },
+                onTableDragActive: { active in
+                    isTableDragActive = active
+                },
+                onOpenExchange: { peerId in
+                    exchangePeerAgentId = IdentifiableString(id: peerId)
+                },
+                onOpenVoiceReceipt: { receipt in
+                    activeVoiceReceipt = receipt
+                },
+                myReactorId: vm.myReactorId,
+                isHighlighted: highlightedEntryId == entry.id,
+                onToggleReaction: { emoji in Task { await vm.toggleReaction(entryId: entry.id, emoji: emoji) } },
+                onLongPress: {
+                    holdOverlayDragPoint = nil
+                    liftedHiddenEntryId = entry.id
+                    withAnimation(.spring(response: 0.36, dampingFraction: 0.82)) {
+                        overlayEntryId = entry.id
+                    }
+                },
+                onHoldDragChanged: { pt in
+                    holdOverlayDragPoint = pt
+                },
+                onHoldDragEnded: {
+                    holdOverlayDragPoint = nil
+                    holdOverlayEndedNonce += 1
+                },
+                onRetryFailed: { Task { await vm.retryFailedEntry(entry) } },
+                onCancelSending: { Task { await vm.cancelSendingEntry(entry) } },
+                onResolveApproval: { decision in await vm.resolveApproval(entry, decision: decision) },
+                onResolveAllApprovals: { decision in await vm.resolveAllApprovals(pendingApprovals, decision: decision) },
+                onExpireApproval: {
+                    withAnimation(.easeOut(duration: 0.26)) {
+                        vm.expireApproval(entryId: entry.id)
+                    }
+                },
+                onOpenApprovalDetail: { apr in
+                    activeApprovalDetail = apr
+                },
+                onRespondWidget: { val in await vm.respondWidget(entry, value: val) },
+                onDismissWidget: { await vm.dismissWidget(entry) },
+                onSubmitForm: { vals in await vm.submitForm(entry, values: vals) },
+                onTakeOverComputer: { Task { await openComputerVNC(interactive: true) } },
+                onOpenImage: { att, img in
+                    openImageLightbox(entryId: entry.id, attachment: att, tappedImage: img)
+                },
+                onCopyUrlToast: { session.showToast(L10n.t("已复制链接", "Link copied")) }
+            )
+            .authorTintScope(speaker: speakerAgent, enabled: isGroup)
+            .opacity(liftedHiddenEntryId == entry.id ? 0 : 1)
+            .background(
+                GeometryReader { rowGeo in
+                    Color.clear.preference(
+                        key: MessageRowFramesKey.self,
+                        value: [entry.id: rowGeo.frame(in: .global)]
+                    )
+                }
+            )
+            .id(entry.id)
+        }
+    }
+
     private func resolvedScrollTargetId(for entryId: String) -> String {
         let renderItems = buildRenderItems(from: vm.visibleEntries)
         for item in renderItems {
             switch item {
             case .single(let e):
                 if e.id == entryId { return e.id }
-            case .toolGroup(_, let list):
-                if list.contains(where: { $0.id == entryId }) { return list[0].id }
+            case .cuaMedia(let id, let e, _):
+                if e.id == entryId { return id }
             case .approvalStack(_, let list):
                 if list.contains(where: { $0.id == entryId }) { return list[0].id }
             }
@@ -1478,16 +1588,92 @@ private struct ChatContentView: View {
                         singleDeleteCandidate = entry
                     }
                 ),
+                sourceFrame: rowFrames[entry.id] ?? .zero,
                 holdDragLocation: holdOverlayDragPoint,
                 holdEndedNonce: holdOverlayEndedNonce,
                 onDismiss: {
                     holdOverlayDragPoint = nil
-                    withAnimation(.easeOut(duration: 0.18)) { overlayEntryId = nil }
+                    overlayEntryId = nil
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                        if overlayEntryId == nil {
+                            liftedHiddenEntryId = nil
+                        }
+                    }
                 }
-            )
+            ) {
+                overlayPreviewRow(for: entry)
+            }
             .transition(.opacity)
             .zIndex(50)
         }
+    }
+
+    @ViewBuilder
+    private func overlayPreviewRow(for entry: TranscriptEntry) -> some View {
+        let speakerAgent = entry.author.flatMap { session.home.agent(for: $0.id) }
+        let isGroup = agent?.isGroup ?? false
+        let quotedEntry = entry.replyTo.flatMap { vm.entry(withId: $0) }
+        let knownBots = session.home.agents.filter { !$0.isHiddenFromSidebar }
+
+        TranscriptRowView(
+            entry: entry,
+            agent: agent,
+            authorAgent: speakerAgent,
+            quotedEntry: quotedEntry,
+            knownBots: knownBots,
+            globalStyle: session.globalAvatarStyle,
+            isGroup: isGroup,
+            isFirstInRun: true,
+            isLastInRun: true,
+            showGroupAuthor: isGroup && entry.role != "user",
+            showGroupBottomAvatar: isGroup && entry.role != "user",
+            toolResult: entry.toolCallId.flatMap { vm.toolResultsByCallId[$0] },
+            pendingApprovalsCount: 0,
+            isResolvingApproval: false,
+            approvalError: nil,
+            isMultiSelect: false,
+            isSelected: false,
+            isTableDragActive: false,
+            isOverlayActive: true,
+            timestampPeekOffset: 0,
+            findQuery: "",
+            isActiveFindEntry: false,
+            activeFindOccurrence: 0,
+            animateEntrance: false,
+            vm: vm,
+            http: session.http,
+            onEntranceAnimated: {},
+            onToggleSelect: {},
+            onQuote: {},
+            onTapReplyQuote: { _ in },
+            onDoubleTapHeart: {},
+            onTapMemberAvatar: { _ in },
+            onTapBotChip: { _ in },
+            onOpenDeepLink: { _ in },
+            onTableDragActive: { _ in },
+            onOpenExchange: { _ in },
+            onOpenVoiceReceipt: { _ in },
+            myReactorId: vm.myReactorId,
+            isHighlighted: false,
+            onToggleReaction: { _ in },
+            onLongPress: {},
+            onHoldDragChanged: { _ in },
+            onHoldDragEnded: {},
+            onRetryFailed: {},
+            onCancelSending: {},
+            onResolveApproval: { _ in false },
+            onResolveAllApprovals: { _ in },
+            onExpireApproval: {},
+            onOpenApprovalDetail: { _ in },
+            onRespondWidget: { _ in false },
+            onDismissWidget: { false },
+            onSubmitForm: { _ in false },
+            onTakeOverComputer: {},
+            onOpenImage: { _, _ in },
+            onCopyUrlToast: {}
+        )
+        .authorTintScope(speaker: speakerAgent, enabled: isGroup)
+        .allowsHitTesting(false)
     }
 
     // MARK: - Top Bars
@@ -1927,31 +2113,30 @@ private struct ChatContentView: View {
     // MARK: - Group @ Mention Popup (1:1 r7-android-group-chat.png)
 
     private var activeMentionTrigger: (prefix: String, query: String)? {
-        let text = vm.composerText
-        let lastToken = text.split(omittingEmptySubsequences: false, whereSeparator: { $0 == " " || $0 == "\n" }).last.map(String.init) ?? ""
-        if lastToken.hasPrefix("@") {
-            return ("@", String(lastToken.dropFirst()))
+        guard let result = BotMentionBoundaryHelper.activeMentionQuery(in: vm.composerText, caretUTF16Offset: composerCaretOffset) else {
+            return nil
         }
-        return nil
+        return ("@", result.query)
     }
 
     @ViewBuilder
     private func mentionPopup(prefix: String, query: String, palette p: RokBotPalette) -> some View {
         let isGroup = agent?.isGroup == true
-        let memberIdSet = Set(agent?.memberIds ?? [])
-        let nonGroups = session.home.agents.filter { !$0.isGroup && !$0.isHiddenFromSidebar }
-        let ordered: [AgentSummary] = {
-            if isGroup, !memberIdSet.isEmpty {
-                let membersFirst = (agent?.memberIds ?? []).compactMap { id in nonGroups.first(where: { $0.id == id }) }
-                let others = nonGroups.filter { !memberIdSet.contains($0.id) }
-                return membersFirst + others
-            }
-            return nonGroups
+        let groupMembers: [AgentSummary] = {
+            guard isGroup, let agent else { return [] }
+            return session.home.groupMembers(for: agent)
         }()
-        let filtered = ordered.filter {
+        let memberIdSet = Set(groupMembers.map(\.id))
+        let scopedCandidates: [AgentSummary] = {
+            if isGroup {
+                return groupMembers
+            }
+            return session.home.agents.filter { !$0.isGroup && !$0.isHiddenFromSidebar }
+        }()
+        let filtered = scopedCandidates.filter {
             query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) || $0.id.localizedCaseInsensitiveContains(query)
         }
-        let showEveryone = isGroup && (query.isEmpty || "everyone".localizedCaseInsensitiveContains(query) || "所有人".contains(query))
+        let showEveryone = isGroup && groupMembers.count >= 2 && (query.isEmpty || "everyone".localizedCaseInsensitiveContains(query) || "所有人".contains(query))
 
         if showEveryone || !filtered.isEmpty {
             VStack(spacing: 0) {
@@ -2030,11 +2215,27 @@ private struct ChatContentView: View {
     private func insertMention(_ replacement: String) {
         RokBotHaptics.tick()
         let text = vm.composerText
+        let utf16 = text.utf16
+        let safeCaret = max(0, min(composerCaretOffset, utf16.count))
+        if let match = BotMentionBoundaryHelper.activeMentionQuery(in: text, caretUTF16Offset: safeCaret),
+           let swiftRange = Range(match.replacementRangeUTF16, in: text) {
+            let inserted = "\(replacement) "
+            var updated = text
+            updated.replaceSubrange(swiftRange, with: inserted)
+            vm.composerText = updated
+            composerCaretOffset = match.replacementRangeUTF16.location + inserted.utf16.count
+            composerFocused = true
+            return
+        }
         if let idx = text.lastIndex(where: { $0 == " " || $0 == "\n" }) {
             let head = String(text[...idx])
-            vm.composerText = "\(head)\(replacement) "
+            let updated = "\(head)\(replacement) "
+            vm.composerText = updated
+            composerCaretOffset = updated.utf16.count
         } else {
-            vm.composerText = "\(replacement) "
+            let updated = "\(replacement) "
+            vm.composerText = updated
+            composerCaretOffset = updated.utf16.count
         }
         composerFocused = true
     }
@@ -2518,6 +2719,10 @@ private struct ChatContentView: View {
                                 QueuedComposerAttachmentThumb(
                                     att: att,
                                     palette: p,
+                                    onTapPreview: {
+                                        RokBotHaptics.lightClick()
+                                        previewQueuedAttachment = att
+                                    },
                                     onRetry: {
                                         RokBotHaptics.lightClick()
                                         vm.retryAttachment(id: att.id)
@@ -2552,28 +2757,9 @@ private struct ChatContentView: View {
                 )
             }
 
-            if vm.audioHelper.isRecording || vm.isTranscribingDictation {
-                DictationPillBar(
-                    level: vm.audioHelper.recordingLevel,
-                    durationSec: vm.audioHelper.recordingDurationSec,
-                    isTranscribing: vm.isTranscribingDictation,
-                    isHoldMode: isHoldDictating,
-                    dragTranslation: dictationDragTranslation,
-                    accentColor: accent,
-                    onAccentColor: botTint.enabled ? botTint.onSolid : p.accentText,
-                    palette: p,
-                    onCancel: {
-                        RokBotHaptics.tick()
-                        vm.cancelDictation()
-                    },
-                    onConfirm: {
-                        RokBotHaptics.confirm()
-                        Task { await vm.stopDictationAndTranscribe(autoSend: false) }
-                    }
-                )
-                .padding(.horizontal, 12)
-                .padding(.bottom, 8)
-            } else {
+            let isDictationActive = vm.audioHelper.isRecording || vm.isTranscribingDictation
+            ZStack(alignment: .bottom) {
+                // Keep normal composer & LongPressGesture mic host permanently mounted across recording start!
                 HStack(alignment: .bottom, spacing: 8) {
                     if editingEntry == nil {
                         Menu {
@@ -2621,60 +2807,93 @@ private struct ChatContentView: View {
                         .accessibilityLabel(L10n.t("添加附件", "Add attachment"))
                     }
 
-                    // TextField with single-line clipped inline gray ghost completion suffix
+                    // Mention/slash-highlighted UITextView with caret tracking, 4-line toggle, and inline ghost suffix
                     let ghost = effectiveGhostCompletion
-                    ZStack(alignment: .leading) {
-                        if !ghost.isEmpty && isComposerTextSingleLine && editingEntry == nil {
-                            HStack(spacing: 0) {
-                                Text(vm.composerText)
-                                    .font(.system(size: RokBotType.inputSize))
-                                    .foregroundStyle(.clear)
-                                    .lineLimit(1)
-                                Text(ghost)
-                                    .font(.system(size: RokBotType.inputSize))
-                                    .foregroundStyle(p.textMuted.opacity(0.6))
-                                    .lineLimit(1)
-                                Spacer(minLength: 0)
+                    let placeholderText = editingEntry != nil
+                        ? L10n.t("编辑消息…", "Edit message…")
+                        : L10n.t("向 \(agent?.name ?? "Bot") 提问", "Ask \(agent?.name ?? "Bot")")
+                    let showExpandToggle = isComposerExpanded || composerMeasuredHeight >= 76 || vm.composerText.filter({ $0 == "\n" }).count >= 3
+                    ZStack(alignment: .topTrailing) {
+                        ZStack(alignment: .leading) {
+                            if !ghost.isEmpty && isComposerTextSingleLine && editingEntry == nil {
+                                HStack(spacing: 0) {
+                                    Text(vm.composerText)
+                                        .font(.system(size: RokBotType.inputSize))
+                                        .foregroundStyle(.clear)
+                                        .lineLimit(1)
+                                    Text(ghost)
+                                        .font(.system(size: RokBotType.inputSize))
+                                        .foregroundStyle(p.textMuted.opacity(0.6))
+                                        .lineLimit(1)
+                                    Spacer(minLength: 0)
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .clipped()
+                                .padding(.vertical, 8)
+                                .allowsHitTesting(false)
                             }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .clipped()
-                            .padding(.vertical, 8)
-                            .allowsHitTesting(false)
+
+                            if vm.composerText.isEmpty {
+                                Text(placeholderText)
+                                    .font(.system(size: RokBotType.inputSize))
+                                    .foregroundStyle(p.textMuted.opacity(0.75))
+                                    .padding(.vertical, 8)
+                                    .padding(.leading, 1)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .allowsHitTesting(false)
+                            }
+
+                            MentionAwareComposerTextView(
+                                text: $vm.composerText,
+                                caretUTF16Offset: $composerCaretOffset,
+                                isFocused: $composerFocused,
+                                measuredHeight: $composerMeasuredHeight,
+                                maxVisibleLines: isComposerExpanded ? 10 : 4,
+                                accentColor: UIColor(accent),
+                                textColor: UIColor(p.textPrimary),
+                                onTabAcceptGhost: {
+                                    guard !effectiveGhostCompletion.isEmpty else { return false }
+                                    vm.acceptGhostCompletion()
+                                    return true
+                                }
+                            )
+                            .frame(height: max(36, composerMeasuredHeight))
+                            .padding(.trailing, showExpandToggle ? 26 : 0)
+                            .background(
+                                GeometryReader { geo in
+                                    Color.clear
+                                        .onAppear { composerTextFieldWidth = geo.size.width }
+                                        .onChange(of: geo.size.width) { _, w in composerTextFieldWidth = w }
+                                }
+                            )
+                            .gesture(
+                                DragGesture(minimumDistance: 20).onEnded { val in
+                                    if val.translation.width > 36, !effectiveGhostCompletion.isEmpty {
+                                        RokBotHaptics.tick()
+                                        vm.acceptGhostCompletion()
+                                    }
+                                }
+                            )
                         }
 
-                        TextField(
-                            editingEntry != nil
-                                ? L10n.t("编辑消息…", "Edit message…")
-                                : L10n.t("向 \(agent?.name ?? "Bot") 提问", "Ask \(agent?.name ?? "Bot")"),
-                            text: $vm.composerText,
-                            axis: .vertical
-                        )
-                        .lineLimit(1...6)
-                        .font(.system(size: RokBotType.inputSize))
-                        .focused($composerFocused)
-                        .padding(.vertical, 8)
-                        .background(
-                            GeometryReader { geo in
-                                Color.clear
-                                    .onAppear { composerTextFieldWidth = geo.size.width }
-                                    .onChange(of: geo.size.width) { _, w in composerTextFieldWidth = w }
-                            }
-                        )
-                        .onKeyPress(.tab) {
-                            if !effectiveGhostCompletion.isEmpty {
-                                vm.acceptGhostCompletion()
-                                return .handled
-                            }
-                            return .ignored
-                        }
-                        .gesture(
-                            DragGesture(minimumDistance: 20).onEnded { val in
-                                if val.translation.width > 36, !effectiveGhostCompletion.isEmpty {
-                                    RokBotHaptics.tick()
-                                    vm.acceptGhostCompletion()
+                        if showExpandToggle {
+                            Button {
+                                RokBotHaptics.tick()
+                                withAnimation(.spring(response: 0.24, dampingFraction: 0.85)) {
+                                    isComposerExpanded.toggle()
                                 }
+                            } label: {
+                                Image(systemName: isComposerExpanded ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                    .foregroundStyle(p.textMuted)
+                                    .frame(width: 24, height: 24)
+                                    .background(p.bgSurface2.opacity(0.85))
+                                    .clipShape(Circle())
                             }
-                        )
+                            .buttonStyle(.plain)
+                            .padding(.top, 4)
+                            .accessibilityLabel(isComposerExpanded ? L10n.t("收起输入框", "Collapse editor") : L10n.t("展开输入框", "Expand editor"))
+                        }
                     }
 
                     trailingComposerButton(palette: p)
@@ -2688,6 +2907,8 @@ private struct ChatContentView: View {
                 .shadow(color: p.shadowAmbient, radius: 6, y: 2)
                 .padding(.horizontal, 12)
                 .padding(.bottom, 8)
+                .opacity(isDictationActive ? 0 : 1)
+                .allowsHitTesting(!isDictationActive || isHoldDictating)
                 .contextMenu {
                     if UIPasteboard.general.hasImages {
                         Button {
@@ -2696,6 +2917,50 @@ private struct ChatContentView: View {
                             Label(L10n.t("粘贴图片", "Paste image"), systemImage: "doc.on.clipboard")
                         }
                     }
+                }
+
+                if isDictationActive {
+                    DictationPillBar(
+                        level: vm.audioHelper.recordingLevel,
+                        durationSec: vm.audioHelper.recordingDurationSec,
+                        isPaused: vm.audioHelper.isDictationPaused,
+                        isTranscribing: vm.isTranscribingDictation,
+                        isHoldMode: isHoldDictating,
+                        isLockedMode: isDictationLocked || !isHoldDictating,
+                        dragTranslation: dictationDragTranslation,
+                        accentColor: accent,
+                        onAccentColor: botTint.enabled ? botTint.onSolid : p.accentText,
+                        palette: p,
+                        onTogglePause: {
+                            RokBotHaptics.tick()
+                            if vm.audioHelper.isDictationPaused {
+                                vm.audioHelper.resumeDictationRecording()
+                            } else {
+                                vm.audioHelper.pauseDictationRecording()
+                            }
+                        },
+                        onCancel: {
+                            RokBotHaptics.tick()
+                            isHoldDictating = false
+                            isDictationLocked = false
+                            dictationDragTranslation = .zero
+                            vm.cancelDictation()
+                        },
+                        onSend: {
+                            RokBotHaptics.confirm()
+                            isHoldDictating = false
+                            isDictationLocked = false
+                            dictationDragTranslation = .zero
+                            Task {
+                                await vm.stopDictationAndTranscribe(autoSend: true)
+                                forceScrollTrigger += 1
+                            }
+                        }
+                    )
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, 8)
+                    .allowsHitTesting(!isHoldDictating)
+                    .transition(.opacity.animation(.easeOut(duration: 0.16)))
                 }
             }
         }
@@ -2814,6 +3079,9 @@ private struct ChatContentView: View {
                 .transition(.scale(scale: 0.78).combined(with: .opacity))
             } else {
                 Button {
+                    isHoldDictating = false
+                    isDictationLocked = true
+                    dictationDragTranslation = .zero
                     startDictationWithPermissionCheck()
                 } label: {
                     Image(systemName: "mic")
@@ -2825,24 +3093,50 @@ private struct ChatContentView: View {
                 }
                 .buttonStyle(RokBotTactileButtonStyle())
                 .simultaneousGesture(
-                    LongPressGesture(minimumDuration: 0.25)
-                        .sequenced(before: DragGesture(minimumDistance: 0))
+                    LongPressGesture(minimumDuration: 0.20)
+                        .sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: .global))
                         .onChanged { value in
                             switch value {
                             case .second(true, let drag):
-                                if !isHoldDictating {
+                                if !isHoldDictating && !isDictationLocked {
                                     isHoldDictating = true
+                                    isDictationLocked = false
                                     dictationDragTranslation = .zero
+                                    dictationCancelHapticFired = false
+                                    dictationLockHapticFired = false
                                     startDictationWithPermissionCheck()
                                 }
-                                if let drag {
+                                if let drag, isHoldDictating {
                                     dictationDragTranslation = drag.translation
+                                    if drag.translation.width <= -50 {
+                                        if !dictationCancelHapticFired {
+                                            dictationCancelHapticFired = true
+                                            RokBotHaptics.reject()
+                                        }
+                                    } else if drag.translation.width > -40 {
+                                        dictationCancelHapticFired = false
+                                    }
+
+                                    if drag.translation.height <= -50 && drag.translation.width > -45 && !isDictationLocked {
+                                        isDictationLocked = true
+                                        isHoldDictating = false
+                                        dictationDragTranslation = .zero
+                                        if !dictationLockHapticFired {
+                                            dictationLockHapticFired = true
+                                            RokBotHaptics.confirm()
+                                        }
+                                    }
                                 }
                             default:
                                 break
                             }
                         }
                         .onEnded { value in
+                            if isDictationLocked {
+                                isHoldDictating = false
+                                dictationDragTranslation = .zero
+                                return
+                            }
                             guard isHoldDictating else { return }
                             let translation: CGSize
                             if case .second(true, let drag?) = value {
@@ -2852,15 +3146,9 @@ private struct ChatContentView: View {
                             }
                             isHoldDictating = false
                             dictationDragTranslation = .zero
-                            if translation.width < -60 {
+                            if translation.width <= -50 {
                                 RokBotHaptics.reject()
                                 vm.cancelDictation()
-                            } else if translation.height < -56 {
-                                RokBotHaptics.confirm()
-                                Task {
-                                    await vm.stopDictationAndTranscribe(autoSend: true)
-                                    forceScrollTrigger += 1
-                                }
                             } else {
                                 RokBotHaptics.lightClick()
                                 Task { await vm.stopDictationAndTranscribe(autoSend: false) }
@@ -2883,20 +3171,48 @@ private struct ChatContentView: View {
         activityGraceTask?.cancel()
         activityToolDebounceTask?.cancel()
 
+        let exitAnim = Animation.timingCurve(0.22, 1.0, 0.36, 1.0, duration: 0.26)
+
         if !isAgentActiveRunning || vm.tailUserMessageFailed {
-            withAnimation(.easeOut(duration: 0.14)) {
+            withAnimation(exitAnim) {
                 showInTranscriptActivity = false
             }
             activityDisplayTool = nil
+            activityStepChangedAt = .distantPast
             return
         }
 
-        if activityStartedAt == .distantPast || !showInTranscriptActivity && activityDisplayTool == nil && !vm.isStreamingAssistantText {
+        if activityStartedAt == .distantPast || (!showInTranscriptActivity && activityDisplayTool == nil && !vm.isStreamingAssistantText) {
             activityStartedAt = Date()
         }
 
         if let tool = vm.activeToolName, !tool.isEmpty {
+            if activityDisplayTool == tool {
+                activityLivingState = .working
+                if !showInTranscriptActivity {
+                    withAnimation(.spring(response: 0.34, dampingFraction: 0.72)) {
+                        showInTranscriptActivity = true
+                    }
+                }
+                return
+            }
+
+            // Enforce 800ms minimum dwell across toolA -> toolB transitions once a step is active
+            let elapsedSinceStep = Date().timeIntervalSince(activityStepChangedAt)
+            if showInTranscriptActivity && activityStepChangedAt != .distantPast && elapsedSinceStep < 0.8 {
+                let remainingNs = UInt64(max(0, (0.8 - elapsedSinceStep)) * 1_000_000_000)
+                activityToolDebounceTask = Task {
+                    try? await Task.sleep(nanoseconds: remainingNs)
+                    guard !Task.isCancelled, isAgentActiveRunning, !vm.isStreamingAssistantText else { return }
+                    activityDisplayTool = tool
+                    activityStepChangedAt = Date()
+                    activityLivingState = .working
+                }
+                return
+            }
+
             activityDisplayTool = tool
+            activityStepChangedAt = Date()
             activityLivingState = .working
             withAnimation(.spring(response: 0.34, dampingFraction: 0.72)) {
                 showInTranscriptActivity = true
@@ -2904,12 +3220,17 @@ private struct ChatContentView: View {
             return
         }
 
-        // 800ms debounce when reverting from a specific tool back to generic working
+        // Enforce 800ms minimum dwell when transitioning tool -> generic
         if activityDisplayTool != nil {
+            let elapsedSinceStep = Date().timeIntervalSince(activityStepChangedAt)
+            let remainingNs = UInt64(max(0, 0.8 - elapsedSinceStep) * 1_000_000_000)
             activityToolDebounceTask = Task {
-                try? await Task.sleep(nanoseconds: 800_000_000)
+                if remainingNs > 0 {
+                    try? await Task.sleep(nanoseconds: remainingNs)
+                }
                 guard !Task.isCancelled else { return }
                 activityDisplayTool = nil
+                activityStepChangedAt = Date()
                 activityLivingState = vm.isThinkingActive ? .thinking : .working
             }
             return
@@ -2917,7 +3238,7 @@ private struct ChatContentView: View {
 
         if vm.isStreamingAssistantText {
             activityLivingState = .typing
-            withAnimation(.easeOut(duration: 0.14)) {
+            withAnimation(exitAnim) {
                 showInTranscriptActivity = false
             }
             return
@@ -2929,6 +3250,7 @@ private struct ChatContentView: View {
             activityGraceTask = Task {
                 try? await Task.sleep(nanoseconds: 2_500_000_000)
                 guard !Task.isCancelled, isAgentActiveRunning, !vm.isStreamingAssistantText else { return }
+                activityStepChangedAt = Date()
                 withAnimation(.spring(response: 0.34, dampingFraction: 0.72)) {
                     showInTranscriptActivity = true
                 }
@@ -2942,6 +3264,7 @@ private struct ChatContentView: View {
         activityGraceTask = Task {
             try? await Task.sleep(nanoseconds: 5_000_000_000)
             guard !Task.isCancelled, isAgentActiveRunning, !vm.isStreamingAssistantText else { return }
+            activityStepChangedAt = Date()
             withAnimation(.spring(response: 0.34, dampingFraction: 0.72)) {
                 showInTranscriptActivity = true
             }
@@ -3276,38 +3599,42 @@ private struct ReadAloudMiniBar: View {
 private struct DictationPillBar: View {
     let level: Float
     let durationSec: TimeInterval
+    let isPaused: Bool
     let isTranscribing: Bool
     let isHoldMode: Bool
+    let isLockedMode: Bool
     let dragTranslation: CGSize
     let accentColor: Color
     let onAccentColor: Color
     let palette: RokBotPalette
+    let onTogglePause: () -> Void
     let onCancel: () -> Void
-    let onConfirm: () -> Void
+    let onSend: () -> Void
 
     @State private var history: [Float] = Array(repeating: 0.14, count: 24)
+    @State private var dotPulse = false
 
     private var isCancellingGesture: Bool {
-        isHoldMode && dragTranslation.width < -60
+        isHoldMode && dragTranslation.width <= -50
     }
 
-    private var isSwipeUpSendGesture: Bool {
-        isHoldMode && dragTranslation.height < -56
+    private var isLockHoverGesture: Bool {
+        isHoldMode && dragTranslation.height <= -32 && dragTranslation.width > -45
     }
 
     var body: some View {
         HStack(spacing: 10) {
             if !isTranscribing {
                 Button(action: onCancel) {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 13, weight: .bold))
-                        .foregroundStyle(isCancellingGesture ? .white : palette.textSecondary)
+                    Image(systemName: isLockedMode ? "trash" : "xmark")
+                        .font(.system(size: 13.5, weight: .bold))
+                        .foregroundStyle(isCancellingGesture ? .white : (isLockedMode ? palette.danger : palette.textSecondary))
                         .frame(width: 34, height: 34)
-                        .background(isCancellingGesture ? palette.danger : palette.bgSurface2)
+                        .background(isCancellingGesture ? palette.danger : (isLockedMode ? palette.danger.opacity(0.12) : palette.bgSurface2))
                         .clipShape(Circle())
                 }
                 .buttonStyle(RokBotTactileButtonStyle())
-                .accessibilityLabel(L10n.t("取消语音输入", "Cancel dictation"))
+                .accessibilityLabel(L10n.t("删除录音", "Delete recording"))
             } else {
                 ProgressView()
                     .scaleEffect(0.78)
@@ -3321,26 +3648,34 @@ private struct DictationPillBar: View {
                         .foregroundStyle(palette.textSecondary)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 } else {
-                    HStack(spacing: 2.5) {
-                        ForEach(Array(history.enumerated()), id: \.offset) { _, val in
-                            Capsule(style: .continuous)
-                                .fill(isCancellingGesture ? palette.danger : accentColor)
-                                .frame(width: 2.5, height: max(4, CGFloat(val) * 20))
+                    HStack(spacing: 7) {
+                        Circle()
+                            .fill(isPaused ? palette.textMuted : palette.danger)
+                            .frame(width: 8, height: 8)
+                            .scaleEffect(isPaused ? 1.0 : (dotPulse ? 1.18 : 0.78))
+                            .opacity(isPaused ? 0.6 : (dotPulse ? 1.0 : 0.45))
+
+                        HStack(spacing: 2.5) {
+                            ForEach(Array(history.enumerated()), id: \.offset) { _, val in
+                                Capsule(style: .continuous)
+                                    .fill(isCancellingGesture ? palette.danger : (isPaused ? palette.textMuted : accentColor))
+                                    .frame(width: 2.5, height: max(4, CGFloat(isPaused ? 0.14 : val) * 20))
+                            }
                         }
                     }
                     .frame(height: 22)
                     .frame(maxWidth: .infinity, alignment: .leading)
 
-                    if isHoldMode {
+                    if isHoldMode && !isLockedMode {
                         Text(
                             isCancellingGesture
                             ? L10n.t("松开取消", "Release to cancel")
-                            : (isSwipeUpSendGesture
-                               ? L10n.t("松开立即发送", "Release to send")
-                               : L10n.t("← 左滑取消 · ↑ 上滑发送", "← Slide to cancel · ↑ Slide up to send"))
+                            : (isLockHoverGesture
+                               ? L10n.t("继续上滑锁定免提", "Slide up to lock hands-free")
+                               : L10n.t("← 左滑取消 · ↑ 上滑锁定", "← Slide to cancel · ↑ Slide up to lock"))
                         )
                         .font(.system(size: 10.5, weight: .medium))
-                        .foregroundStyle(isCancellingGesture ? palette.danger : (isSwipeUpSendGesture ? accentColor : palette.textMuted))
+                        .foregroundStyle(isCancellingGesture ? palette.danger : (isLockHoverGesture ? accentColor : palette.textMuted))
                     }
                 }
             }
@@ -3348,36 +3683,231 @@ private struct DictationPillBar: View {
             Text(formatShortClock(durationSec))
                 .font(.system(size: 12, weight: .semibold, design: .monospaced))
                 .monospacedDigit()
-                .foregroundStyle(palette.textSecondary)
+                .foregroundStyle(isCancellingGesture ? palette.danger : palette.textSecondary)
 
-            if !isTranscribing && !isHoldMode {
-                Button(action: onConfirm) {
-                    Image(systemName: "checkmark")
-                        .font(.system(size: 14, weight: .bold))
+            if !isTranscribing && isLockedMode {
+                Button(action: onTogglePause) {
+                    Image(systemName: isPaused ? "play.fill" : "pause.fill")
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundStyle(palette.textPrimary)
+                        .frame(width: 34, height: 34)
+                        .background(palette.bgSurface2)
+                        .clipShape(Circle())
+                }
+                .buttonStyle(RokBotTactileButtonStyle())
+                .accessibilityLabel(isPaused ? L10n.t("继续录音", "Resume recording") : L10n.t("暂停录音", "Pause recording"))
+
+                Button(action: onSend) {
+                    Image(systemName: "arrow.up")
+                        .font(.system(size: 15, weight: .bold))
                         .foregroundStyle(onAccentColor)
                         .frame(width: 36, height: 36)
                         .background(accentColor)
                         .clipShape(Circle())
                 }
                 .buttonStyle(RokBotTactileButtonStyle())
-                .accessibilityLabel(L10n.t("完成转写", "Finish dictation"))
+                .accessibilityLabel(L10n.t("发送语音", "Send recording"))
             }
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 6)
         .frame(minHeight: 50)
-        .background(palette.bgCard)
+        .background(
+            ZStack {
+                palette.bgCard
+                if isCancellingGesture {
+                    LinearGradient(
+                        colors: [palette.danger.opacity(0.24), palette.danger.opacity(0.08)],
+                        startPoint: .leading,
+                        endPoint: .trailing
+                    )
+                }
+            }
+        )
         .clipShape(RoundedRectangle(cornerRadius: 25, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 25, style: .continuous)
-                .stroke(isCancellingGesture ? palette.danger.opacity(0.6) : palette.glassStroke, lineWidth: 0.9)
+                .stroke(isCancellingGesture ? palette.danger.opacity(0.75) : palette.glassStroke, lineWidth: isCancellingGesture ? 1.2 : 0.9)
         )
         .shadow(color: palette.shadowAmbient, radius: 6, y: 2)
+        .onAppear {
+            withAnimation(.easeInOut(duration: 0.72).repeatForever(autoreverses: true)) {
+                dotPulse = true
+            }
+        }
         .onChange(of: level) { _, newLevel in
+            guard !isPaused else { return }
             var next = history
             if !next.isEmpty { next.removeFirst() }
             next.append(max(0.12, newLevel))
             history = next
+        }
+    }
+}
+
+private struct MentionAwareComposerTextView: UIViewRepresentable {
+    @Binding var text: String
+    @Binding var caretUTF16Offset: Int
+    @Binding var isFocused: Bool
+    @Binding var measuredHeight: CGFloat
+    let maxVisibleLines: Int
+    let accentColor: UIColor
+    let textColor: UIColor
+    let onTabAcceptGhost: () -> Bool
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(self)
+    }
+
+    func makeUIView(context: Context) -> ComposerUITextView {
+        let tv = ComposerUITextView()
+        tv.delegate = context.coordinator
+        tv.onTabAcceptGhost = onTabAcceptGhost
+        tv.backgroundColor = .clear
+        tv.textContainerInset = UIEdgeInsets(top: 8, left: 0, bottom: 8, right: 0)
+        tv.textContainer.lineFragmentPadding = 0
+        tv.font = .systemFont(ofSize: RokBotType.inputSize)
+        tv.textColor = textColor
+        tv.tintColor = accentColor
+        tv.isScrollEnabled = false
+        tv.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        tv.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        applyHighlightedText(tv, text: text)
+        return tv
+    }
+
+    func updateUIView(_ uiView: ComposerUITextView, context: Context) {
+        context.coordinator.parent = self
+        uiView.onTabAcceptGhost = onTabAcceptGhost
+        uiView.tintColor = accentColor
+
+        if uiView.markedTextRange == nil && (uiView.text != text || context.coordinator.lastMaxVisibleLines != maxVisibleLines) {
+            let desiredLoc = max(0, min(caretUTF16Offset, text.utf16.count))
+            if uiView.text != text {
+                applyHighlightedText(uiView, text: text)
+                let clamped = NSRange(location: desiredLoc, length: 0)
+                if uiView.selectedRange.location != clamped.location {
+                    uiView.selectedRange = clamped
+                }
+            }
+            context.coordinator.lastMaxVisibleLines = maxVisibleLines
+        }
+
+        if isFocused && !uiView.isFirstResponder {
+            DispatchQueue.main.async {
+                uiView.becomeFirstResponder()
+            }
+        } else if !isFocused && uiView.isFirstResponder {
+            DispatchQueue.main.async {
+                uiView.resignFirstResponder()
+            }
+        }
+
+        DispatchQueue.main.async {
+            recomputeHeight(uiView)
+        }
+    }
+
+    private func recomputeHeight(_ uiView: UITextView) {
+        let width = max(120, uiView.bounds.width > 10 ? uiView.bounds.width : 240)
+        let fitting = uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
+        let lineHeight = UIFont.systemFont(ofSize: RokBotType.inputSize).lineHeight
+        let insets = uiView.textContainerInset.top + uiView.textContainerInset.bottom
+        let maxHeight = lineHeight * CGFloat(max(1, maxVisibleLines)) + insets
+        let target = max(36, min(fitting, maxHeight))
+        uiView.isScrollEnabled = fitting > maxHeight + 1
+        if abs(measuredHeight - target) > 0.5 {
+            measuredHeight = target
+        }
+    }
+
+    private func applyHighlightedText(_ uiView: UITextView, text: String) {
+        let font = UIFont.systemFont(ofSize: RokBotType.inputSize)
+        let boldFont = UIFont.systemFont(ofSize: RokBotType.inputSize, weight: .semibold)
+        let attr = NSMutableAttributedString(
+            string: text,
+            attributes: [.font: font, .foregroundColor: textColor]
+        )
+        let ns = text as NSString
+        let fullRange = NSRange(location: 0, length: ns.length)
+
+        // Highlight @mention with email-safe boundary
+        if let mentionRegex = try? NSRegularExpression(pattern: "(?:^|(?<=[^A-Za-z0-9_]))@[\\p{L}\\p{N}._\\-]+") {
+            for match in mentionRegex.matches(in: text, range: fullRange) {
+                attr.addAttributes([.foregroundColor: accentColor, .font: boldFont], range: match.range)
+            }
+        }
+        // Highlight /skill at line start or after whitespace
+        if let slashRegex = try? NSRegularExpression(pattern: "(?:^|(?<=\\s))/[A-Za-z0-9_\\-:]+") {
+            for match in slashRegex.matches(in: text, range: fullRange) {
+                attr.addAttributes([.foregroundColor: accentColor, .font: boldFont], range: match.range)
+            }
+        }
+
+        let prevRange = uiView.selectedRange
+        uiView.attributedText = attr
+        let safeLoc = min(prevRange.location, ns.length)
+        let safeLen = min(prevRange.length, max(0, ns.length - safeLoc))
+        uiView.selectedRange = NSRange(location: safeLoc, length: safeLen)
+    }
+
+    final class ComposerUITextView: UITextView {
+        var onTabAcceptGhost: (() -> Bool)?
+
+        override var keyCommands: [UIKeyCommand]? {
+            [
+                UIKeyCommand(input: "\t", modifierFlags: [], action: #selector(handleTabKey))
+            ]
+        }
+
+        @objc private func handleTabKey() {
+            _ = onTabAcceptGhost?()
+        }
+    }
+
+    final class Coordinator: NSObject, UITextViewDelegate {
+        var parent: MentionAwareComposerTextView
+        var lastMaxVisibleLines: Int = 4
+
+        init(_ parent: MentionAwareComposerTextView) {
+            self.parent = parent
+            self.lastMaxVisibleLines = parent.maxVisibleLines
+        }
+
+        func textViewDidBeginEditing(_ textView: UITextView) {
+            if !parent.isFocused {
+                parent.isFocused = true
+            }
+        }
+
+        func textViewDidEndEditing(_ textView: UITextView) {
+            if parent.isFocused {
+                parent.isFocused = false
+            }
+        }
+
+        func textViewDidChange(_ textView: UITextView) {
+            guard textView.markedTextRange == nil else {
+                parent.caretUTF16Offset = textView.selectedRange.location
+                parent.recomputeHeight(textView)
+                return
+            }
+            let current = textView.text ?? ""
+            if parent.text != current {
+                parent.text = current
+            }
+            parent.caretUTF16Offset = textView.selectedRange.location
+            parent.applyHighlightedText(textView, text: current)
+            parent.recomputeHeight(textView)
+        }
+
+        func textViewDidChangeSelection(_ textView: UITextView) {
+            let loc = textView.selectedRange.location
+            if parent.caretUTF16Offset != loc {
+                DispatchQueue.main.async {
+                    self.parent.caretUTF16Offset = loc
+                }
+            }
         }
     }
 }
@@ -3501,6 +4031,7 @@ private struct ActiveThinkingStatusRow: View {
     let livingState: ActivityLivingState
     let toolName: String?
     let startedAt: Date
+    let isOccluded: Bool
     let palette: RokBotPalette
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -3597,7 +4128,10 @@ private struct ActiveThinkingStatusRow: View {
             if raw.contains("git") {
                 return L10n.t("正在检查 Git 状态…", "Inspecting Git…")
             }
-            if raw.contains("calendar") || raw.contains("schedule") || raw.contains("automation") {
+            if raw.contains("canvas") {
+                return L10n.t("正在生成画布…", "Building canvas…")
+            }
+            if raw.contains("calendar") || raw.contains("schedule") || raw.contains("automation") || raw.contains("routine") {
                 return L10n.t("正在安排日程任务…", "Scheduling task…")
             }
             if raw.contains("mail") || raw.contains("email") || raw.contains("gmail") {
@@ -3609,7 +4143,7 @@ private struct ActiveThinkingStatusRow: View {
             if raw.contains("mcp") || raw.contains("connector") {
                 return L10n.t("正在调用连接器…", "Calling connector…")
             }
-            return L10n.t("正在调用 \(raw)…", "Using \(raw)…")
+            // Fall back to curated semantic status copy rather than exposing raw tool identifiers
         }
 
         switch livingState {
@@ -3688,7 +4222,7 @@ private struct ActiveThinkingStatusRow: View {
                             shape: agent?.avatarShape ?? "blob",
                             accentHex: agent?.avatarColor,
                             size: 28,
-                            isActive: livingState != .turnFailed,
+                            isActive: !isOccluded && livingState != .turnFailed,
                             livingState: mappedBotLivingState,
                             pokeCount: pokeBounceNonce
                         )
@@ -3710,7 +4244,7 @@ private struct ActiveThinkingStatusRow: View {
                 }
             }
 
-            TimelineView(.periodic(from: startedAt, by: reduceMotion ? 1.0 : (RokBotMotion.shimmerPeriod / 60.0))) { timeline in
+            TimelineView(.animation(minimumInterval: reduceMotion ? 1.0 : (RokBotMotion.shimmerPeriod / 60.0), paused: isOccluded)) { timeline in
                 let elapsed = max(0, Int(timeline.date.timeIntervalSince(startedAt)))
                 let label = semanticLabel(elapsedSeconds: elapsed)
                 let t = timeline.date.timeIntervalSinceReferenceDate
@@ -3722,7 +4256,7 @@ private struct ActiveThinkingStatusRow: View {
                 let s2 = min(1.0, max(0.0, origin + 0.75))
 
                 HStack(spacing: 6) {
-                    if reduceMotion {
+                    if reduceMotion || isOccluded {
                         Text(label)
                             .font(.system(size: 14, weight: .medium))
                             .foregroundStyle(palette.textSecondary)
@@ -3743,8 +4277,8 @@ private struct ActiveThinkingStatusRow: View {
                             )
                             .lineLimit(1)
                     }
-                    if elapsed >= 2 {
-                        Text("· \(elapsed)s")
+                    if let elapsedLabel = ActiveThinkingFormatter.formatElapsed(elapsed) {
+                        Text("· \(elapsedLabel)")
                             .font(.system(size: 12.5, weight: .regular, design: .monospaced))
                             .monospacedDigit()
                             .foregroundStyle(palette.textMuted)
@@ -3863,8 +4397,8 @@ private struct LinkPreviewCardView: View {
             switch loadState {
             case .loaded(let data):
                 let targetUrl = !data.canonicalUrl.isEmpty ? data.canonicalUrl : (!data.url.isEmpty ? data.url : url)
-                if let imgUrl = data.imageDataUrl, !imgUrl.isEmpty, let hero = DataURLImageDecoder.decode(imgUrl) {
-                    richFace(data: data, hero: hero, targetUrl: targetUrl, palette: p)
+                if let imgUrl = data.imageDataUrl, !imgUrl.isEmpty {
+                    richOrCompactFace(data: data, heroRef: imgUrl, targetUrl: targetUrl, palette: p)
                 } else {
                     compactFace(data: data, targetUrl: targetUrl, palette: p)
                 }
@@ -3885,6 +4419,23 @@ private struct LinkPreviewCardView: View {
                 return
             }
             await fetch(force: false)
+        }
+    }
+
+    @ViewBuilder
+    private func richOrCompactFace(data: LinkPreviewData, heroRef: String, targetUrl: String, palette p: RokBotPalette) -> some View {
+        if let hero = DataURLImageDecoder.decode(heroRef) {
+            richFace(data: data, hero: hero, targetUrl: targetUrl, palette: p)
+        } else if heroRef.hasPrefix("https://") || heroRef.hasPrefix("http://") {
+            LinkRemoteAssetImage(raw: heroRef) { img in
+                if let img {
+                    richFace(data: data, hero: img, targetUrl: targetUrl, palette: p)
+                } else {
+                    compactFace(data: data, targetUrl: targetUrl, palette: p)
+                }
+            }
+        } else {
+            compactFace(data: data, targetUrl: targetUrl, palette: p)
         }
     }
 
@@ -3923,17 +4474,7 @@ private struct LinkPreviewCardView: View {
 
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 6) {
-                        if let fav = data.faviconDataUrl, let favImg = DataURLImageDecoder.decode(fav) {
-                            Image(uiImage: favImg)
-                                .resizable()
-                                .scaledToFill()
-                                .frame(width: 15, height: 15)
-                                .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
-                        } else {
-                            Image(systemName: "link")
-                                .font(.system(size: 11))
-                                .foregroundStyle(p.textMuted)
-                        }
+                        LinkFaviconTile(raw: data.faviconDataUrl, size: 15, cornerRadius: 4, palette: p)
                         Text(site)
                             .font(.system(size: 11.5))
                             .foregroundStyle(p.textMuted)
@@ -3975,26 +4516,19 @@ private struct LinkPreviewCardView: View {
         return Button {
             openTarget(targetUrl)
         } label: {
-            HStack(spacing: 10) {
-                if let fav = data.faviconDataUrl, let favImg = DataURLImageDecoder.decode(fav) {
-                    Image(uiImage: favImg)
-                        .resizable()
-                        .scaledToFill()
-                        .frame(width: 24, height: 24)
-                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                } else {
-                    Image(systemName: "link")
-                        .font(.system(size: 13))
-                        .foregroundStyle(p.textSecondary)
-                        .frame(width: 26, height: 26)
-                        .background(p.bgSurface2)
-                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                }
+            HStack(spacing: 11) {
+                LinkFaviconTile(raw: data.faviconDataUrl, size: 44, cornerRadius: 10, palette: p)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(data.title.isEmpty ? site : data.title)
                         .font(.system(size: 13.5, weight: .semibold))
                         .foregroundStyle(p.textPrimary)
                         .lineLimit(2)
+                    if !data.description.isEmpty {
+                        Text(data.description)
+                            .font(.system(size: 12))
+                            .foregroundStyle(p.textSecondary)
+                            .lineLimit(2)
+                    }
                     Text(site)
                         .font(.system(size: 11.5))
                         .foregroundStyle(p.textMuted)
@@ -4089,6 +4623,7 @@ private struct TranscriptRowView: View {
     let isMultiSelect: Bool
     let isSelected: Bool
     let isTableDragActive: Bool
+    let isOverlayActive: Bool
     let timestampPeekOffset: CGFloat
     let findQuery: String
     let isActiveFindEntry: Bool
@@ -4221,10 +4756,19 @@ private struct TranscriptRowView: View {
 
                     VStack(alignment: isUserSide ? .trailing : .leading, spacing: 4) {
                         if let peerId = entry.fromAgent ?? entry.toAgent, !peerId.isEmpty {
-                            interBotAttributionPill(
+                            AgentCommEventRow(
                                 peerId: peerId,
                                 isIncoming: entry.fromAgent != nil,
-                                palette: p
+                                agent: agent,
+                                authorAgent: authorAgent,
+                                knownBots: knownBots,
+                                globalStyle: globalStyle,
+                                http: http,
+                                palette: p,
+                                onTap: {
+                                    RokBotHaptics.lightClick()
+                                    onOpenExchange(peerId)
+                                }
                             )
                         }
 
@@ -4251,21 +4795,19 @@ private struct TranscriptRowView: View {
                 }
             }
             .offset(x: timestampPeekOffset)
-            .contentShape(Rectangle())
-            .onTapGesture(count: 2) {
-                if !isMultiSelect && isMessageLike {
-                    onDoubleTapHeart()
-                }
-            }
-            .onTapGesture(count: 1) {
+            .overlay {
                 if isMultiSelect {
-                    onToggleSelect()
+                    Color.clear
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            onToggleSelect()
+                        }
                 }
             }
             .simultaneousGesture(
                 DragGesture(minimumDistance: 10, coordinateSpace: .local)
                     .onChanged { val in
-                        guard !isMultiSelect && deletable && !isTableDragActive && !isHoldOverlayActive else { return }
+                        guard !isMultiSelect && deletable && !isTableDragActive && !isHoldOverlayActive && !isOverlayActive else { return }
                         if swipeAxisLock == nil {
                             // 20pt left-edge back exclusion so interactive pop gesture always wins
                             if val.startLocation.x > 20 && val.translation.width > 0 && abs(val.translation.width) > abs(val.translation.height) * 1.28 {
@@ -4306,14 +4848,14 @@ private struct TranscriptRowView: View {
             .simultaneousGesture(
                 LongPressGesture(minimumDuration: 0.32, maximumDistance: 14)
                     .onChanged { isPressing in
-                        guard isMessageLike, !isMultiSelect else { return }
+                        guard isMessageLike, !isMultiSelect, !isOverlayActive else { return }
                         withAnimation(.spring(response: 0.24, dampingFraction: 0.65)) {
                             pressed = isPressing
                         }
                     }
                     .sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: .global))
                     .onChanged { value in
-                        guard isMessageLike, !isMultiSelect else { return }
+                        guard isMessageLike, !isMultiSelect, !isOverlayActive else { return }
                         switch value {
                         case .second(true, let drag):
                             if !isHoldOverlayActive {
@@ -4360,52 +4902,6 @@ private struct TranscriptRowView: View {
     }
 
     @ViewBuilder
-    private func interBotAttributionPill(peerId: String, isIncoming: Bool, palette p: RokBotPalette) -> some View {
-        let peerBot = knownBots.first(where: { $0.id == peerId })
-        let peerName = peerBot?.name ?? peerId
-        HStack {
-            Spacer(minLength: 0)
-            Button {
-                RokBotHaptics.lightClick()
-                onOpenExchange(peerId)
-            } label: {
-                HStack(spacing: 5) {
-                    Text(isIncoming ? L10n.t("消息来自", "From") : L10n.t("联系了", "Messaged"))
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(p.textSecondary)
-                    if let peerBot {
-                        AgentAvatarView(
-                            agent: peerBot,
-                            size: 16,
-                            globalStyle: globalStyle,
-                            http: http
-                        )
-                    } else {
-                        RokBotLivingAvatar(
-                            style: globalStyle,
-                            seed: peerId,
-                            name: peerName,
-                            size: 16
-                        )
-                    }
-                    Text(peerName)
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(p.textPrimary)
-                        .lineLimit(1)
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 4)
-                .background(p.bgSurface2)
-                .clipShape(Capsule())
-                .overlay(Capsule().stroke(p.borderSubtle, lineWidth: 0.8))
-            }
-            .buttonStyle(.plain)
-            Spacer(minLength: 0)
-        }
-        .padding(.bottom, 4)
-    }
-
-    @ViewBuilder
     private func contentBody(palette p: RokBotPalette) -> some View {
         if let receipt = entry.voiceCallReceipt {
             VoiceCallReceiptCard(receipt: receipt) {
@@ -4434,6 +4930,7 @@ private struct TranscriptRowView: View {
                         palette: p,
                         onResolve: onResolveApproval,
                         onResolveAll: onResolveAllApprovals,
+                        onSubmitSecret: { secret in await vm.submitSecret(entry, value: secret) },
                         onExpire: onExpireApproval,
                         onOpenDetail: { onOpenApprovalDetail(apr) }
                     )
@@ -4451,8 +4948,22 @@ private struct TranscriptRowView: View {
                         onSubmitForm: onSubmitForm
                     )
                 }
+            case "routine-suggestion":
+                if let suggestion = entry.routineSuggestion {
+                    RoutineSuggestionCard(
+                        suggestion: suggestion,
+                        palette: p,
+                        onAccept: { await vm.acceptRoutineSuggestion(entry) },
+                        onDismiss: { await vm.dismissRoutineSuggestion(entry) }
+                    )
+                }
             case "handoff":
-                HandoffBannerCard(reason: entry.handoffReason ?? L10n.t("接管电脑", "Take over computer"), palette: p, onTap: onTakeOverComputer)
+                BoxHandoffCard(
+                    reason: entry.handoffReason ?? L10n.t("接管电脑", "Take over computer"),
+                    previewDataUrl: entry.handoffPreviewDataUrl,
+                    palette: p,
+                    onTap: onTakeOverComputer
+                )
             case "subagent":
                 AgentCommChip(
                     entry: entry,
@@ -4555,10 +5066,22 @@ private struct TranscriptRowView: View {
 
     @ViewBuilder
     private func userBubbleTextView(_ raw: String, userInk: Color, palette p: RokBotPalette) -> some View {
-        let mentioned = InlineBotMentionHelper.resolveMentionedBots(in: raw, knownBots: knownBots)
         let baseAttr: AttributedString = {
             var a = AttributedString(raw)
             a.foregroundColor = userInk
+            // Auto-detect clickable HTTP(S) URLs cleanly in user bubbles
+            if let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) {
+                let ns = raw as NSString
+                let matches = detector.matches(in: raw, range: NSRange(location: 0, length: ns.length))
+                for match in matches {
+                    guard let url = match.url,
+                          let strRange = Range(match.range, in: raw),
+                          let attrRange = Range(strRange, in: a) else { continue }
+                    a[attrRange].link = url
+                    a[attrRange].underlineStyle = .single
+                    a[attrRange].foregroundColor = userInk
+                }
+            }
             if !knownBots.isEmpty {
                 a = InlineBotMentionHelper.applyBotMentions(to: a, knownBots: knownBots, isDark: p.isDark)
             }
@@ -4574,49 +5097,96 @@ private struct TranscriptRowView: View {
             return a
         }()
 
-        VStack(alignment: .leading, spacing: 6) {
-            Text(baseAttr)
-                .font(.system(size: 17))
-                .lineSpacing(4)
-                .foregroundStyle(userInk)
-                .environment(\.openURL, OpenURLAction { url in
-                    if url.scheme == InlineBotMentionHelper.scheme,
-                       let host = url.host?.removingPercentEncoding,
-                       let bot = knownBots.first(where: { $0.id == host }) {
-                        RokBotHaptics.lightClick()
-                        onTapBotChip(bot)
-                        return .handled
-                    }
-                    return .systemAction
-                })
+        Text(baseAttr)
+            .font(.system(size: 17))
+            .lineSpacing(4)
+            .foregroundStyle(userInk)
+            .environment(\.openURL, OpenURLAction { url in
+                if url.scheme == InlineBotMentionHelper.scheme,
+                   let host = url.host?.removingPercentEncoding,
+                   let bot = knownBots.first(where: { $0.id == host }) {
+                    RokBotHaptics.lightClick()
+                    onTapBotChip(bot)
+                    return .handled
+                }
+                return .systemAction
+            })
+    }
 
-            if !mentioned.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
-                        ForEach(mentioned) { bot in
-                            InlineBotChipButton(bot: bot) {
-                                onTapBotChip(bot)
-                            }
-                        }
-                    }
+    @ViewBuilder
+    private func assistantProseAndTables(text: String, mdAccent: Color, palette p: RokBotPalette) -> some View {
+        let segments = MarkdownBlockParser.segmentBlocks(from: text)
+        if segments.isEmpty && entry.isStreaming {
+            MarkdownRenderer(
+                text: text,
+                textColor: p.assistantBubbleText,
+                accentColor: mdAccent,
+                surfaceColor: p.bgSurface2,
+                borderColor: p.border,
+                findQuery: findQuery,
+                isActiveFindEntry: isActiveFindEntry,
+                activeFindOccurrence: activeFindOccurrence,
+                knownBots: knownBots,
+                onTapBotMention: onTapBotChip,
+                onOpenDeepLink: onOpenDeepLink,
+                onTableDragActive: onTableDragActive
+            )
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .background(p.assistantBubble)
+            .clipShape(assistantBubbleShape)
+        } else {
+            ForEach(Array(segments.enumerated()), id: \.offset) { _, seg in
+                switch seg {
+                case .prose(_, let blocks):
+                    MarkdownRenderer(
+                        text: text,
+                        preparsedBlocks: blocks,
+                        textColor: p.assistantBubbleText,
+                        accentColor: mdAccent,
+                        surfaceColor: p.bgSurface2,
+                        borderColor: p.border,
+                        findQuery: findQuery,
+                        isActiveFindEntry: isActiveFindEntry,
+                        activeFindOccurrence: activeFindOccurrence,
+                        knownBots: knownBots,
+                        onTapBotMention: onTapBotChip,
+                        onOpenDeepLink: onOpenDeepLink,
+                        onTableDragActive: onTableDragActive
+                    )
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background(p.assistantBubble)
+                    .clipShape(assistantBubbleShape)
+                    .animation(entry.isStreaming ? .easeOut(duration: 0.20) : nil, value: text)
+                case .table(_, let headers, let alignments, let rows):
+                    StandaloneMarkdownTableCard(
+                        headers: headers,
+                        alignments: alignments,
+                        rows: rows,
+                        textColor: p.assistantBubbleText,
+                        accentColor: mdAccent,
+                        palette: p,
+                        findQuery: findQuery,
+                        isActiveFindEntry: isActiveFindEntry,
+                        activeFindOccurrence: activeFindOccurrence,
+                        onTableDragActive: onTableDragActive
+                    )
                 }
             }
         }
     }
 
-    private func extractedTables(from text: String) -> [(headers: [String], alignments: [MarkdownTableAlignment], rows: [[String]])] {
-        MarkdownBlockParser.parse(text).compactMap { block in
-            if case .table(_, let headers, let alignments, let rows) = block {
-                return (headers, alignments, rows)
+    @ViewBuilder
+    private func canvasPreviewSection(for text: String, palette p: RokBotPalette) -> some View {
+        if !entry.isStreaming {
+            let canvasRefs = CanvasLinkExtractor.extractRefs(from: text, raw: entry.raw)
+            if !canvasRefs.isEmpty {
+                ForEach(canvasRefs) { ref in
+                    CanvasPreviewCard(ref: ref, http: http, palette: p)
+                        .padding(.top, 2)
+                }
             }
-            return nil
-        }
-    }
-
-    private func hasNonTableContent(in text: String) -> Bool {
-        MarkdownBlockParser.parse(text).contains { block in
-            if case .table = block { return false }
-            return true
         }
     }
 
@@ -4806,51 +5376,14 @@ private struct TranscriptRowView: View {
                                 onOpenImage: onOpenImage
                             )
                         }
-                        let tables = extractedTables(from: text)
-                        let showProseBubble = (!text.isEmpty && (tables.isEmpty || hasNonTableContent(in: text))) || entry.isStreaming
-                        if showProseBubble {
-                            MarkdownRenderer(
-                                text: text,
-                                textColor: p.assistantBubbleText,
-                                accentColor: authorTint?.strong ?? p.blueAccent,
-                                surfaceColor: p.bgSurface2,
-                                borderColor: p.border,
-                                findQuery: findQuery,
-                                isActiveFindEntry: isActiveFindEntry,
-                                activeFindOccurrence: activeFindOccurrence,
-                                excludeTables: !tables.isEmpty,
-                                knownBots: knownBots,
-                                onTapBotMention: onTapBotChip,
-                                onOpenDeepLink: onOpenDeepLink,
-                                onTableDragActive: onTableDragActive
-                            )
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 8)
-                            .background(p.assistantBubble)
-                            .clipShape(assistantBubbleShape)
-                            .animation(entry.isStreaming ? .easeOut(duration: 0.20) : nil, value: text)
-                        }
-                        // Standalone TableCards extracted outside text bubble
-                        ForEach(Array(tables.enumerated()), id: \.offset) { _, tbl in
-                            StandaloneMarkdownTableCard(
-                                headers: tbl.headers,
-                                alignments: tbl.alignments,
-                                rows: tbl.rows,
-                                textColor: p.assistantBubbleText,
-                                accentColor: authorTint?.strong ?? p.blueAccent,
-                                palette: p,
-                                findQuery: findQuery,
-                                isActiveFindEntry: isActiveFindEntry,
-                                activeFindOccurrence: activeFindOccurrence,
-                                onTableDragActive: onTableDragActive
-                            )
-                        }
+                        assistantProseAndTables(text: text, mdAccent: authorTint?.strong ?? p.blueAccent, palette: p)
                     }
                     if !imageAtts.isEmpty {
                         AttachmentBubbleList(attachments: imageAtts, agentId: vm.agentId, isUser: false, http: http, palette: p, onOpenImage: onOpenImage)
                             .padding(.top, 2)
                     }
                     linkPreviewsSection(for: text)
+                    canvasPreviewSection(for: text, palette: p)
                 }
                 Spacer(minLength: 44)
             }
@@ -4898,50 +5431,14 @@ private struct TranscriptRowView: View {
                                 onOpenImage: onOpenImage
                             )
                         }
-                        let tables = extractedTables(from: text)
-                        let showProseBubble = (!text.isEmpty && (tables.isEmpty || hasNonTableContent(in: text))) || entry.isStreaming
-                        if showProseBubble {
-                            MarkdownRenderer(
-                                text: text,
-                                textColor: p.assistantBubbleText,
-                                accentColor: mdAccent,
-                                surfaceColor: p.bgSurface2,
-                                borderColor: p.border,
-                                findQuery: findQuery,
-                                isActiveFindEntry: isActiveFindEntry,
-                                activeFindOccurrence: activeFindOccurrence,
-                                excludeTables: !tables.isEmpty,
-                                knownBots: knownBots,
-                                onTapBotMention: onTapBotChip,
-                                onOpenDeepLink: onOpenDeepLink,
-                                onTableDragActive: onTableDragActive
-                            )
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 8)
-                            .background(p.assistantBubble)
-                            .clipShape(assistantBubbleShape)
-                            .animation(entry.isStreaming ? .easeOut(duration: 0.20) : nil, value: text)
-                        }
-                        ForEach(Array(tables.enumerated()), id: \.offset) { _, tbl in
-                            StandaloneMarkdownTableCard(
-                                headers: tbl.headers,
-                                alignments: tbl.alignments,
-                                rows: tbl.rows,
-                                textColor: p.assistantBubbleText,
-                                accentColor: mdAccent,
-                                palette: p,
-                                findQuery: findQuery,
-                                isActiveFindEntry: isActiveFindEntry,
-                                activeFindOccurrence: activeFindOccurrence,
-                                onTableDragActive: onTableDragActive
-                            )
-                        }
+                        assistantProseAndTables(text: text, mdAccent: mdAccent, palette: p)
                     }
                     if !imageAtts.isEmpty {
                         AttachmentBubbleList(attachments: imageAtts, agentId: vm.agentId, isUser: false, http: http, palette: p, onOpenImage: onOpenImage)
                             .padding(.top, 2)
                     }
                     linkPreviewsSection(for: text)
+                    canvasPreviewSection(for: text, palette: p)
                 }
                 Spacer(minLength: 44)
             }
@@ -4950,6 +5447,82 @@ private struct TranscriptRowView: View {
 }
 
 // MARK: - Subviews: Reasoning, Tool, Approval, Form, Attachments
+
+private struct AgentCommEventRow: View {
+    let peerId: String
+    let isIncoming: Bool
+    let agent: AgentSummary?
+    let authorAgent: AgentSummary?
+    let knownBots: [AgentSummary]
+    let globalStyle: BotAvatarStyle
+    let http: RokBotHTTPClient
+    let palette: RokBotPalette
+    let onTap: () -> Void
+
+    private var stackBots: [AgentSummary] {
+        var result: [AgentSummary] = []
+        var seen = Set<String>()
+        let candidates: [AgentSummary?] = [
+            knownBots.first(where: { $0.id == peerId }),
+            authorAgent,
+            agent
+        ]
+        for bot in candidates.compactMap({ $0 }) {
+            guard seen.insert(bot.id).inserted else { continue }
+            result.append(bot)
+            if result.count >= 3 { break }
+        }
+        return result
+    }
+
+    var body: some View {
+        let peerBot = knownBots.first(where: { $0.id == peerId })
+        let peerName = peerBot?.name ?? peerId
+        let label = isIncoming
+            ? L10n.t("消息来自 \(peerName)", "From \(peerName)")
+            : L10n.t("已联系 \(peerName)", "Messaged \(peerName)")
+        let avatars = stackBots
+
+        HStack {
+            Spacer(minLength: 0)
+            Button(action: onTap) {
+                HStack(spacing: 6) {
+                    HStack(spacing: -5) {
+                        if avatars.isEmpty {
+                            RokBotLivingAvatar(
+                                style: globalStyle,
+                                seed: peerId,
+                                name: peerName,
+                                size: 18
+                            )
+                            .overlay(Circle().stroke(palette.bgPaper, lineWidth: 1.5))
+                        } else {
+                            ForEach(avatars) { bot in
+                                AgentAvatarView(
+                                    agent: bot,
+                                    size: 18,
+                                    globalStyle: globalStyle,
+                                    http: http
+                                )
+                                .overlay(Circle().stroke(palette.bgPaper, lineWidth: 1.5))
+                            }
+                        }
+                    }
+
+                    Text(label)
+                        .font(.system(size: 13))
+                        .foregroundStyle(palette.textSecondary)
+                        .lineLimit(1)
+                }
+                .padding(.vertical, 3)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            Spacer(minLength: 0)
+        }
+        .padding(.bottom, 2)
+    }
+}
 
 private struct ReasoningCard: View {
     let entry: TranscriptEntry
@@ -5259,12 +5832,18 @@ private struct ApprovalCard: View {
     private var p: RokBotPalette { palette }
     let onResolve: (String) async -> Bool
     var onResolveAll: ((String) async -> Void)? = nil
+    var onSubmitSecret: ((String) async -> Bool)? = nil
     let onExpire: () -> Void
     let onOpenDetail: () -> Void
 
     @State private var remainingSec: Int = 0
     @State private var pendingAction: String? = nil
     @State private var copiedDetail = false
+    @State private var secretInput: String = ""
+
+    private var isCredentialRequest: Bool {
+        approval.approvalType.lowercased() == "credential-request"
+    }
 
     private var answerLocked: Bool {
         isBusy || pendingAction != nil
@@ -5409,51 +5988,107 @@ private struct ApprovalCard: View {
                 }
             }
 
-            HStack(spacing: 8) {
-                Spacer()
-
-                // Ghost Deny button
-                Button {
-                    triggerDecision("deny")
-                } label: {
-                    HStack(spacing: 6) {
-                        if pendingAction == "deny" {
-                            ProgressView().scaleEffect(0.72)
-                        }
-                        Text(L10n.t("拒绝", "Deny"))
-                            .font(.system(size: 14, weight: .semibold))
-                    }
-                    .foregroundStyle(p.textPrimary)
-                    .padding(.horizontal, 16)
-                    .frame(height: 36)
+            if isCredentialRequest {
+                VStack(alignment: .leading, spacing: 8) {
+                    SecureField(
+                        L10n.t("输入凭据或密钥…", "Enter secret or credential…"),
+                        text: $secretInput
+                    )
+                    .font(.system(size: 14.5))
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 10)
                     .background(p.bgSurface2)
-                    .clipShape(Capsule())
-                    .overlay(Capsule().stroke(p.border, lineWidth: 0.8))
-                }
-                .buttonStyle(RokBotTactileButtonStyle())
-                .disabled(answerLocked)
-                .opacity(answerLocked && pendingAction != "deny" ? 0.45 : 1.0)
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(p.border, lineWidth: 0.8))
 
-                // Joined CardSplitAction pill (Allow once + ▾ Menu)
-                CardSplitAction(
-                    primaryTitle: L10n.t("允许一次", "Allow once"),
-                    isBusy: pendingAction == "allow-once" || pendingAction == "always" || pendingAction == "allow-all",
-                    disabled: answerLocked,
-                    dimmed: answerLocked && pendingAction == "deny",
-                    pendingCount: pendingCount,
-                    palette: p,
-                    onPrimary: { triggerDecision("allow-once") },
-                    onAlways: { triggerDecision("always") },
-                    onAllowAll: {
-                        guard !answerLocked else { return }
-                        RokBotHaptics.confirm()
-                        pendingAction = "allow-all"
-                        Task {
-                            await onResolveAll?("allow-once")
-                            pendingAction = nil
+                    HStack(spacing: 8) {
+                        Spacer()
+                        Button {
+                            triggerDecision("deny")
+                        } label: {
+                            HStack(spacing: 6) {
+                                if pendingAction == "deny" { ProgressView().scaleEffect(0.72) }
+                                Text(L10n.t("拒绝", "Deny"))
+                                    .font(.system(size: 14, weight: .semibold))
+                            }
+                            .foregroundStyle(p.textPrimary)
+                            .padding(.horizontal, 16)
+                            .frame(height: 36)
+                            .background(p.bgSurface2)
+                            .clipShape(Capsule())
+                            .overlay(Capsule().stroke(p.border, lineWidth: 0.8))
                         }
+                        .buttonStyle(RokBotTactileButtonStyle())
+                        .disabled(answerLocked)
+
+                        Button {
+                            submitSecretValue()
+                        } label: {
+                            let trimmedSecret = secretInput.trimmingCharacters(in: .whitespacesAndNewlines)
+                            HStack(spacing: 6) {
+                                if pendingAction == "secret" {
+                                    ProgressView().scaleEffect(0.72).tint(p.accentText)
+                                }
+                                Text(L10n.t("提交凭据", "Submit"))
+                                    .font(.system(size: 14, weight: .bold))
+                            }
+                            .foregroundStyle(p.accentText)
+                            .padding(.horizontal, 18)
+                            .frame(height: 36)
+                            .background(trimmedSecret.isEmpty ? p.textMuted.opacity(0.4) : p.accent)
+                            .clipShape(Capsule())
+                        }
+                        .buttonStyle(RokBotTactileButtonStyle())
+                        .disabled(answerLocked || secretInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
-                )
+                }
+            } else {
+                HStack(spacing: 8) {
+                    Spacer()
+
+                    // Ghost Deny button
+                    Button {
+                        triggerDecision("deny")
+                    } label: {
+                        HStack(spacing: 6) {
+                            if pendingAction == "deny" {
+                                ProgressView().scaleEffect(0.72)
+                            }
+                            Text(L10n.t("拒绝", "Deny"))
+                                .font(.system(size: 14, weight: .semibold))
+                        }
+                        .foregroundStyle(p.textPrimary)
+                        .padding(.horizontal, 16)
+                        .frame(height: 36)
+                        .background(p.bgSurface2)
+                        .clipShape(Capsule())
+                        .overlay(Capsule().stroke(p.border, lineWidth: 0.8))
+                    }
+                    .buttonStyle(RokBotTactileButtonStyle())
+                    .disabled(answerLocked)
+                    .opacity(answerLocked && pendingAction != "deny" ? 0.45 : 1.0)
+
+                    // Joined CardSplitAction pill (Allow once + ▾ Menu)
+                    CardSplitAction(
+                        primaryTitle: L10n.t("允许一次", "Allow once"),
+                        isBusy: pendingAction == "allow-once" || pendingAction == "always" || pendingAction == "allow-all",
+                        disabled: answerLocked,
+                        dimmed: answerLocked && pendingAction == "deny",
+                        pendingCount: pendingCount,
+                        palette: p,
+                        onPrimary: { triggerDecision("allow-once") },
+                        onAlways: { triggerDecision("always") },
+                        onAllowAll: {
+                            guard !answerLocked else { return }
+                            RokBotHaptics.confirm()
+                            pendingAction = "allow-all"
+                            Task {
+                                await onResolveAll?("allow-once")
+                                pendingAction = nil
+                            }
+                        }
+                    )
+                }
             }
 
             if let inlineError, !inlineError.isEmpty {
@@ -5498,6 +6133,18 @@ private struct ApprovalCard: View {
             if !ok {
                 RokBotHaptics.reject()
             }
+            pendingAction = nil
+        }
+    }
+
+    private func submitSecretValue() {
+        let trimmed = secretInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !answerLocked, !trimmed.isEmpty else { return }
+        RokBotHaptics.confirm()
+        pendingAction = "secret"
+        Task {
+            let ok = await (onSubmitSecret?(trimmed) ?? false)
+            if !ok { RokBotHaptics.reject() }
             pendingAction = nil
         }
     }
@@ -5648,6 +6295,16 @@ private struct ApprovalDetailSheet: View {
     @Environment(\.colorScheme) private var scheme
     @State private var copied = false
 
+    private var localizedStatusLabel: String {
+        switch approval.status {
+        case .approved: return L10n.t("已允许", "Allowed")
+        case .alwaysAllowed: return L10n.t("已始终允许", "Always allowed")
+        case .denied: return L10n.t("已拒绝", "Denied")
+        case .expired: return L10n.t("已过期", "Expired")
+        case .pending: return L10n.t("待处理", "Pending")
+        }
+    }
+
     var body: some View {
         let p = RokBotPalette.forScheme(scheme)
         NavigationStack {
@@ -5671,7 +6328,7 @@ private struct ApprovalDetailSheet: View {
                             .font(.system(size: 12.5, design: .monospaced))
                             .foregroundStyle(p.textPrimary)
                         Spacer()
-                        Text(approval.status.rawValue)
+                        Text(localizedStatusLabel)
                             .font(.system(size: 12.5, weight: .semibold))
                             .foregroundStyle(approval.status == .denied || approval.status == .expired ? p.danger : p.success)
                     }
@@ -5738,15 +6395,62 @@ private struct ApprovalStackCard: View {
     let palette: RokBotPalette
     let onResolve: (TranscriptEntry, String) async -> Bool
     let onResolveAll: (String) async -> Void
+    var onSubmitSecret: ((TranscriptEntry, String) async -> Bool)? = nil
     let onExpire: (String) -> Void
     let onOpenDetail: (NormalisedApproval) -> Void
 
     @State private var activeIndex: Int = 0
 
+    private var allSettled: Bool {
+        !entries.isEmpty && entries.allSatisfy { ($0.approval?.status ?? .pending) != .pending }
+    }
+
+    private var settledSummaryLabel: String {
+        let allowed = entries.filter {
+            $0.approval?.status == .approved || $0.approval?.status == .alwaysAllowed
+        }.count
+        let denied = entries.filter { $0.approval?.status == .denied }.count
+        if denied == 0 {
+            return L10n.t("已允许 \(allowed) 项请求", "Allowed \(allowed) requests")
+        }
+        if allowed == 0 {
+            return L10n.t("已拒绝 \(denied) 项请求", "Denied \(denied) requests")
+        }
+        return L10n.t("已处理 \(entries.count) 项请求（\(allowed) 允许 · \(denied) 拒绝）", "Resolved \(entries.count) requests (\(allowed) allowed · \(denied) denied)")
+    }
+
     var body: some View {
         let clamped = min(max(0, activeIndex), max(0, entries.count - 1))
         let current = entries[clamped]
 
+        if allSettled {
+            Button {
+                if let apr = current.approval {
+                    RokBotHaptics.lightClick()
+                    onOpenDetail(apr)
+                }
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "checkmark.seal.fill")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(palette.success)
+                    Text(settledSummaryLabel)
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(palette.textPrimary)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(palette.textMuted)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .background(palette.bgCard)
+                .clipShape(Capsule())
+                .overlay(Capsule().stroke(palette.border, lineWidth: 1))
+            }
+            .buttonStyle(RokBotRowPressStyle())
+        } else {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 Text(L10n.t("\(entries.count) 项待处理确认", "\(entries.count) pending approvals"))
@@ -5809,12 +6513,14 @@ private struct ApprovalStackCard: View {
                         palette: palette,
                         onResolve: { decision in await onResolve(current, decision) },
                         onResolveAll: onResolveAll,
+                        onSubmitSecret: { secret in await (onSubmitSecret?(current, secret) ?? false) },
                         onExpire: { onExpire(current.id) },
                         onOpenDetail: { onOpenDetail(apr) }
                     )
                 }
                 .padding(.bottom, entries.count > 1 ? 6 : 0)
             }
+        }
         }
     }
 }
@@ -5941,13 +6647,29 @@ private struct InteractiveFormCard: View {
         multiFieldSelections = draft.multiFieldSelections
     }
 
-    private func matchedKeycapLetter(for valueText: String?, in options: [FormOptionDescriptor]) -> String? {
-        guard let valueText, !valueText.isEmpty else { return nil }
-        let clean = valueText.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let idx = options.firstIndex(where: { $0.value == clean || $0.label == clean }) {
-            return String(UnicodeScalar(65 + (idx % 26))!)
+    private func matchedKeycapLetters(for valueText: String?, in options: [FormOptionDescriptor]) -> [String] {
+        guard let valueText, !valueText.isEmpty else { return [] }
+        let parts = valueText
+            .components(separatedBy: CharacterSet(charactersIn: "\n,"))
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        var letters: [String] = []
+        var seen = Set<String>()
+        for part in parts {
+            if let idx = options.firstIndex(where: { $0.value == part || $0.label == part }) {
+                let letter = String(UnicodeScalar(65 + (idx % 26))!)
+                if seen.insert(letter).inserted {
+                    letters.append(letter)
+                }
+            }
         }
-        return nil
+        if letters.isEmpty {
+            let clean = valueText.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let idx = options.firstIndex(where: { $0.value == clean || $0.label == clean }) {
+                letters.append(String(UnicodeScalar(65 + (idx % 26))!))
+            }
+        }
+        return letters
     }
 
     var body: some View {
@@ -5974,7 +6696,7 @@ private struct InteractiveFormCard: View {
                 ? form.valueText!
                 : L10n.t("已提交", "Submitted"))
         let titleText = form.title?.isEmpty == false ? form.title! : (form.prompt.isEmpty ? L10n.t("已回答", "Answered") : form.prompt)
-        let keycapLetter = form.dismissed ? nil : matchedKeycapLetter(for: form.valueText, in: form.options)
+        let keycapLetters = form.dismissed ? [] : matchedKeycapLetters(for: form.valueText, in: form.options)
         let settledSteps = steps
         let settledSections: [(prompt: String, answer: String)] = {
             guard let settledSteps else { return [] }
@@ -6003,13 +6725,17 @@ private struct InteractiveFormCard: View {
                         .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(form.dismissed ? p.textMuted : p.success)
 
-                    if let keycapLetter {
-                        Text(keycapLetter)
-                            .font(.system(size: 11.5, weight: .bold, design: .rounded))
-                            .foregroundStyle(onAccentColor)
-                            .frame(width: 22, height: 22)
-                            .background(accentColor)
-                            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    if !keycapLetters.isEmpty {
+                        HStack(spacing: 4) {
+                            ForEach(keycapLetters, id: \.self) { letter in
+                                Text(letter)
+                                    .font(.system(size: 11.5, weight: .bold, design: .rounded))
+                                    .foregroundStyle(onAccentColor)
+                                    .frame(width: 22, height: 22)
+                                    .background(accentColor)
+                                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                            }
+                        }
                     }
 
                     Text(titleText)
@@ -6040,7 +6766,7 @@ private struct InteractiveFormCard: View {
                 let stepOpts: [FormOptionDescriptor] = settledSteps?[idx].options.map {
                     FormOptionDescriptor(id: $0.id, label: $0.label, value: $0.value, description: $0.description)
                 } ?? []
-                let stepKeycap = matchedKeycapLetter(for: cur.answer, in: stepOpts)
+                let stepKeycaps = matchedKeycapLetters(for: cur.answer, in: stepOpts)
 
                 VStack(alignment: .leading, spacing: 8) {
                     RokBotDivider()
@@ -6080,13 +6806,17 @@ private struct InteractiveFormCard: View {
                     }
 
                     HStack(spacing: 8) {
-                        if let stepKeycap {
-                            Text(stepKeycap)
-                                .font(.system(size: 11, weight: .bold, design: .rounded))
-                                .foregroundStyle(onAccentColor)
-                                .frame(width: 20, height: 20)
-                                .background(accentColor)
-                                .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                        if !stepKeycaps.isEmpty {
+                            HStack(spacing: 4) {
+                                ForEach(stepKeycaps, id: \.self) { letter in
+                                    Text(letter)
+                                        .font(.system(size: 11, weight: .bold, design: .rounded))
+                                        .foregroundStyle(onAccentColor)
+                                        .frame(width: 20, height: 20)
+                                        .background(accentColor)
+                                        .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                                }
+                            }
                         }
                         Text(cur.answer)
                             .font(.system(size: 13.5))
@@ -6166,15 +6896,20 @@ private struct InteractiveFormCard: View {
             // Widget / Choice Cards
             if isWidgetCard {
                 if let activeSteps {
-                    HStack {
-                        Text(currentStep.prompt)
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(p.textPrimary)
-                        Spacer()
-                        Text("\(activeIdx + 1) / \(activeSteps.count)")
-                            .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                            .monospacedDigit()
-                            .foregroundStyle(p.textMuted)
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text(currentStep.prompt)
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(p.textPrimary)
+                            Spacer()
+                            Text("\(activeIdx + 1) / \(activeSteps.count)")
+                                .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                                .monospacedDigit()
+                                .foregroundStyle(p.textMuted)
+                        }
+                        if activeSteps.count > 1 {
+                            StepDots(count: activeSteps.count, currentIndex: activeIdx, accentColor: accentColor, palette: p)
+                        }
                     }
                 }
 
@@ -6548,6 +7283,8 @@ private struct InteractiveFormCard: View {
                 }
             }
 
+            PrivacyNote(palette: p)
+
             // Inline error & "Try again" retry
             if let inlineError, !inlineError.isEmpty {
                 HStack(spacing: 8) {
@@ -6679,6 +7416,7 @@ private struct AgentExchangeSheet: View {
 
     @State private var entries: [TranscriptEntry] = []
     @State private var isLoading = true
+    @State private var showDelayedSpinner = false
     @State private var errorMessage: String? = nil
 
     private var peerAgent: AgentSummary? { session.home.agent(for: peerAgentId) }
@@ -6687,50 +7425,74 @@ private struct AgentExchangeSheet: View {
     var body: some View {
         let p = RokBotPalette.forScheme(scheme)
         NavigationStack {
-            Group {
-                if isLoading && entries.isEmpty {
-                    ProgressView()
-                } else if let errorMessage, entries.isEmpty {
-                    VStack(spacing: 12) {
-                        Text(errorMessage)
-                            .font(.system(size: 13.5))
-                            .foregroundStyle(p.danger)
-                            .multilineTextAlignment(.center)
-                        Button(L10n.t("重试", "Try again")) {
-                            Task { await loadExchange() }
+            VStack(spacing: 0) {
+                Group {
+                    if isLoading && entries.isEmpty {
+                        if showDelayedSpinner {
+                            ProgressView()
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        } else {
+                            Color.clear
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
                         }
-                        .buttonStyle(.bordered)
-                    }
-                    .padding(24)
-                } else if entries.isEmpty {
-                    ContentUnavailableView(
-                        L10n.t("暂无协作消息", "No exchange messages"),
-                        systemImage: "bubble.left.and.bubble.right"
-                    )
-                } else {
-                    ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 10) {
-                            ForEach(entries) { item in
-                                let isFromPeer = item.fromAgent == peerAgentId || item.author?.id == peerAgentId
-                                let senderName = isFromPeer ? (peerAgent?.name ?? peerAgentId) : (currentAgent?.name ?? agentId)
-                                VStack(alignment: isFromPeer ? .leading : .trailing, spacing: 3) {
-                                    Text(senderName)
-                                        .font(.system(size: 11.5, weight: .semibold))
-                                        .foregroundStyle(p.textSecondary)
-                                    Text(item.content ?? "")
-                                        .font(.system(size: 15))
-                                        .foregroundStyle(p.textPrimary)
-                                        .padding(.horizontal, 12)
-                                        .padding(.vertical, 8)
-                                        .background(isFromPeer ? p.assistantBubble : p.bgSurface2)
-                                        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                                }
-                                .frame(maxWidth: .infinity, alignment: isFromPeer ? .leading : .trailing)
+                    } else if let errorMessage, entries.isEmpty {
+                        VStack(spacing: 12) {
+                            Text(errorMessage)
+                                .font(.system(size: 13.5))
+                                .foregroundStyle(p.danger)
+                                .multilineTextAlignment(.center)
+                            Button(L10n.t("重试", "Try again")) {
+                                Task { await loadExchange() }
                             }
+                            .buttonStyle(.bordered)
                         }
-                        .padding(16)
+                        .padding(24)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else if entries.isEmpty {
+                        ContentUnavailableView(
+                            L10n.t("暂无协作消息", "No exchange messages"),
+                            systemImage: "bubble.left.and.bubble.right"
+                        )
+                    } else {
+                        ScrollView {
+                            LazyVStack(alignment: .leading, spacing: 10) {
+                                ForEach(entries) { item in
+                                    let isFromPeer = item.fromAgent == peerAgentId || item.author?.id == peerAgentId
+                                    let senderName = isFromPeer ? (peerAgent?.name ?? peerAgentId) : (currentAgent?.name ?? agentId)
+                                    VStack(alignment: isFromPeer ? .leading : .trailing, spacing: 3) {
+                                        Text(senderName)
+                                            .font(.system(size: 11.5, weight: .semibold))
+                                            .foregroundStyle(p.textSecondary)
+                                        Text(item.content ?? "")
+                                            .font(.system(size: 15))
+                                            .foregroundStyle(p.textPrimary)
+                                            .padding(.horizontal, 12)
+                                            .padding(.vertical, 8)
+                                            .background(isFromPeer ? p.assistantBubble : p.bgSurface2)
+                                            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                                    }
+                                    .frame(maxWidth: .infinity, alignment: isFromPeer ? .leading : .trailing)
+                                }
+                            }
+                            .padding(16)
+                        }
                     }
                 }
+
+                Divider().overlay(p.borderSubtle)
+                HStack(spacing: 6) {
+                    Image(systemName: "lock.fill")
+                        .font(.system(size: 11))
+                        .foregroundStyle(p.textMuted)
+                    Text(L10n.t("只读协作记录 · 点击右上角打开完整对话", "Read-only exchange log · Tap Open Chat for full thread"))
+                        .font(.system(size: 12))
+                        .foregroundStyle(p.textMuted)
+                        .lineLimit(1)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+                .frame(maxWidth: .infinity)
+                .background(p.bgSurface2.opacity(0.55))
             }
             .background(p.bgPaper.ignoresSafeArea())
             .navigationTitle(peerAgent?.name ?? peerAgentId)
@@ -6753,8 +7515,17 @@ private struct AgentExchangeSheet: View {
 
     private func loadExchange() async {
         isLoading = true
+        showDelayedSpinner = false
         errorMessage = nil
-        defer { isLoading = false }
+        let delayTask = Task {
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            guard !Task.isCancelled else { return }
+            showDelayedSpinner = true
+        }
+        defer {
+            delayTask.cancel()
+            isLoading = false
+        }
         do {
             let raw = try await session.http.getAgentExchange(id: agentId, peerAgentId: peerAgentId, limit: 60)
             entries = raw.compactMap { TranscriptNormaliser.normalise($0) }
@@ -6764,34 +7535,305 @@ private struct AgentExchangeSheet: View {
     }
 }
 
-private struct HandoffBannerCard: View {
+private struct BoxHandoffCard: View {
     let reason: String
+    var previewDataUrl: String? = nil
     let palette: RokBotPalette
     private var p: RokBotPalette { palette }
     let onTap: () -> Void
 
     var body: some View {
-        HStack(spacing: 12) {
-            Image(systemName: "hand.raised.fill")
-                .foregroundStyle(p.warning)
-            Text(reason)
-                .font(.system(size: 14, weight: .medium))
-                .foregroundStyle(p.textPrimary)
-            Spacer()
-            Button(L10n.t("接管电脑", "Take over")) {
-                onTap()
+        VStack(alignment: .leading, spacing: 10) {
+            if let previewDataUrl, let img = DataURLImageDecoder.decode(previewDataUrl) {
+                Image(uiImage: img)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 140)
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .stroke(p.borderSubtle, lineWidth: 0.75)
+                    )
             }
-            .font(.system(size: 13, weight: .bold))
-            .foregroundStyle(p.accentText)
-            .padding(.horizontal, 12)
-            .frame(height: 32)
-            .background(p.accent)
-            .clipShape(Capsule())
+
+            HStack(spacing: 12) {
+                Image(systemName: "desktopcomputer")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(p.warning)
+                Text(reason)
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(p.textPrimary)
+                Spacer()
+                Button(L10n.t("接管电脑", "Take over")) {
+                    RokBotHaptics.lightClick()
+                    onTap()
+                }
+                .font(.system(size: 13, weight: .bold))
+                .foregroundStyle(p.accentText)
+                .padding(.horizontal, 12)
+                .frame(height: 32)
+                .background(p.accent)
+                .clipShape(Capsule())
+            }
         }
         .padding(14)
         .background(p.bgCard)
         .clipShape(RoundedRectangle(cornerRadius: RokBotRadius.card, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: RokBotRadius.card, style: .continuous).stroke(p.border, lineWidth: 1))
+    }
+}
+
+private struct RoutineSuggestionCard: View {
+    let suggestion: NormalisedRoutineSuggestion
+    let palette: RokBotPalette
+    let onAccept: () async -> Bool
+    let onDismiss: () async -> Bool
+
+    @Environment(\.botTint) private var botTint
+    @State private var isBusy = false
+
+    private var accentColor: Color {
+        botTint.enabled ? botTint.strong : palette.accent
+    }
+
+    private var onAccentColor: Color {
+        botTint.enabled ? botTint.onSolid : palette.accentText
+    }
+
+    var body: some View {
+        if suggestion.accepted || suggestion.dismissed {
+            HStack(spacing: 8) {
+                Image(systemName: suggestion.accepted ? "checkmark.circle.fill" : "minus.circle.fill")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(suggestion.accepted ? palette.success : palette.textMuted)
+                Text(suggestion.name)
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .foregroundStyle(palette.textPrimary)
+                    .lineLimit(1)
+                Text("· \(suggestion.accepted ? L10n.t("已启用定时任务", "Routine enabled") : L10n.t("已忽略", "Dismissed"))")
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(palette.textSecondary)
+                Spacer(minLength: 4)
+            }
+            .padding(.horizontal, 13)
+            .padding(.vertical, 10)
+            .background(palette.bgCard)
+            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(palette.border, lineWidth: 1))
+        } else {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 8) {
+                    Image(systemName: "clock.arrow.circlepath")
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(accentColor)
+                        .frame(width: 26, height: 26)
+                        .background(accentColor.opacity(0.12))
+                        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(L10n.t("建议定时任务", "Suggested Routine"))
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(palette.textMuted)
+                        Text(suggestion.name)
+                            .font(.system(size: 15, weight: .bold))
+                            .foregroundStyle(palette.textPrimary)
+                            .lineLimit(2)
+                    }
+                    Spacer()
+                }
+
+                HStack(spacing: 6) {
+                    Image(systemName: "calendar.badge.clock")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(palette.textSecondary)
+                    Text(suggestion.cron)
+                        .font(.system(size: 12, design: .monospaced))
+                        .foregroundStyle(palette.textSecondary)
+                }
+                .padding(.horizontal, 9)
+                .padding(.vertical, 5)
+                .background(palette.bgSurface2)
+                .clipShape(Capsule())
+
+                if !suggestion.prompt.isEmpty {
+                    Text(suggestion.prompt)
+                        .font(.system(size: 13.5))
+                        .foregroundStyle(palette.textSecondary)
+                        .lineLimit(4)
+                }
+
+                HStack(spacing: 8) {
+                    Spacer()
+                    Button {
+                        guard !isBusy else { return }
+                        RokBotHaptics.tick()
+                        isBusy = true
+                        Task {
+                            _ = await onDismiss()
+                            isBusy = false
+                        }
+                    } label: {
+                        Text(L10n.t("忽略", "Dismiss"))
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundStyle(palette.textSecondary)
+                            .padding(.horizontal, 14)
+                            .frame(height: 36)
+                            .background(palette.bgSurface2)
+                            .clipShape(Capsule())
+                    }
+                    .buttonStyle(RokBotTactileButtonStyle())
+                    .disabled(isBusy)
+
+                    Button {
+                        guard !isBusy else { return }
+                        RokBotHaptics.confirm()
+                        isBusy = true
+                        Task {
+                            _ = await onAccept()
+                            isBusy = false
+                        }
+                    } label: {
+                        HStack(spacing: 6) {
+                            if isBusy { ProgressView().scaleEffect(0.72).tint(onAccentColor) }
+                            Text(L10n.t("创建任务", "Create routine"))
+                                .font(.system(size: 13.5, weight: .bold))
+                        }
+                        .foregroundStyle(onAccentColor)
+                        .padding(.horizontal, 16)
+                        .frame(height: 36)
+                        .background(accentColor)
+                        .clipShape(Capsule())
+                    }
+                    .buttonStyle(RokBotTactileButtonStyle())
+                    .disabled(isBusy)
+                }
+            }
+            .padding(14)
+            .background(palette.bgCard)
+            .clipShape(RoundedRectangle(cornerRadius: RokBotRadius.card, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: RokBotRadius.card, style: .continuous).stroke(palette.border, lineWidth: 1))
+        }
+    }
+}
+
+private struct StepDots: View {
+    let count: Int
+    let currentIndex: Int
+    let accentColor: Color
+    let palette: RokBotPalette
+
+    var body: some View {
+        HStack(spacing: 5) {
+            ForEach(0..<count, id: \.self) { idx in
+                let isCurrent = idx == currentIndex
+                let isCompleted = idx < currentIndex
+                Capsule(style: .continuous)
+                    .fill(isCurrent ? accentColor : (isCompleted ? accentColor.opacity(0.45) : palette.textMuted.opacity(0.28)))
+                    .frame(width: isCurrent ? 16 : 6, height: 5)
+            }
+            Spacer(minLength: 0)
+        }
+    }
+}
+
+private struct PrivacyNote: View {
+    let palette: RokBotPalette
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Image(systemName: "lock.fill")
+                .font(.system(size: 10))
+                .foregroundStyle(palette.textMuted)
+            Text(L10n.t("你的回答仅用于当前对话上下文", "Your reply is only shared in this conversation"))
+                .font(.system(size: 11.5))
+                .foregroundStyle(palette.textMuted)
+        }
+        .padding(.top, 2)
+    }
+}
+
+@MainActor
+private enum LinkRemoteAssetCache {
+    static let shared: NSCache<NSString, UIImage> = {
+        let c = NSCache<NSString, UIImage>()
+        c.countLimit = 80
+        return c
+    }()
+}
+
+private struct LinkRemoteAssetImage<Content: View>: View {
+    let raw: String
+    @ViewBuilder let content: (UIImage?) -> Content
+
+    @State private var image: UIImage? = nil
+    @State private var settled = false
+
+    var body: some View {
+        content(image)
+            .task(id: raw) {
+                if let decoded = DataURLImageDecoder.decode(raw) {
+                    image = decoded
+                    settled = true
+                    return
+                }
+                if let cached = LinkRemoteAssetCache.shared.object(forKey: raw as NSString) {
+                    image = cached
+                    settled = true
+                    return
+                }
+                guard let url = URL(string: raw),
+                      let scheme = url.scheme?.lowercased(),
+                      scheme == "https" || scheme == "http" else {
+                    settled = true
+                    return
+                }
+                var req = URLRequest(url: url)
+                req.timeoutInterval = 8
+                if let (data, resp) = try? await URLSession.shared.data(for: req),
+                   let http = resp as? HTTPURLResponse,
+                   (200...299).contains(http.statusCode),
+                   let loaded = UIImage(data: data) {
+                    LinkRemoteAssetCache.shared.setObject(loaded, forKey: raw as NSString)
+                    image = loaded
+                }
+                settled = true
+            }
+    }
+}
+
+private struct LinkFaviconTile: View {
+    let raw: String?
+    let size: CGFloat
+    let cornerRadius: CGFloat
+    let palette: RokBotPalette
+
+    var body: some View {
+        Group {
+            if let raw, !raw.isEmpty {
+                LinkRemoteAssetImage(raw: raw) { img in
+                    if let img {
+                        Image(uiImage: img)
+                            .resizable()
+                            .scaledToFill()
+                            .frame(width: size, height: size)
+                            .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+                    } else {
+                        fallbackGlyph
+                    }
+                }
+            } else {
+                fallbackGlyph
+            }
+        }
+    }
+
+    private var fallbackGlyph: some View {
+        Image(systemName: "link")
+            .font(.system(size: max(11, size * 0.42)))
+            .foregroundStyle(palette.textSecondary)
+            .frame(width: size, height: size)
+            .background(palette.bgSurface2)
+            .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
     }
 }
 
@@ -6990,9 +8032,11 @@ private func attachmentKindResolved(_ att: AttachmentRef) -> String {
 private struct QueuedComposerAttachmentThumb: View {
     let att: ComposerAttachment
     let palette: RokBotPalette
+    var onTapPreview: (() -> Void)? = nil
     var onRetry: (() -> Void)? = nil
 
     @State private var thumb: UIImage?
+    @State private var videoDurationSec: Double? = nil
 
     private var isImage: Bool {
         att.mimeType.lowercased().hasPrefix("image/")
@@ -7003,76 +8047,102 @@ private struct QueuedComposerAttachmentThumb: View {
     }
 
     var body: some View {
-        ZStack {
-            if let thumb {
-                Image(uiImage: thumb)
-                    .resizable()
-                    .scaledToFill()
-                    .frame(width: 64, height: 64)
-                    .clipped()
-                if isVideo {
-                    Circle()
-                        .fill(Color.black.opacity(0.55))
-                        .frame(width: 26, height: 26)
-                        .overlay(
-                            Image(systemName: "play.fill")
-                                .font(.system(size: 11, weight: .bold))
-                                .foregroundStyle(.white)
-                                .offset(x: 1)
-                        )
-                }
+        Button {
+            if att.error != nil {
+                onRetry?()
             } else {
-                VStack(spacing: 4) {
-                    Image(systemName: isVideo ? "video.fill" : (isImage ? "photo" : "doc"))
-                        .font(.system(size: 20))
-                        .foregroundStyle(palette.textPrimary)
-                    Text(att.name)
-                        .font(.system(size: 10))
-                        .lineLimit(1)
-                        .foregroundStyle(palette.textSecondary)
-                }
-                .padding(6)
+                onTapPreview?()
             }
-        }
-        .frame(width: 64, height: 64)
-        .background(palette.bgSurface2)
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .stroke(palette.borderSubtle, lineWidth: 1)
-        )
-        .overlay(
-            Group {
-                if att.error != nil {
-                    Button {
-                        onRetry?()
-                    } label: {
+        } label: {
+            ZStack {
+                if let thumb {
+                    Image(uiImage: thumb)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: 88, height: 88)
+                        .clipped()
+                    if isVideo {
+                        Circle()
+                            .fill(Color.black.opacity(0.52))
+                            .frame(width: 30, height: 30)
+                            .overlay(
+                                Image(systemName: "play.fill")
+                                    .font(.system(size: 12, weight: .bold))
+                                    .foregroundStyle(.white)
+                                    .offset(x: 1)
+                            )
+                    }
+                    if isVideo, let videoDurationSec, videoDurationSec > 0 {
+                        VStack {
+                            Spacer()
+                            HStack {
+                                Spacer(minLength: 0)
+                                VideoDurationPill(seconds: videoDurationSec, compact: true)
+                            }
+                            .padding(5)
+                        }
+                    }
+                } else if isImage || isVideo {
+                    VStack(spacing: 6) {
+                        Image(systemName: isVideo ? "video.fill" : "photo")
+                            .font(.system(size: 24))
+                            .foregroundStyle(palette.textPrimary)
+                        Text(att.name)
+                            .font(.system(size: 10.5))
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .foregroundStyle(palette.textSecondary)
+                    }
+                    .padding(8)
+                } else {
+                    VStack(spacing: 6) {
+                        FileKindIcon(filename: att.name, mimeType: att.mimeType, size: 42)
+                        Text(att.name)
+                            .font(.system(size: 10.5, weight: .medium))
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .foregroundStyle(palette.textSecondary)
+                    }
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 6)
+                }
+            }
+            .frame(width: 88, height: 88)
+            .background(palette.bgSurface2)
+            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .stroke(palette.borderSubtle, lineWidth: 1)
+            )
+            .overlay(
+                Group {
+                    if att.error != nil {
                         ZStack {
                             Color.black.opacity(0.62)
-                                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                            VStack(spacing: 2) {
+                                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            VStack(spacing: 3) {
                                 Image(systemName: "arrow.clockwise.circle.fill")
-                                    .font(.system(size: 18, weight: .semibold))
+                                    .font(.system(size: 20, weight: .semibold))
                                     .foregroundStyle(palette.danger)
                                 Text(L10n.t("重试", "Retry"))
-                                    .font(.system(size: 9.5, weight: .bold))
+                                    .font(.system(size: 10, weight: .bold))
                                     .foregroundStyle(.white)
                             }
                         }
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(L10n.t("重试上传", "Retry upload"))
-                } else if !att.isUploaded {
-                    ZStack {
-                        Color.black.opacity(0.32)
-                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                        ProgressView(value: att.progress)
-                            .progressViewStyle(.circular)
-                            .tint(.white)
+                    } else if !att.isUploaded {
+                        ZStack {
+                            Color.black.opacity(0.32)
+                                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            ProgressView(value: att.progress)
+                                .progressViewStyle(.circular)
+                                .tint(.white)
+                        }
                     }
                 }
-            }
-        )
+            )
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(att.error != nil ? L10n.t("重试上传", "Retry upload") : L10n.t("预览 \(att.name)", "Preview \(att.name)"))
         .task(id: att.localPath) {
             guard !att.localPath.isEmpty else { return }
             if isImage {
@@ -7080,17 +8150,68 @@ private struct QueuedComposerAttachmentThumb: View {
                     thumb = img
                 }
             } else if isVideo {
+                let url = URL(fileURLWithPath: att.localPath)
                 let key = "queued|\(att.localPath)"
                 if let cached = VideoThumbnailCache.shared.image(for: key) {
                     thumb = cached
-                    return
-                }
-                let url = URL(fileURLWithPath: att.localPath)
-                if let poster = await generateVideoPosterThumbnail(url: url, headers: [:]) {
+                } else if let poster = await generateVideoPosterThumbnail(url: url, headers: [:]) {
                     VideoThumbnailCache.shared.setImage(poster, for: key)
                     thumb = poster
                 }
+                let asset = AVURLAsset(url: url)
+                if let loaded = try? await asset.load(.duration), loaded.seconds.isFinite, loaded.seconds > 0 {
+                    videoDurationSec = loaded.seconds
+                }
             }
+        }
+    }
+}
+
+private struct QueuedAttachmentPreviewSheet: View {
+    let att: ComposerAttachment
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        let url = URL(fileURLWithPath: att.localPath)
+        let mime = att.mimeType.lowercased()
+        if mime.hasPrefix("image/") {
+            NavigationStack {
+                ZStack {
+                    Color.black.ignoresSafeArea()
+                    if let img = UIImage(contentsOfFile: att.localPath) {
+                        Image(uiImage: img)
+                            .resizable()
+                            .scaledToFit()
+                            .padding(12)
+                    } else {
+                        ProgressView().tint(.white)
+                    }
+                }
+                .navigationTitle(att.name)
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbarColorScheme(.dark, for: .navigationBar)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button(L10n.t("关闭", "Close")) { dismiss() }
+                    }
+                }
+            }
+        } else if mime.hasPrefix("video/") {
+            FullscreenVideoPlayerView(
+                att: AttachmentRef(kind: "video", path: att.localPath, name: att.name, mimeType: att.mimeType),
+                agentId: "",
+                http: RokBotHTTPClient(),
+                initialSpec: (url: url, headers: [:]),
+                onDismiss: { dismiss() }
+            )
+        } else {
+            FilePreviewSheet(
+                filename: att.name,
+                mimeType: att.mimeType,
+                sizeBytes: nil,
+                fileURL: url
+            )
         }
     }
 }
@@ -7143,6 +8264,9 @@ private struct ZoomableLightboxView: View {
     @State private var showChrome = true
     @State private var showMoreMenu = false
     @State private var showForwardSheet = false
+    @State private var showCaptionEditor = false
+    @State private var captionDraft = ""
+    @State private var editedCaptions: [String: String] = [:]
     @State private var replyText = ""
     @State private var isPageZoomed = false
     @State private var dismissDragY: CGFloat = 0
@@ -7193,6 +8317,13 @@ private struct ZoomableLightboxView: View {
     private var activeImage: UIImage? {
         guard let activeItem else { return nil }
         return loadedImages[activeItem.id] ?? activeItem.initialImage
+    }
+
+    private func resolvedDisplayName(for item: LightboxImageItem) -> String {
+        if let edited = editedCaptions[item.id]?.trimmingCharacters(in: .whitespacesAndNewlines), !edited.isEmpty {
+            return edited
+        }
+        return item.displayName
     }
 
     var body: some View {
@@ -7297,7 +8428,12 @@ private struct ZoomableLightboxView: View {
 
                             Button {
                                 RokBotHaptics.tick()
-                                replyFocused = true
+                                if let activeItem {
+                                    captionDraft = resolvedDisplayName(for: activeItem)
+                                    showCaptionEditor = true
+                                } else {
+                                    replyFocused = true
+                                }
                             } label: {
                                 Image(systemName: "pencil")
                                     .font(.system(size: 16, weight: .medium))
@@ -7307,7 +8443,7 @@ private struct ZoomableLightboxView: View {
                                     .clipShape(Circle())
                             }
                             .buttonStyle(.plain)
-                            .accessibilityLabel(L10n.t("讨论此图片", "Message about image"))
+                            .accessibilityLabel(L10n.t("编辑说明", "Edit caption"))
 
                             Spacer()
 
@@ -7340,10 +8476,11 @@ private struct ZoomableLightboxView: View {
 
                     Spacer()
 
-                    // Bottom stack: image title + 48pt thumbnail strip + dark composer pill
+                    // Bottom stack: image title + optional 48pt thumbnail strip (>1 item only) + dark composer pill
                     if let activeItem {
+                        let shownName = resolvedDisplayName(for: activeItem)
                         VStack(spacing: 12) {
-                            Text(activeItem.displayName)
+                            Text(shownName)
                                 .font(.system(size: 14.5, weight: .medium))
                                 .foregroundStyle(.white.opacity(0.92))
                                 .lineLimit(1)
@@ -7384,20 +8521,6 @@ private struct ZoomableLightboxView: View {
                                         }
                                     }
                                 }
-                            } else if let singleImg = activeImage {
-                                HStack {
-                                    Spacer()
-                                    Image(uiImage: singleImg)
-                                        .resizable()
-                                        .scaledToFill()
-                                        .frame(width: 48, height: 48)
-                                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                                        .overlay(
-                                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                                .stroke(Color.white, lineWidth: 2)
-                                        )
-                                    Spacer()
-                                }
                             }
 
                             // Bottom dark composer pill: "Message about \"<name>\"" + [Send ↑]
@@ -7406,8 +8529,8 @@ private struct ZoomableLightboxView: View {
                                 ZStack(alignment: .leading) {
                                     if replyText.isEmpty {
                                         Text(L10n.t(
-                                            "关于「\(activeItem.displayName)」发消息",
-                                            "Message about \"\(activeItem.displayName)\""
+                                            "关于「\(shownName)」发消息",
+                                            "Message about \"\(shownName)\""
                                         ))
                                         .font(.system(size: 15))
                                         .foregroundStyle(Color.white.opacity(0.45))
@@ -7469,10 +8592,43 @@ private struct ZoomableLightboxView: View {
         .sheet(isPresented: $showForwardSheet) {
             forwardTargetSheet
         }
+        .alert(L10n.t("编辑说明", "Edit caption"), isPresented: $showCaptionEditor) {
+            TextField(L10n.t("图片说明…", "Caption…"), text: $captionDraft)
+            Button(L10n.t("取消", "Cancel"), role: .cancel) {}
+            Button(L10n.t("保存", "Save")) {
+                if let activeItem {
+                    editedCaptions[activeItem.id] = captionDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+            }
+        }
     }
 
     private var moreDropdownMenu: some View {
         VStack(alignment: .leading, spacing: 0) {
+            Button {
+                RokBotHaptics.confirm()
+                showMoreMenu = false
+                if let currentImg = activeImage {
+                    UIPasteboard.general.image = currentImg
+                }
+            } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: "doc.on.doc")
+                        .font(.system(size: 15, weight: .medium))
+                        .frame(width: 20)
+                    Text(L10n.t("复制图片", "Copy Image"))
+                        .font(.system(size: 16, weight: .regular))
+                    Spacer()
+                }
+                .foregroundStyle(Color(rokHex: "#141414"))
+                .padding(.horizontal, 16)
+                .frame(height: 48)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            Divider().opacity(0.35)
+
             Button {
                 RokBotHaptics.lightClick()
                 showMoreMenu = false
@@ -7644,81 +8800,156 @@ private struct LightboxZoomablePage: View {
         case horizontal
     }
 
+    private func fittedDisplaySize(for image: UIImage, in pageSize: CGSize) -> CGSize {
+        guard image.size.width > 0, image.size.height > 0, pageSize.width > 0, pageSize.height > 0 else {
+            return pageSize
+        }
+        let s = min(pageSize.width / image.size.width, pageSize.height / image.size.height)
+        return CGSize(width: image.size.width * s, height: image.size.height * s)
+    }
+
     var body: some View {
-        ZStack {
-            if let image {
-                let isZoomed = scale > 1.02
-                let dismissFraction = isZoomed ? 0.0 : min(1.0, abs(dismissDragY) / 260.0)
-                let dismissScale = 1.0 - 0.16 * dismissFraction
-                let cornerRadius: CGFloat = isZoomed ? 0 : (16.0 + 8.0 * dismissFraction)
+        GeometryReader { pageGeo in
+            let pageSize = pageGeo.size
+            ZStack {
+                if let image {
+                    let displaySize = fittedDisplaySize(for: image, in: pageSize)
+                    let isZoomed = scale > 1.02
+                    let dismissFraction = isZoomed ? 0.0 : min(1.0, abs(dismissDragY) / 260.0)
+                    let dismissScale = 1.0 - 0.16 * dismissFraction
+                    let cornerRadius: CGFloat = isZoomed ? 0 : (16.0 + 8.0 * dismissFraction)
 
-                let imageView = Image(uiImage: image)
-                    .resizable()
-                    .scaledToFit()
-                    .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-                    .scaleEffect(scale * dismissScale)
-                    .offset(x: isZoomed ? offset.width : 0, y: isZoomed ? offset.height : dismissDragY)
-                    .gesture(
-                        MagnificationGesture()
-                            .onChanged { value in
-                                scale = min(max(steadyScale * value, 1.0), 5.0)
-                                onZoomChanged(scale > 1.02)
-                            }
-                            .onEnded { _ in
-                                if scale <= 1.02 {
-                                    withAnimation(.spring(response: 0.25)) {
-                                        scale = 1.0
-                                        steadyScale = 1.0
+                    let imageView = Image(uiImage: image)
+                        .resizable()
+                        .scaledToFit()
+                        .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+                        .scaleEffect(scale * dismissScale)
+                        .offset(x: isZoomed ? offset.width : 0, y: isZoomed ? offset.height : dismissDragY)
+                        .gesture(
+                            MagnifyGesture(minimumScaleDelta: 0)
+                                .onChanged { value in
+                                    let clamped = min(max(steadyScale * value.magnification, 0.5), 4.0)
+                                    let anchor = CGPoint(
+                                        x: (value.startAnchor.x - 0.5) * pageSize.width,
+                                        y: (value.startAnchor.y - 0.5) * pageSize.height
+                                    )
+                                    let ratio = steadyScale > 0 ? (clamped / steadyScale) : 1.0
+                                    let focal = CGSize(
+                                        width: anchor.x - ratio * (anchor.x - steadyOffset.width),
+                                        height: anchor.y - ratio * (anchor.y - steadyOffset.height)
+                                    )
+                                    scale = clamped
+                                    if clamped > 1.0 {
+                                        offset = LightboxPanMath.clampOffset(
+                                            focal,
+                                            imageDisplaySize: displaySize,
+                                            pageSize: pageSize,
+                                            scale: clamped
+                                        )
+                                    } else {
                                         offset = .zero
-                                        steadyOffset = .zero
                                     }
-                                    onZoomChanged(false)
-                                } else {
-                                    steadyScale = scale
-                                    onZoomChanged(true)
+                                    onZoomChanged(clamped > 1.02)
                                 }
-                            }
-                    )
-                    .onTapGesture(count: 2) {
-                        withAnimation(.spring(response: 0.25)) {
-                            if scale > 1.05 {
-                                scale = 1.0
-                                steadyScale = 1.0
-                                offset = .zero
-                                steadyOffset = .zero
-                                onZoomChanged(false)
-                            } else {
-                                scale = 2.5
-                                steadyScale = 2.5
-                                onZoomChanged(true)
-                            }
+                                .onEnded { _ in
+                                    if scale <= 1.02 {
+                                        withAnimation(.easeOut(duration: 0.18)) {
+                                            scale = 1.0
+                                            steadyScale = 1.0
+                                            offset = .zero
+                                            steadyOffset = .zero
+                                        }
+                                        onZoomChanged(false)
+                                    } else {
+                                        let clampedOffset = LightboxPanMath.clampOffset(
+                                            offset,
+                                            imageDisplaySize: displaySize,
+                                            pageSize: pageSize,
+                                            scale: scale
+                                        )
+                                        withAnimation(.easeOut(duration: 0.16)) {
+                                            offset = clampedOffset
+                                        }
+                                        steadyScale = scale
+                                        steadyOffset = clampedOffset
+                                        onZoomChanged(true)
+                                    }
+                                }
+                        )
+                        .gesture(
+                            SpatialTapGesture(count: 2)
+                                .onEnded { tap in
+                                    withAnimation(.easeOut(duration: 0.18)) {
+                                        if scale > 1.05 {
+                                            scale = 1.0
+                                            steadyScale = 1.0
+                                            offset = .zero
+                                            steadyOffset = .zero
+                                            onZoomChanged(false)
+                                        } else {
+                                            let targetScale: CGFloat = 2.5
+                                            let anchor = CGPoint(
+                                                x: tap.location.x - pageSize.width * 0.5,
+                                                y: tap.location.y - pageSize.height * 0.5
+                                            )
+                                            let raw = CGSize(
+                                                width: anchor.x * (1.0 - targetScale),
+                                                height: anchor.y * (1.0 - targetScale)
+                                            )
+                                            let clamped = LightboxPanMath.clampOffset(
+                                                raw,
+                                                imageDisplaySize: displaySize,
+                                                pageSize: pageSize,
+                                                scale: targetScale
+                                            )
+                                            scale = targetScale
+                                            steadyScale = targetScale
+                                            offset = clamped
+                                            steadyOffset = clamped
+                                            onZoomChanged(true)
+                                        }
+                                    }
+                                }
+                        )
+                        .onTapGesture(count: 1) {
+                            onSingleTap()
                         }
-                    }
-                    .onTapGesture(count: 1) {
-                        onSingleTap()
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                if isZoomed {
-                    imageView.simultaneousGesture(
-                        DragGesture()
-                            .onChanged { value in
-                                offset = CGSize(
-                                    width: steadyOffset.width + value.translation.width,
-                                    height: steadyOffset.height + value.translation.height
-                                )
-                            }
-                            .onEnded { _ in
-                                steadyOffset = offset
-                            }
-                    )
+                    if isZoomed {
+                        imageView.simultaneousGesture(
+                            DragGesture()
+                                .onChanged { value in
+                                    let candidate = CGSize(
+                                        width: steadyOffset.width + value.translation.width,
+                                        height: steadyOffset.height + value.translation.height
+                                    )
+                                    offset = LightboxPanMath.clampOffset(
+                                        candidate,
+                                        imageDisplaySize: displaySize,
+                                        pageSize: pageSize,
+                                        scale: scale
+                                    )
+                                }
+                                .onEnded { _ in
+                                    steadyOffset = LightboxPanMath.clampOffset(
+                                        offset,
+                                        imageDisplaySize: displaySize,
+                                        pageSize: pageSize,
+                                        scale: scale
+                                    )
+                                    offset = steadyOffset
+                                }
+                        )
+                    } else {
+                        imageView
+                    }
                 } else {
-                    imageView
+                    ProgressView()
+                        .tint(.white)
                 }
-            } else {
-                ProgressView()
-                    .tint(.white)
             }
+            .frame(width: pageSize.width, height: pageSize.height)
         }
         .contentShape(Rectangle())
         .simultaneousGesture(
@@ -7890,28 +9121,23 @@ private struct ImagePairPile: View {
     let onOpenImage: (AttachmentRef, UIImage) -> Void
 
     var body: some View {
-        HStack(spacing: -18) {
-            ForEach(Array(attachments.prefix(2).enumerated()), id: \.element.id) { idx, att in
+        HStack(spacing: 6) {
+            ForEach(Array(attachments.prefix(2))) { att in
                 RemoteAttachmentImage(
                     att: att,
                     agentId: agentId,
                     http: http,
                     palette: palette,
-                    maxSize: 152
+                    maxSize: 132
                 ) { img in
                     onOpenImage(att, img)
                 }
                 .overlay(
                     RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .stroke(palette.bgPaper, lineWidth: 2)
+                        .stroke(palette.borderSubtle, lineWidth: 0.75)
                 )
-                .shadow(color: Color.black.opacity(0.14), radius: 8, y: 3)
-                .rotationEffect(.degrees(idx == 0 ? -3.0 : 3.0))
-                .zIndex(idx == 0 ? 1 : 2)
             }
         }
-        .padding(.vertical, 4)
-        .padding(.horizontal, 6)
     }
 }
 
@@ -7925,27 +9151,29 @@ private struct ImageFanPile: View {
 
     @State private var frontIndex: Int = 0
     @State private var dragX: CGFloat = 0
+    @State private var showStackGrid = false
 
     var body: some View {
         let count = attachments.count
         let visibleDepth = min(3, count)
+        let lean: CGFloat = isUser ? -1.0 : 1.0
 
         ZStack(alignment: .topTrailing) {
             ZStack {
-                ForEach((0..<visibleDepth).reversed(), id: \.self) { offset in
-                    let idx = (frontIndex + offset) % count
+                ForEach((0..<visibleDepth).reversed(), id: \.self) { slot in
+                    let idx = (frontIndex + slot) % count
                     let att = attachments[idx]
-                    let isTop = (offset == 0)
-                    let angle: Double = offset == 0 ? Double(dragX / 24.0) : (offset == 1 ? 5.0 : -5.0)
-                    let shiftX: CGFloat = isTop ? dragX : (offset == 1 ? 10 : -10)
-                    let shiftY: CGFloat = CGFloat(offset) * 4
+                    let isTop = (slot == 0)
+                    let angle: Double = isTop ? Double(dragX / 24.0) : (Double(lean) * Double(slot) * 5.0)
+                    let shiftX: CGFloat = isTop ? dragX : (lean * CGFloat(slot) * 16.0)
+                    let shiftY: CGFloat = CGFloat(slot) * 10.0
 
                     RemoteAttachmentImage(
                         att: att,
                         agentId: agentId,
                         http: http,
                         palette: palette,
-                        maxSize: 200
+                        fixedSize: CGSize(width: 200, height: 280)
                     ) { img in
                         if isTop {
                             onOpenImage(att, img)
@@ -7961,12 +9189,13 @@ private struct ImageFanPile: View {
                             .stroke(palette.bgPaper, lineWidth: 2)
                     )
                     .shadow(color: Color.black.opacity(0.16), radius: 10, y: 4)
-                    .scaleEffect(1.0 - CGFloat(offset) * 0.05)
+                    .scaleEffect(1.0 - CGFloat(slot) * 0.035)
                     .rotationEffect(.degrees(angle))
                     .offset(x: shiftX, y: shiftY)
-                    .zIndex(Double(visibleDepth - offset))
+                    .zIndex(Double(visibleDepth - slot))
                 }
             }
+            .frame(width: 200, height: 280)
             .gesture(
                 DragGesture(minimumDistance: 12)
                     .onChanged { val in
@@ -7988,20 +9217,80 @@ private struct ImageFanPile: View {
                     }
             )
 
-            Text("\((frontIndex % count) + 1)/\(count)")
-                .font(.system(size: 11, weight: .bold, design: .monospaced))
-                .monospacedDigit()
-                .foregroundStyle(.white)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 3)
-                .background(Color.black.opacity(0.62))
-                .clipShape(Capsule())
-                .padding(10)
-                .zIndex(10)
-                .allowsHitTesting(false)
+            Button {
+                RokBotHaptics.lightClick()
+                showStackGrid = true
+            } label: {
+                Text("\((frontIndex % count) + 1) / \(count)")
+                    .font(.system(size: 11.5, weight: .bold, design: .monospaced))
+                    .monospacedDigit()
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 4)
+                    .background(Color.black.opacity(0.68))
+                    .clipShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .padding(10)
+            .zIndex(10)
+            .accessibilityLabel(L10n.t("查看全部 \(count) 张图片", "View all \(count) images"))
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 6)
+        .padding(.horizontal, 20)
+        .padding(.top, 8)
+        .padding(.bottom, 24)
+        .sheet(isPresented: $showStackGrid) {
+            ImageStackGridScreen(
+                attachments: attachments,
+                agentId: agentId,
+                http: http,
+                palette: palette,
+                onSelectImage: { att, img in
+                    showStackGrid = false
+                    onOpenImage(att, img)
+                }
+            )
+            .presentationDetents([.medium, .large])
+            .presentationCornerRadius(RokBotRadius.sheet)
+        }
+    }
+}
+
+private struct ImageStackGridScreen: View {
+    let attachments: [AttachmentRef]
+    let agentId: String
+    let http: RokBotHTTPClient
+    let palette: RokBotPalette
+    let onSelectImage: (AttachmentRef, UIImage) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 110), spacing: 8)], spacing: 8) {
+                    ForEach(attachments) { att in
+                        RemoteAttachmentImage(
+                            att: att,
+                            agentId: agentId,
+                            http: http,
+                            palette: palette,
+                            fixedSize: CGSize(width: 120, height: 120)
+                        ) { img in
+                            onSelectImage(att, img)
+                        }
+                    }
+                }
+                .padding(14)
+            }
+            .background(palette.bgPaper.ignoresSafeArea())
+            .navigationTitle(L10n.t("共 \(attachments.count) 张图片", "\(attachments.count) Images"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(L10n.t("关闭", "Close")) { dismiss() }
+                }
+            }
+        }
     }
 }
 
@@ -8169,18 +9458,7 @@ private struct VideoPosterCardBody: View {
                 Spacer()
                 HStack {
                     if let sec = durationSeconds, sec > 0 {
-                        HStack(spacing: 4) {
-                            Image(systemName: "video.fill")
-                                .font(.system(size: 9.5, weight: .bold))
-                            Text(formatShortClock(sec))
-                                .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                                .monospacedDigit()
-                        }
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(Color.black.opacity(0.62))
-                        .clipShape(Capsule())
+                        VideoDurationPill(seconds: sec)
                     }
                     Spacer(minLength: 0)
                 }
@@ -8189,6 +9467,26 @@ private struct VideoPosterCardBody: View {
         }
         .frame(maxWidth: 268, maxHeight: 320)
         .aspectRatio(aspectRatio, contentMode: .fit)
+    }
+}
+
+private struct VideoDurationPill: View {
+    let seconds: Double
+    var compact: Bool = false
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Image(systemName: "video.fill")
+                .font(.system(size: compact ? 8.5 : 9.5, weight: .bold))
+            Text(formatShortClock(seconds))
+                .font(.system(size: compact ? 10 : 11, weight: .semibold, design: .monospaced))
+                .monospacedDigit()
+        }
+        .foregroundStyle(.white)
+        .padding(.horizontal, compact ? 6 : 8)
+        .padding(.vertical, compact ? 2.5 : 4)
+        .background(Color.black.opacity(0.65))
+        .clipShape(Capsule())
     }
 }
 
@@ -8206,6 +9504,15 @@ private struct FullscreenVideoPlayerView: View {
     @State private var isSaving = false
     @State private var statusMessage: String?
 
+    @State private var showControls = true
+    @State private var isPlaying = true
+    @State private var isMuted = false
+    @State private var playbackRate: Float = 1.0
+    @State private var currentTime: Double = 0
+    @State private var duration: Double = 0
+    @State private var isScrubbing = false
+    @State private var timeObserver: Any? = nil
+
     var body: some View {
         let backdropOpacity = 1.0 - 0.85 * min(1.0, abs(dismissDragY) / 280.0)
         let dismissScale = 1.0 - 0.14 * min(1.0, abs(dismissDragY) / 260.0)
@@ -8215,10 +9522,16 @@ private struct FullscreenVideoPlayerView: View {
 
             Group {
                 if let player {
-                    VideoPlayer(player: player)
+                    PlayerLayerView(player: player)
                         .clipShape(RoundedRectangle(cornerRadius: isDragging ? 18 : 0, style: .continuous))
                         .scaleEffect(dismissScale)
                         .offset(y: dismissDragY)
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            withAnimation(.easeInOut(duration: 0.18)) {
+                                showControls.toggle()
+                            }
+                        }
                 } else {
                     ProgressView()
                         .tint(.white)
@@ -8249,7 +9562,7 @@ private struct FullscreenVideoPlayerView: View {
                     }
             )
 
-            if !isDragging {
+            if showControls && !isDragging {
                 VStack {
                     HStack {
                         Button {
@@ -8315,6 +9628,49 @@ private struct FullscreenVideoPlayerView: View {
                     }
 
                     Spacer()
+
+                    if let player {
+                        ViewerVideoControls(
+                            isPlaying: isPlaying,
+                            isMuted: isMuted,
+                            playbackRate: playbackRate,
+                            currentTime: $currentTime,
+                            duration: duration,
+                            isScrubbing: $isScrubbing,
+                            onTogglePlay: {
+                                RokBotHaptics.tick()
+                                if isPlaying {
+                                    player.pause()
+                                    isPlaying = false
+                                } else {
+                                    if duration > 0 && currentTime >= duration - 0.15 {
+                                        player.seek(to: .zero)
+                                        currentTime = 0
+                                    }
+                                    player.playImmediately(atRate: playbackRate)
+                                    isPlaying = true
+                                }
+                            },
+                            onSeekEnded: { sec in
+                                player.seek(to: CMTime(seconds: sec, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+                            },
+                            onToggleMute: {
+                                RokBotHaptics.tick()
+                                isMuted.toggle()
+                                player.isMuted = isMuted
+                            },
+                            onCycleSpeed: {
+                                RokBotHaptics.tick()
+                                let next: Float = abs(playbackRate - 1.0) < 0.05 ? 1.5 : (abs(playbackRate - 1.5) < 0.05 ? 2.0 : 1.0)
+                                playbackRate = next
+                                if isPlaying {
+                                    player.rate = next
+                                }
+                            }
+                        )
+                        .padding(.horizontal, 16)
+                        .padding(.bottom, 18)
+                    }
                 }
             }
         }
@@ -8328,14 +9684,41 @@ private struct FullscreenVideoPlayerView: View {
             guard let spec else { return }
             let p = makeStreamingAVPlayer(url: spec.url, headers: spec.headers)
             player = p
-            p.play()
+            if let item = p.currentItem,
+               let loaded = try? await item.asset.load(.duration),
+               loaded.seconds.isFinite, loaded.seconds > 0 {
+                duration = loaded.seconds
+            }
+            let obs = p.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.1, preferredTimescale: 600), queue: .main) { time in
+                Task { @MainActor in
+                    if !isScrubbing {
+                        currentTime = time.seconds.isFinite ? max(0, time.seconds) : 0
+                    }
+                    if let d = p.currentItem?.duration.seconds, d.isFinite, d > 0 {
+                        duration = d
+                        if currentTime >= d - 0.08 && isPlaying {
+                            p.pause()
+                            isPlaying = false
+                        }
+                    }
+                }
+            }
+            timeObserver = obs
+            p.playImmediately(atRate: playbackRate)
+            isPlaying = true
 
             // Pre-fetch local copy for ShareLink / Save
-            if let downloaded = await downloadVideoFile(spec: spec) {
+            if !spec.url.isFileURL, let downloaded = await downloadVideoFile(spec: spec) {
                 localShareURL = downloaded
+            } else if spec.url.isFileURL {
+                localShareURL = spec.url
             }
         }
         .onDisappear {
+            if let timeObserver, let player {
+                player.removeTimeObserver(timeObserver)
+            }
+            timeObserver = nil
             player?.pause()
             player = nil
         }
@@ -8395,21 +9778,164 @@ private struct FullscreenVideoPlayerView: View {
     }
 }
 
+private struct PlayerLayerView: UIViewRepresentable {
+    let player: AVPlayer
+
+    final class LayerHostView: UIView {
+        override static var layerClass: AnyClass { AVPlayerLayer.self }
+        var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
+    }
+
+    func makeUIView(context: Context) -> LayerHostView {
+        let v = LayerHostView()
+        v.backgroundColor = .clear
+        v.playerLayer.videoGravity = .resizeAspect
+        v.playerLayer.player = player
+        return v
+    }
+
+    func updateUIView(_ uiView: LayerHostView, context: Context) {
+        if uiView.playerLayer.player !== player {
+            uiView.playerLayer.player = player
+        }
+    }
+}
+
+private struct ViewerVideoControls: View {
+    let isPlaying: Bool
+    let isMuted: Bool
+    let playbackRate: Float
+    @Binding var currentTime: Double
+    let duration: Double
+    @Binding var isScrubbing: Bool
+    let onTogglePlay: () -> Void
+    let onSeekEnded: (Double) -> Void
+    let onToggleMute: () -> Void
+    let onCycleSpeed: () -> Void
+
+    private var speedLabel: String {
+        if abs(playbackRate - 1.5) < 0.05 { return "1.5×" }
+        if abs(playbackRate - 2.0) < 0.05 { return "2×" }
+        return "1×"
+    }
+
+    var body: some View {
+        let safeDur = max(0.1, duration)
+        let remaining = max(0, duration - currentTime)
+
+        VStack(spacing: 10) {
+            HStack(spacing: 10) {
+                Text(formatShortClock(currentTime))
+                    .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                    .monospacedDigit()
+                    .foregroundStyle(.white.opacity(0.9))
+                    .frame(minWidth: 38, alignment: .leading)
+
+                Slider(
+                    value: Binding(
+                        get: { min(max(0, currentTime), safeDur) },
+                        set: { currentTime = $0 }
+                    ),
+                    in: 0...safeDur,
+                    onEditingChanged: { editing in
+                        isScrubbing = editing
+                        if !editing {
+                            onSeekEnded(currentTime)
+                        }
+                    }
+                )
+                .tint(.white)
+
+                Text("-\(formatShortClock(remaining))")
+                    .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                    .monospacedDigit()
+                    .foregroundStyle(.white.opacity(0.78))
+                    .frame(minWidth: 44, alignment: .trailing)
+            }
+
+            HStack(spacing: 16) {
+                Button(action: onToggleMute) {
+                    Image(systemName: isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 36, height: 36)
+                        .background(Color.white.opacity(0.14))
+                        .clipShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(isMuted ? L10n.t("取消静音", "Unmute") : L10n.t("静音", "Mute"))
+
+                Spacer()
+
+                Button(action: onTogglePlay) {
+                    Image(systemName: isPlaying ? "pause.fill" : "play.fill")
+                        .font(.system(size: 18, weight: .bold))
+                        .foregroundStyle(.black)
+                        .frame(width: 48, height: 48)
+                        .background(Color.white)
+                        .clipShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(isPlaying ? L10n.t("暂停", "Pause") : L10n.t("播放", "Play"))
+
+                Spacer()
+
+                Button(action: onCycleSpeed) {
+                    Text(speedLabel)
+                        .font(.system(size: 12.5, weight: .bold, design: .monospaced))
+                        .monospacedDigit()
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 11)
+                        .frame(height: 36)
+                        .background(Color.white.opacity(0.14))
+                        .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(L10n.t("播放倍速 \(speedLabel)", "Playback speed \(speedLabel)"))
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .background(Color(rokHex: "#1C1C1E").opacity(0.88))
+        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .stroke(Color.white.opacity(0.14), lineWidth: 0.8)
+        )
+    }
+}
+
 private struct RemoteAttachmentImage: View {
     let att: AttachmentRef
     let agentId: String
     let http: RokBotHTTPClient
     let palette: RokBotPalette
-    var maxSize: CGFloat = 220
+    var maxSize: CGFloat? = nil
+    var fixedSize: CGSize? = nil
     private var p: RokBotPalette { palette }
     let onOpenImage: (UIImage) -> Void
 
     @State private var image: UIImage?
     @State private var loadFailed = false
     @State private var retryNonce = 0
+    @State private var shimmerPhase = false
+
+    private var targetSize: CGSize {
+        if let fixedSize { return fixedSize }
+        let isPad = UIDevice.current.userInterfaceIdiom == .pad
+        let w = att.width ?? image.map { Int($0.size.width.rounded()) }
+        let h = att.height ?? image.map { Int($0.size.height.rounded()) }
+        var box = ImageSizing.boxSize(width: w, height: h, isPad: isPad)
+        if let maxSize, max(box.width, box.height) > maxSize {
+            let ratio = maxSize / max(box.width, box.height)
+            box = CGSize(width: (box.width * ratio).rounded(), height: (box.height * ratio).rounded())
+        }
+        return box
+    }
 
     var body: some View {
-        Group {
+        let box = targetSize
+        ZStack {
             if let image {
                 Button {
                     onOpenImage(image)
@@ -8417,10 +9943,11 @@ private struct RemoteAttachmentImage: View {
                     Image(uiImage: image)
                         .resizable()
                         .scaledToFill()
-                        .frame(maxWidth: maxSize, maxHeight: maxSize)
+                        .frame(width: box.width, height: box.height)
                         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                 }
                 .buttonStyle(.plain)
+                .transition(.opacity.animation(.easeOut(duration: 0.22)))
             } else if loadFailed {
                 Button {
                     RokBotHaptics.lightClick()
@@ -8437,7 +9964,7 @@ private struct RemoteAttachmentImage: View {
                             .multilineTextAlignment(.center)
                     }
                     .padding(12)
-                    .frame(width: min(maxSize, 190), height: 120)
+                    .frame(width: box.width, height: box.height)
                     .background(p.bgSurface2)
                     .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(p.border, lineWidth: 1))
@@ -8446,10 +9973,24 @@ private struct RemoteAttachmentImage: View {
             } else {
                 RoundedRectangle(cornerRadius: 16, style: .continuous)
                     .fill(p.bgSurface2)
-                    .frame(width: min(maxSize, 180), height: 120)
-                    .overlay(ProgressView())
+                    .overlay(
+                        LinearGradient(
+                            colors: [.clear, p.textPrimary.opacity(0.08), .clear],
+                            startPoint: .leading,
+                            endPoint: .trailing
+                        )
+                        .offset(x: shimmerPhase ? box.width : -box.width)
+                    )
+                    .frame(width: box.width, height: box.height)
+                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .onAppear {
+                        withAnimation(.linear(duration: 1.15).repeatForever(autoreverses: false)) {
+                            shimmerPhase = true
+                        }
+                    }
             }
         }
+        .animation(.easeOut(duration: 0.22), value: image != nil)
         .task(id: "\(att.path ?? att.name)|\(retryNonce)") {
             loadFailed = false
             if let urlStr = att.dataUrl, let img = DataURLImageDecoder.decode(urlStr) {

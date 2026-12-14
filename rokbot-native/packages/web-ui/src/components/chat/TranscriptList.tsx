@@ -15,7 +15,12 @@ import { useSessionStore } from '@/stores/session-store';
 import { useUiStore, type LightboxImageItem, type RightPanelTab } from '@/stores/ui-store';
 import { api } from '@/transport';
 import { BotActivityRow } from './BotActivityRow';
-import { ApprovalStackCard, TranscriptEntryCard, type RenderRowItem } from './TranscriptEntryCard';
+import {
+  ApprovalStackCard,
+  TranscriptEntryCard,
+  extractToolScreenshotUrl,
+  type RenderRowItem,
+} from './TranscriptEntryCard';
 
 const FIVE_MIN_MS = 5 * 60 * 1000;
 const FIFTEEN_MIN_MS = 15 * 60 * 1000;
@@ -153,6 +158,7 @@ interface TranscriptListProps {
   highlightQuery?: string;
   onOpenToolDrawer: (call: ToolCallTranscriptEntry, result?: ToolResultTranscriptEntry) => void;
   onOpenDetailTab?: (tab: RightPanelTab) => void;
+  onToolStepsChange?: (steps: Array<{ call: ToolCallTranscriptEntry; result?: ToolResultTranscriptEntry }>) => void;
 }
 
 export const TranscriptList: React.FC<TranscriptListProps> = ({
@@ -170,6 +176,7 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
   highlightQuery = '',
   onOpenToolDrawer,
   onOpenDetailTab,
+  onToolStepsChange,
 }) => {
   const lang = useSessionStore((s) => s.lang);
   const hostSettings = useSessionStore((s) => s.hostSettings);
@@ -193,9 +200,22 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
   const setPendingJumpEntryId = useUiStore((s) => s.setPendingJumpEntryId);
 
   const virtuosoRef = useRef<VirtuosoHandle>(null);
+  const listRootRef = useRef<HTMLDivElement>(null);
   const scrollerElRef = useRef<HTMLElement | null>(null);
   const lastScrollTopRef = useRef(0);
   const lastUserUpIntentAtRef = useRef(0);
+
+  const handlePeekSwipeChange = useCallback((peekPx: number) => {
+    const root = listRootRef.current;
+    if (!root) return;
+    if (peekPx > 0) {
+      root.style.setProperty('--rok-peek-x', `-${peekPx}px`);
+      root.style.setProperty('--rok-peek-opacity', String(Math.min(1, peekPx / 36)));
+    } else {
+      root.style.setProperty('--rok-peek-x', '0px');
+      root.style.setProperty('--rok-peek-opacity', '0');
+    }
+  }, []);
 
   const [scrollMode, setScrollMode] = useState<'pinned-bottom' | 'free'>('pinned-bottom');
   const scrollModeRef = useRef<'pinned-bottom' | 'free'>('pinned-bottom');
@@ -218,8 +238,9 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
     [outboxItems, agentId],
   );
 
-  // Pair tool-call + tool-result and group consecutive tool-calls
-  const { transcriptRows, allImages } = useMemo(() => {
+  // Pair tool-call + tool-result for secondary Run Inspector, keep stream clean
+  // (surface screenshots only), and collapse consecutive inter-bot runs.
+  const { transcriptRows, allImages, toolSteps } = useMemo(() => {
     const visible = entries.filter(isEntryRenderable);
     const resultMap = new Map<string, ToolResultTranscriptEntry>();
     for (const e of visible) {
@@ -232,27 +253,61 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
 
     const items: RenderRowItem[] = [];
     const images: LightboxImageItem[] = [];
+    const steps: Array<{ call: ToolCallTranscriptEntry; result?: ToolResultTranscriptEntry }> = [];
+    let pendingCommRun: TolerantTranscriptEntry[] = [];
+
+    const flushCommRun = () => {
+      if (pendingCommRun.length === 0) return;
+      if (pendingCommRun.length === 1) {
+        items.push({ kind: 'entry', entry: pendingCommRun[0]! });
+      } else {
+        const first = pendingCommRun[0]!;
+        items.push({
+          kind: 'agent-comm-group',
+          id: `comm-${first.id ?? first.seq ?? items.length}`,
+          timestampMs: first.timestampMs ?? Date.now(),
+          entries: pendingCommRun,
+        });
+      }
+      pendingCommRun = [];
+    };
 
     for (const e of visible) {
       if (e.kind === 'tool-result') continue;
 
       if (e.kind === 'tool-call') {
+        flushCommRun();
         const tc = e as ToolCallTranscriptEntry;
         const callKey = tc.toolCallId ?? tc.callId ?? tc.id;
         const paired = callKey ? resultMap.get(callKey) : undefined;
-        const last = items[items.length - 1];
-        if (last && last.kind === 'tool-group') {
-          last.calls.push({ call: tc, result: paired });
-        } else {
+        steps.push({ call: tc, result: paired });
+        const shotUrl = extractToolScreenshotUrl(paired);
+        if (shotUrl) {
+          const shotName = `${tc.name ?? tc.toolName ?? 'screenshot'}.png`;
           items.push({
-            kind: 'tool-group',
+            kind: 'tool-media',
             id: tc.id,
             timestampMs: tc.timestampMs ?? Date.now(),
-            calls: [{ call: tc, result: paired }],
+            imageUrl: shotUrl,
+            name: shotName,
+          });
+          images.push({
+            id: `tool-${tc.id}`,
+            name: shotName,
+            src: shotUrl,
+            agentId,
           });
         }
         continue;
       }
+
+      const rawComm = e as { fromAgent?: unknown; toAgent?: unknown };
+      if (rawComm.fromAgent || rawComm.toAgent) {
+        pendingCommRun.push(e);
+        continue;
+      }
+
+      flushCommRun();
 
       if (e.kind === 'user-attachment') {
         const ua = e as { id: string; file_path: string; file_name: string; mimeType?: string };
@@ -265,6 +320,7 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
             name: ua.file_name,
             path: ua.file_path,
             src: '',
+            agentId,
           });
         }
       } else if (e.kind === 'send-message') {
@@ -280,6 +336,7 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
               name,
               path: p,
               src: u ? api.transport.assetUrl(u) : '',
+              agentId,
             });
           }
         }
@@ -288,8 +345,13 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
       items.push({ kind: 'entry', entry: e });
     }
 
-    return { transcriptRows: items, allImages: images };
-  }, [entries]);
+    flushCommRun();
+    return { transcriptRows: items, allImages: images, toolSteps: steps };
+  }, [agentId, entries]);
+
+  useEffect(() => {
+    onToolStepsChange?.(toolSteps);
+  }, [onToolStepsChange, toolSteps]);
 
   // Track prependedCount separately so firstItemIndex ONLY decrements on prepend (loadOlder)
   const prependTrackerRef = useRef<{
@@ -365,7 +427,7 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
     } else if (keepActivityMounted) {
       activityExitTimerRef.current = setTimeout(() => {
         setKeepActivityMounted(false);
-      }, 140);
+      }, 260);
     }
     return () => {
       if (activityExitTimerRef.current) clearTimeout(activityExitTimerRef.current);
@@ -590,13 +652,21 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
 
     lastScrollTopRef.current = el.scrollTop;
 
+    const touchStartYRef = { current: 0 };
     const onWheel = (e: WheelEvent) => {
       if (e.deltaY < -1) {
         lastUserUpIntentAtRef.current = Date.now();
       }
     };
-    const onTouchMove = () => {
-      lastUserUpIntentAtRef.current = Date.now();
+    const onTouchStart = (e: TouchEvent) => {
+      touchStartYRef.current = e.touches[0]?.clientY ?? 0;
+    };
+    const onTouchMove = (e: TouchEvent) => {
+      const y = e.touches[0]?.clientY;
+      // Dragging finger downward scrolls up toward older messages
+      if (typeof y === 'number' && y - touchStartYRef.current > 4) {
+        lastUserUpIntentAtRef.current = Date.now();
+      }
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'PageUp' || e.key === 'Home' || e.key === 'ArrowUp') {
@@ -619,6 +689,7 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
     };
 
     el.addEventListener('wheel', onWheel, { passive: true });
+    el.addEventListener('touchstart', onTouchStart, { passive: true });
     el.addEventListener('touchmove', onTouchMove, { passive: true });
     el.addEventListener('keydown', onKeyDown);
     el.addEventListener('scroll', onScroll, { passive: true });
@@ -640,6 +711,7 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
 
     return () => {
       el.removeEventListener('wheel', onWheel);
+      el.removeEventListener('touchstart', onTouchStart);
       el.removeEventListener('touchmove', onTouchMove);
       el.removeEventListener('keydown', onKeyDown);
       el.removeEventListener('scroll', onScroll);
@@ -669,9 +741,11 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
     const targetIdx = renderItems.findIndex((r) =>
       r.kind === 'entry'
         ? r.entry.id === pendingJumpEntryId
-        : r.kind === 'tool-group'
-          ? r.id === pendingJumpEntryId || r.calls.some((c) => c.call.id === pendingJumpEntryId)
-          : false,
+        : r.kind === 'tool-media'
+          ? r.id === pendingJumpEntryId
+          : r.kind === 'agent-comm-group'
+            ? r.id === pendingJumpEntryId || r.entries.some((e) => e.id === pendingJumpEntryId)
+            : false,
     );
 
     if (targetIdx >= 0) {
@@ -740,7 +814,7 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
   }
 
   return (
-    <div data-testid="transcript-list" className="relative flex-1 min-h-0 flex flex-col">
+    <div ref={listRootRef} data-testid="transcript-list" className="relative flex-1 min-h-0 flex flex-col">
       {renderItems.length === 0 ? (
         <div className="flex-1 pt-[56px] flex items-center justify-center text-center px-6 text-[var(--rok-text-muted)] text-[14.5px]">
           {bi('发送一条消息开始对话', 'Send a message to start the conversation', lang)}
@@ -983,7 +1057,7 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
             }
 
             return (
-              <div className="px-3 sm:px-5">
+              <div className="px-3 sm:px-5 mx-auto w-full max-w-[684px]">
                 {showTimeDivider && (
                   <div className="my-3 text-center text-[12.5px] text-[var(--rok-text-muted)]">
                     {formatChatDividerTime(curTs, lang, timeZone)}
@@ -1014,9 +1088,10 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
                   isHighlighted={
                     Boolean(highlightedEntryId) &&
                     (entryId === highlightedEntryId ||
-                      (item.kind === 'tool-group' &&
+                      (item.kind === 'tool-media' && item.id === highlightedEntryId) ||
+                      (item.kind === 'agent-comm-group' &&
                         (item.id === highlightedEntryId ||
-                          item.calls.some((c) => c.call.id === highlightedEntryId))))
+                          item.entries.some((e) => e.id === highlightedEntryId))))
                   }
                   highlightQuery={highlightQuery}
                   enterAnimation={
@@ -1026,6 +1101,7 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
                   }
                   onOpenToolDrawer={onOpenToolDrawer}
                   onOpenDetailTab={onOpenDetailTab}
+                  onPeekSwipeChange={handlePeekSwipeChange}
                   onJumpToEntry={(targetId) => {
                     const targetIdx = renderItems.findIndex(
                       (r) => r.kind === 'entry' && r.entry.id === targetId,

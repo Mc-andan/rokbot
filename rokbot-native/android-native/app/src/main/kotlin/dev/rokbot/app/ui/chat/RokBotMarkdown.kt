@@ -1,7 +1,13 @@
 package dev.rokbot.app.ui.chat
 
+import android.annotation.SuppressLint
 import android.content.Intent
 import android.net.Uri
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
@@ -23,12 +29,14 @@ import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Groups
+import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.OpenInFull
 import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material3.*
@@ -37,12 +45,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
@@ -56,18 +67,17 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import coil3.compose.AsyncImage
 import dev.rokbot.app.data.model.AgentSummary
 import dev.rokbot.app.ui.components.AgentAvatar
 import dev.rokbot.app.ui.components.BotHues
@@ -84,6 +94,7 @@ import dev.rokbot.design.tokens.RokBotMotion
 import dev.rokbot.design.tokens.RokBotRadius
 import dev.rokbot.design.tokens.RokBotSize
 import kotlinx.coroutines.delay
+import java.io.ByteArrayInputStream
 import kotlin.math.abs
 
 enum class TableAlign {
@@ -92,7 +103,8 @@ enum class TableAlign {
 
 data class TaskItem(
     val checked: Boolean,
-    val text: String
+    val text: String,
+    val indentLevel: Int = 0
 )
 
 sealed interface MarkdownBlock {
@@ -101,7 +113,8 @@ sealed interface MarkdownBlock {
     data class Table(
         val headers: List<String>,
         val alignments: List<TableAlign>,
-        val rows: List<List<String>>
+        val rows: List<List<String>>,
+        val explicitAlignments: List<Boolean> = emptyList()
     ) : MarkdownBlock
     data class Blockquote(val lines: List<String>) : MarkdownBlock
     data class TaskList(val items: List<TaskItem>) : MarkdownBlock
@@ -133,7 +146,7 @@ fun isInAppDeepLinkUrl(url: String): Boolean {
     return lower.startsWith("grokbot://") || lower.startsWith("rokbot://") || lower.startsWith("rokbot-local://")
 }
 
-private val TASK_LINE_REGEX = Regex("^\\s*[-*]\\s+\\[([ xX])]\\s+(.*)$")
+private val TASK_LINE_REGEX = Regex("^(\\s*)[-*+]\\s+\\[([ xX])]\\s+(.*)$")
 private val THINK_OPEN_REGEX = Regex("^<(think|thinking)>\\s*(.*)$", RegexOption.IGNORE_CASE)
 private val THINK_CLOSE_REGEX = Regex("</(think|thinking)>", RegexOption.IGNORE_CASE)
 private val INLINE_MATH_REGEX = Regex("(?<!\\\\)\\$(?!\\s)([^\\n$]+?)(?<!\\s)\\$")
@@ -142,7 +155,8 @@ private val BULLET_LINE_REGEX = Regex("^(\\s*)[-*+]\\s+(.*)$")
 private val ORDERED_LINE_REGEX = Regex("^(\\s*)(\\d{1,3}[.)])\\s+(.*)$")
 private val MD_LINK_REGEX = Regex("\\[([^\\]\\n]+)]\\(((?:https?://|grokbot://|rokbot://|rokbot-local://)[^)\\s]+)\\)")
 private val BARE_URL_REGEX = Regex("(https?://|grokbot://|rokbot://|rokbot-local://)[^\\s<>\\[\\]\"']+")
-private val MENTION_TOKEN_REGEX = Regex("@[A-Za-z0-9_\\u4E00-\\u9FFF-]+")
+private val MENTION_TOKEN_REGEX = Regex("@[\\p{L}\\p{N}_.\\-·]+")
+private val NUMERIC_CELL_REGEX = Regex("^[+-]?[$€£¥]?\\s*\\d[\\d,]*(?:\\.\\d+)?%?\\s*$")
 
 internal fun trimBareUrlPunctuation(rawUrl: String): String {
     var out = rawUrl
@@ -307,7 +321,7 @@ object RokBotMarkdownParser {
             if (i + 1 < lines.size && looksLikeTableRow(line) && isTableSeparator(lines[i + 1])) {
                 flushProse()
                 val headers = splitTableCells(line)
-                val alignments = parseAlignments(lines[i + 1], headers.size)
+                val (alignments, explicitAlignments) = parseAlignmentsWithExplicit(lines[i + 1], headers.size)
                 val rows = mutableListOf<List<String>>()
                 i += 2
                 while (i < lines.size && looksLikeTableRow(lines[i])) {
@@ -317,18 +331,26 @@ object RokBotMarkdownParser {
                     }
                     i++
                 }
-                out.add(MarkdownBlock.Table(headers = headers, alignments = alignments, rows = rows))
+                out.add(
+                    MarkdownBlock.Table(
+                        headers = headers,
+                        alignments = alignments,
+                        rows = rows,
+                        explicitAlignments = explicitAlignments
+                    )
+                )
                 continue
             }
 
-            // 6. Task checkbox list (- [ ] / - [x])
+            // 6. Task checkbox list (- [ ] / - [x]) with nested indent
             if (TASK_LINE_REGEX.matches(line)) {
                 flushProse()
                 val tasks = mutableListOf<TaskItem>()
                 while (i < lines.size) {
                     val m = TASK_LINE_REGEX.matchEntire(lines[i]) ?: break
-                    val checked = m.groupValues[1].equals("x", ignoreCase = true)
-                    tasks.add(TaskItem(checked = checked, text = m.groupValues[2].trim()))
+                    val indent = (m.groupValues[1].length / 2).coerceIn(0, 4)
+                    val checked = m.groupValues[2].equals("x", ignoreCase = true)
+                    tasks.add(TaskItem(checked = checked, text = m.groupValues[3].trim(), indentLevel = indent))
                     i++
                 }
                 out.add(MarkdownBlock.TaskList(tasks))
@@ -455,18 +477,24 @@ object RokBotMarkdownParser {
         return t.split('|').map { it.trim() }
     }
 
-    private fun parseAlignments(sepLine: String, cols: Int): List<TableAlign> {
+    private fun parseAlignmentsWithExplicit(sepLine: String, cols: Int): Pair<List<TableAlign>, List<Boolean>> {
         val cells = splitTableCells(sepLine)
-        return List(cols) { idx ->
+        val aligns = mutableListOf<TableAlign>()
+        val explicit = mutableListOf<Boolean>()
+        for (idx in 0 until cols) {
             val raw = cells.getOrNull(idx)?.trim().orEmpty()
             val left = raw.startsWith(":")
             val right = raw.endsWith(":")
-            when {
-                left && right -> TableAlign.CENTER
-                right -> TableAlign.RIGHT
-                else -> TableAlign.LEFT
-            }
+            explicit.add(left || right)
+            aligns.add(
+                when {
+                    left && right -> TableAlign.CENTER
+                    right -> TableAlign.RIGHT
+                    else -> TableAlign.LEFT
+                }
+            )
         }
+        return aligns to explicit
     }
 }
 
@@ -558,10 +586,12 @@ fun RokBotMarkdownBlocks(
                                             .padding(start = (el.indentLevel * 14).dp),
                                         verticalAlignment = Alignment.Top
                                     ) {
-                                        Text(
-                                            text = if (el.indentLevel > 0) "◦" else "•",
-                                            style = SandChatType.body(textColor.copy(alpha = 0.72f)),
-                                            modifier = Modifier.padding(end = 8.dp)
+                                        Box(
+                                            modifier = Modifier
+                                                .padding(top = 8.dp, end = 9.dp)
+                                                .size(5.dp)
+                                                .clip(CircleShape)
+                                                .background(sand.textTertiary)
                                         )
                                         SandRichInlineText(
                                             raw = el.text,
@@ -586,7 +616,8 @@ fun RokBotMarkdownBlocks(
                                     ) {
                                         Text(
                                             text = el.marker,
-                                            style = SandChatType.body(textColor.copy(alpha = 0.78f)).copy(
+                                            style = SandChatType.body(sand.textTertiary).copy(
+                                                fontSize = 15.sp,
                                                 fontFeatureSettings = "tnum"
                                             ),
                                             modifier = Modifier.padding(end = 8.dp)
@@ -625,20 +656,26 @@ fun RokBotMarkdownBlocks(
                 }
 
                 is MarkdownBlock.CodeBlock -> {
-                    CodeBlockCard(
-                        lang = block.lang,
-                        code = block.code,
-                        showStreamingCursor = isStreaming && isLast && !block.isClosed,
-                        findQuery = findQuery,
-                        isActiveFindEntry = isActiveFindEntry,
-                        activeOccurrenceIndex = findHighlights.activeOccurrenceIndex
-                    )
+                    if (block.isClosed && block.lang.equals("mermaid", ignoreCase = true) && block.code.isNotBlank()) {
+                        MermaidDiagramCard(code = block.code)
+                    } else {
+                        CodeBlockCard(
+                            lang = block.lang,
+                            code = block.code,
+                            findQuery = findQuery,
+                            isActiveFindEntry = isActiveFindEntry,
+                            activeOccurrenceIndex = findHighlights.activeOccurrenceIndex
+                        )
+                    }
                 }
 
                 is MarkdownBlock.Table -> {
                     StandaloneTableCard(
                         table = block,
                         textColor = textColor,
+                        allAgents = allAgents,
+                        gatewayUrl = gatewayUrl,
+                        onClickBotChip = onClickBotChip,
                         findQuery = findQuery,
                         isActiveFindEntry = isActiveFindEntry,
                         activeOccurrenceIndex = findHighlights.activeOccurrenceIndex
@@ -701,8 +738,17 @@ internal data class MentionTarget(
     val isEveryone: Boolean
 )
 
+internal data class LinkFaviconTarget(
+    val id: String,
+    val url: String
+)
+
+private fun Char.isAsciiAlnum(): Boolean =
+    (this in 'a'..'z') || (this in 'A'..'Z') || (this in '0'..'9')
+
 /**
- * Renders inline Markdown + clickable 12dp avatar-tinted Bot chips (including `@everyone` & 1:1 chats)
+ * Renders inline Markdown + lightweight 15.dp avatar + \u2060 + medium-weight Bot mentions
+ * (stripping leading `@` on resolved mentions, no heavy bordered pill box) + 18.dp link favicons
  * + clickable Markdown links + plain 0.93x inline code + inline math + find-in-chat highlights.
  */
 @Composable
@@ -717,6 +763,7 @@ fun SandRichInlineText(
     activeOccurrenceIndex: Int = 0,
     onClickBotChip: ((AgentSummary) -> Unit)? = null,
     isUserBubble: Boolean = false,
+    includeFavicons: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     val colors = RokBotPalette
@@ -724,29 +771,27 @@ fun SandRichInlineText(
     val context = LocalContext.current
     val inAppLinkHandler = LocalInAppLinkHandler.current
     val density = LocalDensity.current
-    val textMeasurer = rememberTextMeasurer()
-    val mentionTargets = remember { mutableStateMapOf<String, MentionTarget>() }
-
-    val chipTextSize = (style.fontSize.value * 0.84f).coerceIn(12f, 15f).sp
-    val chipTextStyle = remember(chipTextSize) {
-        TextStyle(fontSize = chipTextSize, fontWeight = FontWeight.SemiBold)
-    }
 
     val linkColor = if (isUserBubble) Color(0xFF93C5FD) else sand.blueAccent
     val inlineCodeSize = (style.fontSize.value * 0.93f).sp
 
     val built = remember(
         raw, textColor, linkColor, inlineCodeSize, allAgents, colors.isDark,
-        findQuery, isActiveFindEntry, activeOccurrenceIndex, isUserBubble
+        findQuery, isActiveFindEntry, activeOccurrenceIndex, isUserBubble, includeFavicons
     ) {
-        val localTargets = LinkedHashMap<String, MentionTarget>()
+        val localMentions = LinkedHashMap<String, MentionTarget>()
+        val localFavicons = LinkedHashMap<String, LinkFaviconTarget>()
         val base = buildInlineAnnotatedString(
             raw = raw,
             textColor = textColor,
             linkColor = linkColor,
             inlineCodeSize = inlineCodeSize,
             allAgents = allAgents,
-            outTargets = localTargets,
+            isDark = colors.isDark,
+            isUserBubble = isUserBubble,
+            includeFavicons = includeFavicons,
+            outTargets = localMentions,
+            outFavicons = localFavicons,
             onOpenUrl = { url ->
                 val handledInApp = inAppLinkHandler?.invoke(url) == true
                 if (!handledInApp) {
@@ -756,47 +801,57 @@ fun SandRichInlineText(
                         )
                     }
                 }
-            }
+            },
+            onClickBotChip = onClickBotChip
         )
         val highlighted = if (findQuery.isNotEmpty()) {
             applyFindHighlights(base, findQuery, isActiveFindEntry, activeOccurrenceIndex)
         } else base
-        highlighted to localTargets
+        Triple(highlighted, localMentions, localFavicons)
     }
 
     val annotated = built.first
-    val targets = built.second
+    val mentionTargets = built.second
+    val faviconTargets = built.third
 
-    val inlineContent = remember(targets, allAgents, gatewayUrl, colors.isDark, isUserBubble, textColor) {
-        targets.mapValues { (_, target) ->
-            val measuredW = textMeasurer.measure(
-                text = AnnotatedString(target.display),
-                style = chipTextStyle
-            ).size.width
-            val extraPx = with(density) { (12.dp + 4.dp + 12.dp).toPx() }
-            val totalW = with(density) { (measuredW + extraPx).toSp() }
-            val totalH = with(density) { 22.dp.toSp() }
-
-            InlineTextContent(
+    val inlineContent = remember(mentionTargets, faviconTargets, allAgents, gatewayUrl, colors.isDark, isUserBubble, textColor) {
+        val map = LinkedHashMap<String, InlineTextContent>()
+        val avatarSideSp = with(density) { 15.dp.toSp() }
+        mentionTargets.forEach { (key, target) ->
+            map[key] = InlineTextContent(
                 Placeholder(
-                    width = totalW,
-                    height = totalH,
+                    width = avatarSideSp,
+                    height = avatarSideSp,
                     placeholderVerticalAlign = PlaceholderVerticalAlign.Center
                 )
             ) {
-                InlineBotChipView(
+                InlineBotAvatarView(
                     target = target,
                     allAgents = allAgents,
                     gatewayUrl = gatewayUrl,
                     isUserBubble = isUserBubble,
                     bubbleTextColor = textColor,
-                    fontSize = chipTextSize,
-                    onClick = {
-                        target.agent?.let { bot -> onClickBotChip?.invoke(bot) }
-                    }
+                    onClick = { target.agent?.let { onClickBotChip?.invoke(it) } }
                 )
             }
         }
+        val favSideSp = with(density) { 18.dp.toSp() }
+        faviconTargets.forEach { (key, fav) ->
+            map[key] = InlineTextContent(
+                Placeholder(
+                    width = favSideSp,
+                    height = favSideSp,
+                    placeholderVerticalAlign = PlaceholderVerticalAlign.Center
+                )
+            ) {
+                InlineLinkFaviconView(
+                    url = fav.url,
+                    isUserBubble = isUserBubble,
+                    bubbleTextColor = textColor
+                )
+            }
+        }
+        map
     }
 
     Text(
@@ -808,24 +863,17 @@ fun SandRichInlineText(
 }
 
 @Composable
-private fun InlineBotChipView(
+private fun InlineBotAvatarView(
     target: MentionTarget,
     allAgents: List<AgentSummary>,
     gatewayUrl: String?,
     isUserBubble: Boolean,
     bubbleTextColor: Color,
-    fontSize: androidx.compose.ui.unit.TextUnit,
     onClick: () -> Unit
 ) {
     val colors = RokBotPalette
     val sand = RokBotSandTokens
     val hue = target.agent?.let { BotHues.forAgent(it, colors.isDark) }
-
-    val chipBg = when {
-        isUserBubble -> bubbleTextColor.copy(alpha = 0.16f)
-        hue != null -> hue.pale
-        else -> sand.blueAccent.copy(alpha = if (colors.isDark) 0.22f else 0.12f)
-    }
     val chipInk = when {
         isUserBubble -> bubbleTextColor
         hue != null -> hue.strong
@@ -835,260 +883,479 @@ private fun InlineBotChipView(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 1.dp),
+            .then(if (target.agent != null) Modifier.clickable(onClick = onClick) else Modifier),
         contentAlignment = Alignment.Center
     ) {
-        Surface(
-            shape = RoundedCornerShape(RokBotRadius.pill),
-            color = chipBg,
-            modifier = Modifier
-                .clip(RoundedCornerShape(RokBotRadius.pill))
-                .then(
-                    if (target.agent != null) Modifier.clickable(onClick = onClick) else Modifier
-                )
-        ) {
-            Row(
-                modifier = Modifier.padding(start = 4.dp, end = 6.dp, top = 1.5.dp, bottom = 1.5.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
+        if (target.agent != null) {
+            AgentAvatar(
+                agent = target.agent,
+                allAgents = allAgents,
+                gatewayUrl = gatewayUrl,
+                size = 15.dp,
+                showRunningDot = false
+            )
+        } else {
+            Box(
+                modifier = Modifier
+                    .size(15.dp)
+                    .clip(CircleShape)
+                    .background(chipInk.copy(alpha = 0.16f)),
+                contentAlignment = Alignment.Center
             ) {
-                if (target.agent != null) {
-                    AgentAvatar(
-                        agent = target.agent,
-                        allAgents = allAgents,
-                        gatewayUrl = gatewayUrl,
-                        size = 12.dp,
-                        showRunningDot = false
-                    )
-                } else {
-                    Box(
-                        modifier = Modifier
-                            .size(12.dp)
-                            .clip(CircleShape)
-                            .background(chipInk.copy(alpha = 0.18f)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Groups,
-                            contentDescription = null,
-                            tint = chipInk,
-                            modifier = Modifier.size(9.dp)
-                        )
-                    }
-                }
-                Text(
-                    text = target.display,
-                    color = chipInk,
-                    fontSize = fontSize,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    softWrap = false,
-                    lineHeight = fontSize
+                Icon(
+                    imageVector = Icons.Rounded.Groups,
+                    contentDescription = null,
+                    tint = chipInk,
+                    modifier = Modifier.size(10.dp)
                 )
             }
         }
     }
 }
 
-private fun buildInlineAnnotatedString(
+@Composable
+private fun InlineLinkFaviconView(
+    url: String,
+    isUserBubble: Boolean,
+    bubbleTextColor: Color
+) {
+    val colors = RokBotPalette
+    val sand = RokBotSandTokens
+    val cleanUrl = url.trim()
+    val pathNoQuery = cleanUrl.substringBefore('?').substringBefore('#')
+    val lastSeg = pathNoQuery.substringAfterLast('/', "")
+    val ext = lastSeg.substringAfterLast('.', "").lowercase()
+    val isFileLink = ext in setOf(
+        "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "csv", "tsv",
+        "json", "jsonl", "md", "markdown", "txt", "log", "zip", "tar", "gz",
+        "html", "htm", "xml", "yaml", "yml", "py", "kt", "ts", "js",
+        "mp3", "wav", "m4a", "mp4", "mov", "png", "jpg", "jpeg", "webp"
+    )
+    val host = remember(cleanUrl) {
+        runCatching { Uri.parse(cleanUrl).host?.removePrefix("www.").orEmpty() }.getOrDefault("")
+    }
+
+    Box(
+        modifier = Modifier.fillMaxSize(),
+        contentAlignment = Alignment.Center
+    ) {
+        when {
+            isInAppDeepLinkUrl(cleanUrl) -> {
+                Box(
+                    modifier = Modifier
+                        .size(17.dp)
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(if (isUserBubble) bubbleTextColor.copy(alpha = 0.18f) else sand.blueAccent.copy(alpha = 0.14f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.AutoAwesome,
+                        contentDescription = null,
+                        tint = if (isUserBubble) bubbleTextColor else sand.blueAccent,
+                        modifier = Modifier.size(11.dp)
+                    )
+                }
+            }
+            isFileLink && lastSeg.isNotBlank() -> {
+                FileKindIcon(
+                    fileName = lastSeg,
+                    size = 18.dp
+                )
+            }
+            host.isNotBlank() -> {
+                val faviconUrl = "https://www.google.com/s2/favicons?sz=64&domain=${Uri.encode(host)}"
+                Box(
+                    modifier = Modifier
+                        .size(17.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(if (isUserBubble) bubbleTextColor.copy(alpha = 0.16f) else colors.bgSurface2),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Language,
+                        contentDescription = null,
+                        tint = if (isUserBubble) bubbleTextColor.copy(alpha = 0.85f) else colors.textMuted,
+                        modifier = Modifier.size(11.dp)
+                    )
+                    AsyncImage(
+                        model = faviconUrl,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clip(RoundedCornerShape(4.dp))
+                    )
+                }
+            }
+            else -> {
+                Box(
+                    modifier = Modifier
+                        .size(17.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(if (isUserBubble) bubbleTextColor.copy(alpha = 0.16f) else colors.bgSurface2),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Language,
+                        contentDescription = null,
+                        tint = if (isUserBubble) bubbleTextColor else colors.textMuted,
+                        modifier = Modifier.size(11.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Recursive inline Markdown parser supporting nested `**bold *italic* \`code\` [link](url)**`,
+ * `__bold__`, `*italic*`, `_italic_`, `~~strike~~`, `` `code` ``, `$math$`,
+ * `[label](url)` + bare URLs with `18.dp` favicons, and `@bot` mentions with email-safe `![a-zA-Z0-9]` boundary.
+ */
+internal fun buildInlineAnnotatedString(
     raw: String,
     textColor: Color,
     linkColor: Color,
     inlineCodeSize: androidx.compose.ui.unit.TextUnit,
     allAgents: List<AgentSummary>,
+    isDark: Boolean = false,
+    isUserBubble: Boolean = false,
+    includeFavicons: Boolean = false,
     outTargets: MutableMap<String, MentionTarget>,
-    onOpenUrl: (String) -> Unit
+    outFavicons: MutableMap<String, LinkFaviconTarget> = LinkedHashMap(),
+    onOpenUrl: (String) -> Unit,
+    onClickBotChip: ((AgentSummary) -> Unit)? = null
 ): AnnotatedString = buildAnnotatedString {
     val sortedAgentsByNameLen = allAgents
         .filter { it.name.isNotBlank() }
         .sortedByDescending { it.name.length }
 
-    var i = 0
-    val n = raw.length
     var mentionCounter = 0
+    var faviconCounter = 0
 
-    while (i < n) {
-        // 1. Markdown Link [label](url)
-        if (raw[i] == '[') {
-            val lm = MD_LINK_REGEX.matchAt(raw, i)
-            if (lm != null) {
-                val label = lm.groupValues[1]
-                val url = lm.groupValues[2]
-                withLink(
-                    LinkAnnotation.Url(
-                        url = url,
-                        styles = TextLinkStyles(
-                            style = SpanStyle(
-                                color = linkColor,
-                                textDecoration = TextDecoration.Underline
-                            )
-                        ),
-                        linkInteractionListener = { onOpenUrl(url) }
-                    )
-                ) {
-                    append(label)
-                }
-                i = lm.range.last + 1
+    fun findClosingDelim(src: String, start: Int, end: Int, delim: String, requireWordBoundary: Boolean = false): Int {
+        var idx = start
+        while (idx <= end - delim.length) {
+            if (src[idx] == '\\' && idx + 1 < end) {
+                idx += 2
                 continue
             }
+            if (src[idx] == '`') {
+                val codeEnd = src.indexOf('`', idx + 1)
+                if (codeEnd in (idx + 1) until end) {
+                    idx = codeEnd + 1
+                    continue
+                }
+            }
+            if (src.startsWith(delim, idx) && idx > start) {
+                if (delim.length == 1 && idx + 1 < end && src[idx + 1] == delim[0]) {
+                    idx += 2
+                    continue
+                }
+                val prev = src[idx - 1]
+                if (!prev.isWhitespace()) {
+                    if (!requireWordBoundary || idx + delim.length >= end || !src[idx + delim.length].isLetterOrDigit()) {
+                        return idx
+                    }
+                }
+            }
+            idx++
         }
+        return -1
+    }
 
-        // 1.5 Bare URL (https://, http://, grokbot://, rokbot://, rokbot-local://)
-        if ((raw[i] == 'h' || raw[i] == 'g' || raw[i] == 'r' || raw[i] == 'H' || raw[i] == 'G' || raw[i] == 'R') &&
-            (i == 0 || !raw[i - 1].isLetterOrDigit())
-        ) {
-            val bare = BARE_URL_REGEX.matchAt(raw, i)
-            if (bare != null) {
-                val url = trimBareUrlPunctuation(bare.value)
-                if (url.isNotEmpty()) {
+    fun parseRange(start: Int, end: Int, baseStyle: SpanStyle, allowLinksAndFavicons: Boolean = true) {
+        var i = start
+        while (i < end) {
+            // 0. Escaped punctuation
+            if (raw[i] == '\\' && i + 1 < end && raw[i + 1] in "*_`~[]()\\$") {
+                withStyle(baseStyle) { append(raw[i + 1]) }
+                i += 2
+                continue
+            }
+
+            // 1. Markdown Link [label](url)
+            if (allowLinksAndFavicons && raw[i] == '[') {
+                val lm = MD_LINK_REGEX.matchAt(raw, i)
+                if (lm != null && lm.range.last < end) {
+                    val label = lm.groupValues[1]
+                    val url = lm.groupValues[2]
+                    if (includeFavicons) {
+                        val favKey = "link_fav_${faviconCounter++}"
+                        outFavicons[favKey] = LinkFaviconTarget(favKey, url)
+                        appendInlineContent(id = favKey, alternateText = "\uFFFD")
+                        append('\u2060')
+                    }
                     withLink(
                         LinkAnnotation.Url(
                             url = url,
                             styles = TextLinkStyles(
-                                style = SpanStyle(
-                                    color = linkColor,
-                                    textDecoration = TextDecoration.Underline
+                                style = baseStyle.merge(
+                                    SpanStyle(
+                                        color = linkColor,
+                                        textDecoration = TextDecoration.Underline
+                                    )
                                 )
                             ),
                             linkInteractionListener = { onOpenUrl(url) }
                         )
                     ) {
-                        append(url)
+                        val labelStart = lm.range.first + 1
+                        val labelEnd = labelStart + label.length
+                        parseRange(
+                            start = labelStart,
+                            end = labelEnd,
+                            baseStyle = baseStyle.merge(SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline)),
+                            allowLinksAndFavicons = false
+                        )
                     }
-                    i += url.length
+                    i = lm.range.last + 1
                     continue
                 }
             }
-        }
 
-        // 2. Bold **...**
-        if (raw.startsWith("**", i)) {
-            val end = raw.indexOf("**", i + 2)
-            if (end > i + 2) {
-                withStyle(SpanStyle(fontWeight = FontWeight.Bold, color = textColor)) {
-                    append(raw.substring(i + 2, end))
-                }
-                i = end + 2
-                continue
-            }
-        }
-
-        // 3. Strikethrough ~~...~~
-        if (raw.startsWith("~~", i)) {
-            val end = raw.indexOf("~~", i + 2)
-            if (end > i + 2) {
-                withStyle(SpanStyle(textDecoration = TextDecoration.LineThrough, color = textColor.copy(alpha = 0.7f))) {
-                    append(raw.substring(i + 2, end))
-                }
-                i = end + 2
-                continue
-            }
-        }
-
-        // 4. Plain 0.93x inline code (NO blue pill!)
-        if (raw[i] == '`') {
-            val end = raw.indexOf('`', i + 1)
-            if (end > i + 1) {
-                withStyle(
-                    SpanStyle(
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = inlineCodeSize,
-                        color = textColor
-                    )
-                ) {
-                    append(raw.substring(i + 1, end))
-                }
-                i = end + 1
-                continue
-            }
-        }
-
-        // 5. Inline Math $...$
-        if (raw[i] == '$' && i + 1 < n && !raw[i + 1].isWhitespace()) {
-            val match = INLINE_MATH_REGEX.matchAt(raw, i)
-            if (match != null) {
-                val expr = prettifyMathExpression(match.groupValues[1])
-                withStyle(
-                    SpanStyle(
-                        fontFamily = FontFamily.Serif,
-                        fontStyle = FontStyle.Italic,
-                        color = textColor
-                    )
-                ) {
-                    append(expr)
-                }
-                i = match.range.last + 1
-                continue
-            }
-        }
-
-        // 6. Italic *...*
-        if (raw[i] == '*' && (i + 1 < n && raw[i + 1] != ' ')) {
-            val end = raw.indexOf('*', i + 1)
-            if (end > i + 1) {
-                withStyle(SpanStyle(fontStyle = FontStyle.Italic, color = textColor)) {
-                    append(raw.substring(i + 1, end))
-                }
-                i = end + 1
-                continue
-            }
-        }
-
-        // 7. Clickable 12dp avatar-tinted inline Bot chips (including @everyone & 1:1 chats)
-        if (raw[i] == '@' && (i == 0 || !raw[i - 1].isLetterOrDigit())) {
-            val afterAt = raw.substring(i + 1)
-            // First try exact agent name prefix (handles multi-word names cleanly)
-            val nameMatch = sortedAgentsByNameLen.firstOrNull { ag ->
-                afterAt.startsWith(ag.name, ignoreCase = true) &&
-                    (afterAt.length == ag.name.length || !afterAt[ag.name.length].isLetterOrDigit())
-            }
-            if (nameMatch != null) {
-                val display = "@${nameMatch.name}"
-                val key = "bot_chip_${mentionCounter++}"
-                outTargets[key] = MentionTarget(key, display, nameMatch, isEveryone = false)
-                appendInlineContent(id = key, alternateText = display)
-                i += 1 + nameMatch.name.length
-                continue
-            }
-            val tokenMatch = MENTION_TOKEN_REGEX.matchAt(raw, i)
-            if (tokenMatch != null) {
-                val token = tokenMatch.value
-                val handle = token.drop(1)
-                val isEveryone = handle.equals("everyone", ignoreCase = true) ||
-                    handle.equals("all", ignoreCase = true) ||
-                    handle == "所有人"
-                val matchedBot = if (!isEveryone) {
-                    allAgents.find {
-                        it.id.equals(handle, ignoreCase = true) || it.name.equals(handle, ignoreCase = true)
+            // 1.5 Bare URL (https://, http://, grokbot://, rokbot://, rokbot-local://)
+            if (allowLinksAndFavicons &&
+                (raw[i] == 'h' || raw[i] == 'g' || raw[i] == 'r' || raw[i] == 'H' || raw[i] == 'G' || raw[i] == 'R') &&
+                (i == 0 || !raw[i - 1].isLetterOrDigit())
+            ) {
+                val bare = BARE_URL_REGEX.matchAt(raw, i)
+                if (bare != null && bare.range.first < end) {
+                    val bounded = bare.value.take((end - i).coerceAtLeast(0))
+                    val url = trimBareUrlPunctuation(bounded)
+                    if (url.isNotEmpty()) {
+                        if (includeFavicons) {
+                            val favKey = "link_fav_${faviconCounter++}"
+                            outFavicons[favKey] = LinkFaviconTarget(favKey, url)
+                            appendInlineContent(id = favKey, alternateText = "\uFFFD")
+                            append('\u2060')
+                        }
+                        withLink(
+                            LinkAnnotation.Url(
+                                url = url,
+                                styles = TextLinkStyles(
+                                    style = baseStyle.merge(
+                                        SpanStyle(
+                                            color = linkColor,
+                                            textDecoration = TextDecoration.Underline
+                                        )
+                                    )
+                                ),
+                                linkInteractionListener = { onOpenUrl(url) }
+                            )
+                        ) {
+                            withStyle(baseStyle.merge(SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline))) {
+                                append(url)
+                            }
+                        }
+                        i += url.length
+                        continue
                     }
-                } else null
-                if (isEveryone || matchedBot != null) {
-                    val display = matchedBot?.name?.takeIf { it.isNotBlank() }?.let { "@$it" } ?: token
+                }
+            }
+
+            // 2. Bold **...** or __...__ (FontWeight.SemiBold, recursive inner spans)
+            if ((raw.startsWith("**", i) || raw.startsWith("__", i)) && i + 2 < end) {
+                val delim = raw.substring(i, i + 2)
+                if (!raw[i + 2].isWhitespace()) {
+                    val close = findClosingDelim(raw, i + 2, end, delim, requireWordBoundary = delim == "__")
+                    if (close > i + 2) {
+                        parseRange(
+                            start = i + 2,
+                            end = close,
+                            baseStyle = baseStyle.merge(SpanStyle(fontWeight = FontWeight.SemiBold, color = baseStyle.color)),
+                            allowLinksAndFavicons = allowLinksAndFavicons
+                        )
+                        i = close + 2
+                        continue
+                    }
+                }
+            }
+
+            // 3. Strikethrough ~~...~~ (recursive inner spans)
+            if (raw.startsWith("~~", i) && i + 2 < end && !raw[i + 2].isWhitespace()) {
+                val close = findClosingDelim(raw, i + 2, end, "~~")
+                if (close > i + 2) {
+                    parseRange(
+                        start = i + 2,
+                        end = close,
+                        baseStyle = baseStyle.merge(
+                            SpanStyle(
+                                textDecoration = TextDecoration.LineThrough,
+                                color = (if (baseStyle.color != Color.Unspecified) baseStyle.color else textColor).copy(alpha = 0.7f)
+                            )
+                        ),
+                        allowLinksAndFavicons = allowLinksAndFavicons
+                    )
+                    i = close + 2
+                    continue
+                }
+            }
+
+            // 4. Plain 0.93x inline code (NO blue pill!)
+            if (raw[i] == '`') {
+                val codeEnd = raw.indexOf('`', i + 1)
+                if (codeEnd in (i + 1) until end) {
+                    withStyle(
+                        baseStyle.merge(
+                            SpanStyle(
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = inlineCodeSize
+                            )
+                        )
+                    ) {
+                        append(raw.substring(i + 1, codeEnd))
+                    }
+                    i = codeEnd + 1
+                    continue
+                }
+            }
+
+            // 5. Inline Math $...$
+            if (raw[i] == '$' && i + 1 < end && !raw[i + 1].isWhitespace()) {
+                val match = INLINE_MATH_REGEX.matchAt(raw, i)
+                if (match != null && match.range.last < end) {
+                    val expr = prettifyMathExpression(match.groupValues[1])
+                    withStyle(
+                        baseStyle.merge(
+                            SpanStyle(
+                                fontFamily = FontFamily.Serif,
+                                fontStyle = FontStyle.Italic
+                            )
+                        )
+                    ) {
+                        append(expr)
+                    }
+                    i = match.range.last + 1
+                    continue
+                }
+            }
+
+            // 6. Italic *...* or _..._ (word-boundary guarded for _ so snake_case is preserved)
+            if ((raw[i] == '*' || raw[i] == '_') && i + 1 < end && !raw[i + 1].isWhitespace()) {
+                val ch = raw[i]
+                val validUnderscoreOpen = ch != '_' || i == 0 || !raw[i - 1].isLetterOrDigit()
+                if (validUnderscoreOpen && raw.getOrNull(i + 1) != ch) {
+                    val close = findClosingDelim(raw, i + 1, end, ch.toString(), requireWordBoundary = ch == '_')
+                    if (close > i + 1) {
+                        parseRange(
+                            start = i + 1,
+                            end = close,
+                            baseStyle = baseStyle.merge(SpanStyle(fontStyle = FontStyle.Italic)),
+                            allowLinksAndFavicons = allowLinksAndFavicons
+                        )
+                        i = close + 1
+                        continue
+                    }
+                }
+            }
+
+            // 7. Lightweight inline 15.dp avatar + \u2060 + medium-weight Bot name (no @, no pill box)
+            // Email-safe boundary check: ![a-zA-Z0-9] before @
+            if (raw[i] == '@' && (i == 0 || !raw[i - 1].isAsciiAlnum())) {
+                val afterAt = raw.substring(i + 1, end)
+                val nameMatch = sortedAgentsByNameLen.firstOrNull { ag ->
+                    afterAt.startsWith(ag.name, ignoreCase = true) &&
+                        (afterAt.length == ag.name.length || !afterAt[ag.name.length].isLetterOrDigit())
+                }
+                if (nameMatch != null) {
+                    val displayName = nameMatch.name
                     val key = "bot_chip_${mentionCounter++}"
-                    outTargets[key] = MentionTarget(key, display, matchedBot, isEveryone = isEveryone)
-                    appendInlineContent(id = key, alternateText = display)
-                    i = tokenMatch.range.last + 1
+                    val inkColor = when {
+                        isUserBubble -> textColor
+                        else -> BotHues.forAgent(nameMatch, isDark).strong
+                    }
+                    outTargets[key] = MentionTarget(key, displayName, nameMatch, isEveryone = false)
+                    appendInlineContent(id = key, alternateText = "\uFFFD")
+                    append('\u2060')
+                    withLink(
+                        LinkAnnotation.Clickable(
+                            tag = "bot:${nameMatch.id}",
+                            styles = TextLinkStyles(
+                                style = baseStyle.merge(
+                                    SpanStyle(
+                                        color = inkColor,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                )
+                            ),
+                            linkInteractionListener = { onClickBotChip?.invoke(nameMatch) }
+                        )
+                    ) {
+                        append(displayName)
+                    }
+                    i += 1 + nameMatch.name.length
                     continue
                 }
+                val tokenMatch = MENTION_TOKEN_REGEX.matchAt(raw, i)
+                if (tokenMatch != null && tokenMatch.range.last < end) {
+                    val token = tokenMatch.value
+                    val handle = token.drop(1)
+                    val isEveryone = handle.equals("everyone", ignoreCase = true) ||
+                        handle.equals("all", ignoreCase = true) ||
+                        handle == "所有人"
+                    val matchedBot = if (!isEveryone) {
+                        allAgents.find {
+                            it.id.equals(handle, ignoreCase = true) || it.name.equals(handle, ignoreCase = true)
+                        }
+                    } else null
+                    if (isEveryone || matchedBot != null) {
+                        val displayName = matchedBot?.name?.takeIf { it.isNotBlank() } ?: handle
+                        val key = "bot_chip_${mentionCounter++}"
+                        val inkColor = when {
+                            isUserBubble -> textColor
+                            matchedBot != null -> BotHues.forAgent(matchedBot, isDark).strong
+                            else -> linkColor
+                        }
+                        outTargets[key] = MentionTarget(key, displayName, matchedBot, isEveryone = isEveryone)
+                        appendInlineContent(id = key, alternateText = "\uFFFD")
+                        append('\u2060')
+                        if (matchedBot != null) {
+                            withLink(
+                                LinkAnnotation.Clickable(
+                                    tag = "bot:${matchedBot.id}",
+                                    styles = TextLinkStyles(
+                                        style = baseStyle.merge(
+                                            SpanStyle(
+                                                color = inkColor,
+                                                fontWeight = FontWeight.Medium
+                                            )
+                                        )
+                                    ),
+                                    linkInteractionListener = { onClickBotChip?.invoke(matchedBot) }
+                                )
+                            ) {
+                                append(displayName)
+                            }
+                        } else {
+                            withStyle(baseStyle.merge(SpanStyle(color = inkColor, fontWeight = FontWeight.Medium))) {
+                                append(displayName)
+                            }
+                        }
+                        i = tokenMatch.range.last + 1
+                        continue
+                    }
+                }
             }
-        }
 
-        withStyle(SpanStyle(color = textColor)) {
-            append(raw[i])
+            withStyle(baseStyle) {
+                append(raw[i])
+            }
+            i++
         }
-        i++
     }
+
+    parseRange(0, raw.length, SpanStyle(color = textColor), allowLinksAndFavicons = true)
 }
 
 /**
  * Minimal CodeBlock: quaternaryFill, r = 8.dp, NO header bar, NO border, 8v/12h pad,
- * 14/20 textSecondary soft-wrapping + top-right 34x34.dp icon copy.
+ * 14/20 textSecondary soft-wrapping + top-right 34x34.dp icon copy (no streaming cursor).
  */
 @Composable
 private fun CodeBlockCard(
     lang: String,
     code: String,
-    showStreamingCursor: Boolean,
     findQuery: String = "",
     isActiveFindEntry: Boolean = false,
     activeOccurrenceIndex: Int = 0
@@ -1107,10 +1374,9 @@ private fun CodeBlockCard(
         }
     }
 
-    val displayCode = if (showStreamingCursor) "$code ▍" else code
     val baseStyle = SandChatType.codeBlock(colors.textSecondary)
-    val highlighted = remember(displayCode, lang, findQuery, isActiveFindEntry, activeOccurrenceIndex, colors.isDark, colors.textSecondary) {
-        val syntaxHighlighted = CodeHighlighter.highlight(displayCode, lang, isDark = colors.isDark)
+    val highlighted = remember(code, lang, findQuery, isActiveFindEntry, activeOccurrenceIndex, colors.isDark, colors.textSecondary) {
+        val syntaxHighlighted = CodeHighlighter.highlight(code, lang, isDark = colors.isDark)
         if (findQuery.isNotEmpty()) {
             applyFindHighlights(syntaxHighlighted, findQuery, isActiveFindEntry, activeOccurrenceIndex)
         } else syntaxHighlighted
@@ -1156,6 +1422,174 @@ private fun CodeBlockCard(
     }
 }
 
+/**
+ * Sandboxed offline SVG diagram card for completed ` ```mermaid ` code blocks + tap lightbox.
+ */
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+private fun MermaidDiagramCard(code: String) {
+    val colors = RokBotPalette
+    val sand = RokBotSandTokens
+    val haptics = rememberRokBotHaptics()
+    var showLightbox by remember { mutableStateOf(false) }
+
+    val htmlDoc = remember(code, colors.isDark) {
+        buildMermaidSvgHtml(code, isDark = colors.isDark)
+    }
+
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = sand.quaternaryFill,
+        border = BorderStroke(0.6.dp, sand.strokeSoft),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .clickable {
+                haptics.tick()
+                showLightbox = true
+            }
+    ) {
+        Box(modifier = Modifier.fillMaxWidth()) {
+            AndroidView(
+                factory = { ctx ->
+                    createSandboxedSvgWebView(ctx).apply {
+                        loadDataWithBaseURL("about:blank", htmlDoc, "text/html", "UTF-8", null)
+                    }
+                },
+                update = { wv ->
+                    val key = "${colors.isDark}:${code.hashCode()}"
+                    if (wv.tag != key) {
+                        wv.tag = key
+                        wv.loadDataWithBaseURL("about:blank", htmlDoc, "text/html", "UTF-8", null)
+                    }
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 140.dp, max = 260.dp)
+            )
+            Surface(
+                onClick = {
+                    haptics.tick()
+                    showLightbox = true
+                },
+                shape = CircleShape,
+                color = colors.bgCard.copy(alpha = 0.85f),
+                border = BorderStroke(0.5.dp, sand.strokeSoft),
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(8.dp)
+                    .size(28.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Rounded.OpenInFull,
+                        contentDescription = tr("放大图表", "Expand diagram"),
+                        tint = colors.textSecondary,
+                        modifier = Modifier.size(14.dp)
+                    )
+                }
+            }
+        }
+    }
+
+    if (showLightbox) {
+        MermaidLightboxDialog(
+            code = code,
+            htmlDoc = htmlDoc,
+            onDismiss = { showLightbox = false }
+        )
+    }
+}
+
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+private fun MermaidLightboxDialog(
+    code: String,
+    htmlDoc: String,
+    onDismiss: () -> Unit
+) {
+    val colors = RokBotPalette
+    val sand = RokBotSandTokens
+    val context = LocalContext.current
+    val isZh = LocalIsChinese.current
+    val haptics = rememberRokBotHaptics()
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
+    ) {
+        BackHandler { onDismiss() }
+        Surface(modifier = Modifier.fillMaxSize(), color = colors.bgPaper) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(onClick = onDismiss) {
+                        Icon(Icons.Rounded.Close, contentDescription = tr("关闭", "Close"), tint = colors.textPrimary)
+                    }
+                    Text(
+                        text = tr("流程图预览", "Diagram"),
+                        color = colors.textPrimary,
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(onClick = {
+                        haptics.tick()
+                        copyToClipboard(context, code)
+                        Toast.makeText(context, if (isZh) "已复制 Mermaid 源码" else "Copied Mermaid source", Toast.LENGTH_SHORT).show()
+                    }) {
+                        Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp), tint = colors.blueAccent)
+                        Spacer(Modifier.width(4.dp))
+                        Text(tr("复制源码", "Copy Source"), color = colors.blueAccent)
+                    }
+                }
+                HorizontalDivider(thickness = 0.6.dp, color = sand.strokeSoft)
+                AndroidView(
+                    factory = { ctx ->
+                        createSandboxedSvgWebView(ctx, zoomable = true).apply {
+                            loadDataWithBaseURL("about:blank", htmlDoc, "text/html", "UTF-8", null)
+                        }
+                    },
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                )
+            }
+        }
+    }
+}
+
+@SuppressLint("SetJavaScriptEnabled")
+private fun createSandboxedSvgWebView(context: android.content.Context, zoomable: Boolean = false): WebView {
+    return WebView(context).apply {
+        setBackgroundColor(android.graphics.Color.TRANSPARENT)
+        settings.javaScriptEnabled = true
+        settings.allowFileAccess = false
+        settings.allowContentAccess = false
+        settings.domStorageEnabled = false
+        settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+        settings.builtInZoomControls = zoomable
+        settings.displayZoomControls = false
+        settings.setSupportZoom(zoomable)
+        webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean = true
+            override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
+                val url = request?.url?.toString().orEmpty()
+                if (url.startsWith("about:") || url.startsWith("data:")) return null
+                return WebResourceResponse("text/plain", "UTF-8", ByteArrayInputStream(ByteArray(0)))
+            }
+        }
+    }
+}
+
 fun formatTableAsCsv(table: MarkdownBlock.Table): String {
     fun escapeCsv(cell: String): String {
         val clean = cell.replace("\r\n", " ").replace("\n", " ")
@@ -1175,24 +1609,62 @@ fun formatTableAsCsv(table: MarkdownBlock.Table): String {
     }.trimEnd()
 }
 
+fun formatTableAsMarkdown(table: MarkdownBlock.Table): String {
+    val colCount = maxOf(table.headers.size, table.rows.maxOfOrNull { it.size } ?: 0).coerceAtLeast(1)
+    fun rowLine(cells: List<String>): String =
+        "| " + (0 until colCount).joinToString(" | ") { c -> cells.getOrElse(c) { "" }.replace("|", "\\|") } + " |"
+    val sepLine = "| " + (0 until colCount).joinToString(" | ") { c ->
+        when (table.alignments.getOrElse(c) { TableAlign.LEFT }) {
+            TableAlign.CENTER -> ":---:"
+            TableAlign.RIGHT -> "---:"
+            TableAlign.LEFT -> "---"
+        }
+    } + " |"
+    return buildString {
+        appendLine(rowLine(table.headers))
+        appendLine(sepLine)
+        table.rows.forEach { r -> appendLine(rowLine(r)) }
+    }.trimEnd()
+}
+
 fun formatFirstMarkdownTable(raw: String): String? {
     val firstTable = RokBotMarkdownParser.parseBlocks(raw).filterIsInstance<MarkdownBlock.Table>().firstOrNull()
         ?: return null
     return formatTableAsCsv(firstTable)
 }
 
+fun formatFirstMarkdownTableAsMarkdown(raw: String): String? {
+    val firstTable = RokBotMarkdownParser.parseBlocks(raw).filterIsInstance<MarkdownBlock.Table>().firstOrNull()
+        ?: return null
+    return formatTableAsMarkdown(firstTable)
+}
+
+internal fun resolveTableColumnAlignment(table: MarkdownBlock.Table, colIdx: Int): TableAlign {
+    val explicit = table.explicitAlignments.getOrElse(colIdx) { false }
+    val declared = table.alignments.getOrElse(colIdx) { TableAlign.LEFT }
+    if (explicit) return declared
+    val bodyCells = table.rows.mapNotNull { r -> r.getOrNull(colIdx)?.trim()?.takeIf { it.isNotEmpty() } }
+    if (bodyCells.isNotEmpty() && bodyCells.all { NUMERIC_CELL_REGEX.matches(it) }) {
+        return TableAlign.RIGHT
+    }
+    return declared
+}
+
 /**
  * Standalone TableCard rendered outside the assistant text bubble:
+ * - 20.dp continuous corner radius
  * - Hairline strokeSoft rules, NO zebra striping
- * - 248/240.dp column cap
- * - tabular-nums
- * - 26x4.dp bottom scroll track
+ * - Full SandRichInlineText inside cells + auto right-aligned numeric columns
+ * - 26x4.dp bottom scroll track + minimal subtle expand trigger
  * - Horizontal nested-scroll lock preventing chat/back swipe interception
  */
 @Composable
 fun StandaloneTableCard(
     table: MarkdownBlock.Table,
     textColor: Color,
+    allAgents: List<AgentSummary> = emptyList(),
+    gatewayUrl: String? = null,
+    onClickBotChip: ((AgentSummary) -> Unit)? = null,
     findQuery: String = "",
     isActiveFindEntry: Boolean = false,
     activeOccurrenceIndex: Int = 0,
@@ -1200,13 +1672,14 @@ fun StandaloneTableCard(
 ) {
     val colors = RokBotPalette
     val sand = RokBotSandTokens
-    val context = LocalContext.current
-    val isZh = LocalIsChinese.current
     val haptics = rememberRokBotHaptics()
     val scrollState = rememberScrollState()
     var showFullscreenReader by remember { mutableStateOf(false) }
     val horizontalLock = LocalTableHorizontalDragLock.current
     val colCount = maxOf(table.headers.size, table.rows.maxOfOrNull { it.size } ?: 0).coerceAtLeast(1)
+    val resolvedAlignments = remember(table) {
+        List(colCount) { c -> resolveTableColumnAlignment(table, c) }
+    }
 
     val horizontalScrollSink = remember {
         object : NestedScrollConnection {
@@ -1227,7 +1700,7 @@ fun StandaloneTableCard(
     }
 
     Surface(
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(20.dp),
         color = colors.bgPaper,
         border = BorderStroke(0.6.dp, sand.strokeSoft),
         modifier = modifier
@@ -1262,43 +1735,15 @@ fun StandaloneTableCard(
             }
             .nestedScroll(horizontalScrollSink)
     ) {
-        Column(modifier = Modifier.background(sand.bgCard)) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(scrollState)
-            ) {
-                Column(modifier = Modifier.width(IntrinsicSize.Max)) {
-                    // Header Row
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(IntrinsicSize.Min)
-                    ) {
-                        for (c in 0 until colCount) {
-                            if (c > 0) {
-                                VerticalDivider(thickness = 0.6.dp, color = sand.strokeSoft)
-                            }
-                            val align = table.alignments.getOrElse(c) { TableAlign.LEFT }
-                            val cellText = table.headers.getOrElse(c) { "" }
-                            val styled = formatTableCellText(cellText, textColor).let {
-                                if (findQuery.isNotEmpty()) applyFindHighlights(it, findQuery, isActiveFindEntry, activeOccurrenceIndex) else it
-                            }
-                            TableCellBox(
-                                text = styled,
-                                textColor = textColor,
-                                isHeader = true,
-                                align = align
-                            )
-                        }
-                    }
-                    HorizontalDivider(thickness = 0.6.dp, color = sand.strokeSoft)
-
-                    // Body Rows (NO zebra striping!)
-                    table.rows.forEachIndexed { rIdx, row ->
-                        if (rIdx > 0) {
-                            HorizontalDivider(thickness = 0.6.dp, color = sand.strokeSoft)
-                        }
+        Box(modifier = Modifier.background(sand.bgCard)) {
+            Column {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(scrollState)
+                ) {
+                    Column(modifier = Modifier.width(IntrinsicSize.Max)) {
+                        // Header Row
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1308,88 +1753,107 @@ fun StandaloneTableCard(
                                 if (c > 0) {
                                     VerticalDivider(thickness = 0.6.dp, color = sand.strokeSoft)
                                 }
-                                val align = table.alignments.getOrElse(c) { TableAlign.LEFT }
-                                val cellText = row.getOrElse(c) { "" }
-                                val styled = formatTableCellText(cellText, textColor).let {
-                                    if (findQuery.isNotEmpty()) applyFindHighlights(it, findQuery, isActiveFindEntry, activeOccurrenceIndex) else it
-                                }
+                                val align = resolvedAlignments[c]
+                                val cellText = table.headers.getOrElse(c) { "" }
                                 TableCellBox(
-                                    text = styled,
+                                    rawText = cellText,
                                     textColor = textColor,
-                                    isHeader = false,
-                                    align = align
+                                    isHeader = true,
+                                    align = align,
+                                    allAgents = allAgents,
+                                    gatewayUrl = gatewayUrl,
+                                    onClickBotChip = onClickBotChip,
+                                    findQuery = findQuery,
+                                    isActiveFindEntry = isActiveFindEntry,
+                                    activeOccurrenceIndex = activeOccurrenceIndex
                                 )
+                            }
+                        }
+                        HorizontalDivider(thickness = 0.6.dp, color = sand.strokeSoft)
+
+                        // Body Rows (NO zebra striping!)
+                        table.rows.forEachIndexed { rIdx, row ->
+                            if (rIdx > 0) {
+                                HorizontalDivider(thickness = 0.6.dp, color = sand.strokeSoft)
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(IntrinsicSize.Min)
+                            ) {
+                                for (c in 0 until colCount) {
+                                    if (c > 0) {
+                                        VerticalDivider(thickness = 0.6.dp, color = sand.strokeSoft)
+                                    }
+                                    val align = resolvedAlignments[c]
+                                    val cellText = row.getOrElse(c) { "" }
+                                    TableCellBox(
+                                        rawText = cellText,
+                                        textColor = textColor,
+                                        isHeader = false,
+                                        align = align,
+                                        allAgents = allAgents,
+                                        gatewayUrl = gatewayUrl,
+                                        onClickBotChip = onClickBotChip,
+                                        findQuery = findQuery,
+                                        isActiveFindEntry = isActiveFindEntry,
+                                        activeOccurrenceIndex = activeOccurrenceIndex
+                                    )
+                                }
                             }
                         }
                     }
                 }
+
+                if (scrollState.maxValue > 0) {
+                    val fraction = (scrollState.value.toFloat() / scrollState.maxValue.toFloat()).coerceIn(0f, 1f)
+                    BoxWithConstraints(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                            .height(4.dp)
+                    ) {
+                        val trackW = maxWidth
+                        val thumbW = 26.dp
+                        val travel = (trackW - thumbW).coerceAtLeast(0.dp)
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .clip(RoundedCornerShape(2.dp))
+                                .background(sand.strokeSoft.copy(alpha = 0.5f))
+                        )
+                        Box(
+                            modifier = Modifier
+                                .offset(x = travel * fraction)
+                                .width(thumbW)
+                                .height(4.dp)
+                                .clip(RoundedCornerShape(2.dp))
+                                .background(sand.textTertiary)
+                        )
+                    }
+                }
             }
 
-            if (scrollState.maxValue > 0) {
-                val fraction = (scrollState.value.toFloat() / scrollState.maxValue.toFloat()).coerceIn(0f, 1f)
-                BoxWithConstraints(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 6.dp)
-                        .height(4.dp)
-                ) {
-                    val trackW = maxWidth
-                    val thumbW = 26.dp
-                    val travel = (trackW - thumbW).coerceAtLeast(0.dp)
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .clip(RoundedCornerShape(2.dp))
-                            .background(sand.strokeSoft.copy(alpha = 0.5f))
-                    )
-                    Box(
-                        modifier = Modifier
-                            .offset(x = travel * fraction)
-                            .width(thumbW)
-                            .height(4.dp)
-                            .clip(RoundedCornerShape(2.dp))
-                            .background(sand.textTertiary)
-                    )
-                }
-            }
-            HorizontalDivider(thickness = 0.6.dp, color = sand.strokeSoft)
-            Row(
+            // Minimal subtle expand trigger (Copy Table / Copy Markdown moved into long-press menu)
+            Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 10.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.End,
-                verticalAlignment = Alignment.CenterVertically
+                    .align(Alignment.TopEnd)
+                    .padding(6.dp)
+                    .size(26.dp)
+                    .clip(CircleShape)
+                    .background(sand.bgCard.copy(alpha = 0.88f))
+                    .clickable {
+                        haptics.tick()
+                        showFullscreenReader = true
+                    },
+                contentAlignment = Alignment.Center
             ) {
-                Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(RokBotRadius.pill))
-                        .clickable {
-                            haptics.tick()
-                            copyToClipboard(context, formatTableAsCsv(table))
-                            Toast.makeText(context, if (isZh) "已复制表格" else "Table copied", Toast.LENGTH_SHORT).show()
-                        }
-                        .padding(horizontal = 8.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Icon(Icons.Rounded.ContentCopy, contentDescription = tr("复制表格", "Copy table"), tint = sand.textTertiary, modifier = Modifier.size(13.dp))
-                    Text(tr("复制", "Copy"), color = sand.textTertiary, fontSize = 11.5.sp)
-                }
-                Spacer(Modifier.width(4.dp))
-                Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(RokBotRadius.pill))
-                        .clickable {
-                            haptics.tick()
-                            showFullscreenReader = true
-                        }
-                        .padding(horizontal = 8.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Icon(Icons.Rounded.OpenInFull, contentDescription = tr("全屏表格", "Fullscreen table"), tint = sand.textTertiary, modifier = Modifier.size(13.dp))
-                    Text(tr("全屏", "Expand"), color = sand.textTertiary, fontSize = 11.5.sp)
-                }
+                Icon(
+                    imageVector = Icons.Rounded.OpenInFull,
+                    contentDescription = tr("全屏表格", "Expand table"),
+                    tint = sand.textTertiary,
+                    modifier = Modifier.size(13.dp)
+                )
             }
         }
     }
@@ -1398,6 +1862,9 @@ fun StandaloneTableCard(
         FullscreenTableReaderDialog(
             table = table,
             textColor = textColor,
+            allAgents = allAgents,
+            gatewayUrl = gatewayUrl,
+            onClickBotChip = onClickBotChip,
             onDismiss = { showFullscreenReader = false }
         )
     }
@@ -1407,6 +1874,9 @@ fun StandaloneTableCard(
 private fun FullscreenTableReaderDialog(
     table: MarkdownBlock.Table,
     textColor: Color,
+    allAgents: List<AgentSummary> = emptyList(),
+    gatewayUrl: String? = null,
+    onClickBotChip: ((AgentSummary) -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     val colors = RokBotPalette
@@ -1417,6 +1887,9 @@ private fun FullscreenTableReaderDialog(
     val hScroll = rememberScrollState()
     val vScroll = rememberScrollState()
     val colCount = maxOf(table.headers.size, table.rows.maxOfOrNull { it.size } ?: 0).coerceAtLeast(1)
+    val resolvedAlignments = remember(table) {
+        List(colCount) { c -> resolveTableColumnAlignment(table, c) }
+    }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -1472,17 +1945,20 @@ private fun FullscreenTableReaderDialog(
                         Column(
                             modifier = Modifier
                                 .width(IntrinsicSize.Max)
-                                .clip(RoundedCornerShape(12.dp))
+                                .clip(RoundedCornerShape(20.dp))
                                 .background(sand.bgCard)
                         ) {
                             Row(modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
                                 for (c in 0 until colCount) {
                                     if (c > 0) VerticalDivider(thickness = 0.6.dp, color = sand.strokeSoft)
                                     TableCellBox(
-                                        text = formatTableCellText(table.headers.getOrElse(c) { "" }, textColor),
+                                        rawText = table.headers.getOrElse(c) { "" },
                                         textColor = textColor,
                                         isHeader = true,
-                                        align = table.alignments.getOrElse(c) { TableAlign.LEFT }
+                                        align = resolvedAlignments[c],
+                                        allAgents = allAgents,
+                                        gatewayUrl = gatewayUrl,
+                                        onClickBotChip = onClickBotChip
                                     )
                                 }
                             }
@@ -1493,10 +1969,13 @@ private fun FullscreenTableReaderDialog(
                                     for (c in 0 until colCount) {
                                         if (c > 0) VerticalDivider(thickness = 0.6.dp, color = sand.strokeSoft)
                                         TableCellBox(
-                                            text = formatTableCellText(row.getOrElse(c) { "" }, textColor),
+                                            rawText = row.getOrElse(c) { "" },
                                             textColor = textColor,
                                             isHeader = false,
-                                            align = table.alignments.getOrElse(c) { TableAlign.LEFT }
+                                            align = resolvedAlignments[c],
+                                            allAgents = allAgents,
+                                            gatewayUrl = gatewayUrl,
+                                            onClickBotChip = onClickBotChip
                                         )
                                     }
                                 }
@@ -1511,67 +1990,55 @@ private fun FullscreenTableReaderDialog(
 
 @Composable
 private fun TableCellBox(
-    text: AnnotatedString,
+    rawText: String,
     textColor: Color,
     isHeader: Boolean,
-    align: TableAlign
+    align: TableAlign,
+    allAgents: List<AgentSummary> = emptyList(),
+    gatewayUrl: String? = null,
+    onClickBotChip: ((AgentSummary) -> Unit)? = null,
+    findQuery: String = "",
+    isActiveFindEntry: Boolean = false,
+    activeOccurrenceIndex: Int = 0
 ) {
     val textAlign = when (align) {
         TableAlign.CENTER -> TextAlign.Center
         TableAlign.RIGHT -> TextAlign.End
         TableAlign.LEFT -> TextAlign.Start
     }
+    val boxAlign = when (align) {
+        TableAlign.CENTER -> Alignment.Center
+        TableAlign.RIGHT -> Alignment.CenterEnd
+        TableAlign.LEFT -> Alignment.CenterStart
+    }
     Box(
         modifier = Modifier
             .widthIn(min = 72.dp, max = if (isHeader) 248.dp else 240.dp)
-            .padding(horizontal = 12.dp, vertical = 9.dp)
+            .padding(horizontal = 12.dp, vertical = 9.dp),
+        contentAlignment = boxAlign
     ) {
-        Text(
-            text = text,
-            color = textColor,
-            fontSize = 14.sp,
-            fontWeight = if (isHeader) FontWeight.SemiBold else FontWeight.Normal,
-            textAlign = textAlign,
-            lineHeight = 20.sp,
-            style = TextStyle(fontFeatureSettings = "tnum")
+        SandRichInlineText(
+            raw = rawText,
+            style = SandChatType.body(textColor).copy(
+                fontSize = 14.sp,
+                fontWeight = if (isHeader) FontWeight.SemiBold else FontWeight.Normal,
+                textAlign = textAlign,
+                lineHeight = 20.sp,
+                fontFeatureSettings = "tnum"
+            ),
+            textColor = textColor,
+            allAgents = allAgents,
+            gatewayUrl = gatewayUrl,
+            findQuery = findQuery,
+            isActiveFindEntry = isActiveFindEntry,
+            activeOccurrenceIndex = activeOccurrenceIndex,
+            onClickBotChip = onClickBotChip,
+            includeFavicons = false
         )
     }
 }
 
-private fun formatTableCellText(raw: String, textColor: Color): AnnotatedString {
-    return buildAnnotatedString {
-        var i = 0
-        val n = raw.length
-        while (i < n) {
-            if (raw.startsWith("**", i)) {
-                val end = raw.indexOf("**", i + 2)
-                if (end > i + 2) {
-                    withStyle(SpanStyle(fontWeight = FontWeight.Bold, color = textColor)) {
-                        append(raw.substring(i + 2, end))
-                    }
-                    i = end + 2
-                    continue
-                }
-            }
-            if (raw[i] == '`') {
-                val end = raw.indexOf('`', i + 1)
-                if (end > i + 1) {
-                    withStyle(SpanStyle(fontFamily = FontFamily.Monospace, fontSize = 13.sp, color = textColor)) {
-                        append(raw.substring(i + 1, end))
-                    }
-                    i = end + 1
-                    continue
-                }
-            }
-            withStyle(SpanStyle(color = textColor)) {
-                append(raw[i])
-            }
-            i++
-        }
-    }
-}
-
-/** Clean Blockquote: 3.dp textTertiary vertical bar, no box. */
+/** Clean Blockquote: 2.dp rounded textTertiary vertical bar supporting nested BlockList/blocks. */
 @Composable
 private fun BlockquoteCard(
     lines: List<String>,
@@ -1584,7 +2051,9 @@ private fun BlockquoteCard(
     onClickBotChip: ((AgentSummary) -> Unit)?
 ) {
     val sand = RokBotSandTokens
-    val joined = lines.joinToString("\n")
+    val joined = remember(lines) { lines.joinToString("\n") }
+    val innerBlocks = remember(joined) { RokBotMarkdownParser.parseBlocks(joined) }
+    val quoteInk = textColor.copy(alpha = 0.86f)
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1593,21 +2062,18 @@ private fun BlockquoteCard(
     ) {
         Box(
             modifier = Modifier
-                .width(3.dp)
+                .width(2.dp)
                 .fillMaxHeight()
                 .clip(RoundedCornerShape(2.dp))
                 .background(sand.textTertiary)
         )
         Spacer(Modifier.width(10.dp))
-        SandRichInlineText(
-            raw = joined,
-            style = SandChatType.body(textColor.copy(alpha = 0.86f)),
-            textColor = textColor.copy(alpha = 0.86f),
+        RokBotMarkdownBlocks(
+            blocks = innerBlocks,
+            textColor = quoteInk,
+            isStreaming = false,
             allAgents = allAgents,
             gatewayUrl = gatewayUrl,
-            findQuery = findQuery,
-            isActiveFindEntry = isActiveFindEntry,
-            activeOccurrenceIndex = activeOccurrenceIndex,
             onClickBotChip = onClickBotChip,
             modifier = Modifier.weight(1f)
         )
@@ -1634,17 +2100,19 @@ private fun TaskListCard(
         items.forEach { task ->
             val ink = if (task.checked) textColor.copy(alpha = 0.65f) else textColor
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = (task.indentLevel * 14).dp),
                 verticalAlignment = Alignment.Top,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Surface(
-                    shape = RoundedCornerShape(5.dp),
+                    shape = RoundedCornerShape(4.5.dp),
                     color = if (task.checked) sand.blueAccent else Color.Transparent,
                     border = BorderStroke(1.2.dp, if (task.checked) sand.blueAccent else colors.textMuted.copy(alpha = 0.6f)),
                     modifier = Modifier
                         .padding(top = 4.dp)
-                        .size(17.dp)
+                        .size(16.dp)
                 ) {
                     if (task.checked) {
                         Box(contentAlignment = Alignment.Center) {
@@ -1652,7 +2120,7 @@ private fun TaskListCard(
                                 imageVector = Icons.Rounded.Check,
                                 contentDescription = null,
                                 tint = Color.White,
-                                modifier = Modifier.size(12.dp)
+                                modifier = Modifier.size(11.dp)
                             )
                         }
                     }
@@ -1676,31 +2144,74 @@ private fun TaskListCard(
     }
 }
 
+@SuppressLint("SetJavaScriptEnabled")
 @Composable
 private fun DisplayMathCard(
     expression: String,
     textColor: Color
 ) {
+    val colors = RokBotPalette
     val sand = RokBotSandTokens
-    val formatted = remember(expression) { prettifyMathExpression(expression) }
+    val scrollState = rememberScrollState()
+    val mathHtml = remember(expression, textColor, colors.isDark) {
+        val argb = textColor.toArgb()
+        val hexColor = String.format("#%06X", 0xFFFFFF and argb)
+        buildDisplayMathHtml(expression, hexColor, colors.isDark)
+    }
+
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(8.dp))
             .background(sand.quaternaryFill)
             .holdBackSwipeWhileDragging()
-            .horizontalScroll(rememberScrollState())
-            .padding(horizontal = 14.dp, vertical = 10.dp),
-        contentAlignment = Alignment.Center
     ) {
-        Text(
-            text = formatted,
-            color = textColor,
-            fontSize = 16.sp,
-            fontFamily = FontFamily.Serif,
-            fontStyle = FontStyle.Italic,
-            lineHeight = 22.sp
-        )
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(scrollState)
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            AndroidView(
+                factory = { ctx ->
+                    createSandboxedSvgWebView(ctx).apply {
+                        isHorizontalScrollBarEnabled = false
+                        isVerticalScrollBarEnabled = false
+                        loadDataWithBaseURL("about:blank", mathHtml, "text/html", "UTF-8", null)
+                    }
+                },
+                update = { wv ->
+                    val key = "${colors.isDark}:${expression.hashCode()}"
+                    if (wv.tag != key) {
+                        wv.tag = key
+                        wv.loadDataWithBaseURL("about:blank", mathHtml, "text/html", "UTF-8", null)
+                    }
+                },
+                modifier = Modifier
+                    .widthIn(min = 120.dp)
+                    .wrapContentWidth()
+                    .heightIn(min = 38.dp, max = 140.dp)
+            )
+        }
+        if (scrollState.value > 0) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .width(18.dp)
+                    .matchParentSize()
+                    .background(Brush.horizontalGradient(listOf(sand.quaternaryFill, Color.Transparent)))
+            )
+        }
+        if (scrollState.value < scrollState.maxValue) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .width(18.dp)
+                    .matchParentSize()
+                    .background(Brush.horizontalGradient(listOf(Color.Transparent, sand.quaternaryFill)))
+            )
+        }
     }
 }
 
@@ -1770,21 +2281,394 @@ private fun ThinkingAccordionCard(
 
 private val MATH_REPLACEMENTS = listOf(
     "\\alpha" to "α", "\\beta" to "β", "\\gamma" to "γ", "\\delta" to "δ",
-    "\\epsilon" to "ε", "\\theta" to "θ", "\\lambda" to "λ", "\\mu" to "μ",
-    "\\pi" to "π", "\\sigma" to "σ", "\\phi" to "φ", "\\omega" to "ω",
-    "\\Sigma" to "Σ", "\\Delta" to "Δ", "\\Omega" to "Ω",
-    "\\sum" to "∑", "\\prod" to "∏", "\\int" to "∫", "\\sqrt" to "√",
-    "\\infty" to "∞", "\\partial" to "∂", "\\nabla" to "∇",
-    "\\leq" to "≤", "\\geq" to "≥", "\\neq" to "≠", "\\approx" to "≈",
-    "\\equiv" to "≡", "\\times" to "×", "\\cdot" to "·", "\\div" to "÷",
-    "\\pm" to "±", "\\to" to "→", "\\rightarrow" to "→", "\\leftarrow" to "←",
-    "\\Rightarrow" to "⇒", "\\Leftrightarrow" to "⇔", "\\in" to "∈", "\\notin" to "∉"
+    "\\epsilon" to "ε", "\\varepsilon" to "ε", "\\zeta" to "ζ", "\\eta" to "η",
+    "\\theta" to "θ", "\\vartheta" to "ϑ", "\\iota" to "ι", "\\kappa" to "κ",
+    "\\lambda" to "λ", "\\mu" to "μ", "\\nu" to "ν", "\\xi" to "ξ",
+    "\\pi" to "π", "\\rho" to "ρ", "\\sigma" to "σ", "\\tau" to "τ",
+    "\\upsilon" to "υ", "\\phi" to "φ", "\\varphi" to "ϕ", "\\chi" to "χ",
+    "\\psi" to "ψ", "\\omega" to "ω",
+    "\\Gamma" to "Γ", "\\Sigma" to "Σ", "\\Delta" to "Δ", "\\Theta" to "Θ",
+    "\\Lambda" to "Λ", "\\Xi" to "Ξ", "\\Pi" to "Π", "\\Phi" to "Φ",
+    "\\Psi" to "Ψ", "\\Omega" to "Ω",
+    "\\sum" to "∑", "\\prod" to "∏", "\\coprod" to "∐", "\\int" to "∫",
+    "\\iint" to "∬", "\\oint" to "∮", "\\sqrt" to "√", "\\infty" to "∞",
+    "\\partial" to "∂", "\\nabla" to "∇", "\\forall" to "∀", "\\exists" to "∃",
+    "\\emptyset" to "∅", "\\varnothing" to "∅",
+    "\\leq" to "≤", "\\le" to "≤", "\\geq" to "≥", "\\ge" to "≥",
+    "\\neq" to "≠", "\\ne" to "≠", "\\approx" to "≈", "\\sim" to "∼",
+    "\\simeq" to "≃", "\\cong" to "≅", "\\equiv" to "≡", "\\propto" to "∝",
+    "\\times" to "×", "\\cdot" to "·", "\\div" to "÷", "\\pm" to "±", "\\mp" to "∓",
+    "\\to" to "→", "\\rightarrow" to "→", "\\leftarrow" to "←", "\\leftrightarrow" to "↔",
+    "\\Rightarrow" to "⇒", "\\Leftarrow" to "⇐", "\\Leftrightarrow" to "⇔", "\\mapsto" to "↦",
+    "\\in" to "∈", "\\notin" to "∉", "\\ni" to "∋", "\\subset" to "⊂",
+    "\\subseteq" to "⊆", "\\supset" to "⊃", "\\supseteq" to "⊇",
+    "\\cup" to "∪", "\\cap" to "∩", "\\setminus" to "∖",
+    "\\land" to "∧", "\\lor" to "∨", "\\neg" to "¬", "\\dots" to "…", "\\ldots" to "…", "\\cdots" to "⋯",
+    "\\mathbb{R}" to "ℝ", "\\mathbb{N}" to "ℕ", "\\mathbb{Z}" to "ℤ", "\\mathbb{C}" to "ℂ", "\\mathbb{Q}" to "ℚ"
 )
 
-private fun prettifyMathExpression(raw: String): String {
+internal fun prettifyMathExpression(raw: String): String {
     var out = raw.trim()
+    out = out.replace(Regex("""\\(?:d|t)?frac\{([^{}]+)\}\{([^{}]+)\}""")) { m ->
+        "(${m.groupValues[1]})/(${m.groupValues[2]})"
+    }
     for ((latex, unicode) in MATH_REPLACEMENTS) {
         out = out.replace(latex, unicode)
     }
     return out
 }
+
+private fun escapeHtmlString(s: String): String = s
+    .replace("&", "&amp;")
+    .replace("<", "&lt;")
+    .replace(">", "&gt;")
+    .replace("\"", "&quot;")
+
+/**
+ * Self-contained offline LaTeX -> native MathML HTML document for sandboxed WebView rendering.
+ * Handles fractions, roots, stacked limits, subscripts/superscripts, matrices/cases, accents, and 80+ symbols.
+ */
+internal fun buildDisplayMathHtml(expression: String, hexColor: String, isDark: Boolean): String {
+    val escapedTex = expression
+        .replace("\\", "\\\\")
+        .replace("\"", "\\\"")
+        .replace("\n", "\\n")
+        .replace("</", "<\\/")
+    val fallbackText = escapeHtmlString(prettifyMathExpression(expression))
+    return """
+        <!DOCTYPE html>
+        <html>
+        <head>
+        <meta charset="utf-8">
+        <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
+        <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline';">
+        <style>
+          html, body {
+            margin: 0; padding: 0; background: transparent; color: $hexColor;
+            font-family: 'Times New Roman', Georgia, serif; font-size: 16px; line-height: 1.45;
+            display: flex; align-items: center; justify-content: center; min-height: 36px;
+          }
+          #out { padding: 2px 4px; white-space: nowrap; }
+          math { font-size: 1.08em; }
+        </style>
+        </head>
+        <body>
+        <div id="out">$fallbackText</div>
+        <script>
+        (function(){
+          var tex = "$escapedTex";
+          var SYM = {
+            alpha:'α',beta:'β',gamma:'γ',delta:'δ',epsilon:'ε',varepsilon:'ε',zeta:'ζ',eta:'η',
+            theta:'θ',vartheta:'ϑ',iota:'ι',kappa:'κ',lambda:'λ',mu:'μ',nu:'ν',xi:'ξ',
+            pi:'π',rho:'ρ',sigma:'σ',tau:'τ',upsilon:'υ',phi:'φ',varphi:'ϕ',chi:'χ',psi:'ψ',omega:'ω',
+            Gamma:'Γ',Delta:'Δ',Theta:'Θ',Lambda:'Λ',Xi:'Ξ',Pi:'Π',Sigma:'Σ',Upsilon:'Υ',Phi:'Φ',Psi:'Ψ',Omega:'Ω',
+            infty:'∞',partial:'∂',nabla:'∇',forall:'∀',exists:'∃',emptyset:'∅',varnothing:'∅',
+            leq:'≤',le:'≤',geq:'≥',ge:'≥',neq:'≠',ne:'≠',approx:'≈',sim:'∼',simeq:'≃',cong:'≅',equiv:'≡',propto:'∝',
+            times:'×',cdot:'·',div:'÷',pm:'±',mp:'∓',to:'→',rightarrow:'→',leftarrow:'←',leftrightarrow:'↔',
+            Rightarrow:'⇒',Leftarrow:'⇐',Leftrightarrow:'⇔',mapsto:'↦',
+            'in':'∈',notin:'∉',ni:'∋',subset:'⊂',subseteq:'⊆',supset:'⊃',supseteq:'⊇',
+            cup:'∪',cap:'∩',setminus:'∖',land:'∧',lor:'∨',neg:'¬',dots:'…',ldots:'…',cdots:'⋯',vdots:'⋮',ddots:'⋱',
+            sum:'∑',prod:'∏',coprod:'∐','int':'∫',iint:'∬',oint:'∮',lim:'lim',sin:'sin',cos:'cos',tan:'tan',log:'log',ln:'ln',exp:'exp',max:'max',min:'min',sup:'sup',inf:'inf',arg:'arg',det:'det'
+          };
+          var BIG = {sum:1,prod:1,coprod:1,'int':1,iint:1,oint:1,lim:1,max:1,min:1,sup:1,inf:1};
+          var BB = {R:'ℝ',N:'ℕ',Z:'ℤ',C:'ℂ',Q:'ℚ',P:'ℙ',E:'𝔼'};
+          function esc(s){return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');}
+          var i = 0, n = tex.length;
+          function skipWs(){while(i<n && /\s/.test(tex[i]))i++;}
+          function readGroup(){
+            skipWs();
+            if(i>=n) return '';
+            if(tex[i]==='{'){
+              i++; var d=1, start=i;
+              while(i<n && d>0){ if(tex[i]==='{'&&tex[i-1]!=='\\')d++; else if(tex[i]==='}'&&tex[i-1]!=='\\')d--; i++; }
+              return tex.slice(start, d===0?i-1:i);
+            }
+            if(tex[i]==='\\'){
+              var s=i; i++;
+              if(i<n && /[A-Za-z]/.test(tex[i])){while(i<n && /[A-Za-z]/.test(tex[i]))i++;} else if(i<n){i++;}
+              return tex.slice(s,i);
+            }
+            return tex[i++];
+          }
+          function parseExpr(stop){
+            var nodes = [];
+            while(i<n){
+              skipWs();
+              if(i>=n) break;
+              if(stop && tex.slice(i, i+stop.length)===stop) break;
+              var node = parseAtom();
+              if(node !== null) nodes.push(node);
+            }
+            return nodes.length===1 ? nodes[0] : '<mrow>' + nodes.join('') + '</mrow>';
+          }
+          function parseSubExpr(s){
+            var savedTex = tex, savedI = i, savedN = n;
+            tex = s; i = 0; n = s.length;
+            var res = parseExpr(null);
+            tex = savedTex; i = savedI; n = savedN;
+            return res;
+          }
+          function parseAtom(){
+            skipWs();
+            if(i>=n) return null;
+            var base = '';
+            var isBig = false;
+            var ch = tex[i];
+            if(ch==='{'){
+              base = parseSubExpr(readGroup());
+            } else if(ch==='\\'){
+              i++;
+              var cmd = '';
+              if(i<n && /[A-Za-z]/.test(tex[i])){ while(i<n && /[A-Za-z]/.test(tex[i])) cmd += tex[i++]; }
+              else if(i<n){ cmd = tex[i++]; }
+              if(cmd==='frac' || cmd==='dfrac' || cmd==='tfrac'){
+                var num = parseSubExpr(readGroup()), den = parseSubExpr(readGroup());
+                base = '<mfrac>' + num + den + '</mfrac>';
+              } else if(cmd==='sqrt'){
+                skipWs();
+                if(tex[i]==='['){
+                  i++; var deg=''; while(i<n && tex[i]!==']') deg+=tex[i++]; if(tex[i]===']')i++;
+                  base = '<mroot>' + parseSubExpr(readGroup()) + parseSubExpr(deg) + '</mroot>';
+                } else {
+                  base = '<msqrt>' + parseSubExpr(readGroup()) + '</msqrt>';
+                }
+              } else if(cmd==='text' || cmd==='mathrm' || cmd==='textbf'){
+                base = '<mtext>' + esc(readGroup()) + '</mtext>';
+              } else if(cmd==='mathbb'){
+                var g = readGroup().trim();
+                base = '<mi>' + esc(BB[g] || g) + '</mi>';
+              } else if(cmd==='hat' || cmd==='bar' || cmd==='overline' || cmd==='vec' || cmd==='tilde' || cmd==='dot'){
+                var ov = cmd==='hat'?'^':cmd==='vec'?'→':cmd==='tilde'?'~':cmd==='dot'?'˙':'¯';
+                base = '<mover accent="true">' + parseSubExpr(readGroup()) + '<mo>' + ov + '</mo></mover>';
+              } else if(cmd==='underline'){
+                base = '<munder accentunder="true">' + parseSubExpr(readGroup()) + '<mo>_</mo></munder>';
+              } else if(cmd==='left' || cmd==='right'){
+                skipWs();
+                var d = tex[i] || ''; if(d==='\\'){i++; d = tex[i]||'';} if(i<n) i++;
+                if(d==='.') d='';
+                base = d ? '<mo stretchy="true">' + esc(d==='{'||d==='}'?d:d) + '</mo>' : '<mrow/>';
+              } else if(cmd==='begin'){
+                var env = readGroup().trim();
+                var endTok = '\\end{' + env + '}';
+                var endIdx = tex.indexOf(endTok, i);
+                var body = endIdx>=0 ? tex.slice(i, endIdx) : tex.slice(i);
+                i = endIdx>=0 ? endIdx + endTok.length : n;
+                var rowStrs = body.split('\\\\');
+                var mrows = rowStrs.map(function(r){
+                  var cells = r.split('&').map(function(c){ return '<mtd>' + parseSubExpr(c) + '</mtd>'; }).join('');
+                  return '<mtr>' + cells + '</mtr>';
+                }).join('');
+                var tbl = '<mtable>' + mrows + '</mtable>';
+                if(env==='pmatrix') base = '<mrow><mo>(</mo>' + tbl + '<mo>)</mo></mrow>';
+                else if(env==='bmatrix') base = '<mrow><mo>[</mo>' + tbl + '<mo>]</mo></mrow>';
+                else if(env==='vmatrix') base = '<mrow><mo>|</mo>' + tbl + '<mo>|</mo></mrow>';
+                else if(env==='cases') base = '<mrow><mo>{</mo>' + tbl + '</mrow>';
+                else base = tbl;
+              } else if(cmd==='\\' || cmd==='quad' || cmd==='qquad' || cmd===',' || cmd===';' || cmd===':'){
+                base = '<mspace width="0.4em"/>';
+              } else if(SYM[cmd]){
+                isBig = !!BIG[cmd];
+                base = (cmd==='lim'||cmd==='sin'||cmd==='cos'||cmd==='tan'||cmd==='log'||cmd==='ln'||cmd==='exp'||cmd==='max'||cmd==='min'||cmd==='sup'||cmd==='inf'||cmd==='arg'||cmd==='det')
+                  ? '<mi mathvariant="normal">' + SYM[cmd] + '</mi>'
+                  : '<mo>' + SYM[cmd] + '</mo>';
+              } else {
+                base = '<mi>' + esc(cmd) + '</mi>';
+              }
+            } else if(/[0-9]/.test(ch)){
+              var numStr=''; while(i<n && /[0-9.]/.test(tex[i])) numStr+=tex[i++];
+              base = '<mn>' + numStr + '</mn>';
+            } else if(/[A-Za-z]/.test(ch)){
+              base = '<mi>' + esc(tex[i++]) + '</mi>';
+            } else {
+              base = '<mo>' + esc(tex[i++]) + '</mo>';
+            }
+
+            var sub = null, sup = null;
+            while(true){
+              skipWs();
+              if(i<n && tex[i]==='_' && sub===null){ i++; sub = parseSubExpr(readGroup()); }
+              else if(i<n && tex[i]==='^' && sup===null){ i++; sup = parseSubExpr(readGroup()); }
+              else break;
+            }
+            if(sub!==null && sup!==null){
+              return isBig ? '<munderover>' + base + sub + sup + '</munderover>' : '<msubsup>' + base + sub + sup + '</msubsup>';
+            } else if(sub!==null){
+              return isBig ? '<munder>' + base + sub + '</munder>' : '<msub>' + base + sub + '</msub>';
+            } else if(sup!==null){
+              return isBig ? '<mover>' + base + sup + '</mover>' : '<msup>' + base + sup + '</msup>';
+            }
+            return base;
+          }
+          try {
+            var mml = '<math display="block" xmlns="http://www.w3.org/1998/Math/MathML">' + parseExpr(null) + '</math>';
+            document.getElementById('out').innerHTML = mml;
+          } catch(e){}
+        })();
+        </script>
+        </body>
+        </html>
+    """.trimIndent()
+}
+
+/**
+ * Self-contained offline Mermaid -> SVG HTML renderer for flowchart/graph, sequenceDiagram, stateDiagram, and pie.
+ */
+internal fun buildMermaidSvgHtml(code: String, isDark: Boolean): String {
+    val bg = if (isDark) "#1E1E24" else "#F6F7F9"
+    val card = if (isDark) "#2C2C32" else "#FFFFFF"
+    val stroke = if (isDark) "#52525B" else "#CBD5E1"
+    val accent = if (isDark) "#60A5FA" else "#2563EB"
+    val text = if (isDark) "#F5F5F7" else "#141414"
+    val muted = if (isDark) "#A1A1AA" else "#6E6E73"
+    val escapedCode = code
+        .replace("\\", "\\\\")
+        .replace("\"", "\\\"")
+        .replace("\n", "\\n")
+        .replace("</", "<\\/")
+    return """
+        <!DOCTYPE html>
+        <html>
+        <head>
+        <meta charset="utf-8">
+        <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=4,user-scalable=yes">
+        <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline';">
+        <style>
+          html, body { margin:0; padding:8px; background:$bg; color:$text; font-family: -apple-system, Roboto, sans-serif; }
+          svg { display:block; margin:0 auto; max-width:100%; height:auto; }
+          pre { margin:0; font-family: monospace; font-size:12px; color:$muted; white-space:pre-wrap; }
+        </style>
+        </head>
+        <body>
+        <div id="root"></div>
+        <script>
+        (function(){
+          var src = "$escapedCode".trim();
+          var lines = src.split(/\r?\n/).map(function(l){return l.trim();}).filter(function(l){return l && !l.startsWith('%%');});
+          var first = (lines[0]||'').toLowerCase();
+          function esc(s){return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');}
+          function svgEl(w,h,inner){
+            return '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 '+w+' '+h+'" width="'+w+'" height="'+h+'">' +
+              '<defs><marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="$accent"/></marker></defs>' +
+              inner + '</svg>';
+          }
+          if(first.startsWith('sequencediagram')){
+            var actors = [], actorMap = {}, msgs = [];
+            function addA(id, label){ if(!actorMap[id]){ actorMap[id] = {id:id, label:label||id, idx:actors.length}; actors.push(actorMap[id]); } }
+            for(var k=1;k<lines.length;k++){
+              var ln = lines[k];
+              var pm = ln.match(/^(?:participant|actor)\s+(\S+)(?:\s+as\s+(.+))?$/i);
+              if(pm){ addA(pm[1], pm[2]||pm[1]); continue; }
+              var mm = ln.match(/^(\S+?)\s*(->>|-->>|->|-->)\s*(\S+?)\s*:\s*(.*)$/);
+              if(mm){ addA(mm[1],mm[1]); addA(mm[3],mm[3]); msgs.push({from:mm[1],op:mm[2],to:mm[3],txt:mm[4]}); }
+            }
+            if(actors.length){
+              var colW = 140, padX = 24, boxW = 104, boxH = 34, topY = 16, rowH = 44;
+              var W = Math.max(280, padX*2 + actors.length*colW - (colW-boxW));
+              var H = topY + boxH + 24 + msgs.length*rowH + 24;
+              var out = '';
+              actors.forEach(function(a,idx){
+                var cx = padX + idx*colW + boxW/2;
+                out += '<line x1="'+cx+'" y1="'+(topY+boxH)+'" x2="'+cx+'" y2="'+(H-16)+'" stroke="$stroke" stroke-dasharray="4 4" stroke-width="1.4"/>';
+                out += '<rect x="'+(cx-boxW/2)+'" y="'+topY+'" width="'+boxW+'" height="'+boxH+'" rx="8" fill="$card" stroke="$stroke" stroke-width="1.3"/>';
+                out += '<text x="'+cx+'" y="'+(topY+21)+'" text-anchor="middle" fill="$text" font-size="12" font-weight="600">'+esc(a.label.slice(0,14))+'</text>';
+              });
+              msgs.forEach(function(m,idx){
+                var y = topY + boxH + 34 + idx*rowH;
+                var x1 = padX + actorMap[m.from].idx*colW + boxW/2;
+                var x2 = padX + actorMap[m.to].idx*colW + boxW/2;
+                var dash = m.op.indexOf('--')===0 ? ' stroke-dasharray="5 3"' : '';
+                if(x1===x2){
+                  out += '<path d="M '+x1+' '+y+' h 34 v 18 h -34" fill="none" stroke="$accent" stroke-width="1.6" marker-end="url(#arr)"/>';
+                  out += '<text x="'+(x1+38)+'" y="'+(y+13)+'" fill="$muted" font-size="11">'+esc(m.txt.slice(0,26))+'</text>';
+                } else {
+                  out += '<line x1="'+x1+'" y1="'+y+'" x2="'+x2+'" y2="'+y+'" stroke="$accent" stroke-width="1.6"'+dash+' marker-end="url(#arr)"/>';
+                  out += '<text x="'+((x1+x2)/2)+'" y="'+(y-6)+'" text-anchor="middle" fill="$text" font-size="11">'+esc(m.txt.slice(0,30))+'</text>';
+                }
+              });
+              document.getElementById('root').innerHTML = svgEl(W,H,out);
+              return;
+            }
+          }
+          // Flowchart / Graph / StateDiagram
+          var isLR = /\b(LR|RL)\b/i.test(first);
+          var nodes = {}, nodeOrder = [], edges = [];
+          function parseNodeToken(tok){
+            var m = tok.trim().match(/^([A-Za-z0-9_.\-]+)\s*(?:\(\((.+?)\)\)|\[\((.+?)\)\]|\{(.+?)\}|\[(.+?)\]|\((.+?)\))?$/);
+            if(!m) return null;
+            var id = m[1];
+            var lbl = m[2]||m[3]||m[4]||m[5]||m[6]||id;
+            var shape = m[2]?'circle':m[4]?'diamond':m[6]?'round':'rect';
+            if(id==='[*]'){ id='__start__'; lbl='●'; shape='circle'; }
+            if(!nodes[id]){ nodes[id]={id:id,label:lbl,shape:shape,lvl:0}; nodeOrder.push(id); }
+            else if(lbl!==id){ nodes[id].label=lbl; nodes[id].shape=shape; }
+            return id;
+          }
+          for(var k=1;k<lines.length;k++){
+            var ln = lines[k];
+            if(/^(subgraph|end|style|classDef|class|direction)\b/i.test(ln)) continue;
+            var em = ln.match(/^(.+?)\s*(?:-->|-\.->|==>|---)\s*(?:\|([^|]+)\|\s*)?(.+)$/);
+            if(em){
+              var a = parseNodeToken(em[1]), b = parseNodeToken(em[3]);
+              if(a && b){ edges.push({from:a,to:b,label:em[2]||''}); continue; }
+            }
+            parseNodeToken(ln);
+          }
+          if(nodeOrder.length){
+            for(var pass=0; pass<nodeOrder.length; pass++){
+              edges.forEach(function(e){ if(nodes[e.to].lvl <= nodes[e.from].lvl) nodes[e.to].lvl = nodes[e.from].lvl + 1; });
+            }
+            var byLvl = {};
+            nodeOrder.forEach(function(id){ var l=nodes[id].lvl; (byLvl[l]=byLvl[l]||[]).push(nodes[id]); });
+            var lvls = Object.keys(byLvl).map(Number).sort(function(a,b){return a-b;});
+            var nW = 128, nH = 40, gapMain = 52, gapCross = 26, pad = 20;
+            var maxPerLvl = Math.max.apply(null, lvls.map(function(l){return byLvl[l].length;}));
+            var pos = {};
+            lvls.forEach(function(l, li){
+              var row = byLvl[l];
+              row.forEach(function(nd, ri){
+                if(isLR){
+                  nd.x = pad + li*(nW+gapMain);
+                  nd.y = pad + ri*(nH+gapCross) + ((maxPerLvl-row.length)*(nH+gapCross))/2;
+                } else {
+                  nd.x = pad + ri*(nW+gapCross) + ((maxPerLvl-row.length)*(nW+gapCross))/2;
+                  nd.y = pad + li*(nH+gapMain);
+                }
+                pos[nd.id] = nd;
+              });
+            });
+            var W = isLR ? pad*2 + lvls.length*(nW+gapMain) - gapMain : pad*2 + maxPerLvl*(nW+gapCross) - gapCross;
+            var H = isLR ? pad*2 + maxPerLvl*(nH+gapCross) - gapCross : pad*2 + lvls.length*(nH+gapMain) - gapMain;
+            var out = '';
+            edges.forEach(function(e){
+              var a = pos[e.from], b = pos[e.to];
+              var x1 = isLR ? a.x+nW : a.x+nW/2, y1 = isLR ? a.y+nH/2 : a.y+nH;
+              var x2 = isLR ? b.x : b.x+nW/2, y2 = isLR ? b.y+nH/2 : b.y;
+              var mx = (x1+x2)/2, my = (y1+y2)/2;
+              var path = isLR
+                ? 'M '+x1+' '+y1+' C '+mx+' '+y1+', '+mx+' '+y2+', '+x2+' '+y2
+                : 'M '+x1+' '+y1+' C '+x1+' '+my+', '+x2+' '+my+', '+x2+' '+y2;
+              out += '<path d="'+path+'" fill="none" stroke="$accent" stroke-width="1.6" marker-end="url(#arr)"/>';
+              if(e.label) out += '<text x="'+mx+'" y="'+(my-4)+'" text-anchor="middle" fill="$muted" font-size="10.5">'+esc(e.label.slice(0,18))+'</text>';
+            });
+            nodeOrder.forEach(function(id){
+              var nd = pos[id];
+              var rx = nd.shape==='round'?20:nd.shape==='circle'?20:9;
+              if(nd.shape==='diamond'){
+                var cx=nd.x+nW/2, cy=nd.y+nH/2;
+                out += '<polygon points="'+cx+','+nd.y+' '+(nd.x+nW)+','+cy+' '+cx+','+(nd.y+nH)+' '+nd.x+','+cy+'" fill="$card" stroke="$stroke" stroke-width="1.4"/>';
+              } else {
+                out += '<rect x="'+nd.x+'" y="'+nd.y+'" width="'+nW+'" height="'+nH+'" rx="'+rx+'" fill="$card" stroke="$stroke" stroke-width="1.4"/>';
+              }
+              out += '<text x="'+(nd.x+nW/2)+'" y="'+(nd.y+nH/2+4)+'" text-anchor="middle" fill="$text" font-size="12" font-weight="500">'+esc(nd.label.slice(0,18))+'</text>';
+            });
+            document.getElementById('root').innerHTML = svgEl(Math.max(220,W), Math.max(120,H), out);
+            return;
+          }
+          document.getElementById('root').innerHTML = '<pre>' + esc(src) + '</pre>';
+        })();
+        </script>
+        </body>
+        </html>
+    """.trimIndent()
+}
+

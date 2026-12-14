@@ -371,6 +371,7 @@ interface ChatState {
   addDraftAttachment: (agentId: string, att: DraftAttachment) => void;
   updateDraftAttachment: (agentId: string, attId: string, patch: Partial<DraftAttachment>) => void;
   removeDraftAttachment: (agentId: string, attId: string) => void;
+  reorderDraftAttachments: (agentId: string, fromIndex: number, toIndex: number) => void;
   flushDraftSave: (agentId: string) => void;
 
   // Send & control
@@ -689,6 +690,28 @@ export const useChatStore = create<ChatState>((set, get) => ({
         attachments: prev.attachments.filter((a) => a.id !== attId),
         updatedAt: Date.now(),
       };
+      useSessionStore.getState().cache?.writeDraft(agentId, next);
+      return { draftByAgent: { ...s.draftByAgent, [agentId]: next } };
+    });
+    useRosterStore.getState().refreshDraftPreviews();
+  },
+
+  reorderDraftAttachments: (agentId, fromIndex, toIndex) => {
+    set((s) => {
+      const prev = s.draftByAgent[agentId] ?? EMPTY_DRAFT;
+      if (
+        fromIndex < 0 ||
+        toIndex < 0 ||
+        fromIndex >= prev.attachments.length ||
+        toIndex >= prev.attachments.length ||
+        fromIndex === toIndex
+      ) {
+        return s;
+      }
+      const nextArr = [...prev.attachments];
+      const [moved] = nextArr.splice(fromIndex, 1);
+      if (moved) nextArr.splice(toIndex, 0, moved);
+      const next: AgentDraft = { ...prev, attachments: nextArr, updatedAt: Date.now() };
       useSessionStore.getState().cache?.writeDraft(agentId, next);
       return { draftByAgent: { ...s.draftByAgent, [agentId]: next } };
     });

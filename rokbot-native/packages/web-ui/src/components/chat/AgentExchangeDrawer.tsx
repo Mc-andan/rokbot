@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { ArrowRightLeft, ExternalLink, Loader2, X } from 'lucide-react';
+import { ArrowRightLeft, ExternalLink, Loader2, Lock, X } from 'lucide-react';
 import type { AgentSummary, TolerantTranscriptEntry } from '@rokbot/protocol';
 import { bi, formatExactClock } from '@/lib/i18n';
 import { useRosterStore } from '@/stores/roster-store';
@@ -25,9 +25,19 @@ export const AgentExchangeDrawer: React.FC<{
   const timeZone = hostSettings.userTimeZoneOverride ? hostSettings.userTimeZone : undefined;
 
   const [loading, setLoading] = useState(false);
+  const [showSpinner, setShowSpinner] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [entries, setEntries] = useState<TolerantTranscriptEntry[]>([]);
   const [peerFromServer, setPeerFromServer] = useState<AgentSummary | null>(null);
+
+  useEffect(() => {
+    if (!loading) {
+      setShowSpinner(false);
+      return;
+    }
+    const t = setTimeout(() => setShowSpinner(true), 300);
+    return () => clearTimeout(t);
+  }, [loading]);
 
   useEffect(() => {
     if (!target) return;
@@ -137,9 +147,11 @@ export const AgentExchangeDrawer: React.FC<{
 
         <div className="flex-1 overflow-y-auto p-4 space-y-3">
           {loading ? (
-            <div className="py-10 flex justify-center text-[var(--rok-text-muted)]">
-              <Loader2 className="w-5 h-5 animate-spin" />
-            </div>
+            showSpinner ? (
+              <div data-testid="agent-exchange-spinner" className="py-10 flex justify-center text-[var(--rok-text-muted)]">
+                <Loader2 className="w-5 h-5 animate-spin" />
+              </div>
+            ) : null
           ) : error ? (
             <div className="p-3 rounded-[12px] bg-[var(--rok-danger)]/10 text-[var(--rok-danger)] text-[13px]">
               {error}
@@ -201,6 +213,14 @@ export const AgentExchangeDrawer: React.FC<{
               );
             })
           )}
+        </div>
+
+        <div
+          data-testid="agent-exchange-readonly-footer"
+          className="px-4 py-2.5 border-t border-[var(--rok-border-subtle)] bg-[var(--rok-bg-paper)] flex items-center justify-center gap-1.5 text-[11.5px] text-[var(--rok-text-muted)]"
+        >
+          <Lock className="w-3.5 h-3.5 shrink-0" />
+          <span>{bi('只读 Bot 间协作记录', 'Read-only inter-bot transcript', lang)}</span>
         </div>
       </div>
     </div>

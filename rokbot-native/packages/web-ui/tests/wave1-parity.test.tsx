@@ -442,7 +442,7 @@ describe('Wave 1 Cleanroom Parity', () => {
     expect(screen.getByTestId('chat-activity-avatar-poke')).toHaveClass('rok-activity-mark-pop');
     expect(screen.getByTestId('chat-activity-label')).toHaveClass('rok-shimmer-text');
 
-    // Stopping run must NOT show Done/已完成 banner; instead starts 140ms exit fade+scale
+    // Stopping run must NOT show Done/已完成 banner; instead starts 260ms exit fade+scale
     rerender(
       <BotActivityRow
         agentId="bot-1"
@@ -458,7 +458,7 @@ describe('Wave 1 Cleanroom Parity', () => {
     expect(row.style.transform).toContain('scale(0.92)');
 
     act(() => {
-      vi.advanceTimersByTime(145);
+      vi.advanceTimersByTime(265);
     });
     expect(screen.queryByTestId('chat-progress-indicator')).not.toBeInTheDocument();
 

@@ -2,6 +2,8 @@
 @import "katex/dist/katex.min.css";
 @import "tailwindcss";
 
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *, .dark, .dark *));
+
 :root {
   color-scheme: light;
   font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
@@ -16,6 +18,7 @@
   --rok-bg-chrome: #F7F7F7;
   --rok-user-bubble: #0B0B0B;
   --rok-user-bubble-text: #FFFFFF;
+  --sand-transcript-bubble-agent-fill: #F2F2F7;
   --rok-quaternary-fill: rgba(116, 116, 128, 0.08);
   --rok-stroke-soft: rgba(0, 0, 0, 0.08);
   --rok-size-circle-button: 44px;
@@ -28,6 +31,7 @@
   --rok-bg-chrome: #1E1E1E;
   --rok-user-bubble: #5C5C5C;
   --rok-user-bubble-text: #FFFFFF;
+  --sand-transcript-bubble-agent-fill: #1E1E24;
   --rok-quaternary-fill: rgba(118, 118, 128, 0.18);
   --rok-stroke-soft: rgba(255, 255, 255, 0.10);
   --rok-glass-stroke: rgba(252, 252, 252, 0.15);
@@ -40,6 +44,7 @@
     --rok-bg-chrome: #1E1E1E;
     --rok-user-bubble: #5C5C5C;
     --rok-user-bubble-text: #FFFFFF;
+    --sand-transcript-bubble-agent-fill: #1E1E24;
     --rok-quaternary-fill: rgba(118, 118, 128, 0.18);
     --rok-stroke-soft: rgba(255, 255, 255, 0.10);
     --rok-glass-stroke: rgba(252, 252, 252, 0.15);
@@ -355,12 +360,19 @@ body,
   }
 }
 
-/* Markdown & Code blocks (17/24 prose +0.01em, minimal CodeBlock, clean Blockquote, hairline TableCard) */
+/* Markdown & Code blocks (17/24 compact, 15/22 desktop >=768px, minimal CodeBlock, clean Blockquote, hairline TableCard) */
 .rok-prose {
   font-size: 17px;
   line-height: 24px;
   letter-spacing: 0.01em;
   word-break: break-word;
+}
+
+@media (min-width: 768px) {
+  .rok-prose {
+    font-size: 15px;
+    line-height: 22px;
+  }
 }
 
 .rok-prose > :first-child {
@@ -461,7 +473,7 @@ body,
   padding: 0;
 }
 
-/* Minimal CodeBlock: quaternaryFill, r=8px, no header bar, no border, soft-wrap */
+/* Minimal CodeBlock: quaternaryFill, r=8px, soft-wrap on narrow viewports, horizontal scroll on desktop */
 .rok-code-block {
   position: relative;
   margin: 0.6em 0;
@@ -475,12 +487,28 @@ body,
   margin: 0;
   padding: 10px 42px 10px 12px;
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 14px;
+  font-size: 13.5px;
   line-height: 20px;
   white-space: pre-wrap;
   word-break: break-word;
   overflow-wrap: anywhere;
+  overflow-x: auto;
   color: var(--rok-text-secondary);
+}
+
+@media (min-width: 768px) {
+  .rok-code-block[data-wrap="false"] pre {
+    white-space: pre;
+    word-break: normal;
+    overflow-wrap: normal;
+    overflow-x: auto;
+  }
+}
+
+.rok-code-block[data-wrap="true"] pre {
+  white-space: pre-wrap !important;
+  word-break: break-word !important;
+  overflow-wrap: anywhere !important;
 }
 
 /* Standalone GFM Table Card: hairline strokeSoft, no zebra striping, tabular-nums */
@@ -572,13 +600,13 @@ body,
   transform: scale(0.95);
 }
 
-/* Deep-link & MessagePulse directional 1.02 scale pulse (UX_SPEC §6) */
+/* Deep-link & MessagePulse directional 1.02 scale pulse (280ms delay, 1200ms settle) */
 @keyframes rok-anchor-pulse {
   0% {
     box-shadow: 0 0 0 0 transparent;
     transform: scale(1);
   }
-  30% {
+  28% {
     box-shadow: 0 0 0 3px var(--rok-blue-accent);
     transform: scale(1.02);
   }
@@ -589,7 +617,48 @@ body,
 }
 
 .rok-anchor-highlight {
-  animation: rok-anchor-pulse 1.2s cubic-bezier(0.22, 1, 0.36, 1);
+  animation: rok-anchor-pulse 1200ms cubic-bezier(0.22, 1, 0.36, 1) 280ms both;
+}
+
+/* Word-level streaming opacity fade-in (~140ms, zero layout jump) */
+@keyframes rok-stream-word-in {
+  from {
+    opacity: 0.14;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.rok-stream-word {
+  display: inline;
+  animation: rok-stream-word-in 140ms ease-out both;
+}
+
+/* Reaction pill landing flight */
+@keyframes rok-reaction-pill-land {
+  0% {
+    opacity: 0;
+    transform: translateY(-8px) scale(0.76);
+  }
+  70% {
+    opacity: 1;
+    transform: translateY(1px) scale(1.08);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.rok-reaction-pill-land {
+  animation: rok-reaction-pill-land 240ms cubic-bezier(0.22, 1.28, 0.36, 1) both;
+}
+
+/* Voice memo inline transcript bottom scroll-fade mask */
+.rok-transcript-well-mask {
+  -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 78%, transparent 100%);
+  mask-image: linear-gradient(to bottom, #000 0%, #000 78%, transparent 100%);
 }
 
 .rok-collapse-grid {
@@ -985,5 +1054,9 @@ body,
   }
   .rok-streaming-height {
     transition: none !important;
+  }
+  .rok-stream-word,
+  .rok-reaction-pill-land {
+    animation: none !important;
   }
 }

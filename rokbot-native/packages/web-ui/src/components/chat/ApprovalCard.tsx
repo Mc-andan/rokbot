@@ -151,11 +151,13 @@ export const ApprovalDetailModal: React.FC<{
 export const ApprovalCard: React.FC<{
   agentId: string;
   entry: ApprovalTranscriptEntry;
-  stackHeader?: React.ReactNode;
-}> = ({ agentId, entry, stackHeader }) => {
+  stackPager?: React.ReactNode;
+  allowAllOption?: { count: number; busy: boolean; onAllowAll: () => void };
+}> = ({ agentId, entry, stackPager, allowAllOption }) => {
   const lang = useSessionStore((s) => s.lang);
   const resolveApproval = useChatStore((s) => s.resolveApproval);
   const submitSecret = useChatStore((s) => s.submitSecret);
+  const openComputerModal = useUiStore((s) => s.openComputerModal);
   const pushToast = useUiStore((s) => s.pushToast);
 
   const [now, setNow] = useState(() => Date.now());
@@ -163,6 +165,7 @@ export const ApprovalCard: React.FC<{
   const [secretVal, setSecretVal] = useState('');
   const [splitMenuOpen, setSplitMenuOpen] = useState(false);
   const [detailModalOpen, setDetailModalOpen] = useState(false);
+  const [detailsExpanded, setDetailsExpanded] = useState(true);
   const [cmdCopied, setCmdCopied] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const lastDecisionRef = useRef<'deny' | 'allow-once' | 'always' | null>(null);
@@ -216,8 +219,9 @@ export const ApprovalCard: React.FC<{
         <button
           type="button"
           data-testid={`approval-card-${entry.id}`}
+          data-settled="true"
           onClick={() => setDetailModalOpen(true)}
-          className="my-1.5 px-3.5 py-2 rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] hover:bg-[var(--rok-bg-surface-2)] inline-flex items-center gap-2 text-[13px] text-[var(--rok-text-secondary)] cursor-pointer transition active:opacity-75"
+          className="my-1.5 px-3.5 py-2 rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] hover:bg-[var(--rok-bg-surface-2)] inline-flex items-center gap-2 text-[13px] text-[var(--rok-text-secondary)] cursor-pointer transition-all duration-[260ms] ease-[cubic-bezier(0.22,1,0.36,1)] active:opacity-75"
         >
           <ShieldAlert className="w-4 h-4 text-[var(--rok-text-muted)]" />
           <span className="font-medium">{entry.title || entry.approvalType}</span>
@@ -293,15 +297,21 @@ export const ApprovalCard: React.FC<{
           ? bi('凭据请求', 'Credential', lang)
           : bi('电脑 / 安全审批', 'Computer', lang);
 
+  const isComputerApproval =
+    entry.approvalType === 'auto-review-approval' ||
+    entry.surface === 'cua' ||
+    entry.surface === 'computer' ||
+    entry.surface === 'box' ||
+    Boolean(entry.toolName && /^cua_|^computer_|^box_/i.test(entry.toolName));
+  const hasCaution = Boolean(entry.caution && entry.caution.trim().length > 0);
+
   return (
     <div
       data-testid={`approval-card-${entry.id}`}
       data-answer-locked={answerLocked ? 'true' : undefined}
-      className="my-2 max-w-md bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] rounded-[20px] p-4 space-y-3"
+      className="my-2 max-w-md bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] rounded-[20px] p-4 space-y-3 transition-all duration-[260ms] ease-[cubic-bezier(0.22,1,0.36,1)]"
       style={{ boxShadow: '0 2px 12px var(--rok-shadow-ambient)' }}
     >
-      {stackHeader}
-
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 text-[13px] font-medium text-[var(--rok-text-primary)] min-w-0">
           <span className="w-6 h-6 rounded-[7px] bg-[var(--rok-bg-surface-2)] flex items-center justify-center shrink-0">
@@ -340,7 +350,7 @@ export const ApprovalCard: React.FC<{
         )}
       </div>
 
-      {entry.caution && (
+      {hasCaution && (
         <div
           data-testid={`approval-caution-${entry.id}`}
           style={{
@@ -355,31 +365,64 @@ export const ApprovalCard: React.FC<{
         </div>
       )}
 
-      {cmdText && (
-        <div className="relative group/cmd">
+      {(cmdText || entry.rulePreview) && (
+        <div className="space-y-1.5">
           <button
             type="button"
-            data-testid={`approval-copy-cmd-${entry.id}`}
-            onClick={() => void handleCopyCommand()}
-            aria-label={bi('复制命令', 'Copy command', lang)}
-            className="absolute top-2 right-2 z-10 h-6 px-2 rounded-[6px] bg-[var(--rok-bg-card)]/90 border border-[var(--rok-border-subtle)] text-[11px] font-medium text-[var(--rok-text-secondary)] hover:text-[var(--rok-text-primary)] inline-flex items-center gap-1 cursor-pointer transition"
+            data-testid={`approval-details-toggle-${entry.id}`}
+            aria-expanded={detailsExpanded}
+            onClick={() => setDetailsExpanded((v) => !v)}
+            className="inline-flex items-center gap-1 text-[11.5px] font-semibold text-[var(--rok-text-muted)] hover:text-[var(--rok-text-primary)] cursor-pointer"
           >
-            {cmdCopied ? <Check className="w-3 h-3 text-[var(--rok-success)]" /> : <Copy className="w-3 h-3" />}
-            <span>{cmdCopied ? bi('已复制', 'Copied', lang) : bi('复制', 'Copy', lang)}</span>
+            <ChevronDown
+              className={`w-3.5 h-3.5 transition-transform ${detailsExpanded ? '' : '-rotate-90'}`}
+            />
+            <span>{bi('详情', 'Details', lang)}</span>
           </button>
-          <pre className="p-2.5 pr-16 rounded-[12px] bg-[var(--rok-bg-code-block)] border border-[var(--rok-border-subtle)] text-[12.5px] font-mono text-[var(--rok-code-command)] overflow-x-auto whitespace-pre-wrap break-all m-0">
-            {cmdText}
-          </pre>
+
+          {detailsExpanded && (
+            <div className="space-y-1.5">
+              {cmdText && (
+                <div className="relative group/cmd">
+                  <button
+                    type="button"
+                    data-testid={`approval-copy-cmd-${entry.id}`}
+                    onClick={() => void handleCopyCommand()}
+                    aria-label={bi('复制命令', 'Copy command', lang)}
+                    className="absolute top-2 right-2 z-10 h-6 px-2 rounded-[6px] bg-[var(--rok-bg-card)]/90 border border-[var(--rok-border-subtle)] text-[11px] font-medium text-[var(--rok-text-secondary)] hover:text-[var(--rok-text-primary)] inline-flex items-center gap-1 cursor-pointer transition"
+                  >
+                    {cmdCopied ? <Check className="w-3 h-3 text-[var(--rok-success)]" /> : <Copy className="w-3 h-3" />}
+                    <span>{cmdCopied ? bi('已复制', 'Copied', lang) : bi('复制', 'Copy', lang)}</span>
+                  </button>
+                  <pre className="p-2.5 pr-16 rounded-[12px] bg-[var(--rok-bg-code-block)] border border-[var(--rok-border-subtle)] text-[12.5px] font-mono text-[var(--rok-code-command)] overflow-x-auto whitespace-pre-wrap break-all m-0">
+                    {cmdText}
+                  </pre>
+                </div>
+              )}
+
+              {entry.rulePreview && (
+                <div
+                  data-testid={`approval-rule-preview-${entry.id}`}
+                  className="px-2.5 py-1.5 rounded-[10px] bg-[var(--rok-bg-surface-2)]/70 text-[11.5px] text-[var(--rok-text-secondary)] font-mono truncate"
+                >
+                  {entry.rulePreview}
+                </div>
+              )}
+            </div>
+          )}
         </div>
       )}
 
-      {entry.rulePreview && (
-        <div
-          data-testid={`approval-rule-preview-${entry.id}`}
-          className="px-2.5 py-1.5 rounded-[10px] bg-[var(--rok-bg-surface-2)]/70 text-[11.5px] text-[var(--rok-text-secondary)] font-mono truncate"
+      {isComputerApproval && (
+        <button
+          type="button"
+          data-testid={`approval-open-computer-${entry.id}`}
+          onClick={() => openComputerModal(agentId, { initialInteractive: true })}
+          className="h-8 px-3 rounded-full bg-[var(--rok-bg-surface-2)] hover:bg-[var(--rok-border)] text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer transition"
         >
-          {entry.rulePreview}
-        </div>
+          <Monitor className="w-3.5 h-3.5 text-[var(--rok-blue-accent)]" />
+          <span>{bi('打开云电脑', 'Open Cloud Computer', lang)}</span>
+        </button>
       )}
 
       {actionError && (
@@ -422,87 +465,118 @@ export const ApprovalCard: React.FC<{
           </button>
         </form>
       ) : (
-        <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
-          <button
-            type="button"
-            data-testid={`approval-deny-${entry.id}`}
-            disabled={answerLocked}
-            onClick={() => void handleDecision('deny')}
-            className="h-9 px-4 rounded-[var(--rok-radius-pill)] bg-[var(--rok-bg-surface-2)] text-[13.5px] font-medium hover:opacity-85 inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-55"
-          >
-            {pendingDecision === 'deny' && (
-              <Loader2 data-testid={`approval-spinner-deny-${entry.id}`} className="w-3.5 h-3.5 animate-spin" />
-            )}
-            <span>{bi('拒绝', 'Deny', lang)}</span>
-          </button>
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+          <div className="flex items-center">{stackPager}</div>
 
-          {/* Joined CardSplitAction: Allow once + chevron popover with descriptions */}
-          <div ref={splitWrapRef} className="relative inline-flex items-stretch">
-            <div
-              data-testid={`approval-split-${entry.id}`}
-              className="inline-flex items-stretch rounded-[var(--rok-radius-pill)] bg-[var(--rok-accent)] text-[var(--rok-accent-text)] overflow-hidden"
+          <div className="flex items-center gap-2 ml-auto">
+            <button
+              type="button"
+              data-testid={`approval-deny-${entry.id}`}
+              disabled={answerLocked}
+              onClick={() => void handleDecision('deny')}
+              className="h-9 px-4 rounded-[var(--rok-radius-pill)] bg-[var(--rok-bg-surface-2)] text-[13.5px] font-medium hover:opacity-85 inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-55"
             >
-              <button
-                type="button"
-                data-testid={`approval-allow-${entry.id}`}
-                disabled={answerLocked}
-                onClick={() => void handleDecision('allow-once')}
-                className="h-9 pl-4 pr-3 text-[13.5px] font-semibold hover:opacity-90 inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
-              >
-                {(pendingDecision === 'allow-once' || pendingDecision === 'always') && (
-                  <Loader2 data-testid={`approval-spinner-allow-${entry.id}`} className="w-3.5 h-3.5 animate-spin" />
-                )}
-                <span>{bi('允许一次', 'Allow once', lang)}</span>
-              </button>
-              <div className="w-px bg-white/25 my-1.5" />
-              <button
-                type="button"
-                data-testid={`approval-split-toggle-${entry.id}`}
-                disabled={answerLocked}
-                aria-expanded={splitMenuOpen}
-                aria-label={bi('更多允许选项', 'More allow options', lang)}
-                onClick={() => setSplitMenuOpen((o) => !o)}
-                className="h-9 px-2.5 flex items-center justify-center hover:opacity-90 cursor-pointer disabled:opacity-60"
-              >
-                <ChevronDown className={`w-3.5 h-3.5 transition-transform ${splitMenuOpen ? 'rotate-180' : ''}`} />
-              </button>
-            </div>
+              {pendingDecision === 'deny' && (
+                <Loader2 data-testid={`approval-spinner-deny-${entry.id}`} className="w-3.5 h-3.5 animate-spin" />
+              )}
+              <span>{bi('拒绝', 'Deny', lang)}</span>
+            </button>
 
-            {splitMenuOpen && (
+            {/* Joined CardSplitAction: Allow once + chevron popover (Amber caution primary when caution is set) */}
+            <div ref={splitWrapRef} className="relative inline-flex items-stretch">
               <div
-                data-testid={`approval-split-menu-${entry.id}`}
-                className="rok-pop-glass rok-pop-spring absolute right-0 bottom-11 w-64 rounded-[16px] p-1.5 z-40 text-left space-y-0.5"
+                data-testid={`approval-split-${entry.id}`}
+                data-caution={hasCaution ? 'true' : undefined}
+                className={`inline-flex items-stretch rounded-[var(--rok-radius-pill)] overflow-hidden ${
+                  hasCaution
+                    ? 'bg-[#D97706] text-white'
+                    : 'bg-[var(--rok-accent)] text-[var(--rok-accent-text)]'
+                }`}
               >
                 <button
                   type="button"
+                  data-testid={`approval-allow-${entry.id}`}
                   disabled={answerLocked}
                   onClick={() => void handleDecision('allow-once')}
-                  className="w-full px-3 py-2 rounded-[10px] hover:bg-[var(--rok-bg-surface-2)] text-left cursor-pointer transition"
+                  className="h-9 pl-4 pr-3 text-[13.5px] font-semibold hover:opacity-90 inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
                 >
-                  <div className="text-[13px] font-semibold text-[var(--rok-text-primary)]">
-                    {bi('允许一次', 'Allow once', lang)}
-                  </div>
-                  <div className="text-[11.5px] text-[var(--rok-text-muted)]">
-                    {bi('仅批准本次请求执行', 'Approve this single request only', lang)}
-                  </div>
+                  {(pendingDecision === 'allow-once' || pendingDecision === 'always') && (
+                    <Loader2 data-testid={`approval-spinner-allow-${entry.id}`} className="w-3.5 h-3.5 animate-spin" />
+                  )}
+                  <span>{bi('允许一次', 'Allow once', lang)}</span>
                 </button>
+                <div className="w-px bg-white/25 my-1.5" />
                 <button
                   type="button"
-                  data-testid={`approval-always-${entry.id}`}
+                  data-testid={`approval-split-toggle-${entry.id}`}
                   disabled={answerLocked}
-                  onClick={() => void handleDecision('always')}
-                  className="w-full px-3 py-2 rounded-[10px] hover:bg-[var(--rok-bg-surface-2)] text-left cursor-pointer transition"
+                  aria-expanded={splitMenuOpen}
+                  aria-label={bi('更多允许选项', 'More allow options', lang)}
+                  onClick={() => setSplitMenuOpen((o) => !o)}
+                  className="h-9 px-2.5 flex items-center justify-center hover:opacity-90 cursor-pointer disabled:opacity-60"
                 >
-                  <div className="text-[13px] font-semibold text-[var(--rok-text-primary)]">
-                    {bi('始终允许', 'Always allow', lang)}
-                  </div>
-                  <div className="text-[11.5px] text-[var(--rok-text-muted)]">
-                    {entry.rulePreview ||
-                      bi('记住规则并自动放行同类请求', 'Auto-approve matching requests going forward', lang)}
-                  </div>
+                  <ChevronDown className={`w-3.5 h-3.5 transition-transform ${splitMenuOpen ? 'rotate-180' : ''}`} />
                 </button>
               </div>
-            )}
+
+              {splitMenuOpen && (
+                <div
+                  data-testid={`approval-split-menu-${entry.id}`}
+                  className="rok-pop-glass rok-pop-spring absolute right-0 bottom-11 w-64 rounded-[16px] p-1.5 z-40 text-left space-y-0.5"
+                >
+                  <button
+                    type="button"
+                    disabled={answerLocked}
+                    onClick={() => void handleDecision('allow-once')}
+                    className="w-full px-3 py-2 rounded-[10px] hover:bg-[var(--rok-bg-surface-2)] text-left cursor-pointer transition"
+                  >
+                    <div className="text-[13px] font-semibold text-[var(--rok-text-primary)]">
+                      {bi('允许一次', 'Allow once', lang)}
+                    </div>
+                    <div className="text-[11.5px] text-[var(--rok-text-muted)]">
+                      {bi('仅批准本次请求执行', 'Approve this single request only', lang)}
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid={`approval-always-${entry.id}`}
+                    disabled={answerLocked}
+                    onClick={() => void handleDecision('always')}
+                    className="w-full px-3 py-2 rounded-[10px] hover:bg-[var(--rok-bg-surface-2)] text-left cursor-pointer transition"
+                  >
+                    <div className="text-[13px] font-semibold text-[var(--rok-text-primary)]">
+                      {bi('始终允许', 'Always allow', lang)}
+                    </div>
+                    <div className="text-[11.5px] text-[var(--rok-text-muted)]">
+                      {entry.rulePreview ||
+                        bi('记住规则并自动放行同类请求', 'Auto-approve matching requests going forward', lang)}
+                    </div>
+                  </button>
+                  {allowAllOption && (
+                    <button
+                      type="button"
+                      data-testid="approval-allow-all"
+                      disabled={answerLocked || allowAllOption.busy}
+                      onClick={() => {
+                        setSplitMenuOpen(false);
+                        allowAllOption.onAllowAll();
+                      }}
+                      className="w-full px-3 py-2 rounded-[10px] hover:bg-[var(--rok-bg-surface-2)] text-left cursor-pointer transition border-t border-[var(--rok-border-subtle)] mt-1 pt-2"
+                    >
+                      <div className="text-[13px] font-semibold text-[var(--rok-blue-accent)] flex items-center gap-1.5">
+                        {allowAllOption.busy && <Loader2 className="w-3 h-3 animate-spin" />}
+                        <span>
+                          {bi(`全部允许 (${allowAllOption.count})`, `Allow all ${allowAllOption.count}`, lang)}
+                        </span>
+                      </div>
+                      <div className="text-[11.5px] text-[var(--rok-text-muted)]">
+                        {bi('批量批准当前队列中的全部请求', 'Approve all pending requests in this stack', lang)}
+                      </div>
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
           </div>
         </div>
       )}
@@ -520,20 +594,41 @@ export const ApprovalStackCard: React.FC<{
 
   const [index, setIndex] = useState(0);
   const [allowAllBusy, setAllowAllBusy] = useState(false);
+  const [batchSettledCount, setBatchSettledCount] = useState<number | null>(null);
 
   const safeIndex = Math.min(index, Math.max(0, approvals.length - 1));
   const activeEntry = approvals[safeIndex];
+
+  const pendingRemaining = approvals.filter((a) => a.status === 'pending');
+  if (batchSettledCount !== null || (approvals.length > 0 && pendingRemaining.length === 0)) {
+    const settledNum = batchSettledCount ?? approvals.length;
+    return (
+      <div
+        data-testid="approval-batch-settled-row"
+        className="my-1.5 px-3.5 py-2 rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] inline-flex items-center gap-2 text-[13px] text-[var(--rok-text-secondary)] transition-all duration-[260ms] ease-[cubic-bezier(0.22,1,0.36,1)]"
+      >
+        <ShieldAlert className="w-4 h-4 text-[var(--rok-success)]" />
+        <span className="font-semibold text-[var(--rok-text-primary)]">
+          {bi(`已允许 ${settledNum} 项请求`, `Allowed ${settledNum} requests`, lang)}
+        </span>
+      </div>
+    );
+  }
+
   if (!activeEntry) return null;
 
   const handleAllowAll = async () => {
     if (allowAllBusy) return;
     setAllowAllBusy(true);
+    let count = 0;
     try {
       for (const apr of approvals) {
         if (apr.status === 'pending') {
           await resolveApproval(agentId, apr.id, apr.approvalType, 'allow-once');
+          count += 1;
         }
       }
+      setBatchSettledCount(count || approvals.length);
     } catch (err) {
       pushToast(err instanceof Error ? err.message : bi('批量审批失败', 'Allow all failed', lang), 'danger');
     } finally {
@@ -541,52 +636,47 @@ export const ApprovalStackCard: React.FC<{
     }
   };
 
-  const stackHeader = (
-    <div
-      data-testid="approval-stack-header"
-      className="flex items-center justify-between gap-2 pb-2 border-b border-[var(--rok-border-subtle)]"
-    >
-      <div className="flex items-center gap-1">
-        <button
-          type="button"
-          data-testid="approval-stack-prev"
-          disabled={safeIndex === 0}
-          onClick={() => setIndex((i) => Math.max(0, i - 1))}
-          aria-label={bi('上一项', 'Previous', lang)}
-          className="w-6 h-6 rounded-full hover:bg-[var(--rok-bg-surface-2)] flex items-center justify-center disabled:opacity-35 cursor-pointer"
-        >
-          <ChevronLeft className="w-3.5 h-3.5" />
-        </button>
-        <span
-          data-testid="approval-stack-counter"
-          className="text-[12px] font-mono tabular-nums text-[var(--rok-text-secondary)] px-1"
-        >
-          {safeIndex + 1} / {approvals.length}
-        </span>
-        <button
-          type="button"
-          data-testid="approval-stack-next"
-          disabled={safeIndex >= approvals.length - 1}
-          onClick={() => setIndex((i) => Math.min(approvals.length - 1, i + 1))}
-          aria-label={bi('下一项', 'Next', lang)}
-          className="w-6 h-6 rounded-full hover:bg-[var(--rok-bg-surface-2)] flex items-center justify-center disabled:opacity-35 cursor-pointer"
-        >
-          <ChevronRight className="w-3.5 h-3.5" />
-        </button>
-      </div>
-
+  const stackPager = (
+    <div data-testid="approval-stack-pager" className="flex items-center gap-0.5">
       <button
         type="button"
-        data-testid="approval-allow-all"
-        disabled={allowAllBusy}
-        onClick={() => void handleAllowAll()}
-        className="h-7 px-3 rounded-full bg-[var(--rok-bg-surface-2)] hover:bg-[var(--rok-border)] text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 transition"
+        data-testid="approval-stack-prev"
+        disabled={safeIndex === 0}
+        onClick={() => setIndex((i) => Math.max(0, i - 1))}
+        aria-label={bi('上一项', 'Previous', lang)}
+        className="w-6 h-6 rounded-full hover:bg-[var(--rok-bg-surface-2)] flex items-center justify-center disabled:opacity-35 cursor-pointer"
       >
-        {allowAllBusy && <Loader2 className="w-3 h-3 animate-spin" />}
-        <span>{bi(`全部允许 (${approvals.length})`, `Allow all ${approvals.length}`, lang)}</span>
+        <ChevronLeft className="w-3.5 h-3.5" />
+      </button>
+      <span
+        data-testid="approval-stack-counter"
+        className="text-[12px] font-mono tabular-nums text-[var(--rok-text-secondary)] px-1"
+      >
+        {safeIndex + 1} / {approvals.length}
+      </span>
+      <button
+        type="button"
+        data-testid="approval-stack-next"
+        disabled={safeIndex >= approvals.length - 1}
+        onClick={() => setIndex((i) => Math.min(approvals.length - 1, i + 1))}
+        aria-label={bi('下一项', 'Next', lang)}
+        className="w-6 h-6 rounded-full hover:bg-[var(--rok-bg-surface-2)] flex items-center justify-center disabled:opacity-35 cursor-pointer"
+      >
+        <ChevronRight className="w-3.5 h-3.5" />
       </button>
     </div>
   );
 
-  return <ApprovalCard agentId={agentId} entry={activeEntry} stackHeader={stackHeader} />;
+  return (
+    <ApprovalCard
+      agentId={agentId}
+      entry={activeEntry}
+      stackPager={stackPager}
+      allowAllOption={{
+        count: approvals.length,
+        busy: allowAllBusy,
+        onAllowAll: () => void handleAllowAll(),
+      }}
+    />
+  );
 };

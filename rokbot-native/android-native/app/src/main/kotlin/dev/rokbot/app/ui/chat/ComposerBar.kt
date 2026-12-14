@@ -25,7 +25,11 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.MutableTransitionState
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -72,6 +76,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -85,23 +90,32 @@ import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.PlatformTextStyle
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.OffsetMapping
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.input.TransformedText
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
 import androidx.compose.ui.zIndex
 import androidx.core.content.ContextCompat
 import coil3.compose.AsyncImage
 import dev.rokbot.app.data.model.AgentSummary
+import dev.rokbot.app.data.model.SkillItem
 import dev.rokbot.app.data.model.SuggestionSettings
 import dev.rokbot.app.data.model.SuggestionsResponse
 import dev.rokbot.app.data.remote.StreamConnectionState
@@ -187,6 +201,172 @@ data class FailedSendsSummary(
     val firstEntryId: String,
     val firstError: String?
 )
+
+internal data class ComposerTriggerMatch(
+    val prefix: Char,
+    val query: String,
+    val tokenStart: Int,
+    val tokenEnd: Int
+)
+
+internal data class ComposerChipRange(
+    val start: Int,
+    val end: Int,
+    val isMention: Boolean
+)
+
+/** Caret-aware `@` / `/` trigger scanner anchored at [cursorEnd] instead of end-of-string. */
+internal fun detectComposerTrigger(text: String, cursorEnd: Int): ComposerTriggerMatch? {
+    if (text.isEmpty()) return null
+    val end = cursorEnd.coerceIn(0, text.length)
+    val lineStart = (text.lastIndexOf('\n', (end - 1).coerceAtLeast(0)) + 1).coerceAtLeast(0)
+    if (end <= lineStart) return null
+    val slice = text.substring(lineStart, end)
+
+    // 1. Check slash trigger (continuous token starting with '/' at start of line or after whitespace)
+    val lastWhitespaceInSlice = slice.lastIndexOf(' ').let { sp ->
+        maxOf(sp, slice.lastIndexOf('\t'))
+    }
+    val wordStartInSlice = lastWhitespaceInSlice + 1
+    if (wordStartInSlice < slice.length && slice[wordStartInSlice] == '/') {
+        return ComposerTriggerMatch(
+            prefix = '/',
+            query = slice.substring(wordStartInSlice + 1),
+            tokenStart = lineStart + wordStartInSlice,
+            tokenEnd = end
+        )
+    }
+
+    // 2. Check '@' trigger (supports multi-word bot names; email-safe preceding boundary)
+    val lastAtInSlice = slice.lastIndexOf('@')
+    if (lastAtInSlice >= 0) {
+        val globalAt = lineStart + lastAtInSlice
+        val prev = if (globalAt > 0) text[globalAt - 1] else null
+        val prevIsAsciiAlnum = prev != null &&
+            (prev in 'a'..'z' || prev in 'A'..'Z' || prev in '0'..'9')
+        if (!prevIsAsciiAlnum) {
+            return ComposerTriggerMatch(
+                prefix = '@',
+                query = slice.substring(lastAtInSlice + 1),
+                tokenStart = globalAt,
+                tokenEnd = end
+            )
+        }
+    }
+    return null
+}
+
+/** Finds valid `@BotName` / `@everyone` mention tokens and `/command` / `/skill` tokens for styling & atomic backspace. */
+internal fun findComposerHighlightRanges(
+    text: String,
+    validMentionNames: Set<String>
+): List<ComposerChipRange> {
+    if (text.isEmpty()) return emptyList()
+    val ranges = mutableListOf<ComposerChipRange>()
+    val sortedNames = validMentionNames
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
+        .sortedByDescending { it.length }
+
+    var i = 0
+    while (i < text.length) {
+        val ch = text[i]
+        val prev = if (i > 0) text[i - 1] else null
+        val atBoundary = prev == null || prev.isWhitespace()
+        val emailSafe = prev == null || !(prev in 'a'..'z' || prev in 'A'..'Z' || prev in '0'..'9')
+        if (ch == '@' && emailSafe && sortedNames.isNotEmpty()) {
+            var matchedLen = -1
+            for (name in sortedNames) {
+                if (text.regionMatches(i + 1, name, 0, name.length, ignoreCase = true)) {
+                    val afterIdx = i + 1 + name.length
+                    val after = if (afterIdx < text.length) text[afterIdx] else null
+                    val validEnd = after == null || after.isWhitespace() ||
+                        after in charArrayOf(',', '.', '!', '?', ':', ';', ')', ']', '，', '。', '！', '？')
+                    if (validEnd) {
+                        matchedLen = 1 + name.length
+                        break
+                    }
+                }
+            }
+            if (matchedLen > 1) {
+                ranges.add(ComposerChipRange(i, i + matchedLen, isMention = true))
+                i += matchedLen
+                continue
+            }
+        } else if (ch == '/' && atBoundary) {
+            var end = i + 1
+            while (end < text.length && !text[end].isWhitespace()) {
+                end++
+            }
+            if (end > i + 1) {
+                ranges.add(ComposerChipRange(i, end, isMention = false))
+                i = end
+                continue
+            }
+        }
+        i++
+    }
+    return ranges
+}
+
+/** Deletes an entire `@BotName` / `@everyone` chip atomically on 1-char Backspace when caret is at token end. */
+internal fun tryAtomicChipBackspace(
+    prev: TextFieldValue,
+    next: TextFieldValue,
+    validMentionNames: Set<String>
+): TextFieldValue? {
+    if (!prev.selection.collapsed || !next.selection.collapsed) return null
+    val prevEnd = prev.selection.end
+    val nextEnd = next.selection.end
+    if (prev.text.length - next.text.length != 1 || nextEnd != prevEnd - 1 || prevEnd <= 0) return null
+    if (prev.text.removeRange(nextEnd, prevEnd) != next.text) return null
+    val hit = findComposerHighlightRanges(prev.text, validMentionNames)
+        .firstOrNull { it.isMention && it.end == prevEnd }
+        ?: return null
+    val cleaned = prev.text.removeRange(hit.start, hit.end)
+    return TextFieldValue(cleaned, TextRange(hit.start))
+}
+
+internal class ComposerSyntaxVisualTransformation(
+    private val validMentionNames: Set<String>,
+    private val caretEnd: Int,
+    private val mentionColor: Color,
+    private val skillColor: Color
+) : VisualTransformation {
+    override fun filter(text: AnnotatedString): TransformedText {
+        val raw = text.text
+        val ranges = findComposerHighlightRanges(raw, validMentionNames)
+        if (ranges.isEmpty()) {
+            return TransformedText(text, OffsetMapping.Identity)
+        }
+        val styled = buildAnnotatedString {
+            append(raw)
+            for (r in ranges) {
+                if (r.isMention) {
+                    val armed = caretEnd == r.end
+                    addStyle(
+                        SpanStyle(
+                            color = mentionColor,
+                            fontWeight = if (armed) FontWeight.Bold else FontWeight.SemiBold
+                        ),
+                        r.start,
+                        r.end
+                    )
+                } else {
+                    addStyle(
+                        SpanStyle(
+                            color = skillColor,
+                            fontWeight = FontWeight.Bold
+                        ),
+                        r.start,
+                        r.end
+                    )
+                }
+            }
+        }
+        return TransformedText(styled, OffsetMapping.Identity)
+    }
+}
 
 private enum class ComposerRightAction {
     EDIT,
@@ -474,6 +654,7 @@ fun ComposerBar(
     onRemoveAttachment: (String) -> Unit,
     onRetryAttachment: (String) -> Unit = {},
     onPreviewImage: (String) -> Unit = {},
+    onPreviewAttachment: ((ComposerAttachmentItem) -> Unit)? = null,
     suggestions: SuggestionsResponse?,
     suggestionSettings: SuggestionSettings = SuggestionSettings(),
     recentSentTexts: Set<String> = emptySet(),
@@ -510,19 +691,27 @@ fun ComposerBar(
     val cursorColor = if (botTint.enabled) botTint.strong else colors.blueAccent
 
     var showAttachSheet by remember { mutableStateOf(false) }
+    var showExpandedEditor by remember { mutableStateOf(false) }
     var isComposerFocused by remember { mutableStateOf(false) }
     var suppressSuggestionsUntilRefocus by remember(agent.id) { mutableStateOf(false) }
     var dismissedTriggerToken by remember(agent.id) { mutableStateOf<String?>(null) }
     var showMicPermissionDeniedBanner by remember { mutableStateOf(false) }
+    var agentSkills by remember(agent.id) { mutableStateOf<List<SkillItem>>(emptyList()) }
 
-    // Dictation state (supports both Tap-to-Dictate and Hold-to-Dictate + Slide-left-to-cancel + Slide-up-to-send)
+    LaunchedEffect(agent.id) {
+        agentSkills = runCatching { repository.api.listAgentSkills(agent.id) }.getOrDefault(emptyList())
+    }
+
+    // Dictation state (Tap-to-Dictate, Hold >= 200ms, Slide <= -50dp Left Cancel, Slide <= -50dp Up Lock)
     var isDictating by remember { mutableStateOf(false) }
     var isHoldDictating by remember { mutableStateOf(false) }
+    var isDictationLocked by remember { mutableStateOf(false) }
+    var isDictationPaused by remember { mutableStateOf(false) }
     var isTranscribing by remember { mutableStateOf(false) }
     var dictationElapsedSec by remember { mutableIntStateOf(0) }
     var dictationRmsLevel by remember { mutableFloatStateOf(0f) }
     var dictationCancelMix by remember { mutableFloatStateOf(0f) }
-    var dictationSendMix by remember { mutableFloatStateOf(0f) }
+    var dictationLockMix by remember { mutableFloatStateOf(0f) }
     val dictationRmsHistory = remember { mutableStateListOf<Float>() }
     var dictationSendImmediately by remember { mutableStateOf(false) }
     var dictationCancelled by remember { mutableStateOf(false) }
@@ -542,8 +731,15 @@ fun ComposerBar(
     }
     var cameraUri by remember { mutableStateOf<Uri?>(null) }
     val cameraLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { success ->
-        if (success) {
-            cameraUri?.let(onAddAttachment)
+        val uri = cameraUri
+        cameraUri = null
+        if (uri != null) {
+            if (success) {
+                onAddAttachment(uri)
+            } else {
+                // Clean up unused MediaStore URI when user cancels camera capture
+                runCatching { context.contentResolver.delete(uri, null, null) }
+            }
         }
     }
 
@@ -553,7 +749,9 @@ fun ComposerBar(
             showMicPermissionDeniedBanner = false
             dictationCancelled = false
             dictationSendImmediately = false
-            dictationSendMix = 0f
+            isDictationLocked = false
+            isDictationPaused = false
+            dictationLockMix = 0f
             dictationCancelMix = 0f
             dictationRmsHistory.clear()
             isDictating = true
@@ -577,11 +775,13 @@ fun ComposerBar(
         dictationCancelled = false
         dictationSendImmediately = false
         dictationCancelMix = 0f
-        dictationSendMix = 0f
+        dictationLockMix = 0f
         dictationElapsedSec = 0
         dictationRmsLevel = 0f
         dictationRmsHistory.clear()
         isHoldDictating = holdMode
+        isDictationLocked = !holdMode
+        isDictationPaused = false
         isDictating = true
     }
 
@@ -590,11 +790,13 @@ fun ComposerBar(
         dictationSendImmediately = false
         isDictating = false
         isHoldDictating = false
+        isDictationLocked = false
+        isDictationPaused = false
         dictationJob?.cancel()
         dictationJob = null
         isTranscribing = false
         dictationCancelMix = 0f
-        dictationSendMix = 0f
+        dictationLockMix = 0f
         dictationRmsLevel = 0f
         dictationRmsHistory.clear()
     }
@@ -602,9 +804,11 @@ fun ComposerBar(
     fun stopDictation(sendDirect: Boolean) {
         dictationCancelled = false
         dictationSendImmediately = sendDirect
-        dictationSendMix = 0f
+        dictationLockMix = 0f
         dictationCancelMix = 0f
         isHoldDictating = false
+        isDictationLocked = false
+        isDictationPaused = false
         isDictating = false
     }
 
@@ -615,19 +819,20 @@ fun ComposerBar(
         }
     }
 
-    LaunchedEffect(isDictating) {
-        if (isDictating) {
-            while (isActive && isDictating) {
+    LaunchedEffect(isDictating, isDictationPaused) {
+        if (isDictating && !isDictationPaused) {
+            while (isActive && isDictating && !isDictationPaused) {
                 delay(1000L)
                 dictationElapsedSec++
             }
         }
     }
 
-    LaunchedEffect(isDictating) {
+    LaunchedEffect(isDictating, isDictationPaused) {
         if (isDictating) {
             while (isActive && isDictating) {
-                dictationRmsHistory.add(dictationRmsLevel.coerceIn(0.05f, 1f))
+                val sample = if (isDictationPaused) 0.05f else dictationRmsLevel.coerceIn(0.05f, 1f)
+                dictationRmsHistory.add(sample)
                 if (dictationRmsHistory.size > 28) {
                     dictationRmsHistory.removeAt(0)
                 }
@@ -645,6 +850,7 @@ fun ComposerBar(
                     recordDictationPcm16(
                         sampleRate = 16_000,
                         keepRecording = { isDictating && !dictationCancelled },
+                        isPaused = { isDictationPaused },
                         onLevel = { lvl -> dictationRmsLevel = lvl },
                         onSizeLimitReached = {
                             hitSizeCap = true
@@ -739,24 +945,23 @@ fun ComposerBar(
         }
     }
 
-    // Detect @ or / mention triggers
-    val rawTriggerToken = remember(textValue.text) {
-        textValue.text.substringAfterLast(' ').substringAfterLast('\n')
+    // Caret-aware @ or / mention trigger scanning from selection.end
+    val triggerMatch = remember(textValue.text, textValue.selection.end) {
+        detectComposerTrigger(textValue.text, textValue.selection.end)
+    }
+    val rawTriggerToken = remember(triggerMatch) {
+        triggerMatch?.let { "${it.prefix}${it.query}" }.orEmpty()
     }
     LaunchedEffect(rawTriggerToken) {
         if (dismissedTriggerToken != null && rawTriggerToken != dismissedTriggerToken) {
             dismissedTriggerToken = null
         }
     }
-    val activeTrigger = remember(rawTriggerToken, dismissedTriggerToken) {
-        if (rawTriggerToken == dismissedTriggerToken) {
+    val activeTrigger = remember(triggerMatch, rawTriggerToken, dismissedTriggerToken) {
+        if (triggerMatch == null || rawTriggerToken == dismissedTriggerToken) {
             null
         } else {
-            when {
-                rawTriggerToken.startsWith("@") -> "@" to rawTriggerToken.drop(1)
-                rawTriggerToken.startsWith("/") -> "/" to rawTriggerToken.drop(1)
-                else -> null
-            }
+            triggerMatch.prefix.toString() to triggerMatch.query
         }
     }
 
@@ -772,16 +977,22 @@ fun ComposerBar(
     }
     val groupMembers = remember(agent.isGroup, agent.memberIds, allAgents) {
         if (!agent.isGroup) emptyList()
-        else agent.memberIds.mapNotNull { id -> allAgents.find { it.id == id } }
+        else agent.memberIds.mapNotNull { id -> allAgents.find { it.id == id && !it.isGroup } }
     }
-    val orderedMentionAgents = remember(agent.isGroup, agent.memberIds, allAgents) {
+    // Strictly scope @ candidates in group chats to roomMembers (never leak non-members)
+    val orderedMentionAgents = remember(agent.isGroup, groupMembers, allAgents) {
         val nonGroup = allAgents.filter { !it.isGroup }
-        if (!agent.isGroup || agent.memberIds.isEmpty()) nonGroup
-        else {
-            val memberSet = agent.memberIds.toSet()
-            val membersFirst = agent.memberIds.mapNotNull { id -> nonGroup.find { it.id == id } }
-            val others = nonGroup.filterNot { it.id in memberSet }
-            membersFirst + others
+        if (agent.isGroup) groupMembers else nonGroup
+    }
+    val validMentionNames = remember(orderedMentionAgents, agent.isGroup) {
+        buildSet {
+            orderedMentionAgents.forEach { bot ->
+                if (bot.name.isNotBlank()) add(bot.name.trim())
+                if (bot.id.isNotBlank()) add(bot.id.trim())
+            }
+            if (agent.isGroup && orderedMentionAgents.size >= 2) {
+                add("everyone")
+            }
         }
     }
 
@@ -887,7 +1098,7 @@ fun ComposerBar(
                     .zIndex(4f),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                if (activeTrigger != null) {
+                if (activeTrigger != null && triggerMatch != null) {
                     MentionSuggestionMenu(
                         prefix = activeTrigger.first,
                         query = activeTrigger.second,
@@ -896,15 +1107,21 @@ fun ComposerBar(
                         allAgents = allAgents,
                         gatewayUrl = gatewayUrl,
                         groupMemberIds = groupMemberIds,
+                        skills = agentSkills,
                         onPick = { replacement ->
-                            val idx = maxOf(textValue.text.lastIndexOf(' '), textValue.text.lastIndexOf('\n'))
-                            val head = if (idx >= 0) textValue.text.substring(0, idx + 1) else ""
+                            val start = triggerMatch.tokenStart.coerceIn(0, textValue.text.length)
+                            val end = triggerMatch.tokenEnd.coerceIn(start, textValue.text.length)
+                            val before = textValue.text.substring(0, start)
+                            val after = textValue.text.substring(end)
                             if (replacement == "/call" && !agent.isGroup) {
-                                onTextChange(TextFieldValue(head, TextRange(head.length)))
+                                val updated = (before + after).trimEnd()
+                                onTextChange(TextFieldValue(updated, TextRange(before.length.coerceAtMost(updated.length))))
                                 onOpenVoiceCall()
                             } else {
-                                val updated = "$head$replacement "
-                                onTextChange(TextFieldValue(updated, TextRange(updated.length)))
+                                val suffix = if (after.startsWith(" ") || after.startsWith("\n")) "" else " "
+                                val updated = "$before$replacement$suffix$after"
+                                val newCaret = (before.length + replacement.length + suffix.length).coerceAtMost(updated.length)
+                                onTextChange(TextFieldValue(updated, TextRange(newCaret)))
                             }
                         }
                     )
@@ -1223,7 +1440,7 @@ fun ComposerBar(
             }
         }
 
-        // Staged attachment tray (images -> thumbnail, non-images -> file chip, upload error -> red retry overlay!)
+        // Staged attachment tray (88.dp tiles, FileKindIcon, VideoDurationPill, tap any staged item to preview)
         if (attachments.isNotEmpty() && editingState == null) {
             Row(
                 modifier = Modifier
@@ -1239,10 +1456,14 @@ fun ComposerBar(
                         onRemove = { onRemoveAttachment(att.id) },
                         onRetry = { onRetryAttachment(att.id) },
                         onPreview = {
-                            val isImage = att.mimeType?.startsWith("image/", ignoreCase = true) == true ||
-                                Regex("\\.(png|jpe?g|webp|gif|heic|bmp)$", RegexOption.IGNORE_CASE).containsMatchIn(att.name)
-                            if (isImage && att.localUri.isNotBlank()) {
-                                onPreviewImage(att.localUri)
+                            if (onPreviewAttachment != null) {
+                                onPreviewAttachment(att)
+                            } else {
+                                val isImage = att.mimeType?.startsWith("image/", ignoreCase = true) == true ||
+                                    Regex("\\.(png|jpe?g|webp|gif|heic|bmp)$", RegexOption.IGNORE_CASE).containsMatchIn(att.name)
+                                if (isImage && att.localUri.isNotBlank()) {
+                                    onPreviewImage(att.localUri)
+                                }
                             }
                         }
                     )
@@ -1250,67 +1471,53 @@ fun ComposerBar(
             }
         }
 
-        // Main pill composer OR live DictationPill
-        if (isDictating || isTranscribing) {
-            DictationPillBar(
-                isRecording = isDictating,
-                isTranscribing = isTranscribing,
-                elapsedSec = dictationElapsedSec,
-                rmsLevel = dictationRmsLevel,
-                rmsHistory = dictationRmsHistory,
-                cancelMix = dictationCancelMix,
-                sendMix = dictationSendMix,
-                isHoldMode = isHoldDictating,
-                primaryAccent = primaryAccent,
-                primaryAccentInk = primaryAccentInk,
-                onCancel = {
-                    haptics.tick()
-                    cancelDictation()
-                },
-                onStopInsert = {
-                    haptics.tick()
-                    stopDictation(sendDirect = false)
-                },
-                onStopSend = {
-                    haptics.tick()
-                    stopDictation(sendDirect = true)
-                }
-            )
+        // Permanent parent Box wrapping normal composer & DictationPillBar overlay
+        // so the mic pointerInput gesture host NEVER unmounts on startDictation(holdMode = true)!
+        val hasContent = textValue.text.isNotBlank() || attachments.isNotEmpty()
+        val canSend = if (editingState != null) {
+            textValue.text.isNotBlank()
         } else {
-            val hasContent = textValue.text.isNotBlank() || attachments.isNotEmpty()
-            val canSend = if (editingState != null) {
-                textValue.text.isNotBlank()
-            } else {
-                hasContent && attachments.all { it.error == null }
-            }
-            val showSendButton = editingState != null || hasContent
-            var textLayoutResult by remember { mutableStateOf<TextLayoutResult?>(null) }
-            val lineHeightPx = with(density) { 22.sp.toPx() }
-            val wrapHysteresisPx = with(density) { 12.dp.toPx() }
-            val minGhostSpacePx = with(density) { 20.dp.toPx() }
-            val receiveContentListener = remember {
-                ReceiveContentListener { transferableContent ->
-                    if (!transferableContent.hasMediaType(MediaType.Image)) {
-                        return@ReceiveContentListener transferableContent
-                    }
-                    val clipData = transferableContent.clipEntry.clipData
-                    var consumedAny = false
-                    for (idx in 0 until clipData.itemCount) {
-                        val itemUri = clipData.getItemAt(idx)?.uri ?: continue
-                        val mime = runCatching { context.contentResolver.getType(itemUri) }.getOrNull()
-                        if (mime == null || mime.startsWith("image/", ignoreCase = true)) {
-                            latestOnAddAttachment(itemUri)
-                            consumedAny = true
-                        }
-                    }
-                    if (consumedAny) {
-                        transferableContent.consume { item -> item.uri != null }
-                    } else {
-                        transferableContent
+            hasContent && attachments.all { it.error == null }
+        }
+        val showSendButton = editingState != null || hasContent
+        var textLayoutResult by remember { mutableStateOf<TextLayoutResult?>(null) }
+        val lineHeightPx = with(density) { 22.sp.toPx() }
+        val wrapHysteresisPx = with(density) { 12.dp.toPx() }
+        val minGhostSpacePx = with(density) { 20.dp.toPx() }
+        val showExpandEditorButton = (textLayoutResult?.lineCount ?: 1) >= 4
+        val syntaxVisualTransformation = remember(validMentionNames, textValue.selection.end, colors.blueAccent) {
+            ComposerSyntaxVisualTransformation(
+                validMentionNames = validMentionNames,
+                caretEnd = if (textValue.selection.collapsed) textValue.selection.end else -1,
+                mentionColor = colors.blueAccent,
+                skillColor = Color(0xFFFF9800)
+            )
+        }
+        val receiveContentListener = remember {
+            ReceiveContentListener { transferableContent ->
+                if (!transferableContent.hasMediaType(MediaType.Image)) {
+                    return@ReceiveContentListener transferableContent
+                }
+                val clipData = transferableContent.clipEntry.clipData
+                var consumedAny = false
+                for (idx in 0 until clipData.itemCount) {
+                    val itemUri = clipData.getItemAt(idx)?.uri ?: continue
+                    val mime = runCatching { context.contentResolver.getType(itemUri) }.getOrNull()
+                    if (mime == null || mime.startsWith("image/", ignoreCase = true)) {
+                        latestOnAddAttachment(itemUri)
+                        consumedAny = true
                     }
                 }
+                if (consumedAny) {
+                    transferableContent.consume { item -> item.uri != null }
+                } else {
+                    transferableContent
+                }
             }
+        }
+        val showDictationOverlay = isDictating || isTranscribing
 
+        Box(modifier = Modifier.fillMaxWidth()) {
             Surface(
                 shape = RoundedCornerShape(23.dp),
                 color = colors.glassSurface,
@@ -1320,6 +1527,7 @@ fun ComposerBar(
                 modifier = Modifier
                     .fillMaxWidth()
                     .rokBotSoftShadow(shapeRadiusDp = 23.dp)
+                    .graphicsLayer { alpha = if (showDictationOverlay) 0f else 1f }
             ) {
                 ComposerWrapHysteresisBox(
                     lineHeightPx = lineHeightPx,
@@ -1456,8 +1664,12 @@ fun ComposerBar(
                         ) {
                             BasicTextField(
                                 value = textValue,
-                                onValueChange = onTextChange,
+                                onValueChange = { next ->
+                                    val atomic = tryAtomicChipBackspace(textValue, next, validMentionNames)
+                                    onTextChange(atomic ?: next)
+                                },
                                 textStyle = inputTextStyle,
+                                visualTransformation = syntaxVisualTransformation,
                                 cursorBrush = SolidColor(cursorColor),
                                 maxLines = 6,
                                 onTextLayout = { textLayoutResult = it },
@@ -1466,7 +1678,11 @@ fun ComposerBar(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .defaultMinSize(minHeight = 36.dp)
-                                            .padding(vertical = 4.dp),
+                                            .padding(
+                                                top = 4.dp,
+                                                bottom = 4.dp,
+                                                end = if (showExpandEditorButton) 30.dp else 0.dp
+                                            ),
                                         contentAlignment = Alignment.CenterStart
                                     ) {
                                         if (textValue.text.isEmpty()) {
@@ -1544,6 +1760,25 @@ fun ComposerBar(
                                         } else false
                                     }
                             )
+
+                            if (showExpandEditorButton) {
+                                IconButton(
+                                    onClick = {
+                                        haptics.tick()
+                                        showExpandedEditor = true
+                                    },
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .size(26.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.OpenInFull,
+                                        contentDescription = tr("展开编辑", "Expand editor"),
+                                        tint = colors.textMuted,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                }
+                            }
                         }
 
                         Spacer(Modifier.width(8.dp))
@@ -1672,8 +1907,8 @@ fun ComposerBar(
                                         }
                                     }
                                     ComposerRightAction.DICTATE -> {
-                                        val cancelThresholdPx = with(density) { 88.dp.toPx() }
-                                        val sendThresholdPx = with(density) { 72.dp.toPx() }
+                                        val cancelThresholdPx = with(density) { 50.dp.toPx() }
+                                        val lockThresholdPx = with(density) { 50.dp.toPx() }
                                         Surface(
                                             shape = CircleShape,
                                             color = colors.bgSurface2,
@@ -1686,16 +1921,15 @@ fun ComposerBar(
                                                         val down = awaitFirstDown(requireUnconsumed = false)
                                                         var holdStarted = false
                                                         var cancelled = false
-                                                        var sendUp = false
+                                                        var locked = false
                                                         var tickedCancel = false
-                                                        var tickedSend = false
                                                         var totalDragX = 0f
                                                         var totalDragY = 0f
 
                                                         val holdTimer = scope.launch {
-                                                            delay(220L)
+                                                            delay(200L)
                                                             holdStarted = true
-                                                            haptics.heavyClick()
+                                                            haptics.tick()
                                                             startDictation(holdMode = true)
                                                         }
 
@@ -1706,30 +1940,41 @@ fun ComposerBar(
                                                                 if (!change.pressed) {
                                                                     break
                                                                 }
-                                                                if (holdStarted) {
+                                                                if (holdStarted && !locked) {
                                                                     val dx = change.position.x - change.previousPosition.x
                                                                     val dy = change.position.y - change.previousPosition.y
                                                                     totalDragX += dx
                                                                     totalDragY += dy
-                                                                    val cMix = ((-totalDragX) / cancelThresholdPx).coerceIn(0f, 1f)
-                                                                    val sMix = ((-totalDragY) / sendThresholdPx).coerceIn(0f, 1f)
+                                                                    val absX = abs(totalDragX)
+                                                                    val absY = abs(totalDragY)
+                                                                    if (totalDragY <= -lockThresholdPx && absY > absX) {
+                                                                        locked = true
+                                                                        isDictationLocked = true
+                                                                        isHoldDictating = false
+                                                                        dictationCancelMix = 0f
+                                                                        dictationLockMix = 1f
+                                                                        haptics.confirm()
+                                                                        break
+                                                                    }
+                                                                    val cMix = if (totalDragX < 0f && absX >= absY) {
+                                                                        ((-totalDragX) / cancelThresholdPx).coerceIn(0f, 1f)
+                                                                    } else {
+                                                                        0f
+                                                                    }
+                                                                    val lMix = if (totalDragY < 0f && absY > absX) {
+                                                                        ((-totalDragY) / lockThresholdPx).coerceIn(0f, 1f)
+                                                                    } else {
+                                                                        0f
+                                                                    }
                                                                     dictationCancelMix = cMix
-                                                                    dictationSendMix = sMix
+                                                                    dictationLockMix = lMix
                                                                     if (cMix >= 1f && !tickedCancel) {
                                                                         tickedCancel = true
                                                                         cancelled = true
-                                                                        haptics.tick()
-                                                                    } else if (cMix < 0.75f) {
+                                                                        haptics.heavyClick()
+                                                                    } else if (cMix < 0.72f) {
                                                                         tickedCancel = false
                                                                         cancelled = false
-                                                                    }
-                                                                    if (sMix >= 0.85f && !tickedSend) {
-                                                                        tickedSend = true
-                                                                        sendUp = true
-                                                                        haptics.tick()
-                                                                    } else if (sMix < 0.65f) {
-                                                                        tickedSend = false
-                                                                        sendUp = false
                                                                     }
                                                                 }
                                                             }
@@ -1737,15 +1982,16 @@ fun ComposerBar(
                                                             holdTimer.cancel()
                                                         }
 
-                                                        if (holdStarted) {
-                                                            when {
-                                                                cancelled || dictationCancelMix >= 0.9f -> cancelDictation()
-                                                                sendUp || dictationSendMix >= 0.85f -> stopDictation(sendDirect = true)
-                                                                else -> stopDictation(sendDirect = false)
+                                                        if (!locked) {
+                                                            if (holdStarted) {
+                                                                when {
+                                                                    cancelled || dictationCancelMix >= 0.9f -> cancelDictation()
+                                                                    else -> stopDictation(sendDirect = false)
+                                                                }
+                                                            } else {
+                                                                haptics.tick()
+                                                                startDictation(holdMode = false)
                                                             }
-                                                        } else {
-                                                            haptics.tick()
-                                                            startDictation(holdMode = false)
                                                         }
                                                     }
                                                 }
@@ -1766,6 +2012,66 @@ fun ComposerBar(
                     }
                 }
             }
+
+            // Overlay DictationPillBar inside the SAME parent Box so normal composer & mic pointerInput never unmount
+            androidx.compose.animation.AnimatedVisibility(
+                visible = showDictationOverlay,
+                enter = fadeIn(tween(150)),
+                exit = fadeOut(tween(150)),
+                modifier = Modifier.matchParentSize()
+            ) {
+                DictationPillBar(
+                    isRecording = isDictating,
+                    isTranscribing = isTranscribing,
+                    isLocked = isDictationLocked,
+                    isPaused = isDictationPaused,
+                    elapsedSec = dictationElapsedSec,
+                    rmsLevel = dictationRmsLevel,
+                    rmsHistory = dictationRmsHistory,
+                    cancelMix = dictationCancelMix,
+                    lockMix = dictationLockMix,
+                    isHoldMode = isHoldDictating,
+                    primaryAccent = primaryAccent,
+                    primaryAccentInk = primaryAccentInk,
+                    onTogglePause = {
+                        haptics.tick()
+                        isDictationPaused = !isDictationPaused
+                    },
+                    onCancel = {
+                        haptics.tick()
+                        cancelDictation()
+                    },
+                    onStopInsert = {
+                        haptics.tick()
+                        stopDictation(sendDirect = false)
+                    },
+                    onStopSend = {
+                        haptics.tick()
+                        stopDictation(sendDirect = true)
+                    }
+                )
+            }
+        }
+
+        if (showExpandedEditor) {
+            ComposerEditorSheet(
+                agent = agent,
+                textValue = textValue,
+                onTextChange = { next ->
+                    val atomic = tryAtomicChipBackspace(textValue, next, validMentionNames)
+                    onTextChange(atomic ?: next)
+                },
+                visualTransformation = syntaxVisualTransformation,
+                canSend = canSend,
+                primaryAccent = primaryAccent,
+                primaryAccentInk = primaryAccentInk,
+                cursorColor = cursorColor,
+                onDismiss = { showExpandedEditor = false },
+                onSend = {
+                    showExpandedEditor = false
+                    onSend()
+                }
+            )
         }
     }
 }
@@ -2062,10 +2368,17 @@ private fun StagedAttachmentCard(
                 null
             }
         }
+        val videoDurationMs by produceState<Long?>(initialValue = att.durationMs, key1 = att.localUri, key2 = att.isVideo, key3 = att.durationMs) {
+            value = att.durationMs ?: if (att.isVideo && att.localUri.isNotBlank()) {
+                extractLocalVideoDurationMs(context, att.localUri)
+            } else {
+                null
+            }
+        }
         Box(
             modifier = Modifier
-                .size(64.dp)
-                .clip(RoundedCornerShape(12.dp))
+                .size(88.dp)
+                .clip(RoundedCornerShape(14.dp))
                 .background(colors.bgSurface2)
                 .clickable { if (hasError) onRetry() else onPreview() }
         ) {
@@ -2084,7 +2397,7 @@ private fun StagedAttachmentCard(
                             imageVector = Icons.Rounded.Videocam,
                             contentDescription = att.name,
                             tint = colors.textMuted,
-                            modifier = Modifier.size(22.dp)
+                            modifier = Modifier.size(26.dp)
                         )
                     }
                 }
@@ -2092,7 +2405,7 @@ private fun StagedAttachmentCard(
                     Box(
                         modifier = Modifier
                             .align(Alignment.Center)
-                            .size(22.dp)
+                            .size(26.dp)
                             .clip(CircleShape)
                             .background(Color.Black.copy(alpha = 0.56f)),
                         contentAlignment = Alignment.Center
@@ -2101,9 +2414,18 @@ private fun StagedAttachmentCard(
                             imageVector = Icons.Rounded.PlayArrow,
                             contentDescription = null,
                             tint = Color.White,
-                            modifier = Modifier.size(14.dp)
+                            modifier = Modifier.size(16.dp)
                         )
                     }
+                }
+                val dur = videoDurationMs
+                if (dur != null && dur > 0L) {
+                    StagedVideoDurationPill(
+                        durationMs = dur,
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .padding(5.dp)
+                    )
                 }
             } else {
                 AsyncImage(
@@ -2121,8 +2443,8 @@ private fun StagedAttachmentCard(
                     contentAlignment = Alignment.Center
                 ) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Icon(Icons.Rounded.Refresh, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
-                        Text(tr("重试", "Retry"), color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                        Icon(Icons.Rounded.Refresh, contentDescription = null, tint = Color.White, modifier = Modifier.size(20.dp))
+                        Text(tr("重试", "Retry"), color = Color.White, fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold)
                     }
                 }
             } else if (att.committedPath == null) {
@@ -2143,15 +2465,15 @@ private fun StagedAttachmentCard(
             RemoveAttachmentBadge(onClick = onRemove, modifier = Modifier.align(Alignment.TopEnd))
         }
     } else {
-        // Non-image file chip (never passes PDF/DOC/ZIP to AsyncImage!)
+        // Non-media file card (`88.dp` height, `FileKindIcon`, tap to preview)
         Box(
             modifier = Modifier
-                .widthIn(min = 136.dp, max = 186.dp)
-                .height(64.dp)
+                .widthIn(min = 160.dp, max = 216.dp)
+                .height(88.dp)
         ) {
             Surface(
-                onClick = { if (hasError) onRetry() },
-                shape = RoundedCornerShape(12.dp),
+                onClick = { if (hasError) onRetry() else onPreview() },
+                shape = RoundedCornerShape(14.dp),
                 color = if (hasError) colors.danger.copy(alpha = 0.12f) else colors.bgCard,
                 border = BorderStroke(RokBotSize.border, if (hasError) colors.danger else colors.border),
                 modifier = Modifier.fillMaxSize()
@@ -2159,42 +2481,42 @@ private fun StagedAttachmentCard(
                 Row(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(start = 10.dp, end = 24.dp, top = 8.dp, bottom = 8.dp),
+                        .padding(start = 11.dp, end = 24.dp, top = 10.dp, bottom = 10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(34.dp)
-                            .clip(RoundedCornerShape(9.dp))
+                            .size(44.dp)
+                            .clip(RoundedCornerShape(10.dp))
                             .background(if (hasError) colors.danger.copy(alpha = 0.16f) else colors.bgSurface2),
                         contentAlignment = Alignment.Center
                     ) {
                         when {
-                            hasError -> Icon(Icons.Rounded.Refresh, contentDescription = null, tint = colors.danger, modifier = Modifier.size(18.dp))
+                            hasError -> Icon(Icons.Rounded.Refresh, contentDescription = null, tint = colors.danger, modifier = Modifier.size(20.dp))
                             att.committedPath == null -> CircularProgressIndicator(
                                 progress = { att.progress.coerceIn(0.05f, 1f) },
-                                modifier = Modifier.size(20.dp),
+                                modifier = Modifier.size(22.dp),
                                 strokeWidth = 2.2.dp,
                                 color = colors.blueAccent
                             )
-                            else -> Icon(
-                                imageVector = iconForFileMime(att.mimeType, att.name),
-                                contentDescription = null,
-                                tint = colors.blueAccent,
-                                modifier = Modifier.size(19.dp)
+                            else -> FileKindIcon(
+                                fileName = att.name,
+                                mimeType = att.mimeType,
+                                size = 38.dp
                             )
                         }
                     }
-                    Spacer(Modifier.width(8.dp))
+                    Spacer(Modifier.width(10.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = att.name,
                             color = colors.textPrimary,
-                            fontSize = 12.sp,
+                            fontSize = 12.5.sp,
                             fontWeight = FontWeight.Medium,
-                            maxLines = 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
+                        Spacer(Modifier.height(2.dp))
                         Text(
                             text = when {
                                 hasError -> tr("上传失败 · 点按重试", "Failed · Tap retry")
@@ -2203,7 +2525,7 @@ private fun StagedAttachmentCard(
                                 else -> tr("已就绪", "Ready")
                             },
                             color = if (hasError) colors.danger else colors.textMuted,
-                            fontSize = 10.5.sp,
+                            fontSize = 11.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -2215,6 +2537,149 @@ private fun StagedAttachmentCard(
     }
 }
 
+@Composable
+private fun StagedVideoDurationPill(
+    durationMs: Long,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = Color.Black.copy(alpha = 0.65f),
+        modifier = modifier
+    ) {
+        Text(
+            text = formatDurationSeconds(durationMs),
+            color = Color.White,
+            fontSize = 10.5.sp,
+            fontWeight = FontWeight.Medium,
+            style = TextStyle(fontFeatureSettings = "tnum"),
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+        )
+    }
+}
+
+@Composable
+private fun ComposerEditorSheet(
+    agent: AgentSummary,
+    textValue: TextFieldValue,
+    onTextChange: (TextFieldValue) -> Unit,
+    visualTransformation: VisualTransformation,
+    canSend: Boolean,
+    primaryAccent: Color,
+    primaryAccentInk: Color,
+    cursorColor: Color,
+    onDismiss: () -> Unit,
+    onSend: () -> Unit
+) {
+    val colors = RokBotPalette
+    val haptics = rememberRokBotHaptics()
+    val focusReq = remember { FocusRequester() }
+    LaunchedEffect(Unit) {
+        delay(80L)
+        runCatching { focusReq.requestFocus() }
+    }
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
+    ) {
+        Surface(
+            color = colors.bgPaper,
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .imePadding()
+        ) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = tr("编辑消息 · ${agent.name}", "Compose · ${agent.name}"),
+                        color = colors.textPrimary,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.weight(1f)
+                    )
+                    IconButton(onClick = {
+                        haptics.tick()
+                        onDismiss()
+                    }) {
+                        Icon(
+                            imageVector = Icons.Rounded.CloseFullscreen,
+                            contentDescription = tr("收起", "Collapse"),
+                            tint = colors.textSecondary
+                        )
+                    }
+                }
+                HorizontalDivider(thickness = RokBotSize.divider, color = colors.borderSubtle)
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .padding(16.dp)
+                ) {
+                    @Suppress("DEPRECATION")
+                    val style = TextStyle(
+                        color = colors.textPrimary,
+                        fontSize = 16.sp,
+                        lineHeight = 24.sp,
+                        platformStyle = PlatformTextStyle(includeFontPadding = false)
+                    )
+                    BasicTextField(
+                        value = textValue,
+                        onValueChange = onTextChange,
+                        textStyle = style,
+                        visualTransformation = visualTransformation,
+                        cursorBrush = SolidColor(cursorColor),
+                        decorationBox = { inner ->
+                            Box(modifier = Modifier.fillMaxSize()) {
+                                if (textValue.text.isEmpty()) {
+                                    Text(
+                                        text = tr("向 ${agent.name} 提问", "Ask ${agent.name}"),
+                                        style = style.copy(color = colors.textMuted)
+                                    )
+                                }
+                                inner()
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .focusRequester(focusReq)
+                    )
+                }
+                HorizontalDivider(thickness = RokBotSize.divider, color = colors.borderSubtle)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Button(
+                        onClick = {
+                            haptics.tick()
+                            onSend()
+                        },
+                        enabled = canSend,
+                        shape = RoundedCornerShape(RokBotRadius.pill),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = primaryAccent,
+                            contentColor = primaryAccentInk
+                        )
+                    ) {
+                        Icon(Icons.Rounded.ArrowUpward, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(tr("发送", "Send"), fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+        }
+    }
+}
 @Composable
 private fun RemoveAttachmentBadge(onClick: () -> Unit, modifier: Modifier = Modifier) {
     Surface(
@@ -2235,27 +2700,42 @@ private fun RemoveAttachmentBadge(onClick: () -> Unit, modifier: Modifier = Modi
 private fun DictationPillBar(
     isRecording: Boolean,
     isTranscribing: Boolean,
+    isLocked: Boolean,
+    isPaused: Boolean,
     elapsedSec: Int,
     rmsLevel: Float,
     rmsHistory: List<Float>,
     cancelMix: Float,
-    sendMix: Float,
+    lockMix: Float,
     isHoldMode: Boolean,
     primaryAccent: Color,
     primaryAccentInk: Color,
+    onTogglePause: () -> Unit,
     onCancel: () -> Unit,
     onStopInsert: () -> Unit,
     onStopSend: () -> Unit
 ) {
     val colors = RokBotPalette
+    val pulseTransition = rememberInfiniteTransition(label = "dictation_dot_pulse")
+    val pulseAlpha by pulseTransition.animateFloat(
+        initialValue = 1f,
+        targetValue = 0.32f,
+        animationSpec = infiniteRepeatable(tween(620), RepeatMode.Reverse),
+        label = "dot_alpha"
+    )
     val cancelTint by animateColorAsState(
-        targetValue = if (cancelMix > 0.35f) colors.danger else colors.bgSurface2,
+        targetValue = if (cancelMix > 0.25f) colors.danger else colors.bgSurface2,
         label = "dictation_cancel_bg"
     )
+    val surfaceBg = if (cancelMix > 0f) {
+        lerp(colors.glassSurface, colors.danger.copy(alpha = 0.22f), cancelMix.coerceIn(0f, 1f))
+    } else {
+        colors.glassSurface
+    }
     val pillBorderColor by animateColorAsState(
         targetValue = when {
-            cancelMix > 0.6f -> colors.danger
-            sendMix > 0.5f -> primaryAccent
+            cancelMix > 0.35f -> colors.danger
+            lockMix > 0.5f || isLocked -> primaryAccent
             else -> colors.glassStroke
         },
         label = "dictation_border"
@@ -2263,7 +2743,7 @@ private fun DictationPillBar(
 
     Surface(
         shape = RoundedCornerShape(23.dp),
-        color = colors.glassSurface,
+        color = surfaceBg,
         border = BorderStroke(1.dp, pillBorderColor),
         shadowElevation = 0.dp,
         tonalElevation = 0.dp,
@@ -2277,7 +2757,7 @@ private fun DictationPillBar(
                 .padding(horizontal = 8.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // Left Cancel (×) button
+            // Left Delete / Cancel button
             Surface(
                 onClick = onCancel,
                 shape = CircleShape,
@@ -2286,9 +2766,9 @@ private fun DictationPillBar(
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
-                        imageVector = Icons.Rounded.Close,
+                        imageVector = if (isLocked) Icons.Rounded.DeleteOutline else Icons.Rounded.Close,
                         contentDescription = tr("取消录音", "Cancel dictation"),
-                        tint = if (cancelMix > 0.35f) Color.White else colors.textPrimary,
+                        tint = if (cancelMix > 0.25f) Color.White else colors.textPrimary,
                         modifier = Modifier.size(19.dp)
                     )
                 }
@@ -2296,7 +2776,7 @@ private fun DictationPillBar(
 
             Spacer(Modifier.width(10.dp))
 
-            // Center live rolling waveform + timer / status
+            // Center pulsing red dot + M:SS timer + rolling waveform
             Row(
                 modifier = Modifier.weight(1f),
                 verticalAlignment = Alignment.CenterVertically,
@@ -2315,37 +2795,45 @@ private fun DictationPillBar(
                         fontWeight = FontWeight.Medium
                     )
                 } else {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(
+                                if (isPaused) colors.textMuted else colors.danger.copy(alpha = pulseAlpha)
+                            )
+                    )
+                    Text(
+                        text = "%d:%02d".format(elapsedSec / 60, elapsedSec % 60),
+                        color = colors.textPrimary,
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        style = TextStyle(fontFeatureSettings = "tnum")
+                    )
                     DictationWaveformBars(
-                        level = rmsLevel,
+                        level = if (isPaused) 0f else rmsLevel,
                         history = rmsHistory,
                         accent = when {
-                            cancelMix > 0.6f -> colors.danger
-                            sendMix > 0.5f -> primaryAccent
+                            cancelMix > 0.45f -> colors.danger
+                            isPaused -> colors.textMuted
                             else -> colors.danger
                         }
                     )
-                    Text(
-                        text = "%02d:%02d".format(elapsedSec / 60, elapsedSec % 60),
-                        color = colors.textPrimary,
-                        fontSize = 13.5.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    if (isHoldMode) {
+                    if (isHoldMode && !isLocked) {
                         val hintText = when {
-                            cancelMix > 0.7f -> tr("松开取消", "Release to cancel")
-                            sendMix >= 0.85f -> tr("松开直接发送", "Release to send")
-                            sendMix > 0.2f -> tr("↑ 上滑发送", "↑ Slide up to send")
-                            else -> tr("← 取消 · ↑ 发送", "← Cancel · ↑ Send")
+                            cancelMix > 0.65f -> tr("松开取消", "Release to cancel")
+                            lockMix > 0.3f -> tr("↑ 上滑锁定", "↑ Lock hands-free")
+                            else -> tr("← 取消 · ↑ 锁定", "← Cancel · ↑ Lock")
                         }
                         val hintColor = when {
-                            cancelMix > 0.7f -> colors.danger
-                            sendMix >= 0.85f -> primaryAccent
+                            cancelMix > 0.65f -> colors.danger
+                            lockMix > 0.3f -> primaryAccent
                             else -> colors.textMuted
                         }
                         Text(
                             text = hintText,
                             color = hintColor,
-                            fontSize = 12.sp,
+                            fontSize = 11.5.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -2354,6 +2842,25 @@ private fun DictationPillBar(
             }
 
             if (isRecording && !isTranscribing) {
+                if (isLocked || !isHoldMode) {
+                    Spacer(Modifier.width(6.dp))
+                    // Pause / Resume toggle
+                    Surface(
+                        onClick = onTogglePause,
+                        shape = CircleShape,
+                        color = colors.bgSurface2,
+                        modifier = Modifier.size(36.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = if (isPaused) Icons.Rounded.Mic else Icons.Rounded.Pause,
+                                contentDescription = if (isPaused) tr("继续", "Resume") else tr("暂停", "Pause"),
+                                tint = if (isPaused) primaryAccent else colors.textPrimary,
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
+                    }
+                }
                 Spacer(Modifier.width(6.dp))
                 // Stop & Insert into input
                 Surface(
@@ -2377,13 +2884,7 @@ private fun DictationPillBar(
                     onClick = onStopSend,
                     shape = CircleShape,
                     color = primaryAccent,
-                    modifier = Modifier
-                        .size(36.dp)
-                        .graphicsLayer {
-                            val s = 1f + sendMix * 0.14f
-                            scaleX = s
-                            scaleY = s
-                        }
+                    modifier = Modifier.size(36.dp)
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
@@ -2551,6 +3052,59 @@ private fun SuggestionsBarRow(
     }
 }
 
+internal data class MentionPopupResolution(
+    val showEveryone: Boolean,
+    val agents: List<AgentSummary>,
+    val showNoMatches: Boolean,
+    val shouldDisplay: Boolean
+)
+
+/**
+ * Resolves `@` popup items cleanly:
+ * - Prepend `@everyone` ONLY when `isGroupChat && agents.size >= 2`
+ * - Multi-word unmatched queries auto-hide (`shouldDisplay = false`)
+ * - Single-word unmatched queries show `"No matches"` (`showNoMatches = true`)
+ */
+internal fun resolveMentionPopup(
+    query: String,
+    isGroupChat: Boolean,
+    agents: List<AgentSummary>
+): MentionPopupResolution {
+    val cleanQuery = query.trim()
+    val showEveryone = isGroupChat && agents.size >= 2 &&
+        (cleanQuery.isEmpty() || "everyone".contains(cleanQuery, ignoreCase = true) || "所有人".contains(cleanQuery))
+    val matchedAgents = agents.filter {
+        cleanQuery.isEmpty() ||
+            it.name.contains(cleanQuery, ignoreCase = true) ||
+            it.id.contains(cleanQuery, ignoreCase = true)
+    }.take(6)
+
+    if (showEveryone || matchedAgents.isNotEmpty()) {
+        return MentionPopupResolution(
+            showEveryone = showEveryone,
+            agents = matchedAgents,
+            showNoMatches = false,
+            shouldDisplay = true
+        )
+    }
+    val isMultiWord = query.any { it.isWhitespace() }
+    return if (isMultiWord) {
+        MentionPopupResolution(
+            showEveryone = false,
+            agents = emptyList(),
+            showNoMatches = false,
+            shouldDisplay = false
+        )
+    } else {
+        MentionPopupResolution(
+            showEveryone = false,
+            agents = emptyList(),
+            showNoMatches = true,
+            shouldDisplay = true
+        )
+    }
+}
+
 @Composable
 private fun MentionSuggestionMenu(
     prefix: String,
@@ -2560,31 +3114,45 @@ private fun MentionSuggestionMenu(
     allAgents: List<AgentSummary>,
     gatewayUrl: String?,
     groupMemberIds: Set<String>,
+    skills: List<SkillItem> = emptyList(),
     onPick: (String) -> Unit
 ) {
     val colors = RokBotPalette
-    val showEveryone = prefix == "@" && isGroupChat &&
-        (query.isEmpty() || "everyone".contains(query, ignoreCase = true) || "所有人".contains(query))
-    val agentCandidates = remember(prefix, query, agents) {
-        if (prefix == "@") {
-            agents.filter { it.name.contains(query, ignoreCase = true) || it.id.contains(query, ignoreCase = true) }
-                .take(6)
-        } else emptyList()
+    val isZh = LocalIsChinese.current
+    val mentionResolution = remember(prefix, query, isGroupChat, agents) {
+        if (prefix == "@") resolveMentionPopup(query, isGroupChat, agents) else null
     }
-    val commandCandidates = remember(prefix, query, isGroupChat) {
+    val commandCandidates = remember(prefix, query, isGroupChat, skills, isZh) {
         if (prefix != "@") {
-            buildList {
+            val builtIn = buildList {
                 if (!isGroupChat) {
-                    add("/call" to "Start voice call")
+                    add(Triple("/call", if (isZh) "发起语音通话" else "Start voice call", false))
                 }
-                add("/compact" to "Compact context")
-                add("/fresh" to "Start fresh conversation")
-                add("/computer" to "Open computer viewer")
-                add("/search" to "Search conversation")
-            }.filter { it.first.contains(query, ignoreCase = true) }
+                add(Triple("/compact", if (isZh) "压缩上下文" else "Compact context", false))
+                add(Triple("/fresh", if (isZh) "开启新对话" else "Start fresh conversation", false))
+                add(Triple("/computer", if (isZh) "打开电脑视图" else "Open computer viewer", false))
+                add(Triple("/search", if (isZh) "搜索对话" else "Search conversation", false))
+            }
+            val skillCmds = skills.mapNotNull { sk ->
+                val rawSlug = (sk.name.takeIf { it.isNotBlank() } ?: sk.id)
+                    .trim()
+                    .replace(Regex("\\s+"), "-")
+                if (rawSlug.isEmpty()) return@mapNotNull null
+                val cmd = "/$rawSlug"
+                val desc = sk.description?.trim().orEmpty().ifBlank { sk.name }
+                Triple(cmd, desc, true)
+            }
+            (builtIn + skillCmds)
+                .distinctBy { it.first.lowercase(Locale.US) }
+                .filter { (cmd, desc, _) ->
+                    query.isBlank() ||
+                        cmd.contains(query, ignoreCase = true) ||
+                        desc.contains(query, ignoreCase = true)
+                }
+                .take(8)
         } else emptyList()
     }
-    if (prefix == "@" && !showEveryone && agentCandidates.isEmpty()) return
+    if (prefix == "@" && mentionResolution?.shouldDisplay != true) return
     if (prefix != "@" && commandCandidates.isEmpty()) return
 
     Surface(
@@ -2599,7 +3167,24 @@ private fun MentionSuggestionMenu(
             .rokBotSoftShadow(shapeRadiusDp = 22.dp)
     ) {
         Column {
-            if (prefix == "@") {
+            if (prefix == "@" && mentionResolution != null) {
+                val showEveryone = mentionResolution.showEveryone
+                val agentCandidates = mentionResolution.agents
+                if (mentionResolution.showNoMatches) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = tr("无匹配成员", "No matches"),
+                            color = colors.textMuted,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                }
                 if (showEveryone) {
                     Row(
                         modifier = Modifier
@@ -2680,7 +3265,14 @@ private fun MentionSuggestionMenu(
                     }
                 }
             } else {
-                commandCandidates.forEach { (token, desc) ->
+                commandCandidates.forEachIndexed { idx, (token, desc, isSkill) ->
+                    if (idx > 0) {
+                        HorizontalDivider(
+                            modifier = Modifier.padding(start = 14.dp),
+                            thickness = RokBotSize.divider,
+                            color = colors.borderSubtle
+                        )
+                    }
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -2688,7 +3280,27 @@ private fun MentionSuggestionMenu(
                             .padding(horizontal = 14.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(token, color = colors.textPrimary, fontWeight = FontWeight.Medium, fontSize = 14.sp)
+                        Text(
+                            text = token,
+                            color = if (isSkill) Color(0xFFFF9800) else colors.textPrimary,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 14.sp
+                        )
+                        if (isSkill) {
+                            Spacer(Modifier.width(6.dp))
+                            Surface(
+                                shape = RoundedCornerShape(RokBotRadius.pill),
+                                color = Color(0xFFFF9800).copy(alpha = 0.14f)
+                            ) {
+                                Text(
+                                    text = tr("技能", "Skill"),
+                                    color = Color(0xFFFF9800),
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                )
+                            }
+                        }
                         if (desc.isNotBlank()) {
                             Spacer(Modifier.width(10.dp))
                             Text(desc, color = colors.textMuted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -2719,6 +3331,7 @@ private fun formatFileSizeShort(bytes: Long): String {
 private suspend fun recordDictationPcm16(
     sampleRate: Int,
     keepRecording: () -> Boolean,
+    isPaused: () -> Boolean = { false },
     onLevel: (Float) -> Unit,
     onSizeLimitReached: () -> Unit
 ): ByteArray {
@@ -2741,6 +3354,10 @@ private suspend fun recordDictationPcm16(
         recorder.startRecording()
         while (currentCoroutineContext().isActive && keepRecording()) {
             val read = recorder.read(buf, 0, buf.size)
+            if (isPaused()) {
+                onLevel(0f)
+                continue
+            }
             if (read > 0) {
                 if (out.size() + read > MAX_DICTATION_PCM_BYTES) {
                     val remaining = (MAX_DICTATION_PCM_BYTES - out.size()).coerceAtLeast(0)
@@ -2822,6 +3439,25 @@ private suspend fun extractLocalVideoThumbnail(
                 raw
             }
             scaled.asImageBitmap()
+        } finally {
+            runCatching { retriever.release() }
+        }
+    }.getOrNull()
+}
+
+private suspend fun extractLocalVideoDurationMs(
+    context: Context,
+    rawUri: String
+): Long? = withContext(Dispatchers.IO) {
+    runCatching {
+        val retriever = MediaMetadataRetriever()
+        try {
+            if (rawUri.startsWith("content://", ignoreCase = true) || rawUri.startsWith("file://", ignoreCase = true)) {
+                retriever.setDataSource(context, Uri.parse(rawUri))
+            } else {
+                retriever.setDataSource(rawUri)
+            }
+            retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()
         } finally {
             runCatching { retriever.release() }
         }

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertCircle, Check, CheckCircle2, ChevronLeft, ChevronRight, RotateCcw, SkipForward } from 'lucide-react';
+import { AlertCircle, Check, CheckCircle2, ChevronLeft, ChevronRight, Loader2, RotateCcw, Shield, SkipForward } from 'lucide-react';
 import type { FormTranscriptEntry } from '@rokbot/protocol';
 import { bi } from '@/lib/i18n';
 import { useChatStore } from '@/stores/chat-store';
@@ -128,6 +128,7 @@ export const InteractiveFormCard: React.FC<InteractiveFormCardProps> = ({ agentI
   const [validationError, setValidationError] = useState<string | null>(null);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [pickedSingleIdx, setPickedSingleIdx] = useState<number | null>(null);
 
   const cardRef = useRef<HTMLDivElement>(null);
   const customInputRef = useRef<HTMLInputElement>(null);
@@ -244,7 +245,7 @@ export const InteractiveFormCard: React.FC<InteractiveFormCardProps> = ({ agentI
   );
 
   const handleWidgetOption = useCallback(
-    async (opt: unknown) => {
+    async (opt: unknown, optIdx?: number) => {
       const val = resolveWidgetOptionValue(opt).trim();
       if (!val) return;
       if (isMultiSelect) {
@@ -257,7 +258,12 @@ export const InteractiveFormCard: React.FC<InteractiveFormCardProps> = ({ agentI
         });
         return;
       }
-      await commitStepAnswer([val]);
+      if (typeof optIdx === 'number') setPickedSingleIdx(optIdx);
+      try {
+        await commitStepAnswer([val]);
+      } finally {
+        setPickedSingleIdx(null);
+      }
     },
     [activeStepIndex, commitStepAnswer, isMultiSelect],
   );
@@ -411,7 +417,7 @@ export const InteractiveFormCard: React.FC<InteractiveFormCardProps> = ({ agentI
           data-testid={`form-card-${entry.id}`}
           data-resolved="true"
           data-status="submitted"
-          className="my-2 max-w-md px-3.5 py-2.5 rounded-[16px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] shadow-xs space-y-2 text-[13px] text-[var(--rok-text-secondary)] transition-all duration-200 ease-[var(--rok-ease-spring)]"
+          className="my-2 max-w-md px-3.5 py-2.5 rounded-[16px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] shadow-xs space-y-2 text-[13px] text-[var(--rok-text-secondary)] transition-all duration-[260ms] ease-[cubic-bezier(0.22,1,0.36,1)]"
         >
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 min-w-0">
@@ -497,7 +503,7 @@ export const InteractiveFormCard: React.FC<InteractiveFormCardProps> = ({ agentI
         data-testid={`form-card-${entry.id}`}
         data-resolved="true"
         data-status={isDismissed ? 'dismissed' : 'submitted'}
-        className={`my-2 max-w-md px-3.5 py-2.5 rounded-[16px] border flex items-center justify-between gap-2.5 text-[13px] transition-all duration-200 ease-[var(--rok-ease-spring)] ${
+        className={`my-2 max-w-md px-3.5 py-2.5 rounded-[16px] border flex items-center justify-between gap-2.5 text-[13px] transition-all duration-[260ms] ease-[cubic-bezier(0.22,1,0.36,1)] ${
           isDismissed
             ? 'bg-[var(--rok-bg-surface-2)]/55 border-[var(--rok-border-subtle)] text-[var(--rok-text-muted)]'
             : 'bg-[var(--rok-bg-card)] border-[var(--rok-border)] shadow-xs text-[var(--rok-text-secondary)]'
@@ -603,7 +609,7 @@ export const InteractiveFormCard: React.FC<InteractiveFormCardProps> = ({ agentI
       ref={cardRef}
       data-testid={`form-card-${entry.id}`}
       data-widget-active={isWidgetCard ? 'true' : undefined}
-      className="my-2 max-w-md bg-[var(--rok-bg-card)] border border-[var(--rok-border)] rounded-[var(--rok-radius-card)] p-4 shadow-sm space-y-3 transition-all duration-200 ease-[var(--rok-ease-spring)]"
+      className="my-2 max-w-md bg-[var(--rok-bg-card)] border border-[var(--rok-border)] rounded-[var(--rok-radius-card)] p-4 shadow-sm space-y-3 transition-all duration-[260ms] ease-[cubic-bezier(0.22,1,0.36,1)]"
     >
       {entry.title && <div className="text-[16px] font-bold text-[var(--rok-text-primary)]">{entry.title}</div>}
       {currentStep.prompt && !steps && (
@@ -623,9 +629,25 @@ export const InteractiveFormCard: React.FC<InteractiveFormCardProps> = ({ agentI
               <span className="font-medium text-[var(--rok-text-primary)] text-[14px]">
                 {currentStep.prompt}
               </span>
-              <span className="shrink-0 font-mono tabular-nums px-2 py-0.5 rounded-full bg-[var(--rok-bg-surface-2)]">
-                {activeStepIndex + 1} / {steps.length}
-              </span>
+              <div className="flex items-center gap-2 shrink-0">
+                <div data-testid="widget-step-dots" className="flex items-center gap-1">
+                  {steps.map((_, dIdx) => (
+                    <span
+                      key={dIdx}
+                      className={`h-1.5 rounded-full transition-all duration-200 ${
+                        dIdx === activeStepIndex
+                          ? 'w-3.5 bg-[var(--rok-blue-accent)]'
+                          : dIdx < activeStepIndex
+                            ? 'w-1.5 bg-[var(--rok-blue-accent)]/45'
+                            : 'w-1.5 bg-[var(--rok-border)]'
+                      }`}
+                    />
+                  ))}
+                </div>
+                <span className="font-mono tabular-nums px-2 py-0.5 rounded-full bg-[var(--rok-bg-surface-2)]">
+                  {activeStepIndex + 1} / {steps.length}
+                </span>
+              </div>
             </div>
           )}
 
@@ -638,7 +660,8 @@ export const InteractiveFormCard: React.FC<InteractiveFormCardProps> = ({ agentI
                 const desc = typeof optObj?.description === 'string' ? optObj.description : undefined;
                 const style = typeof optObj?.style === 'string' ? optObj.style : 'default';
                 const selectedOpt = isMultiSelect && val.length > 0 && currentSelected.includes(val);
-                const variantClass = selectedOpt
+                const isPickedBusy = !isMultiSelect && busy && pickedSingleIdx === idx;
+                const variantClass = selectedOpt || isPickedBusy
                   ? 'bg-[var(--rok-accent)] text-[var(--rok-accent-text)] border-[var(--rok-accent)] shadow-xs'
                   : style === 'primary'
                     ? 'bg-[var(--rok-blue-accent)]/10 border-[var(--rok-blue-accent)]/35 hover:bg-[var(--rok-blue-accent)]/18 text-[var(--rok-text-primary)]'
@@ -651,9 +674,10 @@ export const InteractiveFormCard: React.FC<InteractiveFormCardProps> = ({ agentI
                     key={idx}
                     type="button"
                     disabled={busy}
+                    data-picked={isPickedBusy ? 'true' : undefined}
                     aria-pressed={isMultiSelect ? selectedOpt : undefined}
-                    onClick={() => void handleWidgetOption(opt)}
-                    className={`w-full py-2.5 px-3 rounded-[14px] border text-[14px] font-medium text-left transition active:scale-[0.99] cursor-pointer disabled:opacity-50 ${variantClass}`}
+                    onClick={() => void handleWidgetOption(opt, idx)}
+                    className={`w-full py-2.5 px-3 rounded-[14px] border text-[14px] font-medium text-left transition active:scale-[0.99] cursor-pointer disabled:opacity-65 ${variantClass}`}
                   >
                     <div className="flex items-center justify-between gap-2.5">
                       <div className="flex items-center gap-2.5 min-w-0">
@@ -661,7 +685,7 @@ export const InteractiveFormCard: React.FC<InteractiveFormCardProps> = ({ agentI
                           aria-hidden="true"
                           data-testid={`choice-badge-${idx}`}
                           className={`w-6 h-6 rounded-[8px] font-mono text-[12px] font-bold flex items-center justify-center shrink-0 transition-colors ${
-                            selectedOpt
+                            selectedOpt || isPickedBusy
                               ? 'bg-white/20 text-current'
                               : 'bg-[var(--rok-bg-card)] border border-[var(--rok-border)] text-[var(--rok-text-secondary)]'
                           }`}
@@ -670,7 +694,11 @@ export const InteractiveFormCard: React.FC<InteractiveFormCardProps> = ({ agentI
                         </span>
                         <span className="truncate">{label}</span>
                       </div>
-                      {selectedOpt && <Check className="w-4 h-4 shrink-0" />}
+                      {isPickedBusy ? (
+                        <Loader2 className="w-4 h-4 shrink-0 animate-spin" />
+                      ) : (
+                        selectedOpt && <Check className="w-4 h-4 shrink-0" />
+                      )}
                     </div>
                     {desc && (
                       <div className="text-[12px] opacity-75 font-normal mt-1 pl-[34px]">{desc}</div>
@@ -959,6 +987,18 @@ export const InteractiveFormCard: React.FC<InteractiveFormCardProps> = ({ agentI
                 <RotateCcw className="w-3 h-3" />
                 <span>{bi('重试', 'Try again', lang)}</span>
               </button>
+            </div>
+          )}
+
+          {entry.fields.some((f) => f.type === 'secret') && (
+            <div
+              data-testid="form-privacy-note"
+              className="flex items-center gap-1.5 text-[11.5px] text-[var(--rok-text-muted)] pt-0.5"
+            >
+              <Shield className="w-3.5 h-3.5 text-[var(--rok-success)] shrink-0" />
+              <span>
+                {bi('输入内容仅加密保存在你的 Host 本地', 'Encrypted & stored locally on your Host', lang)}
+              </span>
             </div>
           )}
 

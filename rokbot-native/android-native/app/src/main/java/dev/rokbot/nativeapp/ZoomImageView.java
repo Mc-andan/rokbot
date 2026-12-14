@@ -150,13 +150,17 @@ public final class ZoomImageView extends View {
             }
 
             @Override public boolean onScale(ScaleGestureDetector d) {
-                zoomTo(scale * d.getScaleFactor(), d.getFocusX(), d.getFocusY());
+                zoomToElastic(scale * d.getScaleFactor(), d.getFocusX(), d.getFocusY());
                 return true;
             }
 
             @Override public void onScaleEnd(ScaleGestureDetector d) {
                 scaling = false;
-                scheduleTileSettle();
+                if (scale < minScale) {
+                    animateZoom(minScale, getWidth() * 0.5f, getHeight() * 0.5f);
+                } else {
+                    scheduleTileSettle();
+                }
             }
         });
         scaleDetector.setQuickScaleEnabled(true);
@@ -413,8 +417,16 @@ public final class ZoomImageView extends View {
     }
 
     private void zoomTo(float target, float fx, float fy) {
+        zoomToClamped(target, fx, fy, minScale);
+    }
+
+    private void zoomToElastic(float target, float fx, float fy) {
+        zoomToClamped(target, fx, fy, minScale * 0.5f);
+    }
+
+    private void zoomToClamped(float target, float fx, float fy, float floorScale) {
         if (source == null || !laidOut || !(scale > 0f) || !Float.isFinite(scale) || !Float.isFinite(target)) return;
-        float next = Math.max(minScale, Math.min(maxScale, target));
+        float next = Math.max(floorScale, Math.min(maxScale, target));
         if (!(next > 0f) || !Float.isFinite(next)) return;
         float ratio = next / scale;
         transX = fx - (fx - transX) * ratio;
@@ -431,7 +443,7 @@ public final class ZoomImageView extends View {
         final float from = scale;
         zoomAnimating = true;
         zoomAnimator = ValueAnimator.ofFloat(0f, 1f);
-        zoomAnimator.setDuration(220);
+        zoomAnimator.setDuration(180);
         zoomAnimator.setInterpolator(new DecelerateInterpolator());
         zoomAnimator.addUpdateListener(a -> zoomTo(from + (target - from) * (float) a.getAnimatedValue(), fx, fy));
         zoomAnimator.addListener(new AnimatorListenerAdapter() {

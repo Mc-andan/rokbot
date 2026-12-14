@@ -1,7 +1,22 @@
 import React, { useState } from 'react';
-import { AlertCircle, Check, CheckCircle2, Copy, Loader2, Terminal, Wrench, X } from 'lucide-react';
-import type { ToolCallTranscriptEntry, ToolResultTranscriptEntry } from '@rokbot/protocol';
-import { bi } from '@/lib/i18n';
+import {
+  AlertCircle,
+  Check,
+  CheckCircle2,
+  ChevronRight,
+  Copy,
+  ListTree,
+  Loader2,
+  Terminal,
+  Wrench,
+  X,
+} from 'lucide-react';
+import type {
+  TolerantTranscriptEntry,
+  ToolCallTranscriptEntry,
+  ToolResultTranscriptEntry,
+} from '@rokbot/protocol';
+import { bi, formatExactClock } from '@/lib/i18n';
 import { useSessionStore } from '@/stores/session-store';
 
 interface ToolDetailDrawerProps {
@@ -215,6 +230,192 @@ export const ToolDetailDrawer: React.FC<ToolDetailDrawerProps> = ({
                 </pre>
               )}
             </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};
+
+export interface RunInspectorStep {
+  call: ToolCallTranscriptEntry;
+  result?: ToolResultTranscriptEntry;
+}
+
+export interface RunInspectorDrawerProps {
+  open: boolean;
+  onClose: () => void;
+  steps: RunInspectorStep[];
+  entries: TolerantTranscriptEntry[];
+  onInspectTool: (call: ToolCallTranscriptEntry, result?: ToolResultTranscriptEntry) => void;
+  onJumpToEntry: (entryId: string) => void;
+}
+
+export const RunInspectorDrawer: React.FC<RunInspectorDrawerProps> = ({
+  open,
+  onClose,
+  steps,
+  entries,
+  onInspectTool,
+  onJumpToEntry,
+}) => {
+  const lang = useSessionStore((s) => s.lang);
+  const [tab, setTab] = useState<'steps' | 'outline'>('steps');
+
+  if (!open) return null;
+
+  const outlineItems = entries
+    .filter((e) => e.kind === 'message' || e.kind === 'send-message')
+    .map((e) => {
+      const rec = e as {
+        id?: string;
+        role?: string;
+        content?: string;
+        timestampMs?: number;
+        message?: { content?: string; text?: string };
+      };
+      const text = (rec.content ?? rec.message?.content ?? rec.message?.text ?? '').trim();
+      const firstLine = text.split('\n').find((l) => l.trim()) ?? '';
+      return {
+        id: rec.id ?? '',
+        isUser: rec.role === 'user',
+        title: firstLine.replace(/^#+\s*/, '').slice(0, 80),
+        timestampMs: rec.timestampMs,
+      };
+    })
+    .filter((item) => item.id && item.title);
+
+  return (
+    <div
+      data-testid="run-inspector-drawer"
+      className="fixed inset-0 z-50 bg-black/40 flex justify-end"
+      onClick={onClose}
+    >
+      <div
+        className="w-full max-w-md h-full bg-[var(--rok-bg-card)] border-l border-[var(--rok-border)] flex flex-col shadow-2xl rok-spring-sheet"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="px-4 py-3 border-b border-[var(--rok-border)] bg-[var(--rok-bg-header)] flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <ListTree className="w-4 h-4 text-[var(--rok-blue-accent)] shrink-0" />
+            <span className="font-semibold text-[15px] truncate">
+              {bi('大纲与运行记录', 'Outline & Run Inspector', lang)}
+            </span>
+          </div>
+          <button
+            type="button"
+            data-testid="run-inspector-close"
+            onClick={onClose}
+            aria-label={bi('关闭', 'Close', lang)}
+            className="rok-circle-btn !w-8 !h-8"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="px-4 pt-3 flex items-center gap-1.5 border-b border-[var(--rok-border-subtle)] pb-2.5">
+          <button
+            type="button"
+            data-testid="inspector-tab-steps"
+            onClick={() => setTab('steps')}
+            className={`h-7 px-3 rounded-full text-[12px] font-semibold cursor-pointer transition ${
+              tab === 'steps'
+                ? 'bg-[var(--rok-accent)] text-[var(--rok-accent-text)]'
+                : 'bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-secondary)]'
+            }`}
+          >
+            {bi(`工具步骤 (${steps.length})`, `Tool Steps (${steps.length})`, lang)}
+          </button>
+          <button
+            type="button"
+            data-testid="inspector-tab-outline"
+            onClick={() => setTab('outline')}
+            className={`h-7 px-3 rounded-full text-[12px] font-semibold cursor-pointer transition ${
+              tab === 'outline'
+                ? 'bg-[var(--rok-accent)] text-[var(--rok-accent-text)]'
+                : 'bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-secondary)]'
+            }`}
+          >
+            {bi(`对话大纲 (${outlineItems.length})`, `Outline (${outlineItems.length})`, lang)}
+          </button>
+        </div>
+
+        <div className="flex-1 overflow-y-auto p-3.5 space-y-2">
+          {tab === 'steps' ? (
+            steps.length === 0 ? (
+              <div className="py-12 text-center text-[13px] text-[var(--rok-text-muted)]">
+                {bi('本会话暂无工具调用记录', 'No tool steps in this conversation', lang)}
+              </div>
+            ) : (
+              steps.map(({ call, result }, idx) => {
+                const name = call.name ?? call.toolName ?? call.title ?? 'tool';
+                const hasErr = Boolean(result?.isError || call.status === 'error' || call.status === 'failed');
+                const isRun = !result && (call.status === 'running' || call.status === 'pending');
+                return (
+                  <button
+                    key={call.id || idx}
+                    type="button"
+                    data-testid={`inspector-tool-row-${call.id}`}
+                    onClick={() => onInspectTool(call, result)}
+                    className="w-full px-3 py-2.5 rounded-[12px] bg-[var(--rok-bg-paper)] border border-[var(--rok-border-subtle)] hover:bg-[var(--rok-bg-surface-2)]/70 flex items-center justify-between gap-2 text-left cursor-pointer transition"
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <Wrench className="w-3.5 h-3.5 text-[var(--rok-text-muted)] shrink-0" />
+                      <div className="min-w-0">
+                        <div className="text-[13px] font-mono font-medium truncate text-[var(--rok-text-primary)]">
+                          {name}
+                        </div>
+                        <div className="text-[11px] text-[var(--rok-text-muted)] tabular-nums">
+                          {call.timestampMs ? formatExactClock(call.timestampMs) : ''}
+                          {result?.durationMs !== undefined ? ` · ${result.durationMs} ms` : ''}
+                        </div>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {isRun ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--rok-blue-accent)]" />
+                      ) : hasErr ? (
+                        <AlertCircle className="w-3.5 h-3.5 text-[var(--rok-danger)]" />
+                      ) : (
+                        <CheckCircle2 className="w-3.5 h-3.5 text-[var(--rok-success)]" />
+                      )}
+                      <ChevronRight className="w-3.5 h-3.5 text-[var(--rok-text-muted)]" />
+                    </div>
+                  </button>
+                );
+              })
+            )
+          ) : outlineItems.length === 0 ? (
+            <div className="py-12 text-center text-[13px] text-[var(--rok-text-muted)]">
+              {bi('暂无大纲条目', 'No outline items', lang)}
+            </div>
+          ) : (
+            outlineItems.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                data-testid={`inspector-outline-row-${item.id}`}
+                onClick={() => {
+                  onJumpToEntry(item.id);
+                  onClose();
+                }}
+                className="w-full px-3 py-2 rounded-[12px] bg-[var(--rok-bg-paper)] border border-[var(--rok-border-subtle)] hover:bg-[var(--rok-bg-surface-2)]/70 flex items-center justify-between gap-2 text-left cursor-pointer transition"
+              >
+                <div className="min-w-0">
+                  <span className="text-[10.5px] font-semibold uppercase tracking-wide text-[var(--rok-text-muted)] mr-1.5">
+                    {item.isUser ? bi('你', 'You', lang) : 'Bot'}
+                  </span>
+                  <span className="text-[13px] text-[var(--rok-text-primary)] truncate">
+                    {item.title}
+                  </span>
+                </div>
+                {item.timestampMs && (
+                  <span className="text-[11px] text-[var(--rok-text-muted)] tabular-nums shrink-0">
+                    {formatExactClock(item.timestampMs)}
+                  </span>
+                )}
+              </button>
+            ))
           )}
         </div>
       </div>

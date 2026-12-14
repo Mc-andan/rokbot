@@ -4,7 +4,7 @@ import ReactMarkdown, { defaultUrlTransform } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
 import rehypeKatex from 'rehype-katex';
-import { Check, ChevronDown, Copy, Maximize2, Sparkles } from 'lucide-react';
+import { Check, ChevronDown, Copy, ListOrdered, Maximize2, Reply, Sparkles, WrapText } from 'lucide-react';
 import { parseRokBotInAppUri, type AgentSummary } from '@rokbot/protocol';
 import { bi } from '@/lib/i18n';
 import { dispatchRokBotOAuthCallbackUrl } from '@/lib/oauth-flow';
@@ -183,7 +183,7 @@ export function splitMarkdownTableSegments(markdown: string): MarkdownSegment[] 
 
 let highlighterPromise: Promise<ShikiHighlighter | null> | null = null;
 
-function getHighlighter(): Promise<ShikiHighlighter | null> {
+export function getHighlighter(): Promise<ShikiHighlighter | null> {
   if (typeof window === 'undefined') return Promise.resolve(null);
   if (!highlighterPromise) {
     highlighterPromise = import('shiki')
@@ -215,14 +215,301 @@ function getHighlighter(): Promise<ShikiHighlighter | null> {
   return highlighterPromise;
 }
 
-const CodeBlock: React.FC<{ language: string; code: string }> = ({ language, code }) => {
+export async function highlightCodeToHtml(
+  code: string,
+  language: string,
+  theme: 'github-light' | 'github-dark',
+): Promise<string | null> {
+  const normLang = normalizeCodeLanguage(language);
+  if (normLang === 'text') return null;
+  const hl = await getHighlighter();
+  if (!hl) return null;
+  try {
+    if (!hl.getLoadedLanguages().includes(normLang)) {
+      await hl.loadLanguage(normLang).catch(() => undefined);
+    }
+    const loaded = hl.getLoadedLanguages().includes(normLang) ? normLang : 'text';
+    return hl.codeToHtml(code, { lang: loaded, theme });
+  } catch {
+    return null;
+  }
+}
+
+/** Segments text into word/grapheme tokens using Intl.Segmenter for smooth streaming reveal. */
+export function segmentStreamingWords(text: string): string[] {
+  if (!text) return [];
+  const IntlAny = Intl as unknown as {
+    Segmenter?: new (
+      locale?: string,
+      opts?: { granularity: 'grapheme' | 'word' | 'sentence' },
+    ) => { segment: (input: string) => Iterable<{ segment: string }> };
+  };
+  if (typeof Intl !== 'undefined' && typeof IntlAny.Segmenter === 'function') {
+    const seg = new IntlAny.Segmenter(undefined, { granularity: 'word' });
+    const out: string[] = [];
+    for (const part of seg.segment(text)) {
+      out.push(part.segment);
+    }
+    return out;
+  }
+  return text.match(/\S+\s*|\s+/g) ?? [text];
+}
+
+const StreamingWordReveal: React.FC<{ text: string }> = ({ text }) => {
+  const settledLenRef = useRef(0);
+  const settledLen = Math.min(settledLenRef.current, text.length);
+
+  useEffect(() => {
+    settledLenRef.current = text.length;
+  }, [text]);
+
+  const settled = settledLen > 0 ? text.slice(0, settledLen) : '';
+  const fresh = text.slice(settledLen);
+  const freshSegments = useMemo(() => (fresh ? segmentStreamingWords(fresh) : []), [fresh]);
+
+  return (
+    <>
+      {settled}
+      {freshSegments.map((seg, i) =>
+        /^\s+$/.test(seg) ? (
+          seg
+        ) : (
+          <span
+            key={`${settledLen}-${i}`}
+            className="rok-stream-word"
+            style={{ animationDelay: `${(i % 6) * 18}ms` }}
+          >
+            {seg}
+          </span>
+        ),
+      )}
+    </>
+  );
+};
+
+function parseCodeFenceMeta(rawLang: string): { lang: string; badge: string } {
+  const trimmed = rawLang.trim();
+  if (!trimmed) return { lang: 'text', badge: 'text' };
+  const colonIdx = trimmed.indexOf(':');
+  if (colonIdx > 0) {
+    const langPart = trimmed.slice(0, colonIdx).trim();
+    const filePart = trimmed.slice(colonIdx + 1).trim();
+    return { lang: normalizeCodeLanguage(langPart), badge: filePart || normalizeCodeLanguage(langPart) };
+  }
+  const norm = normalizeCodeLanguage(trimmed);
+  return { lang: norm, badge: trimmed };
+}
+
+function escapeXml(str: string): string {
+  return str
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+/** Deterministic SVG renderer for completed ```mermaid``` diagrams (flowchart, sequence, state, fallback). */
+export function renderMermaidSvgMarkup(source: string, isDark: boolean): string {
+  const lines = source
+    .split('\n')
+    .map((l) => l.trim())
+    .filter((l) => l && !l.startsWith('%%'));
+  const header = (lines[0] ?? '').toLowerCase();
+  const bg = isDark ? '#181A20' : '#FFFFFF';
+  const stroke = isDark ? '#3F3F46' : '#D4D4D8';
+  const nodeFill = isDark ? '#25262E' : '#F4F4F6';
+  const textFill = isDark ? '#F5F5F7' : '#141414';
+  const accent = isDark ? '#60A5FA' : '#2563EB';
+  const muted = isDark ? '#A1A1AA' : '#6E6E73';
+
+  if (header.startsWith('sequencediagram')) {
+    const participants: string[] = [];
+    const msgs: Array<{ from: string; to: string; label: string; dashed: boolean }> = [];
+    const addP = (name: string) => {
+      const clean = name.trim();
+      if (clean && !participants.includes(clean)) participants.push(clean);
+    };
+    for (const line of lines.slice(1)) {
+      const pMatch = /^participant\s+([^\s]+)(?:\s+as\s+(.+))?$/i.exec(line);
+      if (pMatch) {
+        addP(pMatch[2] || pMatch[1]!);
+        continue;
+      }
+      const mMatch = /^([^\s-]+)\s*(--?>>?)\s*([^\s:]+)\s*:\s*(.*)$/.exec(line);
+      if (mMatch) {
+        addP(mMatch[1]!);
+        addP(mMatch[3]!);
+        msgs.push({
+          from: mMatch[1]!.trim(),
+          to: mMatch[3]!.trim(),
+          label: mMatch[4]!.trim(),
+          dashed: mMatch[2]!.startsWith('--'),
+        });
+      }
+    }
+    const cols = Math.max(2, participants.length);
+    const colW = 140;
+    const width = Math.max(320, cols * colW + 40);
+    const height = Math.max(160, 86 + msgs.length * 46);
+    const pX = (name: string) => 20 + colW * 0.5 + Math.max(0, participants.indexOf(name)) * colW;
+    const partsSvg = participants
+      .map((p) => {
+        const x = pX(p);
+        return `<rect x="${x - 48}" y="16" width="96" height="30" rx="8" fill="${nodeFill}" stroke="${stroke}"/><text x="${x}" y="35" text-anchor="middle" font-size="12" font-weight="600" fill="${textFill}">${escapeXml(p)}</text><line x1="${x}" y1="46" x2="${x}" y2="${height - 18}" stroke="${stroke}" stroke-dasharray="4 3"/>`;
+      })
+      .join('');
+    const msgsSvg = msgs
+      .map((m, i) => {
+        const y = 76 + i * 44;
+        const x1 = pX(m.from);
+        const x2 = pX(m.to);
+        const dir = x2 >= x1 ? 1 : -1;
+        const dash = m.dashed ? 'stroke-dasharray="5 3"' : '';
+        return `<line x1="${x1}" y1="${y}" x2="${x2}" y2="${y}" stroke="${accent}" stroke-width="1.6" ${dash}/><polygon points="${x2},${y} ${x2 - 7 * dir},${y - 4} ${x2 - 7 * dir},${y + 4}" fill="${accent}"/><text x="${(x1 + x2) / 2}" y="${y - 6}" text-anchor="middle" font-size="11" fill="${muted}">${escapeXml(m.label)}</text>`;
+      })
+      .join('');
+    return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" width="100%" height="${height}"><rect width="${width}" height="${height}" rx="12" fill="${bg}"/>${partsSvg}${msgsSvg}</svg>`;
+  }
+
+  // Flowchart / State diagram parser
+  const isLR = /\b(?:LR|RL)\b/i.test(header);
+  const nodes = new Map<string, string>();
+  const edges: Array<{ from: string; to: string; label?: string }> = [];
+  const parseNodeToken = (raw: string): { id: string; label: string } => {
+    const m = /^([A-Za-z0-9_.-]+)\s*[\[({"]+\s*([^\]})"]+)\s*[\]})"]+$/.exec(raw.trim());
+    if (m) return { id: m[1]!, label: m[2]! };
+    const clean = raw.trim().replace(/^\[|\]$/g, '');
+    return { id: clean, label: clean };
+  };
+  for (const line of lines.slice(1)) {
+    const edgeM = /^(.+?)\s*(?:--+>|==+>|-.+->)\s*(?:\|([^|]+)\|\s*)?(.+)$/.exec(line);
+    if (edgeM) {
+      const a = parseNodeToken(edgeM[1]!);
+      const b = parseNodeToken(edgeM[3]!);
+      if (!nodes.has(a.id)) nodes.set(a.id, a.label);
+      if (!nodes.has(b.id)) nodes.set(b.id, b.label);
+      edges.push({ from: a.id, to: b.id, label: edgeM[2]?.trim() });
+    } else if (/^[A-Za-z0-9_.-]+\s*[\[(]/.test(line)) {
+      const a = parseNodeToken(line);
+      if (!nodes.has(a.id)) nodes.set(a.id, a.label);
+    }
+  }
+
+  const nodeIds = Array.from(nodes.keys());
+  if (nodeIds.length === 0) {
+    const previewLines = lines.slice(0, 6);
+    const h = Math.max(96, 36 + previewLines.length * 18);
+    const body = previewLines
+      .map(
+        (l, idx) =>
+          `<text x="16" y="${28 + idx * 18}" font-family="ui-monospace, monospace" font-size="12" fill="${textFill}">${escapeXml(l)}</text>`,
+      )
+      .join('');
+    return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 420 ${h}" width="100%" height="${h}"><rect width="420" height="${h}" rx="12" fill="${bg}" stroke="${stroke}"/>${body}</svg>`;
+  }
+
+  const boxW = 132;
+  const boxH = 38;
+  const gap = 42;
+  const pos = new Map<string, { x: number; y: number }>();
+  nodeIds.forEach((id, idx) => {
+    const col = isLR ? idx : idx % 2;
+    const row = isLR ? 0 : Math.floor(idx / 2);
+    pos.set(id, {
+      x: 24 + col * (boxW + gap),
+      y: 24 + row * (boxH + gap),
+    });
+  });
+
+  const maxX = Math.max(...Array.from(pos.values()).map((p) => p.x)) + boxW + 24;
+  const maxY = Math.max(...Array.from(pos.values()).map((p) => p.y)) + boxH + 24;
+
+  const edgesSvg = edges
+    .map((e) => {
+      const p1 = pos.get(e.from);
+      const p2 = pos.get(e.to);
+      if (!p1 || !p2) return '';
+      const x1 = p1.x + boxW / 2;
+      const y1 = p1.y + boxH / 2;
+      const x2 = p2.x + boxW / 2;
+      const y2 = p2.y + boxH / 2;
+      const lbl = e.label
+        ? `<text x="${(x1 + x2) / 2}" y="${(y1 + y2) / 2 - 5}" text-anchor="middle" font-size="10.5" fill="${muted}">${escapeXml(e.label)}</text>`
+        : '';
+      return `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${accent}" stroke-width="1.6"/>${lbl}`;
+    })
+    .join('');
+
+  const nodesSvg = nodeIds
+    .map((id) => {
+      const p = pos.get(id)!;
+      const label = nodes.get(id) ?? id;
+      return `<rect x="${p.x}" y="${p.y}" width="${boxW}" height="${boxH}" rx="10" fill="${nodeFill}" stroke="${stroke}"/><text x="${p.x + boxW / 2}" y="${p.y + boxH / 2 + 4}" text-anchor="middle" font-size="12" font-weight="600" fill="${textFill}">${escapeXml(label.slice(0, 18))}</text>`;
+    })
+    .join('');
+
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${maxX} ${maxY}" width="100%" height="${maxY}"><rect width="${maxX}" height="${maxY}" rx="12" fill="${bg}"/>${edgesSvg}${nodesSvg}</svg>`;
+}
+
+const MermaidDiagramBlock: React.FC<{ code: string }> = ({ code }) => {
+  const appearance = useSessionStore((s) => s.appearance);
+  const lang = useSessionStore((s) => s.lang);
+  const openLightbox = useUiStore((s) => s.openLightbox);
+  const isDark = resolveEffectiveTheme(appearance) === 'dark';
+
+  const svgMarkup = useMemo(() => renderMermaidSvgMarkup(code, isDark), [code, isDark]);
+  const svgDataUrl = useMemo(
+    () => `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svgMarkup)}`,
+    [svgMarkup],
+  );
+
+  return (
+    <div
+      data-testid="markdown-mermaid-diagram"
+      className="my-2 rounded-[14px] border border-[var(--rok-stroke-soft)] bg-[var(--rok-bg-card)] overflow-hidden"
+    >
+      <div className="px-3 py-1.5 border-b border-[var(--rok-stroke-soft)] flex items-center justify-between text-[11.5px] text-[var(--rok-text-muted)]">
+        <span className="font-mono font-semibold uppercase">Mermaid</span>
+        <button
+          type="button"
+          data-testid="mermaid-zoom-btn"
+          onClick={() =>
+            openLightbox([{ id: `mermaid-${code.length}`, name: 'diagram.svg', src: svgDataUrl }], 0)
+          }
+          className="inline-flex items-center gap-1 hover:text-[var(--rok-text-primary)] cursor-pointer"
+        >
+          <Maximize2 className="w-3 h-3" />
+          <span>{bi('放大', 'Zoom', lang)}</span>
+        </button>
+      </div>
+      <button
+        type="button"
+        onClick={() =>
+          openLightbox([{ id: `mermaid-${code.length}`, name: 'diagram.svg', src: svgDataUrl }], 0)
+        }
+        className="w-full p-2.5 block cursor-zoom-in text-left"
+        dangerouslySetInnerHTML={{ __html: svgMarkup }}
+      />
+    </div>
+  );
+};
+
+const CodeBlock: React.FC<{
+  language: string;
+  code: string;
+  onReplyCode?: (snippet: string, language: string) => void;
+}> = ({ language, code, onReplyCode }) => {
   const appearance = useSessionStore((s) => s.appearance);
   const lang = useSessionStore((s) => s.lang);
   const theme = resolveEffectiveTheme(appearance) === 'dark' ? 'github-dark' : 'github-light';
   const [highlightedHtml, setHighlightedHtml] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const [wrapped, setWrapped] = useState(false);
+  const [showLineNumbers, setShowLineNumbers] = useState(false);
 
-  const normLang = normalizeCodeLanguage(language);
+  const meta = parseCodeFenceMeta(language);
+  const normLang = meta.lang;
+  const lines = useMemo(() => code.split('\n'), [code]);
 
   useEffect(() => {
     let cancelled = false;
@@ -230,18 +517,8 @@ const CodeBlock: React.FC<{ language: string; code: string }> = ({ language, cod
       setHighlightedHtml(null);
       return;
     }
-    void getHighlighter().then(async (hl) => {
-      if (!hl || cancelled) return;
-      try {
-        if (!hl.getLoadedLanguages().includes(normLang)) {
-          await hl.loadLanguage(normLang).catch(() => undefined);
-        }
-        const loaded = hl.getLoadedLanguages().includes(normLang) ? normLang : 'text';
-        const html = hl.codeToHtml(code, { lang: loaded, theme });
-        if (!cancelled) setHighlightedHtml(html);
-      } catch {
-        // Fallback to plain code block
-      }
+    void highlightCodeToHtml(code, normLang, theme).then((html) => {
+      if (!cancelled && html) setHighlightedHtml(html);
     });
     return () => {
       cancelled = true;
@@ -259,39 +536,114 @@ const CodeBlock: React.FC<{ language: string; code: string }> = ({ language, cod
   };
 
   return (
-    <div data-testid="markdown-code-block" className="rok-code-block group/code">
-      <button
-        type="button"
-        data-testid="markdown-code-copy-btn"
-        data-copied={copied ? 'true' : undefined}
-        onClick={() => void handleCopy()}
-        title={copied ? bi('已复制', 'Copied', lang) : bi('复制代码', 'Copy code', lang)}
-        aria-label={copied ? bi('已复制', 'Copied', lang) : bi('复制代码', 'Copy code', lang)}
-        className={`absolute top-2 right-2 z-10 w-7 h-7 rounded-[6px] flex items-center justify-center transition cursor-pointer ${
-          copied
-            ? 'bg-[var(--rok-success)]/15 text-[var(--rok-success)] opacity-100'
-            : 'text-[var(--rok-text-muted)] hover:text-[var(--rok-text-primary)] hover:bg-black/5 dark:hover:bg-white/10 opacity-75 group-hover/code:opacity-100'
-        }`}
+    <div
+      data-testid="markdown-code-block"
+      data-wrap={wrapped ? 'true' : 'false'}
+      data-line-numbers={showLineNumbers ? 'true' : 'false'}
+      className="rok-code-block group/code"
+    >
+      {/* Desktop hover controls: language/filename badge, word wrap, line numbers, reply to code, copy */}
+      <div
+        data-testid="ui-code-block-copy-overlay"
+        className="ui-code-block-copy-overlay absolute top-1.5 right-1.5 z-10 flex items-center gap-1 rounded-[8px] px-1 py-0.5 bg-[var(--rok-bg-card)]/85 backdrop-blur-xs border border-[var(--rok-stroke-soft)] opacity-85 sm:opacity-0 sm:group-hover/code:opacity-100 sm:focus-within:opacity-100 transition-opacity"
       >
-        {copied ? (
-          <Check className="w-3.5 h-3.5 text-[var(--rok-success)]" />
-        ) : (
-          <Copy className="w-3.5 h-3.5" />
-        )}
-        <span className="sr-only">
-          {copied ? bi('已复制', 'Copied', lang) : bi('复制', 'Copy', lang)}
+        <span
+          data-testid="code-block-lang-badge"
+          className="px-1.5 text-[11px] font-mono font-medium text-[var(--rok-text-muted)] max-w-[140px] truncate"
+        >
+          {meta.badge}
         </span>
-      </button>
-      {highlightedHtml ? (
-        <div
-          className="text-[14px] leading-[20px] [&>pre]:!bg-transparent [&>pre]:!m-0 [&>pre]:!py-2.5 [&>pre]:!pl-3 [&>pre]:!pr-10 [&>pre]:!whitespace-pre-wrap [&>pre]:!break-words"
-          dangerouslySetInnerHTML={{ __html: highlightedHtml }}
-        />
-      ) : (
-        <pre>
-          <code>{code}</code>
-        </pre>
-      )}
+        <button
+          type="button"
+          data-testid="code-wrap-toggle"
+          aria-pressed={wrapped}
+          onClick={() => setWrapped((v) => !v)}
+          title={bi('自动换行', 'Toggle word wrap', lang)}
+          aria-label={bi('自动换行', 'Toggle word wrap', lang)}
+          className={`w-6 h-6 rounded-[6px] flex items-center justify-center transition cursor-pointer ${
+            wrapped
+              ? 'bg-[var(--rok-blue-accent)]/15 text-[var(--rok-blue-accent)]'
+              : 'text-[var(--rok-text-muted)] hover:text-[var(--rok-text-primary)] hover:bg-black/5 dark:hover:bg-white/10'
+          }`}
+        >
+          <WrapText className="w-3.5 h-3.5" />
+        </button>
+        <button
+          type="button"
+          data-testid="code-linenumbers-toggle"
+          aria-pressed={showLineNumbers}
+          onClick={() => setShowLineNumbers((v) => !v)}
+          title={bi('行号', 'Toggle line numbers', lang)}
+          aria-label={bi('行号', 'Toggle line numbers', lang)}
+          className={`w-6 h-6 rounded-[6px] flex items-center justify-center transition cursor-pointer ${
+            showLineNumbers
+              ? 'bg-[var(--rok-blue-accent)]/15 text-[var(--rok-blue-accent)]'
+              : 'text-[var(--rok-text-muted)] hover:text-[var(--rok-text-primary)] hover:bg-black/5 dark:hover:bg-white/10'
+          }`}
+        >
+          <ListOrdered className="w-3.5 h-3.5" />
+        </button>
+        {onReplyCode && (
+          <button
+            type="button"
+            data-testid="code-reply-btn"
+            onClick={() => onReplyCode(code, meta.badge)}
+            title={bi('引用代码', 'Reply to code', lang)}
+            aria-label={bi('引用代码', 'Reply to code', lang)}
+            className="w-6 h-6 rounded-[6px] flex items-center justify-center text-[var(--rok-text-muted)] hover:text-[var(--rok-text-primary)] hover:bg-black/5 dark:hover:bg-white/10 transition cursor-pointer"
+          >
+            <Reply className="w-3.5 h-3.5" />
+          </button>
+        )}
+        <button
+          type="button"
+          data-testid="markdown-code-copy-btn"
+          data-copied={copied ? 'true' : undefined}
+          onClick={() => void handleCopy()}
+          title={copied ? bi('已复制', 'Copied', lang) : bi('复制代码', 'Copy code', lang)}
+          aria-label={copied ? bi('已复制', 'Copied', lang) : bi('复制代码', 'Copy code', lang)}
+          className={`h-6 px-1.5 rounded-[6px] flex items-center gap-1 transition cursor-pointer text-[11px] font-medium ${
+            copied
+              ? 'bg-[var(--rok-success)]/15 text-[var(--rok-success)]'
+              : 'text-[var(--rok-text-muted)] hover:text-[var(--rok-text-primary)] hover:bg-black/5 dark:hover:bg-white/10'
+          }`}
+        >
+          {copied ? (
+            <Check className="w-3.5 h-3.5 text-[var(--rok-success)]" />
+          ) : (
+            <Copy className="w-3.5 h-3.5" />
+          )}
+          <span className="sr-only">
+            {copied ? bi('已复制', 'Copied', lang) : bi('复制', 'Copy', lang)}
+          </span>
+        </button>
+      </div>
+
+      <div className={showLineNumbers ? 'flex items-stretch overflow-x-auto' : ''}>
+        {showLineNumbers && (
+          <div
+            data-testid="code-line-numbers-gutter"
+            aria-hidden="true"
+            className="select-none py-2.5 pl-3 pr-2 text-right font-mono text-[12px] leading-[20px] text-[var(--rok-text-muted)]/70 border-r border-[var(--rok-stroke-soft)] shrink-0"
+          >
+            {lines.map((_, idx) => (
+              <div key={idx}>{idx + 1}</div>
+            ))}
+          </div>
+        )}
+        {highlightedHtml ? (
+          <div
+            className={`flex-1 min-w-0 text-[13.5px] leading-[20px] [&>pre]:!bg-transparent [&>pre]:!m-0 [&>pre]:!py-2.5 [&>pre]:!pl-3 [&>pre]:!pr-10 ${
+              wrapped ? '[&>pre]:!whitespace-pre-wrap [&>pre]:!break-words' : 'md:[&>pre]:!whitespace-pre'
+            }`}
+            dangerouslySetInnerHTML={{ __html: highlightedHtml }}
+          />
+        ) : (
+          <pre className="flex-1 min-w-0">
+            <code>{code}</code>
+          </pre>
+        )}
+      </div>
     </div>
   );
 };
@@ -339,13 +691,20 @@ function transformInlineNode(
   node: React.ReactNode,
   agents: readonly AgentSummary[],
   query: string,
+  streaming = false,
 ): React.ReactNode {
   if (typeof node === 'string') {
+    if (streaming) {
+      if (node.includes('@') || query) {
+        return renderTextWithBotChips(node, agents, { highlightQuery: query, inUserBubble: false });
+      }
+      return <StreamingWordReveal text={node} />;
+    }
     return renderTextWithBotChips(node, agents, { highlightQuery: query, inUserBubble: false });
   }
   if (Array.isArray(node)) {
     return node.map((child, idx) => (
-      <React.Fragment key={idx}>{transformInlineNode(child, agents, query)}</React.Fragment>
+      <React.Fragment key={idx}>{transformInlineNode(child, agents, query, streaming)}</React.Fragment>
     ));
   }
   if (React.isValidElement<{ children?: React.ReactNode }>(node)) {
@@ -357,7 +716,7 @@ function transformInlineNode(
       return React.cloneElement(
         node,
         undefined,
-        transformInlineNode(node.props.children, agents, query),
+        transformInlineNode(node.props.children, agents, query, streaming),
       );
     }
   }
@@ -558,7 +917,8 @@ export const MarkdownContent: React.FC<{
   content: string;
   streaming?: boolean;
   highlightQuery?: string;
-}> = ({ content, streaming = false, highlightQuery = '' }) => {
+  onReplyCode?: (snippet: string, language: string) => void;
+}> = ({ content, streaming = false, highlightQuery = '', onReplyCode }) => {
   const agents = useRosterStore((s) => s.agents);
   const { thinkingBlocks, body } = useMemo(
     () => extractThinkingBlocks(content, streaming),
@@ -583,16 +943,22 @@ export const MarkdownContent: React.FC<{
             /^(?:grokbot|rokbot|rokbot-local):\/\//i.test(url) ? url : defaultUrlTransform(url)
           }
           components={{
-            p: ({ children }) => <p>{transformInlineNode(children, agents, hq)}</p>,
-            li: ({ children }) => <li>{transformInlineNode(children, agents, hq)}</li>,
+            h1: ({ children }) => <h1>{transformInlineNode(children, agents, hq, streaming)}</h1>,
+            h2: ({ children }) => <h2>{transformInlineNode(children, agents, hq, streaming)}</h2>,
+            h3: ({ children }) => <h3>{transformInlineNode(children, agents, hq, streaming)}</h3>,
+            h4: ({ children }) => <h4>{transformInlineNode(children, agents, hq, streaming)}</h4>,
+            h5: ({ children }) => <h5>{transformInlineNode(children, agents, hq, streaming)}</h5>,
+            h6: ({ children }) => <h6>{transformInlineNode(children, agents, hq, streaming)}</h6>,
+            p: ({ children }) => <p>{transformInlineNode(children, agents, hq, streaming)}</p>,
+            li: ({ children }) => <li>{transformInlineNode(children, agents, hq, streaming)}</li>,
             blockquote: ({ children }) => (
-              <blockquote>{transformInlineNode(children, agents, hq)}</blockquote>
+              <blockquote>{transformInlineNode(children, agents, hq, streaming)}</blockquote>
             ),
             td: ({ children, ...props }) => (
-              <td {...props}>{transformInlineNode(children, agents, hq)}</td>
+              <td {...props}>{transformInlineNode(children, agents, hq, streaming)}</td>
             ),
             th: ({ children, ...props }) => (
-              <th {...props}>{transformInlineNode(children, agents, hq)}</th>
+              <th {...props}>{transformInlineNode(children, agents, hq, streaming)}</th>
             ),
             input: ({ type, checked, ...props }) => {
               if (type === 'checkbox') {
@@ -616,11 +982,15 @@ export const MarkdownContent: React.FC<{
             },
             table: ({ children }) => <MarkdownTableCard>{children}</MarkdownTableCard>,
             code: ({ className, children, ...props }) => {
-              const match = /language-([\w+#.-]+)/.exec(className || '');
+              const match = /language-([\w+#.:-]+)/.exec(className || '');
               const text = String(children).replace(/\n$/, '');
+              const rawLang = match?.[1] ?? '';
               const isBlock = Boolean(match) || text.includes('\n');
               if (isBlock) {
-                return <CodeBlock language={match?.[1] ?? ''} code={text} />;
+                if (!streaming && normalizeCodeLanguage(rawLang) === 'mermaid') {
+                  return <MermaidDiagramBlock code={text} />;
+                }
+                return <CodeBlock language={rawLang} code={text} onReplyCode={onReplyCode} />;
               }
               return (
                 <code className={className} {...props}>

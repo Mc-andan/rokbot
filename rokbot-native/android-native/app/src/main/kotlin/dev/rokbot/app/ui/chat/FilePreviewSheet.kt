@@ -1,19 +1,30 @@
 package dev.rokbot.app.ui.chat
 
+import android.annotation.SuppressLint
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.pdf.PdfRenderer
 import android.media.AudioManager
 import android.net.Uri
 import android.os.ParcelFileDescriptor
+import android.util.LruCache
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
 import android.webkit.WebView
+import android.webkit.WebViewClient
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -34,6 +45,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
@@ -48,6 +60,9 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.content.FileProvider
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import dev.rokbot.app.data.model.AttachmentRef
@@ -67,9 +82,14 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import org.json.JSONArray
+import org.json.JSONObject
+import org.json.JSONTokener
+import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.util.Locale
+import kotlin.math.abs
 
 private val previewHttpClient by lazy { OkHttpClient() }
 
@@ -427,24 +447,54 @@ fun FilePreviewSheet(
                                 }
                                 FilePreviewMode.Code -> {
                                     val raw = textContent.orEmpty()
-                                    val ext = ref.resolvedName.substringAfterLast('.', "")
-                                    val highlighted = remember(raw, ext, colors.isDark) {
-                                        CodeHighlighter.highlight(raw, ext, colors.isDark)
-                                    }
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxSize()
-                                            .background(sand.paper)
-                                            .verticalScroll(rememberScrollState())
-                                            .horizontalScroll(rememberScrollState())
-                                            .padding(16.dp)
-                                    ) {
-                                        SelectionContainer {
-                                            Text(
-                                                text = highlighted,
-                                                style = SandChatType.codeBlock(colors.textPrimary),
-                                                softWrap = false
-                                            )
+                                    val ext = ref.resolvedName.substringAfterLast('.', "").lowercase(Locale.US)
+                                    val isJsonFile = ext in setOf("json", "json5", "geojson") ||
+                                        ref.resolvedMime?.contains("json", ignoreCase = true) == true
+                                    if (isJsonFile) {
+                                        JsonDocumentPreviewer(raw = raw, fileName = ref.resolvedName)
+                                    } else {
+                                        val highlighted = remember(raw, ext, colors.isDark) {
+                                            CodeHighlighter.highlight(raw, ext, colors.isDark)
+                                        }
+                                        Column(modifier = Modifier.fillMaxSize().background(sand.paper)) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = 14.dp, vertical = 6.dp),
+                                                horizontalArrangement = Arrangement.End
+                                            ) {
+                                                TextButton(
+                                                    onClick = {
+                                                        haptics.tick()
+                                                        copyToClipboard(context, raw)
+                                                        Toast.makeText(
+                                                            context,
+                                                            if (isZh) "已复制代码" else "Copied code",
+                                                            Toast.LENGTH_SHORT
+                                                        ).show()
+                                                    }
+                                                ) {
+                                                    Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(15.dp), tint = colors.blueAccent)
+                                                    Spacer(Modifier.width(4.dp))
+                                                    Text(tr("复制", "Copy"), color = colors.blueAccent, fontSize = 13.sp)
+                                                }
+                                            }
+                                            Box(
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .fillMaxWidth()
+                                                    .verticalScroll(rememberScrollState())
+                                                    .horizontalScroll(rememberScrollState())
+                                                    .padding(horizontal = 16.dp, vertical = 8.dp)
+                                            ) {
+                                                SelectionContainer {
+                                                    Text(
+                                                        text = highlighted,
+                                                        style = SandChatType.codeBlock(colors.textPrimary),
+                                                        softWrap = false
+                                                    )
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -551,10 +601,13 @@ private fun AudioNowPlayingView(
     val haptics = rememberRokBotHaptics()
     val accent = if (botTint.enabled) botTint.strong else colors.blueAccent
 
+    val lifecycleOwner = LocalLifecycleOwner.current
     var isPlaying by remember { mutableStateOf(false) }
+    var wasPlayingBeforePause by remember { mutableStateOf(false) }
     var positionMs by remember { mutableLongStateOf(0L) }
     var durationMs by remember(ref.resolvedDurationMs) { mutableLongStateOf((ref.resolvedDurationMs ?: 0L).coerceAtLeast(0L)) }
     var volumeLevel by remember { mutableFloatStateOf(1f) }
+    var playbackSpeed by remember { mutableFloatStateOf(1f) }
     var isScrubbing by remember { mutableStateOf(false) }
     var scrubMs by remember { mutableLongStateOf(0L) }
 
@@ -562,7 +615,23 @@ private fun AudioNowPlayingView(
         createStreamingExoPlayer(context, Uri.fromFile(file), emptyMap())
     }
 
-    DisposableEffect(player) {
+    DisposableEffect(player, lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_PAUSE -> {
+                    wasPlayingBeforePause = player.isPlaying
+                    if (player.isPlaying) player.pause()
+                }
+                Lifecycle.Event.ON_RESUME -> {
+                    if (wasPlayingBeforePause) {
+                        wasPlayingBeforePause = false
+                        player.play()
+                    }
+                }
+                else -> {}
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) {
                 isPlaying = playing
@@ -580,6 +649,7 @@ private fun AudioNowPlayingView(
         }
         player.addListener(listener)
         onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
             player.removeListener(listener)
             player.release()
         }
@@ -705,10 +775,10 @@ private fun AudioNowPlayingView(
 
         Spacer(Modifier.height(16.dp))
 
-        // -15s / Play / +15s
+        // -15s / Play / +15s + Speed toggle
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(26.dp)
+            horizontalArrangement = Arrangement.spacedBy(20.dp)
         ) {
             IconButton(
                 onClick = {
@@ -717,14 +787,23 @@ private fun AudioNowPlayingView(
                     player.seekTo(target)
                     positionMs = target
                 },
-                modifier = Modifier.size(48.dp)
+                modifier = Modifier.size(52.dp)
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.Replay10,
-                    contentDescription = "-15s",
-                    tint = colors.textPrimary,
-                    modifier = Modifier.size(30.dp)
-                )
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Icon(
+                        imageVector = Icons.Rounded.FastRewind,
+                        contentDescription = "-15s",
+                        tint = colors.textPrimary,
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Text(
+                        text = "-15s",
+                        color = colors.textSecondary,
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        style = TextStyle(fontFeatureSettings = "tnum")
+                    )
+                }
             }
 
             Surface(
@@ -754,15 +833,54 @@ private fun AudioNowPlayingView(
                     player.seekTo(target)
                     positionMs = target
                 },
-                modifier = Modifier.size(48.dp)
+                modifier = Modifier.size(52.dp)
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.Forward10,
-                    contentDescription = "+15s",
-                    tint = colors.textPrimary,
-                    modifier = Modifier.size(30.dp)
-                )
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Icon(
+                        imageVector = Icons.Rounded.FastForward,
+                        contentDescription = "+15s",
+                        tint = colors.textPrimary,
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Text(
+                        text = "+15s",
+                        color = colors.textSecondary,
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        style = TextStyle(fontFeatureSettings = "tnum")
+                    )
+                }
             }
+        }
+
+        Spacer(Modifier.height(10.dp))
+
+        // Playback speed pill (1× / 1.25× / 1.5× / 2×)
+        Surface(
+            onClick = {
+                haptics.tick()
+                val speeds = listOf(1f, 1.25f, 1.5f, 2f)
+                val next = speeds[(speeds.indexOfFirst { abs(it - playbackSpeed) < 0.05f }.coerceAtLeast(0) + 1) % speeds.size]
+                playbackSpeed = next
+                player.setPlaybackSpeed(next)
+            },
+            shape = RoundedCornerShape(RokBotRadius.pill),
+            color = colors.bgSurface2
+        ) {
+            val speedLabel = when {
+                abs(playbackSpeed - 1.25f) < 0.05f -> "1.25×"
+                abs(playbackSpeed - 1.5f) < 0.05f -> "1.5×"
+                abs(playbackSpeed - 2f) < 0.05f -> "2×"
+                else -> "1×"
+            }
+            Text(
+                text = speedLabel,
+                color = colors.textSecondary,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                style = TextStyle(fontFeatureSettings = "tnum"),
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+            )
         }
 
         Spacer(Modifier.height(20.dp))
@@ -836,6 +954,19 @@ private fun PdfDocumentPreviewer(file: File) {
     var pageCount by remember(file.absolutePath) { mutableIntStateOf(0) }
     var rendererState by remember(file.absolutePath) { mutableStateOf<Pair<ParcelFileDescriptor, PdfRenderer>?>(null) }
     var pdfError by remember(file.absolutePath) { mutableStateOf<String?>(null) }
+    var pdfZoom by remember(file.absolutePath) { mutableFloatStateOf(1f) }
+    var pdfPanX by remember(file.absolutePath) { mutableFloatStateOf(0f) }
+
+    // LRU cache keeps memory bounded to max 8 rendered pages
+    val bitmapCache = remember(file.absolutePath) {
+        object : LruCache<Int, Bitmap>(8) {
+            override fun entryRemoved(evicted: Boolean, key: Int, oldValue: Bitmap, newValue: Bitmap?) {
+                if (evicted && oldValue !== newValue && !oldValue.isRecycled) {
+                    oldValue.recycle()
+                }
+            }
+        }
+    }
 
     DisposableEffect(file.absolutePath) {
         val pair = runCatching {
@@ -848,6 +979,7 @@ private fun PdfDocumentPreviewer(file: File) {
         }.getOrNull()
         rendererState = pair
         onDispose {
+            bitmapCache.evictAll()
             runCatching { pair?.second?.close() }
             runCatching { pair?.first?.close() }
         }
@@ -861,79 +993,237 @@ private fun PdfDocumentPreviewer(file: File) {
     }
 
     val activeRenderer = rendererState?.second ?: return
-    LazyColumn(
+    Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(colors.bgSurface2),
-        contentPadding = PaddingValues(14.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        itemsIndexed(List(pageCount) { it }, key = { _, idx -> idx }) { pageIndex, _ ->
-            var pageBitmap by remember(file.absolutePath, pageIndex) { mutableStateOf<Bitmap?>(null) }
-            LaunchedEffect(activeRenderer, pageIndex) {
-                pageBitmap = withContext(Dispatchers.IO) {
-                    runCatching {
-                        synchronized(activeRenderer) {
-                            activeRenderer.openPage(pageIndex).use { page ->
-                                val targetW = 1080
-                                val scale = targetW.toFloat() / page.width.coerceAtLeast(1)
-                                val targetH = (page.height * scale).toInt().coerceIn(1, 2400)
-                                val bmp = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
-                                bmp.eraseColor(android.graphics.Color.WHITE)
-                                page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                                bmp
+            .background(colors.bgSurface2)
+            .pointerInput(file.absolutePath) {
+                awaitEachGesture {
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val pressedCount = event.changes.count { it.pressed }
+                        if (pressedCount >= 2 || pdfZoom > 1.01f) {
+                            val zoomChange = event.calculateZoom()
+                            val panChange = event.calculatePan()
+                            if (pressedCount >= 2 || abs(zoomChange - 1f) > 0.005f || (pdfZoom > 1.01f && abs(panChange.x) > abs(panChange.y))) {
+                                val nextZoom = (pdfZoom * zoomChange).coerceIn(1f, 3.5f)
+                                pdfZoom = nextZoom
+                                if (nextZoom <= 1.01f) {
+                                    pdfPanX = 0f
+                                } else {
+                                    val maxPan = size.width * (nextZoom - 1f) * 0.5f
+                                    pdfPanX = (pdfPanX + panChange.x).coerceIn(-maxPan, maxPan)
+                                }
+                                if (pressedCount >= 2) {
+                                    event.changes.forEach { it.consume() }
+                                }
                             }
                         }
-                    }.getOrNull()
-                }
-            }
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = Color.White,
-                    shadowElevation = 2.dp,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    val bmp = pageBitmap
-                    if (bmp != null) {
-                        Image(
-                            bitmap = bmp.asImageBitmap(),
-                            contentDescription = "Page ${pageIndex + 1}",
-                            contentScale = ContentScale.FillWidth,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    } else {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(360.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
-                        }
+                        if (event.changes.none { it.pressed }) break
                     }
                 }
-                Spacer(Modifier.height(4.dp))
+            }
+    ) {
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    scaleX = pdfZoom
+                    scaleY = pdfZoom
+                    translationX = pdfPanX
+                },
+            contentPadding = PaddingValues(14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            itemsIndexed(List(pageCount) { it }, key = { _, idx -> idx }) { pageIndex, _ ->
+                var pageBitmap by remember(file.absolutePath, pageIndex) {
+                    mutableStateOf(bitmapCache.get(pageIndex)?.takeUnless { it.isRecycled })
+                }
+                LaunchedEffect(activeRenderer, pageIndex) {
+                    val cached = bitmapCache.get(pageIndex)?.takeUnless { it.isRecycled }
+                    if (cached != null) {
+                        pageBitmap = cached
+                        return@LaunchedEffect
+                    }
+                    val rendered = withContext(Dispatchers.IO) {
+                        runCatching {
+                            synchronized(activeRenderer) {
+                                activeRenderer.openPage(pageIndex).use { page ->
+                                    val targetW = 1080
+                                    val scale = targetW.toFloat() / page.width.coerceAtLeast(1)
+                                    val targetH = (page.height * scale).toInt().coerceIn(1, 2400)
+                                    val bmp = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
+                                    bmp.eraseColor(android.graphics.Color.WHITE)
+                                    page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                                    bmp
+                                }
+                            }
+                        }.getOrNull()
+                    }
+                    if (rendered != null) {
+                        bitmapCache.put(pageIndex, rendered)
+                        pageBitmap = rendered
+                    }
+                }
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = Color.White,
+                        shadowElevation = 2.dp,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        val bmp = pageBitmap?.takeUnless { it.isRecycled }
+                        if (bmp != null) {
+                            Image(
+                                bitmap = bmp.asImageBitmap(),
+                                contentDescription = "Page ${pageIndex + 1}",
+                                contentScale = ContentScale.FillWidth,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(360.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = "${pageIndex + 1} / $pageCount",
+                        color = colors.textMuted,
+                        fontSize = 11.5.sp,
+                        style = TextStyle(fontFeatureSettings = "tnum")
+                    )
+                }
+            }
+        }
+        if (pdfZoom > 1.02f) {
+            Surface(
+                onClick = {
+                    pdfZoom = 1f
+                    pdfPanX = 0f
+                },
+                shape = RoundedCornerShape(RokBotRadius.pill),
+                color = colors.bgCard.copy(alpha = 0.9f),
+                shadowElevation = 3.dp,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(14.dp)
+            ) {
                 Text(
-                    text = "${pageIndex + 1} / $pageCount",
-                    color = colors.textMuted,
-                    fontSize = 11.5.sp,
-                    style = TextStyle(fontFeatureSettings = "tnum")
+                    text = String.format(Locale.US, "%.1f× · %s", pdfZoom, tr("重置", "Reset")),
+                    color = colors.textPrimary,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                 )
             }
         }
     }
 }
 
+internal const val HTML_PREVIEW_MAX_BYTES = 512 * 1024
+internal const val HTML_PREVIEW_MAX_NODES = 12_000
+internal const val HTML_PREVIEW_STRICT_CSP =
+    "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; frame-src 'none'; form-action 'none'"
+
+/**
+ * Wraps arbitrary [rawHtml] in a double-sandboxed outer frame (`<iframe sandbox="allow-scripts"
+ * referrerpolicy="no-referrer" srcdoc="...">`) whose inner document enforces [HTML_PREVIEW_STRICT_CSP],
+ * strips WebRTC/network APIs, and bounds DOM size to [HTML_PREVIEW_MAX_BYTES] / [HTML_PREVIEW_MAX_NODES].
+ */
+internal fun buildDoubleSandboxedHtml(rawHtml: String): String {
+    val capped = if (rawHtml.toByteArray(Charsets.UTF_8).size > HTML_PREVIEW_MAX_BYTES) {
+        val bytes = rawHtml.toByteArray(Charsets.UTF_8)
+        String(bytes, 0, HTML_PREVIEW_MAX_BYTES, Charsets.UTF_8)
+    } else {
+        rawHtml
+    }
+    val innerGuardScript = """
+        <script>
+        (function(){
+          try {
+            delete window.RTCPeerConnection;
+            delete window.webkitRTCPeerConnection;
+            delete window.mozRTCPeerConnection;
+            window.RTCPeerConnection = undefined;
+            window.webkitRTCPeerConnection = undefined;
+            if (navigator && navigator.mediaDevices) {
+              try { navigator.mediaDevices.getUserMedia = function(){ return Promise.reject(new Error('Blocked')); }; } catch(e){}
+            }
+            window.fetch = function(){ return Promise.reject(new Error('Network blocked in preview')); };
+            if (window.XMLHttpRequest) {
+              window.XMLHttpRequest = function(){ throw new Error('Network blocked in preview'); };
+            }
+            if (window.WebSocket) {
+              window.WebSocket = function(){ throw new Error('Network blocked in preview'); };
+            }
+            if (window.EventSource) {
+              window.EventSource = function(){ throw new Error('Network blocked in preview'); };
+            }
+          } catch(e){}
+          document.addEventListener('DOMContentLoaded', function(){
+            try {
+              var all = document.getElementsByTagName('*');
+              if (all.length > $HTML_PREVIEW_MAX_NODES) {
+                for (var i = all.length - 1; i >= $HTML_PREVIEW_MAX_NODES; i--) {
+                  var n = all[i];
+                  if (n && n.parentNode) n.parentNode.removeChild(n);
+                }
+              }
+            } catch(e){}
+          });
+        })();
+        </script>
+    """.trimIndent()
+    val cspMeta = """<meta http-equiv="Content-Security-Policy" content="$HTML_PREVIEW_STRICT_CSP">"""
+    val headMatch = Regex("<head[^>]*>", RegexOption.IGNORE_CASE).find(capped)
+    val htmlMatch = if (headMatch == null) Regex("<html[^>]*>", RegexOption.IGNORE_CASE).find(capped) else null
+    val innerDoc = when {
+        headMatch != null -> capped.replaceRange(
+            headMatch.range,
+            "${headMatch.value}\n$cspMeta\n$innerGuardScript"
+        )
+        htmlMatch != null -> capped.replaceRange(
+            htmlMatch.range,
+            "${htmlMatch.value}\n<head>$cspMeta\n$innerGuardScript</head>"
+        )
+        else -> "<!doctype html><html><head><meta charset=\"utf-8\">$cspMeta$innerGuardScript</head><body>$capped</body></html>"
+    }
+    val outerCsp = HTML_PREVIEW_STRICT_CSP.replace("frame-src 'none'", "frame-src about:srcdoc 'self'")
+    val escapedSrcdoc = innerDoc
+        .replace("&", "&amp;")
+        .replace("\"", "&quot;")
+    return """<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="$outerCsp">
+<style>html,body,iframe{margin:0;padding:0;border:0;width:100%;height:100%;overflow:hidden;background:transparent;}</style>
+</head>
+<body>
+<iframe sandbox="allow-scripts" referrerpolicy="no-referrer" srcdoc="$escapedSrcdoc"></iframe>
+</body>
+</html>"""
+}
+
+@SuppressLint("SetJavaScriptEnabled")
 @Composable
 private fun HtmlDocumentPreviewer(
     fileName: String,
     htmlText: String
 ) {
+    val context = LocalContext.current
+    val isZh = LocalIsChinese.current
     val colors = RokBotPalette
     val sand = RokBotSandTokens
     val haptics = rememberRokBotHaptics()
     var showSource by remember { mutableStateOf(false) }
+    val sandboxedDoc = remember(htmlText) { buildDoubleSandboxedHtml(htmlText) }
 
     Column(modifier = Modifier.fillMaxSize()) {
         Row(
@@ -994,18 +1284,50 @@ private fun HtmlDocumentPreviewer(
             AndroidView(
                 factory = { ctx ->
                     WebView(ctx).apply {
-                        settings.javaScriptEnabled = false
+                        setBackgroundColor(android.graphics.Color.TRANSPARENT)
+                        setLayerType(android.view.View.LAYER_TYPE_SOFTWARE, null)
+                        settings.javaScriptEnabled = true
                         settings.allowFileAccess = false
                         settings.allowContentAccess = false
+                        settings.domStorageEnabled = false
+                        settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                         settings.builtInZoomControls = true
                         settings.displayZoomControls = false
-                        loadDataWithBaseURL(null, htmlText, "text/html", "UTF-8", null)
+                        webViewClient = object : WebViewClient() {
+                            override fun shouldOverrideUrlLoading(
+                                view: WebView?,
+                                request: WebResourceRequest?
+                            ): Boolean {
+                                val target = request?.url?.toString().orEmpty()
+                                if (target == "about:blank" || target == "about:srcdoc") return false
+                                Toast.makeText(
+                                    context,
+                                    if (isZh) "预览沙盒已拦截外部跳转" else "External navigation blocked in preview sandbox",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                                return true
+                            }
+
+                            override fun shouldInterceptRequest(
+                                view: WebView?,
+                                request: WebResourceRequest?
+                            ): WebResourceResponse? {
+                                val scheme = request?.url?.scheme?.lowercase(Locale.US).orEmpty()
+                                if (scheme in setOf("about", "data", "blob")) {
+                                    return null
+                                }
+                                return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
+                            }
+                        }
+                        tag = sandboxedDoc.hashCode()
+                        loadDataWithBaseURL("about:blank", sandboxedDoc, "text/html", "UTF-8", null)
                     }
                 },
                 update = { wv ->
-                    if (wv.tag != fileName) {
-                        wv.tag = fileName
-                        wv.loadDataWithBaseURL(null, htmlText, "text/html", "UTF-8", null)
+                    val sig = sandboxedDoc.hashCode()
+                    if (wv.tag != sig) {
+                        wv.tag = sig
+                        wv.loadDataWithBaseURL("about:blank", sandboxedDoc, "text/html", "UTF-8", null)
                     }
                 },
                 modifier = Modifier
@@ -1016,6 +1338,218 @@ private fun HtmlDocumentPreviewer(
     }
 }
 
+@Composable
+private fun JsonDocumentPreviewer(
+    raw: String,
+    fileName: String
+) {
+    val context = LocalContext.current
+    val isZh = LocalIsChinese.current
+    val colors = RokBotPalette
+    val sand = RokBotSandTokens
+    val haptics = rememberRokBotHaptics()
+    val parsedResult = remember(raw) {
+        runCatching { JSONTokener(raw.trim()).nextValue() }.getOrNull()
+    }
+    val prettyJson = remember(raw, parsedResult) {
+        when (parsedResult) {
+            is JSONObject -> runCatching { parsedResult.toString(2) }.getOrDefault(raw)
+            is JSONArray -> runCatching { parsedResult.toString(2) }.getOrDefault(raw)
+            else -> raw
+        }
+    }
+    var viewTree by remember(fileName, parsedResult != null) { mutableStateOf(parsedResult is JSONObject || parsedResult is JSONArray) }
+    val expandedPaths = remember(fileName) { mutableStateMapOf<String, Boolean>("$" to true) }
+
+    Column(modifier = Modifier.fillMaxSize().background(sand.paper)) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            if (parsedResult is JSONObject || parsedResult is JSONArray) {
+                Surface(
+                    shape = RoundedCornerShape(RokBotRadius.pill),
+                    color = colors.bgSurface2
+                ) {
+                    Row(modifier = Modifier.padding(3.dp)) {
+                        listOf(true to tr("树形", "Tree"), false to tr("格式化", "Formatted")).forEach { (isTree, label) ->
+                            val selected = viewTree == isTree
+                            Surface(
+                                onClick = {
+                                    haptics.tick()
+                                    viewTree = isTree
+                                },
+                                shape = RoundedCornerShape(RokBotRadius.pill),
+                                color = if (selected) colors.bgCard else Color.Transparent
+                            ) {
+                                Text(
+                                    text = label,
+                                    color = if (selected) colors.textPrimary else colors.textMuted,
+                                    fontSize = 12.5.sp,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                    modifier = Modifier.padding(horizontal = 13.dp, vertical = 5.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            } else {
+                Spacer(Modifier.width(1.dp))
+            }
+            TextButton(
+                onClick = {
+                    haptics.tick()
+                    copyToClipboard(context, prettyJson)
+                    Toast.makeText(
+                        context,
+                        if (isZh) "已复制 JSON" else "Copied JSON",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            ) {
+                Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(15.dp), tint = colors.blueAccent)
+                Spacer(Modifier.width(4.dp))
+                Text(tr("复制", "Copy"), color = colors.blueAccent, fontSize = 13.sp)
+            }
+        }
+
+        if (viewTree && (parsedResult is JSONObject || parsedResult is JSONArray)) {
+            val flattened = remember(parsedResult, expandedPaths.toMap()) {
+                buildList {
+                    fun walk(keyLabel: String?, value: Any?, path: String, depth: Int) {
+                        when (value) {
+                            is JSONObject -> {
+                                val count = value.length()
+                                val expanded = expandedPaths[path] ?: (depth < 1)
+                                add(JsonTreeRow(path, depth, keyLabel, "{ $count }", true, expanded, JsonTreeValueKind.Container))
+                                if (expanded) {
+                                    val keys = value.keys()
+                                    while (keys.hasNext()) {
+                                        val k = keys.next()
+                                        walk(k, value.opt(k), "$path.$k", depth + 1)
+                                    }
+                                }
+                            }
+                            is JSONArray -> {
+                                val count = value.length()
+                                val expanded = expandedPaths[path] ?: (depth < 1)
+                                add(JsonTreeRow(path, depth, keyLabel, "[ $count ]", true, expanded, JsonTreeValueKind.Container))
+                                if (expanded) {
+                                    for (i in 0 until count) {
+                                        walk("[$i]", value.opt(i), "$path[$i]", depth + 1)
+                                    }
+                                }
+                            }
+                            is String -> add(JsonTreeRow(path, depth, keyLabel, "\"$value\"", false, false, JsonTreeValueKind.String))
+                            is Number -> add(JsonTreeRow(path, depth, keyLabel, value.toString(), false, false, JsonTreeValueKind.Number))
+                            is Boolean -> add(JsonTreeRow(path, depth, keyLabel, value.toString(), false, false, JsonTreeValueKind.Boolean))
+                            else -> add(JsonTreeRow(path, depth, keyLabel, "null", false, false, JsonTreeValueKind.Null))
+                        }
+                    }
+                    walk(null, parsedResult, "$", 0)
+                }
+            }
+            LazyColumn(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp),
+                contentPadding = PaddingValues(vertical = 8.dp)
+            ) {
+                itemsIndexed(flattened, key = { _, r -> r.path }) { _, node ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .then(
+                                if (node.expandable) {
+                                    Modifier.clickable {
+                                        haptics.tick()
+                                        expandedPaths[node.path] = !node.expanded
+                                    }
+                                } else {
+                                    Modifier
+                                }
+                            )
+                            .padding(start = (node.depth * 14).dp, top = 4.dp, bottom = 4.dp, end = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (node.expandable) {
+                            Icon(
+                                imageVector = if (node.expanded) Icons.Rounded.ExpandMore else Icons.Rounded.ChevronRight,
+                                contentDescription = null,
+                                tint = colors.textMuted,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        } else {
+                            Spacer(Modifier.width(16.dp))
+                        }
+                        if (node.key != null) {
+                            Text(
+                                text = "${node.key}: ",
+                                color = colors.blueAccent,
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                        val valueColor = when (node.kind) {
+                            JsonTreeValueKind.Container -> colors.textMuted
+                            JsonTreeValueKind.String -> colors.success
+                            JsonTreeValueKind.Number -> Color(0xFFCC7832)
+                            JsonTreeValueKind.Boolean -> Color(0xFF9876AA)
+                            JsonTreeValueKind.Null -> colors.textMuted
+                        }
+                        Text(
+                            text = node.summary,
+                            color = valueColor,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 13.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        } else {
+            val highlighted = remember(prettyJson, colors.isDark) {
+                CodeHighlighter.highlight(prettyJson, "json", colors.isDark)
+            }
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 8.dp)
+            ) {
+                SelectionContainer {
+                    Text(
+                        text = highlighted,
+                        style = SandChatType.codeBlock(colors.textPrimary),
+                        softWrap = false
+                    )
+                }
+            }
+        }
+    }
+}
+
+private enum class JsonTreeValueKind { Container, String, Number, Boolean, Null }
+
+private data class JsonTreeRow(
+    val path: String,
+    val depth: Int,
+    val key: String?,
+    val summary: String,
+    val expandable: Boolean,
+    val expanded: Boolean,
+    val kind: JsonTreeValueKind
+)
+
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun CsvTablePreviewer(
     raw: String,
@@ -1031,41 +1565,123 @@ private fun CsvTablePreviewer(
         return
     }
     val colCount = rows.maxOf { it.size }.coerceAtLeast(1)
-    Box(
+    val headerRow = rows.first()
+    val dataRows = rows.drop(1)
+    val hScroll = rememberScrollState()
+    val rowNumWidth = 48.dp
+    val colWidth = 148.dp
+
+    LazyColumn(
         modifier = Modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .horizontalScroll(rememberScrollState())
-            .padding(14.dp)
+            .background(sand.paper)
+            .padding(horizontal = 12.dp),
+        contentPadding = PaddingValues(vertical = 12.dp)
     ) {
-        Surface(
-            shape = RoundedCornerShape(14.dp),
-            color = colors.bgCard,
-            border = BorderStroke(0.6.dp, sand.strokeSoft)
-        ) {
-            Column(modifier = Modifier.width(IntrinsicSize.Max)) {
-                rows.forEachIndexed { rIdx, row ->
-                    if (rIdx > 0) {
-                        HorizontalDivider(thickness = 0.6.dp, color = sand.strokeSoft)
+        stickyHeader(key = "csv_sticky_header") {
+            Surface(
+                color = colors.bgSurface2,
+                shape = RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp),
+                border = BorderStroke(0.6.dp, sand.strokeSoft)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(IntrinsicSize.Min)
+                ) {
+                    // Pinned # corner cell
+                    Box(
+                        modifier = Modifier
+                            .width(rowNumWidth)
+                            .fillMaxHeight()
+                            .background(colors.bgSurface2)
+                            .padding(horizontal = 8.dp, vertical = 10.dp),
+                        contentAlignment = Alignment.CenterEnd
+                    ) {
+                        Text(
+                            text = "#",
+                            color = colors.textMuted,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            style = TextStyle(fontFeatureSettings = "tnum")
+                        )
                     }
+                    VerticalDivider(thickness = 0.6.dp, color = sand.strokeSoft)
                     Row(
                         modifier = Modifier
-                            .fillMaxWidth()
+                            .weight(1f)
+                            .horizontalScroll(hScroll)
                             .height(IntrinsicSize.Min)
-                            .background(if (rIdx == 0) colors.bgSurface2 else Color.Transparent)
                     ) {
                         for (c in 0 until colCount) {
                             if (c > 0) VerticalDivider(thickness = 0.6.dp, color = sand.strokeSoft)
                             Box(
                                 modifier = Modifier
-                                    .widthIn(min = 72.dp, max = 240.dp)
-                                    .padding(horizontal = 12.dp, vertical = 9.dp)
+                                    .width(colWidth)
+                                    .padding(horizontal = 10.dp, vertical = 10.dp)
+                            ) {
+                                Text(
+                                    text = headerRow.getOrElse(c) { "" },
+                                    color = colors.textPrimary,
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    style = TextStyle(fontFeatureSettings = "tnum")
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        itemsIndexed(dataRows, key = { idx, _ -> idx }) { dataIdx, row ->
+            val isLast = dataIdx == dataRows.lastIndex
+            Surface(
+                color = colors.bgCard,
+                shape = if (isLast) RoundedCornerShape(bottomStart = 12.dp, bottomEnd = 12.dp) else RoundedCornerShape(0.dp),
+                border = BorderStroke(0.5.dp, sand.strokeSoft)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(IntrinsicSize.Min)
+                ) {
+                    // Pinned row-index column
+                    Box(
+                        modifier = Modifier
+                            .width(rowNumWidth)
+                            .fillMaxHeight()
+                            .background(colors.bgSurface2.copy(alpha = 0.55f))
+                            .padding(horizontal = 8.dp, vertical = 9.dp),
+                        contentAlignment = Alignment.CenterEnd
+                    ) {
+                        Text(
+                            text = "${dataIdx + 1}",
+                            color = colors.textMuted,
+                            fontSize = 12.sp,
+                            style = TextStyle(fontFeatureSettings = "tnum")
+                        )
+                    }
+                    VerticalDivider(thickness = 0.6.dp, color = sand.strokeSoft)
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .horizontalScroll(hScroll)
+                            .height(IntrinsicSize.Min)
+                    ) {
+                        for (c in 0 until colCount) {
+                            if (c > 0) VerticalDivider(thickness = 0.6.dp, color = sand.strokeSoft)
+                            Box(
+                                modifier = Modifier
+                                    .width(colWidth)
+                                    .padding(horizontal = 10.dp, vertical = 9.dp)
                             ) {
                                 Text(
                                     text = row.getOrElse(c) { "" },
                                     color = colors.textPrimary,
-                                    fontSize = 13.5.sp,
-                                    fontWeight = if (rIdx == 0) FontWeight.SemiBold else FontWeight.Normal,
+                                    fontSize = 13.sp,
                                     style = TextStyle(fontFeatureSettings = "tnum")
                                 )
                             }

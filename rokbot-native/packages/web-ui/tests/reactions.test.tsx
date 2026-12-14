@@ -206,7 +206,8 @@ describe('TranscriptEntryCard reactions & anchored popover', () => {
     const spy = vi.spyOn(api, 'reactToMessage').mockResolvedValue(null);
     renderCard();
     const pill = screen.getByTestId('reaction-pill-👍');
-    expect(pill).toHaveTextContent('1');
+    expect(pill).toHaveTextContent('👍');
+    expect(pill).not.toHaveTextContent('1');
     fireEvent.click(pill);
     await waitFor(() => expect(spy).toHaveBeenCalledWith('a1', 'u1', '👍'));
     expect(getReactionPills(useChatStore.getState().entriesByAgent.a1![0])[0]).toMatchObject({

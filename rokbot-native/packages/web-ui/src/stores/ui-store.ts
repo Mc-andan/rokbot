@@ -46,6 +46,10 @@ export interface LightboxImageItem {
   src: string;
   name: string;
   path?: string;
+  kind?: 'image' | 'video';
+  caption?: string;
+  posterUrl?: string;
+  agentId?: string;
 }
 
 export interface LightboxState {

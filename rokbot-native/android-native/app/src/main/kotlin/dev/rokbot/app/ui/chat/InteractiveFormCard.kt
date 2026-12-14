@@ -28,6 +28,7 @@ import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Remove
+import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -744,12 +745,10 @@ private fun WidgetFormBody(
             }
             if (isMultiStep) {
                 Spacer(Modifier.width(8.dp))
-                Text(
-                    text = "${activeIdx + 1} / ${steps.size}",
-                    color = colors.textMuted,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    style = androidx.compose.ui.text.TextStyle(fontFeatureSettings = "tnum")
+                FormStepDots(
+                    totalSteps = steps.size,
+                    activeIndex = activeIdx,
+                    accentColor = accentColor
                 )
             }
         }
@@ -816,6 +815,11 @@ private fun WidgetFormBody(
                 color = colors.danger,
                 fontSize = 12.sp
             )
+        }
+
+        val effectivePrivacy = item.privacyNote?.takeIf { it.isNotBlank() }
+        if (!effectivePrivacy.isNullOrBlank()) {
+            FormPrivacyNoteRow(note = effectivePrivacy)
         }
 
         Row(
@@ -1241,6 +1245,11 @@ private fun StructuredFormBody(
             }
         }
 
+        val effectivePrivacy = item.privacyNote?.takeIf { it.isNotBlank() }
+        if (!effectivePrivacy.isNullOrBlank()) {
+            FormPrivacyNoteRow(note = effectivePrivacy)
+        }
+
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.End,
@@ -1472,5 +1481,70 @@ private fun buildStructuredFormPayload(
                 put(field.id, textValues[field.id].orEmpty())
             }
         }
+    }
+}
+
+@Composable
+private fun FormStepDots(
+    totalSteps: Int,
+    activeIndex: Int,
+    accentColor: Color
+) {
+    val colors = RokBotPalette
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        for (i in 0 until totalSteps) {
+            val active = i == activeIndex
+            val done = i < activeIndex
+            Box(
+                modifier = Modifier
+                    .width(if (active) 16.dp else 6.dp)
+                    .height(6.dp)
+                    .clip(CircleShape)
+                    .background(
+                        when {
+                            active -> accentColor
+                            done -> accentColor.copy(alpha = 0.45f)
+                            else -> colors.textMuted.copy(alpha = 0.30f)
+                        }
+                    )
+            )
+        }
+        Spacer(Modifier.width(4.dp))
+        Text(
+            text = "${activeIndex + 1}/$totalSteps",
+            color = colors.textMuted,
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            style = androidx.compose.ui.text.TextStyle(fontFeatureSettings = "tnum")
+        )
+    }
+}
+
+@Composable
+private fun FormPrivacyNoteRow(note: String) {
+    val colors = RokBotPalette
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.VerifiedUser,
+            contentDescription = null,
+            tint = colors.textMuted,
+            modifier = Modifier.size(14.dp)
+        )
+        Text(
+            text = note,
+            color = colors.textMuted,
+            fontSize = 12.sp,
+            lineHeight = 16.sp,
+            modifier = Modifier.weight(1f)
+        )
     }
 }

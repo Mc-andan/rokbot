@@ -2461,8 +2461,8 @@ public struct LinkPreviewData: Sendable, Hashable, Codable {
             description: json["description"]?.string ?? "",
             siteName: json["siteName"]?.string ?? "",
             hostname: json["hostname"]?.string ?? "",
-            imageDataUrl: json["imageDataUrl"]?.text,
-            faviconDataUrl: json["faviconDataUrl"]?.text,
+            imageDataUrl: json["imageDataUrl"]?.text ?? json["imageUrl"]?.text ?? json["image"]?.text ?? json["ogImage"]?.text,
+            faviconDataUrl: json["faviconDataUrl"]?.text ?? json["faviconUrl"]?.text ?? json["favicon"]?.text ?? json["icon"]?.text,
             fetchedAt: json["fetchedAt"]?.double ?? 0
         )
     }
@@ -3761,5 +3761,50 @@ public final class RoutineToggleQueue {
         }
         tails[id] = task
         return task
+    }
+}
+
+public struct CanvasItem: Sendable, Hashable, Identifiable, Codable {
+    public var id: String
+    public var agentId: String
+    public var title: String
+    public var html: String
+    public var visibility: String
+    public var appUrl: String?
+    public var publicUrl: String?
+    public var updatedAtMs: Double
+
+    public init(
+        id: String,
+        agentId: String = "",
+        title: String = "Canvas",
+        html: String = "",
+        visibility: String = "private",
+        appUrl: String? = nil,
+        publicUrl: String? = nil,
+        updatedAtMs: Double = 0
+    ) {
+        self.id = id
+        self.agentId = agentId
+        self.title = title
+        self.html = html
+        self.visibility = visibility
+        self.appUrl = appUrl
+        self.publicUrl = publicUrl
+        self.updatedAtMs = updatedAtMs
+    }
+
+    public init?(json: JSONValue) {
+        guard let id = json["id"]?.text, !id.isEmpty else { return nil }
+        self.init(
+            id: id,
+            agentId: json["agentId"]?.text ?? json["agent_id"]?.text ?? "",
+            title: json["title"]?.text ?? "Canvas",
+            html: json["html"]?.string ?? "",
+            visibility: json["visibility"]?.text ?? "private",
+            appUrl: json["appUrl"]?.text,
+            publicUrl: json["publicUrl"]?.text,
+            updatedAtMs: json["updatedAtMs"]?.double ?? json["updated_at_ms"]?.double ?? 0
+        )
     }
 }

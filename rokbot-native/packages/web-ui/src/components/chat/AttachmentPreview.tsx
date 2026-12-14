@@ -1,5 +1,10 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Check,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  Copy,
   Database,
   Download,
   FileArchive,
@@ -13,6 +18,7 @@ import {
   FileText,
   FileVideo,
   Globe,
+  Grid2x2,
   Loader2,
   Music,
   Pause,
@@ -24,6 +30,8 @@ import {
   Volume2,
 } from 'lucide-react';
 import { bi, formatBytes } from '@/lib/i18n';
+import { resolveEffectiveTheme } from '@/lib/theme';
+import { useSessionStore } from '@/stores/session-store';
 import { api } from '@/transport';
 import { Modal } from '@/components/common/Modal';
 import {
@@ -33,7 +41,7 @@ import {
   formatWaveformSpeed,
   type WaveformSpeed,
 } from './AudioWaveformBubble';
-import { MarkdownContent } from './MarkdownContent';
+import { MarkdownContent, highlightCodeToHtml, normalizeCodeLanguage } from './MarkdownContent';
 
 export interface FileVisualSpec {
   category: string;
@@ -113,7 +121,23 @@ export function formatStrippedMiddleEllipsis(filename: string, maxLen = 26): str
   return `${stem.slice(0, keepHead)}…${stem.slice(-keepTail)}`;
 }
 
-export type InlineDocumentPreviewKind = 'pdf' | 'html' | 'markdown' | 'csv' | 'text';
+export type InlineDocumentPreviewKind =
+  | 'pdf'
+  | 'html'
+  | 'markdown'
+  | 'csv'
+  | 'json'
+  | 'code'
+  | 'text';
+
+const CODE_PREVIEW_EXTS = new Set([
+  'ts', 'tsx', 'mts', 'cts', 'js', 'jsx', 'mjs', 'cjs',
+  'py', 'py3', 'go', 'rs', 'swift', 'kt', 'kts', 'java',
+  'c', 'cpp', 'cc', 'h', 'hpp', 'cs', 'rb', 'php',
+  'sh', 'bash', 'zsh', 'fish', 'ps1',
+  'sql', 'css', 'scss', 'less', 'yaml', 'yml', 'toml', 'xml',
+  'dockerfile', 'graphql', 'gql', 'lua', 'r', 'scala', 'dart',
+]);
 
 export function detectDocumentPreviewKind(filename: string, mimeType?: string): InlineDocumentPreviewKind | null {
   const ext = extractFileExtension(filename);
@@ -122,11 +146,153 @@ export function detectDocumentPreviewKind(filename: string, mimeType?: string): 
   if (ext === 'html' || ext === 'htm' || m === 'text/html') return 'html';
   if (ext === 'md' || ext === 'mdx' || ext === 'markdown' || m === 'text/markdown') return 'markdown';
   if (ext === 'csv' || ext === 'tsv' || m === 'text/csv') return 'csv';
-  if (ext === 'txt' || ext === 'json' || ext === 'log' || ext === 'yaml' || ext === 'yml' || m.startsWith('text/')) {
+  if (ext === 'json' || ext === 'jsonc' || ext === 'json5' || m === 'application/json') return 'json';
+  if (
+    CODE_PREVIEW_EXTS.has(ext) ||
+    m.includes('javascript') ||
+    m.includes('typescript') ||
+    m.includes('x-python') ||
+    m.includes('x-sh') ||
+    m === 'text/css'
+  ) {
+    return 'code';
+  }
+  if (ext === 'txt' || ext === 'log' || ext === 'ini' || ext === 'env' || ext === 'conf' || m.startsWith('text/')) {
     return 'text';
   }
   return null;
 }
+
+export const STRICT_HTML_SANDBOX_CSP =
+  "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; frame-src 'none'; form-action 'none'";
+
+const WEBRTC_WIPE_SCRIPT = `<script>(function(){try{Object.defineProperty(window,'RTCPeerConnection',{value:undefined,configurable:false});Object.defineProperty(window,'webkitRTCPeerConnection',{value:undefined,configurable:false});Object.defineProperty(window,'mozRTCPeerConnection',{value:undefined,configurable:false});if(navigator.mediaDevices){navigator.mediaDevices.getUserMedia=undefined;}}catch(e){}})();</script>`;
+
+/** Wraps raw HTML with a strict CSP prelude and WebRTC API wipe for safe sandbox="allow-scripts" iframes. */
+export function buildSandboxedHtmlSrcDoc(rawHtml: string): string {
+  const prelude = `<meta http-equiv="Content-Security-Policy" content="${STRICT_HTML_SANDBOX_CSP}">${WEBRTC_WIPE_SCRIPT}`;
+  if (/<head[^>]*>/i.test(rawHtml)) {
+    return rawHtml.replace(/<head([^>]*)>/i, `<head$1>${prelude}`);
+  }
+  if (/<html[^>]*>/i.test(rawHtml)) {
+    return rawHtml.replace(/<html([^>]*)>/i, `<html$1><head>${prelude}</head>`);
+  }
+  return `<!DOCTYPE html><html><head><meta charset="utf-8">${prelude}</head><body>${rawHtml}</body></html>`;
+}
+
+/** Folded-page file icon badge for staged composer tiles and cards. */
+export const FileKindIcon: React.FC<{
+  filename: string;
+  mimeType?: string;
+  size?: 'sm' | 'md';
+}> = ({ filename, mimeType, size = 'md' }) => {
+  const visual = resolveFileVisual(filename, mimeType);
+  const ext = extractFileExtension(filename).slice(0, 4).toUpperCase() || 'FILE';
+  const Icon = visual.Icon;
+  const dims = size === 'sm' ? 'w-8 h-9' : 'w-10 h-12';
+  return (
+    <div
+      data-testid="file-kind-icon"
+      data-file-category={visual.category}
+      style={{ borderColor: `color-mix(in srgb, ${visual.color} 32%, transparent)` }}
+      className={`relative ${dims} rounded-[8px] border bg-[var(--rok-bg-card)] flex flex-col items-center justify-center shadow-2xs overflow-hidden select-none shrink-0`}
+    >
+      {/* Folded top-right corner */}
+      <span
+        aria-hidden="true"
+        style={{ backgroundColor: `color-mix(in srgb, ${visual.color} 22%, var(--rok-bg-surface-2))` }}
+        className="absolute top-0 right-0 w-2.5 h-2.5 rounded-bl-[4px]"
+      />
+      <span style={{ color: visual.color }}>
+        <Icon className={size === 'sm' ? 'w-3.5 h-3.5' : 'w-4 h-4'} />
+      </span>
+      <span
+        style={{ color: visual.color }}
+        className="mt-0.5 text-[8.5px] font-mono font-bold tracking-tight leading-none"
+      >
+        {ext}
+      </span>
+    </div>
+  );
+};
+
+export const VideoDurationPill: React.FC<{ durationSec?: number; className?: string }> = ({
+  durationSec,
+  className = '',
+}) => {
+  const label =
+    durationSec !== undefined && Number.isFinite(durationSec) && durationSec > 0
+      ? formatMediaClock(durationSec)
+      : 'VIDEO';
+  return (
+    <span
+      data-testid="video-duration-pill"
+      className={`px-1.5 py-0.5 rounded-full bg-black/70 text-white text-[10.5px] font-mono tabular-nums font-semibold leading-none inline-flex items-center gap-1 ${className}`}
+    >
+      <Play className="w-2.5 h-2.5 fill-current" />
+      <span>{label}</span>
+    </span>
+  );
+};
+
+const JsonTreeNode: React.FC<{ label?: string; value: unknown; depth?: number }> = ({
+  label,
+  value,
+  depth = 0,
+}) => {
+  const [expanded, setExpanded] = useState(depth < 2);
+
+  if (value === null || typeof value !== 'object') {
+    const valColor =
+      typeof value === 'string'
+        ? 'text-[#059669] dark:text-[#34D399]'
+        : typeof value === 'number'
+          ? 'text-[#2563EB] dark:text-[#60A5FA]'
+          : typeof value === 'boolean'
+            ? 'text-[#D97706] dark:text-[#FBBF24]'
+            : 'text-[var(--rok-text-muted)]';
+    return (
+      <div className="pl-3 py-0.5 font-mono text-[12px] leading-[1.45] flex items-baseline gap-1.5 break-all">
+        {label !== undefined && (
+          <span className="text-[var(--rok-text-secondary)] shrink-0">{JSON.stringify(label)}:</span>
+        )}
+        <span className={valColor}>{JSON.stringify(value)}</span>
+      </div>
+    );
+  }
+
+  const isArr = Array.isArray(value);
+  const entries = isArr ? value.map((v, i) => [String(i), v] as const) : Object.entries(value);
+  const openBracket = isArr ? '[' : '{';
+  const closeBracket = isArr ? ']' : '}';
+
+  return (
+    <div className="pl-3 font-mono text-[12px] leading-[1.45]">
+      <button
+        type="button"
+        onClick={() => setExpanded((v) => !v)}
+        className="inline-flex items-center gap-1 py-0.5 text-left hover:text-[var(--rok-blue-accent)] cursor-pointer"
+      >
+        {expanded ? <ChevronDown className="w-3 h-3 shrink-0" /> : <ChevronRight className="w-3 h-3 shrink-0" />}
+        {label !== undefined && (
+          <span className="text-[var(--rok-text-secondary)]">{JSON.stringify(label)}:</span>
+        )}
+        <span className="text-[var(--rok-text-muted)]">
+          {openBracket}
+          {!expanded ? `${entries.length}${isArr ? ' items' : ' keys'}${closeBracket}` : ''}
+        </span>
+      </button>
+      {expanded && (
+        <div className="border-l border-[var(--rok-border-subtle)] ml-1.5">
+          {entries.map(([k, v]) => (
+            <JsonTreeNode key={k} label={isArr ? undefined : k} value={v} depth={depth + 1} />
+          ))}
+          <div className="pl-3 text-[var(--rok-text-muted)]">{closeBracket}</div>
+        </div>
+      )}
+    </div>
+  );
+};
 
 export function parseCsvRows(csvText: string, delimiter = ','): string[][] {
   const rows: string[][] = [];
@@ -467,6 +633,13 @@ export const AudioNowPlayingModal: React.FC<{
   );
 };
 
+function base64ToUint8Array(b64: string): Uint8Array<ArrayBuffer> {
+  const bin = atob(b64);
+  const bytes = new Uint8Array(new ArrayBuffer(bin.length));
+  for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+  return bytes;
+}
+
 export const DocumentPreviewModal: React.FC<{
   open: boolean;
   onClose: () => void;
@@ -479,48 +652,87 @@ export const DocumentPreviewModal: React.FC<{
   lang?: 'zh' | 'en';
   onDownload?: () => void;
 }> = ({ open, onClose, agentId, name, mimeType, path, streamUrl, loadBase64, lang = 'zh', onDownload }) => {
+  const appearance = useSessionStore((s) => s.appearance);
+  const theme = resolveEffectiveTheme(appearance) === 'dark' ? 'github-dark' : 'github-light';
   const kind = detectDocumentPreviewKind(name, mimeType) ?? 'text';
   const [loading, setLoading] = useState(false);
   const [textContent, setTextContent] = useState<string>('');
-  const [pdfDataUrl, setPdfDataUrl] = useState<string>('');
+  const [pdfBlobUrl, setPdfBlobUrl] = useState<string>('');
   const [error, setError] = useState<string | null>(null);
   const [htmlSourceMode, setHtmlSourceMode] = useState(false);
+  const [jsonViewMode, setJsonViewMode] = useState<'tree' | 'pretty'>('tree');
+  const [highlightedCode, setHighlightedCode] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
 
   useEffect(() => {
     if (!open) return;
     let cancelled = false;
+    let createdBlobUrl: string | null = null;
     setLoading(true);
     setError(null);
     setTextContent('');
-    setPdfDataUrl('');
+    setPdfBlobUrl('');
+    setHighlightedCode(null);
+    setCopied(false);
+
+    const makePdfBlobUrl = (bytes: Uint8Array<ArrayBuffer>): string => {
+      if (typeof URL.createObjectURL === 'function') {
+        const blob = new Blob([bytes], { type: 'application/pdf' });
+        const url = URL.createObjectURL(blob);
+        createdBlobUrl = url;
+        return url;
+      }
+      return streamUrl || '';
+    };
 
     const load = async () => {
       if (kind === 'pdf') {
-        if (streamUrl && !loadBase64) {
-          if (!cancelled) {
-            setPdfDataUrl(streamUrl);
-            setLoading(false);
-          }
-          return;
-        }
         if (loadBase64) {
           try {
             const b64 = await loadBase64();
+            const url = makePdfBlobUrl(base64ToUint8Array(b64));
             if (!cancelled) {
-              setPdfDataUrl(`data:application/pdf;base64,${b64}`);
+              setPdfBlobUrl(url);
               setLoading(false);
             }
             return;
           } catch {
-            if (streamUrl && !cancelled) {
-              setPdfDataUrl(streamUrl);
-              setLoading(false);
-              return;
-            }
+            // fall through
           }
         }
-        if (streamUrl && !cancelled) {
-          setPdfDataUrl(streamUrl);
+        if (streamUrl) {
+          try {
+            const resp = await fetch(streamUrl, { credentials: 'include' });
+            if (resp.ok) {
+              const bytes = new Uint8Array(await resp.arrayBuffer());
+              const url = makePdfBlobUrl(bytes);
+              if (!cancelled) {
+                setPdfBlobUrl(url);
+                setLoading(false);
+              }
+              return;
+            }
+          } catch {
+            // fall through to streamUrl directly
+          }
+          if (!cancelled) {
+            setPdfBlobUrl(streamUrl);
+            setLoading(false);
+          }
+          return;
+        }
+        if (path) {
+          try {
+            const chunk = await api.readAttachmentChunk(agentId, path, 0, 4 * 1024 * 1024);
+            const url = makePdfBlobUrl(base64ToUint8Array(chunk.bytesBase64));
+            if (!cancelled) {
+              setPdfBlobUrl(url);
+              setLoading(false);
+            }
+            return;
+          } catch {
+            // fall through
+          }
         }
         if (!cancelled) setLoading(false);
         return;
@@ -529,10 +741,7 @@ export const DocumentPreviewModal: React.FC<{
       if (loadBase64) {
         try {
           const b64 = await loadBase64();
-          const bin = atob(b64);
-          const bytes = new Uint8Array(bin.length);
-          for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
-          const decoded = new TextDecoder().decode(bytes);
+          const decoded = new TextDecoder().decode(base64ToUint8Array(b64));
           if (!cancelled) {
             setTextContent(decoded);
             setLoading(false);
@@ -560,10 +769,7 @@ export const DocumentPreviewModal: React.FC<{
       if (path) {
         try {
           const chunk = await api.readAttachmentChunk(agentId, path, 0, 512 * 1024);
-          const bin = atob(chunk.bytesBase64);
-          const bytes = new Uint8Array(bin.length);
-          for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
-          const decoded = new TextDecoder().decode(bytes);
+          const decoded = new TextDecoder().decode(base64ToUint8Array(chunk.bytesBase64));
           if (!cancelled) {
             setTextContent(decoded);
             setLoading(false);
@@ -586,14 +792,58 @@ export const DocumentPreviewModal: React.FC<{
     void load();
     return () => {
       cancelled = true;
+      if (createdBlobUrl && typeof URL.revokeObjectURL === 'function') {
+        URL.revokeObjectURL(createdBlobUrl);
+      }
     };
   }, [agentId, kind, lang, loadBase64, open, path, streamUrl]);
+
+  useEffect(() => {
+    if (!open || kind !== 'code' || !textContent) return;
+    let cancelled = false;
+    const ext = extractFileExtension(name);
+    const codeLang = normalizeCodeLanguage(ext || 'text');
+    void highlightCodeToHtml(textContent, codeLang, theme).then((html) => {
+      if (!cancelled && html) setHighlightedCode(html);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [kind, name, open, textContent, theme]);
 
   const csvRows = useMemo(() => {
     if (kind !== 'csv' || !textContent) return [];
     const ext = extractFileExtension(name);
     return parseCsvRows(textContent, ext === 'tsv' ? '\t' : ',');
   }, [kind, name, textContent]);
+
+  const parsedJson = useMemo<{ ok: true; data: unknown; pretty: string } | { ok: false }>(() => {
+    if (kind !== 'json' || !textContent) return { ok: false };
+    try {
+      const data = JSON.parse(textContent);
+      return { ok: true, data, pretty: JSON.stringify(data, null, 2) };
+    } catch {
+      return { ok: false };
+    }
+  }, [kind, textContent]);
+
+  const handleCopyDocText = async () => {
+    const content =
+      kind === 'json' && parsedJson.ok ? parsedJson.pretty : textContent;
+    if (!content) return;
+    try {
+      await navigator.clipboard?.writeText(content);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1400);
+    } catch {
+      // ignore
+    }
+  };
+
+  const sandboxedHtml = useMemo(
+    () => (kind === 'html' && textContent ? buildSandboxedHtmlSrcDoc(textContent) : ''),
+    [kind, textContent],
+  );
 
   return (
     <Modal
@@ -604,21 +854,97 @@ export const DocumentPreviewModal: React.FC<{
       testId="document-preview-modal"
     >
       <div className="p-4 space-y-3">
-        <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center justify-between gap-2 flex-wrap">
           <span className="text-[12px] font-mono uppercase px-2 py-0.5 rounded-full bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-secondary)]">
             {kind}
           </span>
           <div className="flex items-center gap-2">
             {kind === 'html' && (
+              <div
+                data-testid="doc-preview-html-toggle"
+                role="tablist"
+                className="inline-flex items-center p-0.5 rounded-full bg-[var(--rok-bg-surface-2)] border border-[var(--rok-border-subtle)]"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={!htmlSourceMode}
+                  data-testid="doc-preview-html-mode-preview"
+                  onClick={() => setHtmlSourceMode(false)}
+                  className={`h-7 px-3 rounded-full text-[12px] font-medium cursor-pointer transition ${
+                    !htmlSourceMode
+                      ? 'bg-[var(--rok-bg-card)] text-[var(--rok-text-primary)] shadow-xs'
+                      : 'text-[var(--rok-text-secondary)]'
+                  }`}
+                >
+                  {bi('预览', 'Preview', lang)}
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={htmlSourceMode}
+                  data-testid="doc-preview-html-mode-source"
+                  onClick={() => setHtmlSourceMode(true)}
+                  className={`h-7 px-3 rounded-full text-[12px] font-medium cursor-pointer transition ${
+                    htmlSourceMode
+                      ? 'bg-[var(--rok-bg-card)] text-[var(--rok-text-primary)] shadow-xs'
+                      : 'text-[var(--rok-text-secondary)]'
+                  }`}
+                >
+                  {bi('源码', 'Source', lang)}
+                </button>
+              </div>
+            )}
+
+            {kind === 'json' && parsedJson.ok && (
+              <div
+                data-testid="doc-preview-json-toggle"
+                role="tablist"
+                className="inline-flex items-center p-0.5 rounded-full bg-[var(--rok-bg-surface-2)] border border-[var(--rok-border-subtle)]"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={jsonViewMode === 'tree'}
+                  data-testid="doc-preview-json-tree-btn"
+                  onClick={() => setJsonViewMode('tree')}
+                  className={`h-7 px-3 rounded-full text-[12px] font-medium cursor-pointer transition ${
+                    jsonViewMode === 'tree'
+                      ? 'bg-[var(--rok-bg-card)] text-[var(--rok-text-primary)] shadow-xs'
+                      : 'text-[var(--rok-text-secondary)]'
+                  }`}
+                >
+                  {bi('树形', 'Tree', lang)}
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={jsonViewMode === 'pretty'}
+                  data-testid="doc-preview-json-pretty-btn"
+                  onClick={() => setJsonViewMode('pretty')}
+                  className={`h-7 px-3 rounded-full text-[12px] font-medium cursor-pointer transition ${
+                    jsonViewMode === 'pretty'
+                      ? 'bg-[var(--rok-bg-card)] text-[var(--rok-text-primary)] shadow-xs'
+                      : 'text-[var(--rok-text-secondary)]'
+                  }`}
+                >
+                  {bi('格式化', 'Pretty', lang)}
+                </button>
+              </div>
+            )}
+
+            {(kind === 'code' || kind === 'json' || kind === 'text' || kind === 'markdown') && textContent && (
               <button
                 type="button"
-                data-testid="doc-preview-html-toggle"
-                onClick={() => setHtmlSourceMode((v) => !v)}
-                className="h-8 px-3 rounded-full bg-[var(--rok-bg-surface-2)] text-[12px] font-medium cursor-pointer"
+                data-testid="doc-preview-copy"
+                onClick={() => void handleCopyDocText()}
+                className="h-8 px-3 rounded-full bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-primary)] text-[12px] font-medium inline-flex items-center gap-1.5 cursor-pointer hover:opacity-85"
               >
-                {htmlSourceMode ? bi('渲染预览', 'Rendered', lang) : bi('源码', 'Source', lang)}
+                {copied ? <Check className="w-3.5 h-3.5 text-[var(--rok-success)]" /> : <Copy className="w-3.5 h-3.5" />}
+                <span>{copied ? bi('已复制', 'Copied', lang) : bi('复制', 'Copy', lang)}</span>
               </button>
             )}
+
             {onDownload && (
               <button
                 type="button"
@@ -638,11 +964,11 @@ export const DocumentPreviewModal: React.FC<{
             <div className="py-12 flex justify-center text-[var(--rok-text-muted)]">
               <Loader2 className="w-5 h-5 animate-spin" />
             </div>
-          ) : pdfDataUrl || streamUrl ? (
+          ) : pdfBlobUrl ? (
             <iframe
               title={name}
               data-testid="doc-preview-pdf"
-              src={pdfDataUrl || streamUrl}
+              src={pdfBlobUrl}
               className="w-full h-[64vh] rounded-[12px] border border-[var(--rok-border)] bg-white"
             />
           ) : (
@@ -671,11 +997,41 @@ export const DocumentPreviewModal: React.FC<{
             <iframe
               title={name}
               data-testid="doc-preview-html"
-              sandbox="allow-same-origin"
-              srcDoc={textContent}
+              sandbox="allow-scripts"
+              srcDoc={sandboxedHtml}
               className="w-full h-[64vh] rounded-[12px] border border-[var(--rok-border)] bg-white"
             />
           )
+        ) : kind === 'json' && parsedJson.ok ? (
+          jsonViewMode === 'tree' ? (
+            <div
+              data-testid="doc-preview-json-tree"
+              className="max-h-[64vh] overflow-auto p-3 rounded-[12px] bg-[var(--rok-bg-surface-2)]"
+            >
+              <JsonTreeNode value={parsedJson.data} />
+            </div>
+          ) : (
+            <pre
+              data-testid="doc-preview-json-pretty"
+              className="max-h-[64vh] overflow-auto p-3 rounded-[12px] bg-[var(--rok-bg-surface-2)] text-[12.5px] font-mono whitespace-pre-wrap break-words"
+            >
+              {parsedJson.pretty}
+            </pre>
+          )
+        ) : kind === 'code' ? (
+          <div
+            data-testid="doc-preview-code"
+            className="max-h-[64vh] overflow-auto rounded-[12px] bg-[var(--rok-bg-code-block)] border border-[var(--rok-border-subtle)] p-3 text-[12.5px] font-mono"
+          >
+            {highlightedCode ? (
+              <div
+                className="[&>pre]:!bg-transparent [&>pre]:!m-0 [&>pre]:!p-0"
+                dangerouslySetInnerHTML={{ __html: highlightedCode }}
+              />
+            ) : (
+              <pre className="m-0 whitespace-pre overflow-x-auto">{textContent}</pre>
+            )}
+          </div>
         ) : kind === 'csv' && csvRows.length > 0 ? (
           <div data-testid="doc-preview-csv" className="rok-table-card max-h-[64vh] overflow-auto">
             <div className="rok-table-wrap">
@@ -720,11 +1076,19 @@ export const ImageFanPile: React.FC<{
   images: FanImageItem[];
   onOpenIndex: (index: number, resolvedUrls: string[]) => void;
 }> = ({ agentId, images, onOpenIndex }) => {
+  const lang = useSessionStore((s) => s.lang);
   const [resolvedMap, setResolvedMap] = useState<Record<number, string>>({});
+  const [frontIndex, setFrontIndex] = useState(0);
+  const [gridOpen, setGridOpen] = useState(false);
+  const swipeStartXRef = useRef<number | null>(null);
 
+  const count = images.length;
+  const safeFront = count > 0 ? ((frontIndex % count) + count) % count : 0;
+
+  // Lazily resolve ALL N image URLs (not just 3)
   useEffect(() => {
     let cancelled = false;
-    images.slice(0, 3).forEach((img, idx) => {
+    images.forEach((img, idx) => {
       if (img.url) {
         const u = api.transport.assetUrl(img.url);
         setResolvedMap((prev) => (prev[idx] ? prev : { ...prev, [idx]: u }));
@@ -752,47 +1116,156 @@ export const ImageFanPile: React.FC<{
     };
   }, [agentId, images]);
 
-  const topThree = images.slice(0, 3);
-  const rotations = [-5, 4, 0];
-  const offsets = ['-10px, 4px', '10px, 2px', '0px, 0px'];
+  const cycle = useCallback(
+    (delta: number) => {
+      if (count <= 1) return;
+      setFrontIndex((cur) => (((cur + delta) % count) + count) % count);
+    },
+    [count],
+  );
+
+  const resolvedUrls = images.map((_, i) => resolvedMap[i] ?? '');
+
+  // Monotonic fan geometry: back-left (-5deg), back-right (+4deg), front (0deg, zIndex: 4)
+  const fanSlots: Array<{ imgIdx: number; zIndex: number; transform: string }> = [];
+  if (count >= 3) {
+    fanSlots.push({
+      imgIdx: (safeFront + 2) % count,
+      zIndex: 2,
+      transform: 'translate(-12px, 4px) rotate(-5deg)',
+    });
+  }
+  if (count >= 2) {
+    fanSlots.push({
+      imgIdx: (safeFront + 1) % count,
+      zIndex: 3,
+      transform: 'translate(10px, 2px) rotate(4deg)',
+    });
+  }
+  if (count >= 1) {
+    fanSlots.push({
+      imgIdx: safeFront,
+      zIndex: 4,
+      transform: 'translate(0px, 0px) rotate(0deg)',
+    });
+  }
 
   return (
-    <button
-      type="button"
-      data-testid="image-fan-pile"
-      onClick={() => {
-        const urls = images.map((_, i) => resolvedMap[i] ?? '');
-        onOpenIndex(0, urls);
-      }}
-      className="relative w-44 h-40 my-1 cursor-zoom-in group focus:outline-none"
-    >
-      {topThree.map((img, i) => {
-        const src = resolvedMap[i];
-        const rot = rotations[i] ?? 0;
-        const offset = offsets[i] ?? '0px, 0px';
-        return (
-          <div
-            key={`${img.path ?? img.url ?? img.name}-${i}`}
-            style={{
-              transform: `translate(${offset}) rotate(${rot}deg)`,
-              zIndex: i + 1,
-            }}
-            className="absolute inset-2 rounded-[16px] overflow-hidden border-2 border-[var(--rok-bg-paper)] shadow-md bg-[var(--rok-bg-card)] transition-transform duration-200 group-hover:scale-[1.02]"
-          >
-            {src ? (
-              <img src={src} alt={img.name} className="w-full h-full object-cover" />
-            ) : (
-              <div className="w-full h-full rok-shimmer" />
-            )}
-          </div>
-        );
-      })}
-      <span
-        data-testid="image-fan-pile-count"
-        className="absolute bottom-3 right-3 z-10 px-2 py-0.5 rounded-full bg-black/70 text-white text-[11.5px] font-semibold tabular-nums"
+    <>
+      <div
+        data-testid="image-fan-pile"
+        onPointerDown={(e) => {
+          swipeStartXRef.current = e.clientX;
+        }}
+        onPointerUp={(e) => {
+          if (swipeStartXRef.current === null) return;
+          const dx = e.clientX - swipeStartXRef.current;
+          swipeStartXRef.current = null;
+          if (Math.abs(dx) >= 32) {
+            cycle(dx < 0 ? 1 : -1);
+          }
+        }}
+        className="relative w-48 h-44 my-1 group/fan select-none"
       >
-        {images.length > 3 ? `+${images.length - 2}` : images.length}
-      </span>
-    </button>
+        {fanSlots.map(({ imgIdx, zIndex, transform }) => {
+          const img = images[imgIdx]!;
+          const src = resolvedMap[imgIdx];
+          const isFront = imgIdx === safeFront;
+          return (
+            <button
+              key={`${img.path ?? img.url ?? img.name}-${imgIdx}`}
+              type="button"
+              data-testid={isFront ? 'image-fan-front-card' : undefined}
+              onClick={() => onOpenIndex(safeFront, resolvedUrls)}
+              style={{ transform, zIndex }}
+              className="absolute inset-2 rounded-[16px] overflow-hidden border-2 border-[var(--rok-bg-paper)] shadow-md bg-[var(--rok-bg-card)] transition-transform duration-200 cursor-zoom-in focus:outline-none hover:scale-[1.02]"
+            >
+              {src ? (
+                <img src={src} alt={img.name} className="w-full h-full object-cover" />
+              ) : (
+                <div className="w-full h-full rok-shimmer" />
+              )}
+            </button>
+          );
+        })}
+
+        {count > 1 && (
+          <>
+            <button
+              type="button"
+              data-testid="image-fan-prev"
+              onClick={(e) => {
+                e.stopPropagation();
+                cycle(-1);
+              }}
+              aria-label={bi('上一张', 'Previous', lang)}
+              className="absolute left-0 top-1/2 -translate-y-1/2 z-10 w-6 h-6 rounded-full bg-black/55 text-white flex items-center justify-center opacity-0 group-hover/fan:opacity-100 focus:opacity-100 transition cursor-pointer"
+            >
+              <ChevronLeft className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              data-testid="image-fan-next"
+              onClick={(e) => {
+                e.stopPropagation();
+                cycle(1);
+              }}
+              aria-label={bi('下一张', 'Next', lang)}
+              className="absolute right-0 top-1/2 -translate-y-1/2 z-10 w-6 h-6 rounded-full bg-black/55 text-white flex items-center justify-center opacity-0 group-hover/fan:opacity-100 focus:opacity-100 transition cursor-pointer"
+            >
+              <ChevronRight className="w-3.5 h-3.5" />
+            </button>
+          </>
+        )}
+
+        <button
+          type="button"
+          data-testid="image-fan-pile-count"
+          onClick={(e) => {
+            e.stopPropagation();
+            setGridOpen(true);
+          }}
+          title={bi('查看全部图片', 'View all images', lang)}
+          className="absolute bottom-3 right-3 z-10 px-2 py-0.5 rounded-full bg-black/75 hover:bg-black/90 text-white text-[11.5px] font-semibold tabular-nums inline-flex items-center gap-1 cursor-pointer transition"
+        >
+          <Grid2x2 className="w-3 h-3" />
+          <span>
+            {safeFront + 1} / {count}
+          </span>
+        </button>
+      </div>
+
+      <Modal
+        open={gridOpen}
+        onClose={() => setGridOpen(false)}
+        title={bi(`全部图片 (${count})`, `All Images (${count})`, lang)}
+        maxWidthClass="max-w-2xl"
+        testId="image-fan-grid-modal"
+      >
+        <div className="p-4 grid grid-cols-2 sm:grid-cols-3 gap-2.5 max-h-[65vh] overflow-y-auto">
+          {images.map((img, idx) => {
+            const src = resolvedMap[idx];
+            return (
+              <button
+                key={`${img.path ?? img.url ?? img.name}-${idx}`}
+                type="button"
+                data-testid={`image-fan-grid-item-${idx}`}
+                onClick={() => {
+                  setGridOpen(false);
+                  onOpenIndex(idx, resolvedUrls);
+                }}
+                className="aspect-square rounded-[12px] overflow-hidden border border-[var(--rok-border)] bg-[var(--rok-bg-surface-2)] cursor-zoom-in hover:opacity-90 transition"
+              >
+                {src ? (
+                  <img src={src} alt={img.name} className="w-full h-full object-cover" />
+                ) : (
+                  <div className="w-full h-full rok-shimmer" />
+                )}
+              </button>
+            );
+          })}
+        </div>
+      </Modal>
+    </>
   );
 };

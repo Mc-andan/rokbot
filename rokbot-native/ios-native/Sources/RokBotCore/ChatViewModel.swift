@@ -634,7 +634,13 @@ public final class ChatViewModel {
 
     // MARK: - Attachments (512 KiB chunked upload)
 
+    public static let maxAttachments = 20
+
     public func addAttachment(data: Data, filename: String, mimeType: String) {
+        if attachments.count >= Self.maxAttachments {
+            session.showToast(L10n.t("最多可添加 \(Self.maxAttachments) 个附件", "Maximum \(Self.maxAttachments) attachments"))
+            return
+        }
         let safeName = RokBotHTTPClient.sanitizeFilename(filename)
         do {
             try RokBotHTTPClient.validateUploadSize(filename: safeName, byteCount: data.count)
@@ -767,6 +773,58 @@ public final class ChatViewModel {
         for entry in targetEntries where entry.approval?.status == .pending {
             _ = await resolveApproval(entry, decision: decision)
         }
+    }
+
+    @discardableResult
+    public func submitSecret(_ entry: TranscriptEntry, value: String) async -> Bool {
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !resolvingApprovalIds.contains(entry.id) else { return false }
+        resolvingApprovalIds.insert(entry.id)
+        approvalErrorByEntryId.removeValue(forKey: entry.id)
+        defer { resolvingApprovalIds.remove(entry.id) }
+        do {
+            try await http.submitSecret(agentId: agentId, entryId: entry.id, value: trimmed)
+            if let idx = entries.firstIndex(where: { $0.id == entry.id }) {
+                entries[idx].approval?.status = .approved
+            }
+            return true
+        } catch {
+            approvalErrorByEntryId[entry.id] = error.localizedDescription
+            session.showToast(error.localizedDescription)
+            return false
+        }
+    }
+
+    @discardableResult
+    public func acceptRoutineSuggestion(_ entry: TranscriptEntry) async -> Bool {
+        guard let suggestion = entry.routineSuggestion, !suggestion.accepted, !suggestion.dismissed else { return false }
+        do {
+            _ = try await http.createAgentAutomation(
+                id: agentId,
+                name: suggestion.name,
+                prompt: suggestion.prompt,
+                cron: suggestion.cron,
+                triggerType: suggestion.triggerType,
+                enabled: true
+            )
+            if let idx = entries.firstIndex(where: { $0.id == entry.id }) {
+                entries[idx].routineSuggestion?.accepted = true
+            }
+            session.showToast(L10n.t("已创建例行任务", "Routine created"))
+            return true
+        } catch {
+            session.showToast(error.localizedDescription)
+            return false
+        }
+    }
+
+    @discardableResult
+    public func dismissRoutineSuggestion(_ entry: TranscriptEntry) async -> Bool {
+        if let idx = entries.firstIndex(where: { $0.id == entry.id }) {
+            entries[idx].routineSuggestion?.dismissed = true
+        }
+        try? await http.dismissWidget(agentId: agentId, entryId: entry.id)
+        return true
     }
 
     @discardableResult

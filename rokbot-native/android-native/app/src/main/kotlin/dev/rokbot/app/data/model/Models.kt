@@ -238,6 +238,8 @@ data class TranscriptEntry(
     // message fields
     val role: String? = null,
     val content: String? = null,
+    val richText: JsonElement? = null,
+    @SerialName("rich_text") val richTextSnake: JsonElement? = null,
     val isStreaming: Boolean? = null,
     val channel: String? = null,
     val fromAgent: JsonElement? = null,

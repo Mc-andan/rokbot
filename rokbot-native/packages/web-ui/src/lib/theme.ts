@@ -46,7 +46,7 @@ export function readStoredAppearance(): AppearanceMode {
 export function resolveEffectiveTheme(mode: AppearanceMode): 'light' | 'dark' {
   if (mode === 'light' || mode === 'dark') return mode;
   if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
-    return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+    return window.matchMedia('(prefers-color-scheme: dark)')?.matches ? 'dark' : 'light';
   }
   return 'light';
 }
@@ -65,6 +65,7 @@ export function applyAppearance(mode: AppearanceMode): void {
       root.setAttribute('data-theme', mode);
     }
     const effective = resolveEffectiveTheme(mode);
+    root.classList.toggle('dark', effective === 'dark');
     root.style.colorScheme = effective;
     root.style.backgroundColor = effective === 'dark' ? '#141414' : '#FCFCFC';
   }

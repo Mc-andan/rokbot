@@ -12,6 +12,8 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -38,16 +40,19 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Forward
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.MicNone
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.VolumeOff
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -268,11 +273,13 @@ fun MediaLightboxDialog(
     val dismissDistThresholdPx = with(density) { 150.dp.toPx() }
     val dismissVelThresholdPx = with(density) { 950.dp.toPx() }
     val fullDragRangePx = with(density) { 320.dp.toPx() }
+    val backdropFadePx = with(density) { 55.dp.toPx() }.coerceAtLeast(1f)
+    val chromeFadePx = with(density) { 110.dp.toPx() }.coerceAtLeast(1f)
     val dragProgress = (abs(dismissDragY.value) / fullDragRangePx).coerceIn(0f, 1f)
     val imageScale = 1f - 0.14f * dragProgress
     val imageCornerRadius = 16.dp + (8.dp * dragProgress)
-    val backdropAlpha = (1f - (abs(dismissDragY.value) / 55f).coerceIn(0f, 1f) * 0.88f).coerceIn(0.12f, 1f)
-    val dragChromeAlpha = (1f - dragProgress * 2.5f).coerceIn(0f, 1f)
+    val backdropAlpha = (1f - (abs(dismissDragY.value) / backdropFadePx).coerceIn(0f, 1f) * 0.88f).coerceIn(0.12f, 1f)
+    val dragChromeAlpha = (1f - (abs(dismissDragY.value) / chromeFadePx).coerceIn(0f, 1f))
 
     suspend fun shareActiveImage() {
         val shareChooserTitle = context.getString(android.R.string.ok).let {
@@ -406,6 +413,7 @@ fun MediaLightboxDialog(
                 if (item.isVideo) {
                     LightboxVideoPageContent(
                         item = item,
+                        hasMultiStrip = images.size > 1,
                         chromeVisible = chromeVisible,
                         dragChromeAlpha = dragChromeAlpha,
                         onToggleChrome = { chromeVisible = !chromeVisible }
@@ -540,6 +548,46 @@ fun MediaLightboxDialog(
                                     scope.launch { shareActiveImage() }
                                 }
                             )
+                            if (!activeItem.isVideo) {
+                                val copiedImageMsg = tr("已复制图片", "Copied image")
+                                val copyFailedMsg = tr("复制失败", "Copy failed")
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            tr("复制图片", "Copy Image"),
+                                            color = Color(0xFF141414),
+                                            fontSize = 15.sp,
+                                            fontWeight = FontWeight.Normal
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            Icons.Rounded.ContentCopy,
+                                            contentDescription = null,
+                                            tint = Color(0xFF6E6E73),
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    },
+                                    onClick = {
+                                        showMoreMenu = false
+                                        scope.launch {
+                                            busyAction = true
+                                            val exported = readItemBytesForExport(context, activeItem)
+                                            val ok = exported != null && copyImageBytesToClipboard(
+                                                context = context,
+                                                bytes = exported.first,
+                                                fileName = activeItem.name.ifBlank { "rokbot_${System.currentTimeMillis()}.png" }
+                                            )
+                                            busyAction = false
+                                            Toast.makeText(
+                                                context,
+                                                if (ok) copiedImageMsg else copyFailedMsg,
+                                                Toast.LENGTH_SHORT
+                                            ).show()
+                                        }
+                                    }
+                                )
+                            }
                             DropdownMenuItem(
                                 text = {
                                     Text(
@@ -801,6 +849,7 @@ fun MediaLightboxDialog(
 @Composable
 private fun LightboxVideoPageContent(
     item: MediaLightboxItem,
+    hasMultiStrip: Boolean,
     chromeVisible: Boolean,
     dragChromeAlpha: Float,
     onToggleChrome: () -> Unit
@@ -826,6 +875,8 @@ private fun LightboxVideoPageContent(
     }
     val spec = resolvedPair
     var isPlaying by remember { mutableStateOf(false) }
+    var isMuted by remember { mutableStateOf(false) }
+    var playbackSpeed by remember { mutableFloatStateOf(1f) }
     var positionMs by remember { mutableLongStateOf(0L) }
     var durationMs by remember(item.durationMs) { mutableLongStateOf((item.durationMs ?: 0L).coerceAtLeast(0L)) }
     var isScrubbing by remember { mutableStateOf(false) }
@@ -911,35 +962,48 @@ private fun LightboxVideoPageContent(
                 exit = fadeOut(),
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .imePadding()
+                    .padding(bottom = if (hasMultiStrip) 196.dp else 138.dp)
                     .graphicsLayer { alpha = dragChromeAlpha }
             ) {
                 val displayPos = if (isScrubbing) scrubMs else positionMs
                 val remaining = (durationMs - displayPos).coerceAtLeast(0L)
+                val speedLabel = when {
+                    abs(playbackSpeed - 1.5f) < 0.05f -> "1.5×"
+                    abs(playbackSpeed - 2f) < 0.05f -> "2×"
+                    else -> "1×"
+                }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .navigationBarsPadding()
-                        .padding(horizontal = 16.dp, vertical = 20.dp)
+                        .padding(horizontal = 16.dp)
                         .clip(RoundedCornerShape(22.dp))
-                        .background(Color.Black.copy(alpha = 0.56f))
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                        .background(Color.Black.copy(alpha = 0.62f))
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     IconButton(
                         onClick = {
                             haptics.tick()
                             if (player.isPlaying) player.pause() else player.play()
                         },
-                        modifier = Modifier.size(34.dp)
+                        modifier = Modifier.size(32.dp)
                     ) {
                         Icon(
                             imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                             contentDescription = if (isPlaying) "Pause" else "Play",
                             tint = Color.White,
-                            modifier = Modifier.size(22.dp)
+                            modifier = Modifier.size(20.dp)
                         )
                     }
+                    Text(
+                        text = formatDurationSeconds(displayPos),
+                        color = Color.White.copy(alpha = 0.9f),
+                        fontSize = 11.5.sp,
+                        style = TextStyle(fontFeatureSettings = "tnum")
+                    )
                     Slider(
                         value = if (durationMs > 0L) (displayPos.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f,
                         onValueChange = { frac ->
@@ -964,10 +1028,46 @@ private fun LightboxVideoPageContent(
                     )
                     Text(
                         text = "-${formatDurationSeconds(remaining)}",
-                        color = Color.White.copy(alpha = 0.9f),
-                        fontSize = 12.sp,
+                        color = Color.White.copy(alpha = 0.78f),
+                        fontSize = 11.5.sp,
                         style = TextStyle(fontFeatureSettings = "tnum")
                     )
+                    IconButton(
+                        onClick = {
+                            haptics.tick()
+                            val nextMuted = !isMuted
+                            isMuted = nextMuted
+                            player.volume = if (nextMuted) 0f else 1f
+                        },
+                        modifier = Modifier.size(30.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (isMuted) Icons.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
+                            contentDescription = if (isMuted) "Unmute" else "Mute",
+                            tint = Color.White,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    Surface(
+                        onClick = {
+                            haptics.tick()
+                            val speeds = listOf(1f, 1.5f, 2f)
+                            val next = speeds[(speeds.indexOfFirst { abs(it - playbackSpeed) < 0.05f }.coerceAtLeast(0) + 1) % speeds.size]
+                            playbackSpeed = next
+                            player.setPlaybackSpeed(next)
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        color = Color.White.copy(alpha = 0.18f)
+                    ) {
+                        Text(
+                            text = speedLabel,
+                            color = Color.White,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            style = TextStyle(fontFeatureSettings = "tnum"),
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp)
+                        )
+                    }
                 }
             }
         }
@@ -1088,10 +1188,14 @@ private fun ComposePinchZoomImage(
     onZoomChanged: (Boolean) -> Unit
 ) {
     val context = LocalContext.current
-    var scale by remember(source) { mutableFloatStateOf(1f) }
-    var offsetX by remember(source) { mutableFloatStateOf(0f) }
-    var offsetY by remember(source) { mutableFloatStateOf(0f) }
+    val scope = rememberCoroutineScope()
+    val scaleAnim = remember(source) { Animatable(1f) }
+    val offsetXAnim = remember(source) { Animatable(0f) }
+    val offsetYAnim = remember(source) { Animatable(0f) }
     var intrinsicSize by remember(source) { mutableStateOf(Size.Unspecified) }
+    val scale = scaleAnim.value
+    val offsetX = offsetXAnim.value
+    val offsetY = offsetYAnim.value
 
     LaunchedEffect(scale) {
         onZoomChanged(scale > 1.05f)
@@ -1115,17 +1219,22 @@ private fun ComposePinchZoomImage(
                 detectTapGestures(
                     onTap = { onTap() },
                     onDoubleTap = { tapOffset ->
-                        if (scale > 1.05f) {
-                            scale = 1f
-                            offsetX = 0f
-                            offsetY = 0f
+                        val animSpec = tween<Float>(durationMillis = 180, easing = FastOutSlowInEasing)
+                        if (scaleAnim.value > 1.05f) {
+                            scope.launch { scaleAnim.animateTo(1f, animSpec) }
+                            scope.launch { offsetXAnim.animateTo(0f, animSpec) }
+                            scope.launch { offsetYAnim.animateTo(0f, animSpec) }
                         } else {
                             val target = 2.5f
                             val cx = size.width / 2f
                             val cy = size.height / 2f
-                            offsetX = (cx - tapOffset.x) * (target - 1f)
-                            offsetY = (cy - tapOffset.y) * (target - 1f)
-                            scale = target
+                            val tx = ((cx - tapOffset.x) * (target - 1f))
+                                .coerceIn(-size.width * target * 0.5f, size.width * target * 0.5f)
+                            val ty = ((cy - tapOffset.y) * (target - 1f))
+                                .coerceIn(-size.height * target * 0.5f, size.height * target * 0.5f)
+                            scope.launch { scaleAnim.animateTo(target, animSpec) }
+                            scope.launch { offsetXAnim.animateTo(tx, animSpec) }
+                            scope.launch { offsetYAnim.animateTo(ty, animSpec) }
                         }
                     }
                 )
@@ -1138,27 +1247,35 @@ private fun ComposePinchZoomImage(
                         val zoomChange = event.calculateZoom()
                         val panChange = event.calculatePan()
                         val pointerCount = event.changes.count { it.pressed }
-                        if (pointerCount >= 2 || scale > 1.05f) {
-                            val prevScale = scale
-                            val nextScale = (prevScale * zoomChange).coerceIn(1f, 5f)
-                            if (nextScale <= 1.02f) {
-                                scale = 1f
-                                offsetX = 0f
-                                offsetY = 0f
+                        if (pointerCount >= 2 || scaleAnim.value > 1.05f || scaleAnim.value < 0.99f) {
+                            val prevScale = scaleAnim.value
+                            val nextScale = (prevScale * zoomChange).coerceIn(0.5f, 5f)
+                            if (nextScale < 1f) {
+                                scope.launch { scaleAnim.snapTo(nextScale) }
+                                scope.launch { offsetXAnim.snapTo(0f) }
+                                scope.launch { offsetYAnim.snapTo(0f) }
                             } else {
                                 val centroid = event.calculateCentroid()
-                                val ratio = nextScale / prevScale
+                                val ratio = nextScale / prevScale.coerceAtLeast(0.5f)
                                 val cx = size.width / 2f
                                 val cy = size.height / 2f
-                                offsetX = (offsetX + (centroid.x - cx) * (1f - ratio) + panChange.x)
+                                val nx = (offsetXAnim.value + (centroid.x - cx) * (1f - ratio) + panChange.x)
                                     .coerceIn(-size.width * nextScale * 0.5f, size.width * nextScale * 0.5f)
-                                offsetY = (offsetY + (centroid.y - cy) * (1f - ratio) + panChange.y)
+                                val ny = (offsetYAnim.value + (centroid.y - cy) * (1f - ratio) + panChange.y)
                                     .coerceIn(-size.height * nextScale * 0.5f, size.height * nextScale * 0.5f)
-                                scale = nextScale
+                                scope.launch { scaleAnim.snapTo(nextScale) }
+                                scope.launch { offsetXAnim.snapTo(nx) }
+                                scope.launch { offsetYAnim.snapTo(ny) }
                             }
                             event.changes.forEach { if (it.positionChanged()) it.consume() }
                         }
                     } while (event.changes.any { it.pressed })
+                    if (scaleAnim.value < 1.02f) {
+                        val bounceSpec = spring<Float>(dampingRatio = 0.78f, stiffness = 420f)
+                        scope.launch { scaleAnim.animateTo(1f, bounceSpec) }
+                        scope.launch { offsetXAnim.animateTo(0f, bounceSpec) }
+                        scope.launch { offsetYAnim.animateTo(0f, bounceSpec) }
+                    }
                 }
             },
         contentAlignment = Alignment.Center

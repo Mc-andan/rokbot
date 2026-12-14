@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ChevronDown, Loader2, Phone, Play, Square } from 'lucide-react';
+import { Loader2, Phone, Play, Square, X } from 'lucide-react';
 import type { TolerantTranscriptEntry, VoicePreference } from '@rokbot/protocol';
 import { bi, formatExactClock } from '@/lib/i18n';
 import {
@@ -92,7 +92,7 @@ export function normalizeVoiceCallReceipt(entry: TolerantTranscriptEntry): Norma
       ? raw.turns
       : [];
 
-  const turns: VoiceReceiptTurn[] = rawTurns
+  const rawTurnsFiltered: VoiceReceiptTurn[] = rawTurns
     .filter((t): t is Record<string, unknown> => Boolean(t && typeof t === 'object'))
     .map((t): VoiceReceiptTurn => ({
       id: typeof t.id === 'string' ? t.id : undefined,
@@ -102,6 +102,16 @@ export function normalizeVoiceCallReceipt(entry: TolerantTranscriptEntry): Norma
       hasCachedAudio: typeof t.hasCachedAudio === 'boolean' ? t.hasCachedAudio : undefined,
     }))
     .filter((t) => t.text.trim().length > 0);
+
+  // Deduplicate consecutive identical turns
+  const turns: VoiceReceiptTurn[] = [];
+  for (const t of rawTurnsFiltered) {
+    const prev = turns[turns.length - 1];
+    if (prev && prev.speaker === t.speaker && prev.text.trim() === t.text.trim()) {
+      continue;
+    }
+    turns.push(t);
+  }
 
   const summary =
     typeof src.summary === 'string'
@@ -321,193 +331,217 @@ export const VoiceCallReceiptCard: React.FC<{
       : 0;
 
   return (
-    <div
-      data-voice-call-receipt={receipt.callId}
-      data-testid={`voice-call-receipt-${receipt.id}`}
-      className={`my-2 max-w-lg rounded-[var(--rok-radius-card)] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] overflow-hidden shadow-xs transition-all ${
-        isHighlighted
-          ? 'ring-2 ring-[var(--rok-blue-accent)] bg-[var(--rok-blue-accent)]/5 rok-anchor-highlight'
-          : ''
-      }`}
-    >
-      <button
-        type="button"
-        data-testid={`voice-call-toggle-${receipt.id}`}
-        onClick={() => setExpanded((v) => !v)}
-        aria-expanded={expanded}
-        className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-left hover:bg-[var(--rok-bg-surface-2)]/60 transition cursor-pointer"
+    <>
+      {/* Compact centered VoiceCallReceiptBubble pill */}
+      <div
+        data-voice-call-receipt={receipt.callId}
+        data-testid={`voice-call-receipt-${receipt.id}`}
+        className="my-2.5 flex justify-center"
       >
-        <div className="flex items-center gap-2 min-w-0">
-          <span className="w-7 h-7 rounded-full bg-[var(--rok-success)]/15 text-[var(--rok-success)] flex items-center justify-center shrink-0">
-            <Phone className="w-3.5 h-3.5" />
-          </span>
-          <div className="min-w-0">
-            <div className="text-[13.5px] font-semibold text-[var(--rok-text-primary)] truncate tabular-nums">
-              {bi(`语音通话 · ${durationText}`, `Voice call · ${durationText}`, lang)}
-            </div>
-            <div className="text-[11.5px] text-[var(--rok-text-muted)] flex items-center gap-1.5 tabular-nums">
-              <span>{formatExactClock(receipt.startedAtMs, timeZone)}</span>
-              {receipt.turns.length > 0 && (
-                <>
-                  <span>·</span>
-                  <span>
-                    {bi(`${receipt.turns.length} 条记录`, `${receipt.turns.length} turns`, lang)}
-                  </span>
-                </>
-              )}
-            </div>
-          </div>
-        </div>
-        {receipt.turns.length > 0 && (
-          <div className="flex items-center gap-2 shrink-0">
-            <span
-              role="button"
-              tabIndex={0}
-              data-testid={`voice-call-play-all-${receipt.id}`}
-              onClick={handleToggleFullCall}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' || e.key === ' ') {
-                  handleToggleFullCall(e as unknown as React.MouseEvent);
-                }
-              }}
-              className={`h-7 px-2.5 rounded-full text-[11.5px] font-medium inline-flex items-center gap-1 border transition cursor-pointer ${
-                playingFullCall
-                  ? 'border-[var(--rok-danger)]/50 bg-[var(--rok-danger)]/10 text-[var(--rok-danger)]'
-                  : 'border-[var(--rok-border)] bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-primary)] hover:border-[var(--rok-text-muted)]'
-              }`}
-            >
-              {playingFullCall ? (
-                <>
-                  <Square className="w-2.5 h-2.5 fill-current" />
-                  {bi('停止', 'Stop', lang)}
-                </>
-              ) : (
-                <>
-                  <Play className="w-2.5 h-2.5 fill-current" />
-                  {bi('播放全程', 'Play All', lang)}
-                </>
-              )}
-            </span>
-            <ChevronDown
-              className={`w-4 h-4 text-[var(--rok-text-muted)] shrink-0 transition-transform ${
-                expanded ? 'rotate-180' : ''
-              }`}
-            />
-          </div>
-        )}
-      </button>
-
-      {receipt.turns.length > 0 && (
-        <div className="px-3.5 pb-2.5 flex items-center justify-between gap-2.5">
-          <div className="flex-1 min-w-0">
-            <WaveformScrubBars
-              progress={receiptProgress}
-              label={bi('通话回放波形', 'Voice call replay waveform', lang)}
-              playing={playingFullCall}
-              onSeekRatio={handleWaveformScrub}
-              heightClass="h-4"
-            />
-          </div>
-          <button
-            type="button"
-            data-testid={`voice-call-speed-${receipt.id}`}
-            onClick={handleCycleSpeed}
-            aria-label={bi('倍速切换', 'Toggle playback speed', lang)}
-            className="h-6 px-2 rounded-full text-[10.5px] font-mono tabular-nums font-semibold shrink-0 cursor-pointer bg-[var(--rok-bg-surface-2)] border border-[var(--rok-border-subtle)] text-[var(--rok-text-primary)] hover:opacity-80 transition"
-          >
-            {formatWaveformSpeed(playbackSpeed)}
-          </button>
-        </div>
-      )}
-
-      {receipt.summary && !expanded && (
-        <div className="px-3.5 pb-2.5 text-[12.5px] text-[var(--rok-text-secondary)]">
-          {renderHighlightedText(receipt.summary, highlightQuery)}
-        </div>
-      )}
-
-      {expanded && receipt.turns.length > 0 && (
-        <div
-          data-testid={`voice-call-turns-${receipt.id}`}
-          className="border-t border-[var(--rok-border-subtle)] divide-y divide-[var(--rok-border-subtle)] px-3.5 py-1.5 space-y-0.5"
+        <button
+          type="button"
+          data-testid={`voice-call-toggle-${receipt.id}`}
+          onClick={() => setExpanded((v) => !v)}
+          aria-expanded={expanded}
+          className={`inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-[var(--rok-bg-card)] border border-[var(--rok-border)] hover:bg-[var(--rok-bg-surface-2)]/70 shadow-xs text-[12.5px] cursor-pointer transition ${
+            isHighlighted ? 'ring-2 ring-[var(--rok-blue-accent)] rok-anchor-highlight' : ''
+          }`}
         >
-          {receipt.turns.map((turn, idx) => {
-            const turnKey = `${receipt.callId}:${turn.id ?? idx}`;
-            const cur = turnStates[turnKey] ?? { state: 'idle' as VoiceReplayState };
-            const isLoading = cur.state === 'loading';
-            const isPlaying = cur.state === 'playing';
-            const isError = cur.state === 'error';
+          <span className="w-5 h-5 rounded-full bg-[var(--rok-success)]/15 text-[var(--rok-success)] flex items-center justify-center shrink-0">
+            <Phone className="w-3 h-3" />
+          </span>
+          <span className="font-semibold text-[var(--rok-text-primary)] tabular-nums">
+            {bi(`语音通话 · ${durationText}`, `Voice call · ${durationText}`, lang)}
+          </span>
+          {receipt.turns.length > 0 && (
+            <span className="text-[11.5px] text-[var(--rok-text-muted)] tabular-nums">
+              · {bi(`${receipt.turns.length} 条记录`, `${receipt.turns.length} turns`, lang)}
+            </span>
+          )}
+        </button>
+      </div>
 
-            const btnTitle = isLoading
-              ? bi('正在加载语音…', 'Loading audio…', lang)
-              : isPlaying
-                ? bi('停止播放', 'Stop audio', lang)
-                : isError
-                  ? cur.errorTooltip || bi('播放失败', 'Playback failed', lang)
-                  : bi('播放语音', 'Play audio', lang);
-
-            return (
-              <div
-                key={turnKey}
-                data-testid={`voice-call-turn-${receipt.callId}-${idx}`}
-                className="py-2 flex items-start justify-between gap-2.5"
-              >
-                <div className="min-w-0 flex-1">
-                  <span
-                    className={`text-[11.5px] font-semibold mr-1.5 ${
-                      turn.speaker === 'user'
-                        ? 'text-[var(--rok-text-secondary)]'
-                        : 'text-[var(--rok-blue-accent)]'
-                    }`}
-                  >
-                    {turn.speaker === 'user' ? bi('你', 'You', lang) : botName}:
-                  </span>
-                  <span className="text-[13px] leading-[1.45] text-[var(--rok-text-primary)] whitespace-pre-wrap break-words">
-                    {renderHighlightedText(turn.text, highlightQuery)}
-                  </span>
-                </div>
-
-                <div className="relative shrink-0 mt-0.5">
-                  <button
-                    type="button"
-                    data-testid={`voice-replay-btn-${receipt.callId}-${idx}`}
-                    data-state={cur.state}
-                    disabled={isLoading}
-                    onClick={() => handleToggleReplay(turn, idx)}
-                    aria-label={btnTitle}
-                    title={btnTitle}
-                    className={`w-[22px] h-[22px] rounded-full border flex items-center justify-center transition cursor-pointer disabled:cursor-wait ${
-                      isPlaying
-                        ? 'border-[var(--rok-blue-accent)] bg-[var(--rok-blue-accent)]/15 text-[var(--rok-blue-accent)]'
-                        : isError
-                          ? 'border-[var(--rok-danger)] bg-[var(--rok-danger)]/10 text-[var(--rok-danger)]'
-                          : 'border-[var(--rok-border)] bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-secondary)] hover:text-[var(--rok-text-primary)] hover:border-[var(--rok-text-muted)]'
-                    }`}
-                  >
-                    {isLoading ? (
-                      <Loader2 className="w-2.5 h-2.5 animate-spin" />
-                    ) : isPlaying ? (
-                      <Square className="w-2 h-2 fill-current" />
-                    ) : (
-                      <Play className="w-2.5 h-2.5 fill-current ml-0.5" />
-                    )}
-                  </button>
-
-                  {isError && cur.errorTooltip && (
-                    <div
-                      role="tooltip"
-                      data-testid={`voice-replay-error-${receipt.callId}-${idx}`}
-                      className="absolute right-0 bottom-7 z-30 whitespace-nowrap px-2 py-1 rounded-[8px] bg-[var(--rok-danger)] text-white text-[11px] font-medium shadow-md pointer-events-none"
-                    >
-                      {cur.errorTooltip}
-                    </div>
-                  )}
+      {/* Voice Call Transcript & Replay Drawer */}
+      {expanded && (
+        <div
+          data-testid={`voice-call-drawer-${receipt.id}`}
+          className="fixed inset-0 z-50 bg-black/35 flex justify-end"
+          onClick={() => setExpanded(false)}
+        >
+          <div
+            className="w-full max-w-md h-full bg-[var(--rok-bg-card)] border-l border-[var(--rok-border)] shadow-2xl flex flex-col rok-spring-sheet"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-4 py-3 border-b border-[var(--rok-border)] flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <span className="w-8 h-8 rounded-full bg-[var(--rok-success)]/15 text-[var(--rok-success)] flex items-center justify-center shrink-0">
+                  <Phone className="w-4 h-4" />
+                </span>
+                <div className="min-w-0">
+                  <div className="text-[14.5px] font-semibold text-[var(--rok-text-primary)] truncate tabular-nums">
+                    {bi(`语音通话 · ${durationText}`, `Voice call · ${durationText}`, lang)}
+                  </div>
+                  <div className="text-[11.5px] text-[var(--rok-text-muted)] tabular-nums">
+                    {formatExactClock(receipt.startedAtMs, timeZone)}
+                    {receipt.turns.length > 0
+                      ? ` · ${bi(`${receipt.turns.length} 条记录`, `${receipt.turns.length} turns`, lang)}`
+                      : ''}
+                  </div>
                 </div>
               </div>
-            );
-          })}
+              <button
+                type="button"
+                data-testid={`voice-call-drawer-close-${receipt.id}`}
+                onClick={() => setExpanded(false)}
+                aria-label={bi('关闭', 'Close', lang)}
+                className="rok-circle-btn !w-8 !h-8"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {receipt.turns.length > 0 && (
+              <div className="px-4 py-3 border-b border-[var(--rok-border-subtle)] bg-[var(--rok-bg-paper)] space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    data-testid={`voice-call-play-all-${receipt.id}`}
+                    onClick={handleToggleFullCall}
+                    className={`h-8 px-3 rounded-full text-[12px] font-semibold inline-flex items-center gap-1.5 border transition cursor-pointer ${
+                      playingFullCall
+                        ? 'border-[var(--rok-danger)]/50 bg-[var(--rok-danger)]/10 text-[var(--rok-danger)]'
+                        : 'border-[var(--rok-border)] bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-primary)] hover:border-[var(--rok-text-muted)]'
+                    }`}
+                  >
+                    {playingFullCall ? (
+                      <>
+                        <Square className="w-3 h-3 fill-current" />
+                        <span>{bi('停止', 'Stop', lang)}</span>
+                      </>
+                    ) : (
+                      <>
+                        <Play className="w-3 h-3 fill-current" />
+                        <span>{bi('播放全程', 'Play All', lang)}</span>
+                      </>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    data-testid={`voice-call-speed-${receipt.id}`}
+                    onClick={handleCycleSpeed}
+                    aria-label={bi('倍速切换', 'Toggle playback speed', lang)}
+                    className="h-7 px-2.5 rounded-full text-[11px] font-mono tabular-nums font-semibold cursor-pointer bg-[var(--rok-bg-surface-2)] border border-[var(--rok-border-subtle)] text-[var(--rok-text-primary)] hover:opacity-80 transition"
+                  >
+                    {formatWaveformSpeed(playbackSpeed)}
+                  </button>
+                </div>
+                <WaveformScrubBars
+                  progress={receiptProgress}
+                  label={bi('通话回放波形', 'Voice call replay waveform', lang)}
+                  playing={playingFullCall}
+                  onSeekRatio={handleWaveformScrub}
+                  heightClass="h-5"
+                />
+              </div>
+            )}
+
+            <div className="flex-1 overflow-y-auto px-4 py-2">
+              {receipt.summary && (
+                <div className="my-2 p-3 rounded-[12px] bg-[var(--rok-bg-surface-2)]/70 text-[12.5px] text-[var(--rok-text-secondary)]">
+                  {renderHighlightedText(receipt.summary, highlightQuery)}
+                </div>
+              )}
+
+              {receipt.turns.length > 0 ? (
+                <div
+                  data-testid={`voice-call-turns-${receipt.id}`}
+                  className="divide-y divide-[var(--rok-border-subtle)]"
+                >
+                  {receipt.turns.map((turn, idx) => {
+                    const turnKey = `${receipt.callId}:${turn.id ?? idx}`;
+                    const cur = turnStates[turnKey] ?? { state: 'idle' as VoiceReplayState };
+                    const isLoading = cur.state === 'loading';
+                    const isPlaying = cur.state === 'playing';
+                    const isError = cur.state === 'error';
+
+                    const btnTitle = isLoading
+                      ? bi('正在加载语音…', 'Loading audio…', lang)
+                      : isPlaying
+                        ? bi('停止播放', 'Stop audio', lang)
+                        : isError
+                          ? cur.errorTooltip || bi('播放失败', 'Playback failed', lang)
+                          : bi('播放语音', 'Play audio', lang);
+
+                    return (
+                      <div
+                        key={turnKey}
+                        data-testid={`voice-call-turn-${receipt.callId}-${idx}`}
+                        className="py-2.5 flex items-start justify-between gap-2.5"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <span
+                            className={`text-[11.5px] font-semibold mr-1.5 ${
+                              turn.speaker === 'user'
+                                ? 'text-[var(--rok-text-secondary)]'
+                                : 'text-[var(--rok-blue-accent)]'
+                            }`}
+                          >
+                            {turn.speaker === 'user' ? bi('你', 'You', lang) : botName}:
+                          </span>
+                          <span className="text-[13px] leading-[1.45] text-[var(--rok-text-primary)] whitespace-pre-wrap break-words">
+                            {renderHighlightedText(turn.text, highlightQuery)}
+                          </span>
+                        </div>
+
+                        <div className="relative shrink-0 mt-0.5">
+                          <button
+                            type="button"
+                            data-testid={`voice-replay-btn-${receipt.callId}-${idx}`}
+                            data-state={cur.state}
+                            disabled={isLoading}
+                            onClick={() => handleToggleReplay(turn, idx)}
+                            aria-label={btnTitle}
+                            title={btnTitle}
+                            className={`w-[22px] h-[22px] rounded-full border flex items-center justify-center transition cursor-pointer disabled:cursor-wait ${
+                              isPlaying
+                                ? 'border-[var(--rok-blue-accent)] bg-[var(--rok-blue-accent)]/15 text-[var(--rok-blue-accent)]'
+                                : isError
+                                  ? 'border-[var(--rok-danger)] bg-[var(--rok-danger)]/10 text-[var(--rok-danger)]'
+                                  : 'border-[var(--rok-border)] bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-secondary)] hover:text-[var(--rok-text-primary)] hover:border-[var(--rok-text-muted)]'
+                            }`}
+                          >
+                            {isLoading ? (
+                              <Loader2 className="w-2.5 h-2.5 animate-spin" />
+                            ) : isPlaying ? (
+                              <Square className="w-2 h-2 fill-current" />
+                            ) : (
+                              <Play className="w-2.5 h-2.5 fill-current ml-0.5" />
+                            )}
+                          </button>
+
+                          {isError && cur.errorTooltip && (
+                            <div
+                              role="tooltip"
+                              data-testid={`voice-replay-error-${receipt.callId}-${idx}`}
+                              className="absolute right-0 bottom-7 z-30 whitespace-nowrap px-2 py-1 rounded-[8px] bg-[var(--rok-danger)] text-white text-[11px] font-medium shadow-md pointer-events-none"
+                            >
+                              {cur.errorTooltip}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div className="py-10 text-center text-[13px] text-[var(--rok-text-muted)]">
+                  {bi('暂无通话转写记录', 'No call transcript turns', lang)}
+                </div>
+              )}
+            </div>
+          </div>
         </div>
       )}
-    </div>
+    </>
   );
 };

@@ -131,6 +131,34 @@ public struct NormalisedForm: Sendable, Hashable, Codable {
     }
 }
 
+public struct NormalisedRoutineSuggestion: Sendable, Hashable, Codable, Identifiable {
+    public var id: String
+    public var name: String
+    public var cron: String
+    public var prompt: String
+    public var triggerType: String
+    public var accepted: Bool
+    public var dismissed: Bool
+
+    public init(
+        id: String,
+        name: String,
+        cron: String = "0 9 * * *",
+        prompt: String,
+        triggerType: String = "cron",
+        accepted: Bool = false,
+        dismissed: Bool = false
+    ) {
+        self.id = id
+        self.name = name
+        self.cron = cron
+        self.prompt = prompt
+        self.triggerType = triggerType
+        self.accepted = accepted
+        self.dismissed = dismissed
+    }
+}
+
 public struct AttachmentRef: Sendable, Hashable, Codable, Identifiable {
     public var id: String { path ?? name }
     public var kind: String
@@ -217,8 +245,10 @@ public struct TranscriptEntry: Sendable, Hashable, Identifiable, Codable {
     // Normalised views
     public var approval: NormalisedApproval?
     public var form: NormalisedForm?
+    public var routineSuggestion: NormalisedRoutineSuggestion?
     public var handoffReason: String?
     public var handoffVncUrl: String?
+    public var handoffPreviewDataUrl: String?
     public var handoffResolved: Bool
     public var subagentId: String?
     public var subagentName: String?
@@ -276,8 +306,10 @@ public struct TranscriptEntry: Sendable, Hashable, Identifiable, Codable {
         self.attachments = attachments
         self.approval = nil
         self.form = nil
+        self.routineSuggestion = nil
         self.handoffReason = nil
         self.handoffVncUrl = nil
+        self.handoffPreviewDataUrl = nil
         self.handoffResolved = false
         self.subagentId = nil
         self.subagentName = nil
@@ -494,7 +526,15 @@ public enum TranscriptNormaliser {
 
         case "message":
             entry.role = json["role"]?.string ?? "assistant"
-            entry.content = json["content"]?.string ?? json["message"]?["content"]?.string ?? json["message"]?["text"]?.string ?? ""
+            let rawText = json["content"]?.string ?? json["message"]?["content"]?.string ?? json["message"]?["text"]?.string ?? ""
+            if let rt = json["richText"] ?? json["message"]?["richText"], !rt.isNull {
+                let parsed = ProseMirrorRichTextParser.toMarkdown(rt)
+                entry.content = parsed.isEmpty ? rawText : parsed
+            } else if let pm = ProseMirrorRichTextParser.parseIfJSON(rawText) {
+                entry.content = pm
+            } else {
+                entry.content = rawText
+            }
             entry.channel = json["channel"]?.text
             entry.fromAgent = json["fromAgent"]?["id"]?.text ?? json["fromAgent"]?.text
             entry.toAgent = json["toAgent"]?["id"]?.text ?? json["toAgent"]?.text
@@ -503,7 +543,15 @@ public enum TranscriptNormaliser {
 
         case "agent-message":
             entry.role = json["role"]?.string ?? "assistant"
-            entry.content = json["content"]?.string ?? json["message"]?["content"]?.string ?? json["message"]?["text"]?.string ?? ""
+            let rawText = json["content"]?.string ?? json["message"]?["content"]?.string ?? json["message"]?["text"]?.string ?? ""
+            if let rt = json["richText"] ?? json["message"]?["richText"], !rt.isNull {
+                let parsed = ProseMirrorRichTextParser.toMarkdown(rt)
+                entry.content = parsed.isEmpty ? rawText : parsed
+            } else if let pm = ProseMirrorRichTextParser.parseIfJSON(rawText) {
+                entry.content = pm
+            } else {
+                entry.content = rawText
+            }
             entry.fromAgent = json["fromAgent"]?["id"]?.text ?? json["fromAgent"]?.text
             entry.toAgent = json["toAgent"]?["id"]?.text ?? json["toAgent"]?.text
             entry.attachments = parseAttachments(from: json)
@@ -550,7 +598,11 @@ public enum TranscriptNormaliser {
         case "handoff":
             entry.handoffReason = json["reason"]?.text ?? L10n.t("需要你接管电脑", "Take over computer")
             entry.handoffVncUrl = json["vncUrl"]?.text
+            entry.handoffPreviewDataUrl = json["snapshot"]?.text ?? json["preview"]?.text ?? json["screenshot"]?.text ?? json["imageDataUrl"]?.text
             entry.handoffResolved = json["resolved"]?.bool ?? false
+
+        case "routine-suggestion", "routine_suggestion", "automation-suggestion":
+            entry.routineSuggestion = parseRoutineSuggestion(from: json, msg: json["routineSuggestion"] ?? json["routine"] ?? json["automation"] ?? json["suggestion"] ?? json, id: id)
 
         case "subagent":
             entry.subagentId = json["subagentId"]?.text ?? id
@@ -600,8 +652,23 @@ public enum TranscriptNormaliser {
             } else if msgType == "widget" || msgType == "user-form" {
                 entry.kind = "form"
                 entry.form = normaliseForm(from: json, msg: msg, formType: msgType, id: id)
+            } else if msgType == "routine-suggestion" || msgType == "routine_suggestion" || msgType == "automation-suggestion" {
+                entry.kind = "routine-suggestion"
+                entry.routineSuggestion = parseRoutineSuggestion(
+                    from: json,
+                    msg: msg["routineSuggestion"] ?? msg["routine"] ?? msg["automation"] ?? msg["suggestion"] ?? msg,
+                    id: id
+                )
             } else {
-                entry.content = msg["content"]?.string ?? msg["text"]?.string ?? msg["caption"]?.string ?? ""
+                let rawText = msg["content"]?.string ?? msg["text"]?.string ?? msg["caption"]?.string ?? ""
+                if let rt = msg["richText"] ?? json["richText"], !rt.isNull {
+                    let parsed = ProseMirrorRichTextParser.toMarkdown(rt)
+                    entry.content = parsed.isEmpty ? rawText : parsed
+                } else if let pm = ProseMirrorRichTextParser.parseIfJSON(rawText) {
+                    entry.content = pm
+                } else {
+                    entry.content = rawText
+                }
             }
 
         default:
@@ -825,7 +892,8 @@ public enum TranscriptNormaliser {
 
     private static func parseNormalisedApproval(_ json: JSONValue, nowMs: Double) -> NormalisedApproval {
         let expiresAtMs = json["expiresAtMs"]?.double
-        let status = mapApprovalStatus(raw: json["status"]?.string, expiresAtMs: expiresAtMs, nowMs: nowMs, credentialResolved: false)
+        let credResolved = json["credentialResolution"].map { !$0.isNull } ?? false
+        let status = mapApprovalStatus(raw: json["status"]?.string, expiresAtMs: expiresAtMs, nowMs: nowMs, credentialResolved: credResolved)
         return NormalisedApproval(
             approvalType: json["approvalType"]?.text ?? "auto-review-approval",
             status: status,
@@ -842,6 +910,24 @@ public enum TranscriptNormaliser {
                 ApprovalActionOption(id: "allow-once", label: L10n.t("允许一次", "Allow once")),
                 ApprovalActionOption(id: "always", label: L10n.t("始终允许", "Always allow")),
             ]
+        )
+    }
+
+    private static func parseRoutineSuggestion(from json: JSONValue, msg: JSONValue, id: String) -> NormalisedRoutineSuggestion {
+        let name = msg["name"]?.text ?? msg["title"]?.text ?? json["title"]?.text ?? L10n.t("建议的例行任务", "Suggested Routine")
+        let cron = msg["cron"]?.text ?? msg["schedule"]?.text ?? "0 9 * * *"
+        let prompt = msg["prompt"]?.text ?? msg["content"]?.text ?? msg["description"]?.text ?? ""
+        let triggerType = msg["triggerType"]?.text ?? (cron.isEmpty ? "webhook" : "cron")
+        let accepted = (json["accepted"]?.bool ?? false) || (msg["accepted"]?.bool ?? false) || json["status"]?.string == "accepted"
+        let dismissed = (json["dismissed"]?.bool ?? false) || (msg["dismissed"]?.bool ?? false) || json["status"]?.string == "dismissed"
+        return NormalisedRoutineSuggestion(
+            id: msg["id"]?.text ?? json["requestId"]?.text ?? id,
+            name: name,
+            cron: cron,
+            prompt: prompt,
+            triggerType: triggerType,
+            accepted: accepted,
+            dismissed: dismissed
         )
     }
 

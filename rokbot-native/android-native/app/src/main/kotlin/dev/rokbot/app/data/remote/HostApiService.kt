@@ -1474,6 +1474,28 @@ class HostApiService(
         })
     }
 
+    suspend fun submitVoiceCallFeedback(
+        agentId: String,
+        callId: String? = null,
+        rating: String,
+        comment: String? = null,
+        durationMs: Long = 0L
+    ): Boolean {
+        return runCatching {
+            postJsonRaw(
+                "/local/voice/feedback",
+                buildJsonObject {
+                    put("agentId", agentId)
+                    if (!callId.isNullOrBlank()) put("callId", callId)
+                    put("rating", rating)
+                    if (!comment.isNullOrBlank()) put("comment", comment.trim())
+                    put("durationMs", durationMs)
+                }
+            )
+            true
+        }.getOrDefault(false)
+    }
+
     // ---- Probe & Connectors ----
 
     suspend fun probeHealth(baseUrl: String): Result<HealthResponse> = withContext(Dispatchers.IO) {

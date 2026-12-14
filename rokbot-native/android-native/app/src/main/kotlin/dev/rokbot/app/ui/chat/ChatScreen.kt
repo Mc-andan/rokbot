@@ -691,8 +691,18 @@ fun ChatScreen(
     var lightboxTarget by remember { mutableStateOf<Pair<List<MediaLightboxItem>, Int>?>(null) }
     var forwardingImageItem by remember { mutableStateOf<MediaLightboxItem?>(null) }
     var forwardingTextPrompt by remember { mutableStateOf<String?>(null) }
-    var showVoiceCall by remember { mutableStateOf(false) }
+    val voiceCallController = LocalVoiceCallController.current
+    var localShowVoiceCall by remember { mutableStateOf(false) }
     var voiceTurnSender by remember(agentId) { mutableStateOf<((String) -> Boolean)?>(null) }
+    val isVoiceCallActiveHere = voiceCallController?.isCallActiveFor(agentId) == true || localShowVoiceCall
+    val isVoiceSheetOpenHere = (voiceCallController?.isCallActiveFor(agentId) == true && voiceCallController.isSheetVisible) || localShowVoiceCall
+    val openVoiceCall: () -> Unit = {
+        if (voiceCallController != null) {
+            voiceCallController.startOrExpandCall(agent, homeState.agents, gatewayUrl)
+        } else {
+            localShowVoiceCall = true
+        }
+    }
     var showTaskProgressPopover by remember { mutableStateOf(false) }
     var taskProgressSnapshot by remember(agentId) { mutableStateOf<TaskProgressModel.AgentProgressSnapshot?>(null) }
     var loadingTaskProgress by remember { mutableStateOf(false) }
@@ -1502,6 +1512,12 @@ fun ChatScreen(
                     NativeActivityLauncher.launchComputerViewer(context, agentId, agent.name)
                     return
                 }
+                "/call" -> {
+                    if (!agent.isGroup) {
+                        openVoiceCall()
+                    }
+                    return
+                }
                 "/compact" -> {
                     scope.launch {
                         runCatching { repository.api.compactContext(agentId) }
@@ -1571,7 +1587,10 @@ fun ChatScreen(
         scrollMode = ChatScrollMode.PINNED_BOTTOM
         unviewedArrivalIds.clear()
         scope.launch {
-            val sentOverVoice = showVoiceCall && sentAtts.isEmpty() && (voiceTurnSender?.invoke(trimmed) == true)
+            val sentOverVoice = isVoiceSheetOpenHere && sentAtts.isEmpty() && (
+                (voiceCallController?.isCallActiveFor(agentId) == true && voiceCallController.sendTextTurn(trimmed)) ||
+                    (voiceTurnSender?.invoke(trimmed) == true)
+                )
             if (!sentOverVoice) {
                 repository.sendMessage(
                     agentId = agentId,
@@ -1836,9 +1855,9 @@ fun ChatScreen(
     }
     BackHandler(
         enabled = !isBackSwipePreview && actionMenuItem == null && !showFindBar && !isMultiSelect && !showTaskProgressPopover &&
-            pendingDeleteIds.isEmpty() && !showStartFreshConfirm && showVoiceCall
+            pendingDeleteIds.isEmpty() && !showStartFreshConfirm && localShowVoiceCall && voiceCallController == null
     ) {
-        showVoiceCall = false
+        localShowVoiceCall = false
     }
 
     // Trigger older page load when approaching top (end of reversed LazyColumn)
@@ -2066,7 +2085,7 @@ fun ChatScreen(
                     }
                     sendTextAndAttachments(prompt, emptyList(), null)
                 },
-                onStartVoiceCall = { showVoiceCall = true },
+                onStartVoiceCall = openVoiceCall,
                 onForwardImage = { item ->
                     lightboxTarget = null
                     forwardingImageItem = item
@@ -2078,7 +2097,7 @@ fun ChatScreen(
                 !showFindBar &&
                 lightboxTarget == null &&
                 longPressTarget == null &&
-                !showVoiceCall
+                !isVoiceSheetOpenHere
             val insideBackSwipe = LocalInsideBackSwipeContainer.current
             val backSwipeLock = LocalBackSwipeLock.current
             SideEffect {
@@ -2113,7 +2132,7 @@ fun ChatScreen(
                     val isTopBarFloating = !isMultiSelect
                     val floatingTopInset = (if (isTopBarFloating) statusBarTop + 64.dp else 0.dp) +
                         (if (isTopBarFloating && showFindBar) 56.dp else 0.dp) +
-                        (if (isTopBarFloating && showVoiceCall) 86.dp else 0.dp) +
+                        (if (isTopBarFloating && voiceCallController != null && voiceCallController.hasActiveCall && !voiceCallController.isSheetVisible) 44.dp else 0.dp) +
                         (if (isTopBarFloating && ttsState != null) 42.dp else 0.dp)
 
                     @Composable
@@ -2135,9 +2154,10 @@ fun ChatScreen(
                                 },
                                 onBack = onBack,
                                 onOpenDetail = { onOpenBotDetail(agentId) },
+                                isVoiceCallActive = isVoiceCallActiveHere,
                                 onOpenVoiceCall = {
                                     RokBotHaptics.tick(hostView)
-                                    showVoiceCall = true
+                                    openVoiceCall()
                                 }
                             )
 
@@ -2161,15 +2181,17 @@ fun ChatScreen(
                             }
                         }
 
-                        AnimatedVisibility(visible = showVoiceCall) {
-                            VoiceCallOverlay(
-                                agent = agent,
-                                allAgents = homeState.agents,
-                                gatewayUrl = gatewayUrl,
-                                repository = repository,
-                                onDismiss = { showVoiceCall = false },
-                                onRegisterVoiceTurnSender = { sender -> voiceTurnSender = sender }
-                            )
+                        if (voiceCallController == null) {
+                            AnimatedVisibility(visible = localShowVoiceCall) {
+                                VoiceCallOverlay(
+                                    agent = agent,
+                                    allAgents = homeState.agents,
+                                    gatewayUrl = gatewayUrl,
+                                    repository = repository,
+                                    onDismiss = { localShowVoiceCall = false },
+                                    onRegisterVoiceTurnSender = { sender -> voiceTurnSender = sender }
+                                )
+                            }
                         }
 
                         AnimatedVisibility(visible = ttsState != null) {
@@ -2437,6 +2459,15 @@ fun ChatScreen(
                                                                 Unit
                                                             }
                                                         }
+                                                    },
+                                                    onOpenComputer = { reqId ->
+                                                        NativeActivityLauncher.launchComputerViewer(
+                                                            context = context,
+                                                            agentId = agentId,
+                                                            agentName = agent.name,
+                                                            interactive = true,
+                                                            handoffRequestId = reqId
+                                                        )
                                                     }
                                                 )
                                             }
@@ -2580,8 +2611,14 @@ fun ChatScreen(
                                                         openGalleryFromItems(galleryItems, localIdx)
                                                     },
                                                     liftBridge = liftBridge,
-                                                    onOpenComputer = {
-                                                        NativeActivityLauncher.launchComputerViewer(context, agentId, agent.name, interactive = true)
+                                                    onOpenComputer = { reqId ->
+                                                        NativeActivityLauncher.launchComputerViewer(
+                                                            context = context,
+                                                            agentId = agentId,
+                                                            agentName = agent.name,
+                                                            interactive = true,
+                                                            handoffRequestId = reqId
+                                                        )
                                                     }
                                                 )
                                             }
@@ -3017,7 +3054,7 @@ fun ChatScreen(
                                         }
                                 }
                             },
-                            onOpenVoiceCall = { showVoiceCall = true },
+                            onOpenVoiceCall = openVoiceCall,
                             focusRequester = focusRequester,
                             repository = repository,
                             imePaddingEnabled = !showFindBar
@@ -3648,6 +3685,7 @@ private fun ChatTopBar(
     onToggleTaskPopover: () -> Unit,
     onBack: () -> Unit,
     onOpenDetail: () -> Unit,
+    isVoiceCallActive: Boolean = false,
     onOpenVoiceCall: () -> Unit
 ) {
     val colors = RokBotPalette
@@ -3947,8 +3985,8 @@ private fun ChatTopBar(
                 onClick = onOpenVoiceCall,
                 interactionSource = callInteraction,
                 shape = CircleShape,
-                color = colors.glassSurface,
-                border = BorderStroke(1.dp, colors.glassStroke),
+                color = if (isVoiceCallActive) Color(0xFF15803D) else colors.glassSurface,
+                border = BorderStroke(1.dp, if (isVoiceCallActive) Color(0xFF4ADE80) else colors.glassStroke),
                 shadowElevation = 0.dp,
                 tonalElevation = 0.dp,
                 modifier = Modifier
@@ -3960,7 +3998,7 @@ private fun ChatTopBar(
                     Icon(
                         imageVector = Icons.Rounded.Call,
                         contentDescription = tr("语音通话", "Voice call"),
-                        tint = colors.textPrimary,
+                        tint = if (isVoiceCallActive) Color.White else colors.textPrimary,
                         modifier = Modifier.size(19.dp)
                     )
                 }
@@ -4968,7 +5006,7 @@ private fun TranscriptEntryRowWrapper(
     onOpenImage: (String) -> Unit,
     onOpenImageGallery: ((List<MediaLightboxItem>, Int) -> Unit)? = null,
     liftBridge: LiftGestureBridge? = null,
-    onOpenComputer: () -> Unit
+    onOpenComputer: (String?) -> Unit
 ) {
     val colors = RokBotPalette
     val scope = rememberCoroutineScope()
@@ -5370,7 +5408,7 @@ private fun TranscriptItemBody(
     onRetryTurn: () -> Unit,
     onOpenImage: (String) -> Unit,
     onOpenImageGallery: ((List<MediaLightboxItem>, Int) -> Unit)? = null,
-    onOpenComputer: () -> Unit,
+    onOpenComputer: (String?) -> Unit,
     showLinkPreviews: Boolean = true,
     isSameRunAsPrev: Boolean = false,
     isSameRunAsNext: Boolean = false
@@ -5421,7 +5459,7 @@ private fun TranscriptItemBody(
             onOpenSheet = { onOpenVoiceReceipt(item) }
         )
         is NormalizedChatItem.ReasoningCard -> ReasoningCardView(item)
-        is NormalizedChatItem.ToolGroup -> ToolGroupView(item)
+        is NormalizedChatItem.ToolGroup -> ToolGroupView(item, onOpenComputer = onOpenComputer)
         is NormalizedChatItem.ApprovalCard -> ApprovalCardView(
             item = item,
             onResolve = { decision ->
@@ -5437,7 +5475,8 @@ private fun TranscriptItemBody(
                         Unit
                     }
                 }.onFailure(::reportFailure)
-            }
+            },
+            onOpenComputer = onOpenComputer
         )
         is NormalizedChatItem.FormCard -> FormCardView(
             item = item,

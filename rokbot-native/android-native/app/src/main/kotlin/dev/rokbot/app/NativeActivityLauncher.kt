@@ -41,12 +41,16 @@ object NativeActivityLauncher {
         context: Context,
         agentId: String,
         agentName: String? = null,
-        interactive: Boolean = false
+        interactive: Boolean = false,
+        handoffRequestId: String? = null
     ) {
         val intent = Intent(context, ComputerViewerActivity::class.java).apply {
             putExtra("agentId", agentId)
             if (!agentName.isNullOrBlank()) putExtra("agentName", agentName)
             putExtra(ComputerViewerActivity.EXTRA_INTERACTIVE, interactive)
+            if (!handoffRequestId.isNullOrBlank()) {
+                putExtra(ComputerViewerActivity.EXTRA_HANDOFF_REQUEST_ID, handoffRequestId)
+            }
         }
         startWithTransition(context, intent)
     }

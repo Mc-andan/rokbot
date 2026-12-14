@@ -2052,7 +2052,10 @@ private fun extractToolScreenshotPath(tc: NormalizedChatItem.ToolCallItem): Stri
 }
 
 @Composable
-fun ToolGroupView(item: NormalizedChatItem.ToolGroup) {
+fun ToolGroupView(
+    item: NormalizedChatItem.ToolGroup,
+    onOpenComputer: ((String?) -> Unit)? = null
+) {
     val colors = RokBotPalette
     val context = LocalContext.current
     val isZh = LocalIsChinese.current
@@ -2150,6 +2153,24 @@ fun ToolGroupView(item: NormalizedChatItem.ToolGroup) {
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier.weight(1f)
                     )
+                    val isComputerTool = item.items.any { tc ->
+                        val n = tc.name.lowercase()
+                        n.contains("computer") || n.contains("click") || n.contains("screen") || n.contains("gui") || n.contains("box") || n.contains("browser")
+                    }
+                    if (isComputerTool && onOpenComputer != null) {
+                        TextButton(
+                            onClick = {
+                                haptics.lightClick()
+                                showDetailSheet = false
+                                val reqId = item.items.firstOrNull()?.toolCallId?.takeIf { it.isNotBlank() } ?: item.entryId
+                                onOpenComputer(reqId)
+                            }
+                        ) {
+                            Icon(Icons.Rounded.Computer, contentDescription = null, modifier = Modifier.size(15.dp), tint = colors.blueAccent)
+                            Spacer(Modifier.width(4.dp))
+                            Text(tr("查看电脑", "Open Computer"), color = colors.blueAccent, fontSize = 13.sp)
+                        }
+                    }
                     TextButton(
                         onClick = {
                             haptics.tick()
@@ -2250,7 +2271,7 @@ fun FormCardView(
 @Composable
 fun HandoffBannerView(
     item: NormalizedChatItem.HandoffBanner,
-    onTakeOver: () -> Unit
+    onTakeOver: (String?) -> Unit
 ) {
     val colors = RokBotPalette
     val haptics = rememberRokBotHaptics()
@@ -2301,7 +2322,7 @@ fun HandoffBannerView(
                 Button(
                     onClick = {
                         haptics.lightClick()
-                        onTakeOver()
+                        onTakeOver(item.handoffRequestId ?: item.entryId)
                     },
                     shape = RoundedCornerShape(RokBotRadius.pill),
                     colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.accentText)

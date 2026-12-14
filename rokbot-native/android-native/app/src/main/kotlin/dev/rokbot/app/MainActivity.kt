@@ -25,17 +25,22 @@ import androidx.compose.material3.Surface
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.zIndex
 import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavHostController
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import androidx.lifecycle.lifecycleScope
 import dev.rokbot.app.data.repo.ChatRepository
 import dev.rokbot.app.ui.chat.ChatScreen
 import dev.rokbot.app.ui.chat.LocalInAppLinkHandler
+import dev.rokbot.app.ui.chat.LocalVoiceCallController
+import dev.rokbot.app.ui.chat.VoiceCallSessionController
+import dev.rokbot.app.ui.chat.VoiceCallSessionHost
 import dev.rokbot.app.ui.chat.isInAppDeepLinkUrl
 import dev.rokbot.app.ui.components.LocalAvatarStyle
 import dev.rokbot.app.ui.components.RokBotBackSwipeContainer
@@ -87,6 +92,7 @@ class MainActivity : ComponentActivity() {
             var resolvedGateway by remember { mutableStateOf(Storage.getGatewayUrl(context)) }
             val navController = rememberNavController()
             val unpairedNavController = rememberNavController()
+            val voiceCallController = remember { VoiceCallSessionController() }
             val deepLink by pendingDeepLink.collectAsState()
             val initialConnectParams = remember {
                 intent?.data?.toString()?.let { ConnectDeepLink.parse(it) }
@@ -115,6 +121,7 @@ class MainActivity : ComponentActivity() {
                     }
                 } else {
                     resolvedGateway = null
+                    voiceCallController.clearSession()
                 }
             }
 
@@ -176,6 +183,7 @@ class MainActivity : ComponentActivity() {
             CompositionLocalProvider(
                 LocalIsChinese provides isChinese,
                 LocalAvatarStyle provides BotAvatarStyle.fromId(homeState.avatarStyle),
+                LocalVoiceCallController provides voiceCallController,
                 LocalInAppLinkHandler provides { rawUrl ->
                     if (isInAppDeepLinkUrl(rawUrl)) {
                         dispatchDeepLink(Uri.parse(rawUrl), navController)
@@ -270,7 +278,9 @@ class MainActivity : ComponentActivity() {
                                     navController = navController,
                                     repository = repository,
                                     gatewayUrl = resolvedGateway,
+                                    voiceCallController = voiceCallController,
                                     onSignedOut = {
+                                        voiceCallController.clearSession()
                                         repository.onPairingStateChanged()
                                     }
                                 )
@@ -438,6 +448,7 @@ private fun RokBotNavHost(
     navController: NavHostController,
     repository: ChatRepository,
     gatewayUrl: String?,
+    voiceCallController: VoiceCallSessionController,
     onSignedOut: () -> Unit
 ) {
     var consumedInteractivePop by remember { mutableStateOf(false) }
@@ -447,6 +458,9 @@ private fun RokBotNavHost(
             consumedInteractivePop = false
         }
     }
+    val currentBackStackEntry by navController.currentBackStackEntryAsState()
+    val currentRoutePattern = currentBackStackEntry?.destination?.route.orEmpty()
+    val isOnChatOrDetailRoute = currentRoutePattern.startsWith("chat/") || currentRoutePattern.startsWith("detail/")
 
     Box(
         modifier = Modifier
@@ -810,6 +824,13 @@ private fun RokBotNavHost(
             }
         }
         }
+
+        VoiceCallSessionHost(
+            controller = voiceCallController,
+            repository = repository,
+            isOnChatOrDetailRoute = isOnChatOrDetailRoute,
+            modifier = Modifier.zIndex(50f)
+        )
     }
 }
 

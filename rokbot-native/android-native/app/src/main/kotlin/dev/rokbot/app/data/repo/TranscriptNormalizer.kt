@@ -189,7 +189,8 @@ interface NormalizedChatItem {
         val secretPrompt: String? = null,
         val secretFieldLabel: String? = null,
         val isCredentialRequest: Boolean = false,
-        val resolvedDecision: String? = null
+        val resolvedDecision: String? = null,
+        val handoffRequestId: String? = null
     ) : NormalizedChatItem {
         override val key: String get() = "appr:$entryId"
     }
@@ -224,6 +225,7 @@ interface NormalizedChatItem {
         val target: String,
         val vncUrl: String?,
         val resolved: Boolean,
+        val handoffRequestId: String? = null,
         override val isDeletable: Boolean = false
     ) : NormalizedChatItem {
         override val key: String get() = "handoff:$entryId"
@@ -859,6 +861,9 @@ object TranscriptNormalizer {
                 }
                 "approval" -> {
                     val apprType = entry.approvalType ?: "auto-review-approval"
+                    val reqId = entry.requestId?.takeIf { it.isNotBlank() }
+                        ?: entry.message?.get("handoffRequestId")?.str?.takeIf { it.isNotBlank() }
+                        ?: entry.message?.get("requestId")?.str?.takeIf { it.isNotBlank() }
                     out.add(
                         NormalizedChatItem.ApprovalCard(
                             entryId = entry.id,
@@ -872,7 +877,8 @@ object TranscriptNormalizer {
                             expiresAtMs = entry.expiresAtMs,
                             actions = defaultApprovalActions(),
                             reason = entry.reason,
-                            isCredentialRequest = apprType == "credential-request"
+                            isCredentialRequest = apprType == "credential-request",
+                            handoffRequestId = reqId
                         )
                     )
                 }
@@ -883,6 +889,10 @@ object TranscriptNormalizer {
                     out.add(normalizeFormFromWire(entry, entry.message, wireType))
                 }
                 "handoff" -> {
+                    val reqId = entry.requestId?.takeIf { it.isNotBlank() }
+                        ?: entry.message?.get("handoffRequestId")?.str?.takeIf { it.isNotBlank() }
+                        ?: entry.message?.get("requestId")?.str?.takeIf { it.isNotBlank() }
+                        ?: entry.id
                     out.add(
                         NormalizedChatItem.HandoffBanner(
                             entryId = entry.id,
@@ -891,7 +901,8 @@ object TranscriptNormalizer {
                             reason = entry.reason ?: "",
                             target = entry.target ?: "box",
                             vncUrl = entry.vncUrl,
-                            resolved = entry.resolved == true
+                            resolved = entry.resolved == true,
+                            handoffRequestId = reqId
                         )
                     )
                 }

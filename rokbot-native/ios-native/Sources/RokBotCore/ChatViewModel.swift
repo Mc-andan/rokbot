@@ -22,6 +22,28 @@ public struct SuggestionChip: Sendable, Identifiable, Equatable {
     public var kind: String // "phrase" | "ai" | "frequent"
 }
 
+public struct FormDraftState: Sendable, Equatable {
+    public var stepIndex: Int = 0
+    public var stepSelections: [Int: [String]] = [:]
+    public var stepCustomInputs: [Int: String] = [:]
+    public var fieldValues: [String: String] = [:]
+    public var multiFieldSelections: [String: [String]] = [:]
+
+    public init(
+        stepIndex: Int = 0,
+        stepSelections: [Int: [String]] = [:],
+        stepCustomInputs: [Int: String] = [:],
+        fieldValues: [String: String] = [:],
+        multiFieldSelections: [String: [String]] = [:]
+    ) {
+        self.stepIndex = stepIndex
+        self.stepSelections = stepSelections
+        self.stepCustomInputs = stepCustomInputs
+        self.fieldValues = fieldValues
+        self.multiFieldSelections = multiFieldSelections
+    }
+}
+
 // MARK: - Chat ViewModel (UX_SPEC §4)
 
 @MainActor
@@ -36,8 +58,15 @@ public final class ChatViewModel {
     public private(set) var isRunning: Bool = false
     public private(set) var firstNewEntryId: String?
     public private(set) var unreadBelowCount: Int = 0
+    public private(set) var firstArrivalEntryId: String?
+    public var isReaderPinnedToBottom: Bool = true
     public private(set) var taskProgressText: String?
     public private(set) var activeProgress: AgentActiveProgress?
+    public private(set) var activeBackgroundTasks: Int = 0
+    public private(set) var activeToolName: String?
+    public private(set) var isThinkingActive: Bool = false
+    public var formDrafts: [String: FormDraftState] = [:]
+    public private(set) var formErrorByEntryId: [String: String] = [:]
 
     // Composer & drafts
     public var composerText: String = "" {
@@ -127,6 +156,23 @@ public final class ChatViewModel {
         entries.filter { TranscriptNormaliser.isVisibleInChat($0) }
     }
 
+    public var isStreamingAssistantText: Bool {
+        visibleEntries.contains { entry in
+            entry.isStreaming
+                && entry.role != "user"
+                && (entry.kind == "message" || entry.kind == "send-message" || entry.kind == "agent-message")
+        }
+    }
+
+    public var bottomStreamingLength: Int {
+        guard let last = visibleEntries.last else { return 0 }
+        return (last.content ?? "").count + (last.isStreaming ? 1 : 0)
+    }
+
+    public var tailUserMessageFailed: Bool {
+        visibleEntries.last(where: { $0.role == "user" || $0.kind == "user-attachment" })?.localSendStatus == .failed
+    }
+
     public var canSend: Bool {
         let hasText = !composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let hasAttachments = !attachments.isEmpty
@@ -153,6 +199,7 @@ public final class ChatViewModel {
             lastViewedAtOnOpen = agent.lastViewedAt
             activeProgress = agent.activeProgress
             taskProgressText = agent.progressText ?? agent.activeProgress?.headline
+            recomputeBackgroundTasks()
         }
 
         if !hostId.isEmpty {
@@ -484,39 +531,61 @@ public final class ChatViewModel {
         }
     }
 
-    public func respondWidget(_ entry: TranscriptEntry, value: String) async {
+    @discardableResult
+    public func respondWidget(_ entry: TranscriptEntry, value: String) async -> Bool {
+        formErrorByEntryId.removeValue(forKey: entry.id)
         do {
             try await http.respondToWidget(agentId: agentId, entryId: entry.id, value: .string(value))
             if let idx = entries.firstIndex(where: { $0.id == entry.id }) {
                 entries[idx].form?.resolved = true
                 entries[idx].form?.valueText = value
             }
+            formDrafts.removeValue(forKey: entry.id)
+            return true
         } catch {
+            formErrorByEntryId[entry.id] = error.localizedDescription
             session.showToast(error.localizedDescription)
+            return false
         }
     }
 
-    public func dismissWidget(_ entry: TranscriptEntry) async {
+    @discardableResult
+    public func dismissWidget(_ entry: TranscriptEntry) async -> Bool {
+        formErrorByEntryId.removeValue(forKey: entry.id)
         do {
             try await http.dismissWidget(agentId: agentId, entryId: entry.id)
             if let idx = entries.firstIndex(where: { $0.id == entry.id }) {
                 entries[idx].form?.resolved = true
                 entries[idx].form?.dismissed = true
             }
+            formDrafts.removeValue(forKey: entry.id)
+            return true
         } catch {
+            formErrorByEntryId[entry.id] = error.localizedDescription
             session.showToast(error.localizedDescription)
+            return false
         }
     }
 
-    public func submitForm(_ entry: TranscriptEntry, values: [String: String]) async {
+    @discardableResult
+    public func submitForm(_ entry: TranscriptEntry, values: [String: String]) async -> Bool {
+        formErrorByEntryId.removeValue(forKey: entry.id)
         let jsonValues = values.mapValues(JSONValue.string)
         do {
             try await http.submitUserForm(agentId: agentId, entryId: entry.id, values: jsonValues)
             if let idx = entries.firstIndex(where: { $0.id == entry.id }) {
                 entries[idx].form?.resolved = true
+                let summary = values.values.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }.joined(separator: " · ")
+                if !summary.isEmpty {
+                    entries[idx].form?.valueText = summary
+                }
             }
+            formDrafts.removeValue(forKey: entry.id)
+            return true
         } catch {
+            formErrorByEntryId[entry.id] = error.localizedDescription
             session.showToast(error.localizedDescription)
+            return false
         }
     }
 
@@ -929,6 +998,7 @@ public final class ChatViewModel {
             guard event.payload["agentId"]?.text == agentId,
                   let entryId = event.payload["entryId"]?.text,
                   let delta = event.payload["delta"]?.string else { return }
+            isThinkingActive = true
             if let idx = entries.firstIndex(where: { $0.id == entryId }) {
                 entries[idx].content = (entries[idx].content ?? "") + delta
                 entries[idx].isStreaming = true
@@ -943,6 +1013,7 @@ public final class ChatViewModel {
             let snap = event.payload["snapshot"] ?? event.payload["activeProgress"]
             activeProgress = snap.flatMap(AgentActiveProgress.init(json:))
             taskProgressText = snap?["summary"]?.text ?? snap?["title"]?.text ?? snap?["currentStep"]?.text ?? activeProgress?.headline
+            recomputeBackgroundTasks()
 
         default:
             break
@@ -974,11 +1045,24 @@ public final class ChatViewModel {
     private func upsertTranscriptEntry(_ entry: TranscriptEntry) {
         if entry.kind == "tool-result", let callId = entry.toolCallId {
             toolResultsByCallId[callId] = entry
+            activeToolName = nil
+        }
+        if entry.kind == "tool-call" {
+            if entry.toolStatus == "running" || entry.toolStatus == nil {
+                activeToolName = entry.toolName
+            } else {
+                activeToolName = nil
+            }
+        }
+        if entry.kind == "reasoning" {
+            isThinkingActive = entry.isStreaming
         }
         if entry.kind == "turn-started" {
             isRunning = true
         } else if entry.kind == "turn-ended" {
             isRunning = false
+            activeToolName = nil
+            isThinkingActive = false
             isSuggestionsDismissed = false
             suggestionDebounceTask?.cancel()
             suggestionDebounceTask = Task { [weak self] in
@@ -993,15 +1077,40 @@ public final class ChatViewModel {
             entries.remove(at: localIdx)
         }
 
+        let isNewVisibleEntry: Bool
         if let idx = entries.firstIndex(where: { $0.id == entry.id }) {
             entries[idx] = entry
+            isNewVisibleEntry = false
         } else {
             entries.append(entry)
+            isNewVisibleEntry = TranscriptNormaliser.isVisibleInChat(entry) && entry.role != "user" && entry.kind != "user-attachment"
         }
+
+        if isNewVisibleEntry && !isReaderPinnedToBottom {
+            unreadBelowCount += 1
+            if firstArrivalEntryId == nil {
+                firstArrivalEntryId = entry.id
+            }
+        }
+
+        recomputeBackgroundTasks()
 
         if !hostId.isEmpty {
             let toSave = entries.filter { $0.localSendStatus == nil }
             Task { try? await store.saveTail(toSave, hostId: hostId, agentId: agentId) }
+        }
+    }
+
+    private func recomputeBackgroundTasks() {
+        let runningSubagents = entries.filter {
+            $0.kind == "subagent" && ($0.subagentStatus == "running" || $0.subagentStatus == "pending")
+        }.count
+        if let prog = activeProgress, (prog.total > 0 || prog.open > 0 || prog.blocked > 0 || prog.phase == "background" || prog.phase == "scheduled") {
+            activeBackgroundTasks = max(1, prog.open + prog.blocked + runningSubagents)
+        } else if runningSubagents > 0 {
+            activeBackgroundTasks = runningSubagents
+        } else {
+            activeBackgroundTasks = 0
         }
     }
 
@@ -1014,11 +1123,20 @@ public final class ChatViewModel {
     }
 
     private func updateRunningStateFromTail() {
+        activeToolName = nil
+        isThinkingActive = false
         for e in entries.reversed() {
-            if e.kind == "turn-ended" { isRunning = false; return }
-            if e.kind == "turn-started" { isRunning = true; return }
-            if e.isStreaming { isRunning = true; return }
+            if e.kind == "turn-ended" { isRunning = false; break }
+            if e.kind == "tool-call" && (e.toolStatus == "running" || e.toolStatus == nil) && activeToolName == nil {
+                activeToolName = e.toolName
+            }
+            if e.kind == "reasoning" && e.isStreaming {
+                isThinkingActive = true
+            }
+            if e.kind == "turn-started" { isRunning = true; break }
+            if e.isStreaming { isRunning = true; break }
         }
+        recomputeBackgroundTasks()
     }
 
     private func computeFirstNewDivider() {
@@ -1049,5 +1167,6 @@ public final class ChatViewModel {
         if unreadBelowCount != 0 {
             unreadBelowCount = 0
         }
+        firstArrivalEntryId = nil
     }
 }

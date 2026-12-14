@@ -47,6 +47,38 @@ public struct FormOptionDescriptor: Sendable, Hashable, Codable, Identifiable {
     public var label: String
     public var value: String
     public var description: String?
+
+    public init(id: String, label: String, value: String, description: String? = nil) {
+        self.id = id
+        self.label = label
+        self.value = value
+        self.description = description
+    }
+}
+
+public struct FormStepDescriptor: Sendable, Hashable, Codable, Identifiable {
+    public var id: String
+    public var prompt: String
+    public var helpText: String?
+    public var multiSelect: Bool
+    public var allowCustom: Bool
+    public var options: [FormOptionDescriptor]
+
+    public init(
+        id: String,
+        prompt: String,
+        helpText: String? = nil,
+        multiSelect: Bool = false,
+        allowCustom: Bool = false,
+        options: [FormOptionDescriptor] = []
+    ) {
+        self.id = id
+        self.prompt = prompt
+        self.helpText = helpText
+        self.multiSelect = multiSelect
+        self.allowCustom = allowCustom
+        self.options = options
+    }
 }
 
 public struct NormalisedForm: Sendable, Hashable, Codable {
@@ -55,11 +87,47 @@ public struct NormalisedForm: Sendable, Hashable, Codable {
     public var prompt: String
     public var title: String?
     public var description: String?
+    public var helpText: String?
+    public var multiSelect: Bool
+    public var allowCustom: Bool
+    public var steps: [FormStepDescriptor]
     public var fields: [FormFieldDescriptor]
     public var options: [FormOptionDescriptor]
     public var resolved: Bool
     public var dismissed: Bool
     public var valueText: String?
+
+    public init(
+        formType: String,
+        requestId: String,
+        prompt: String,
+        title: String? = nil,
+        description: String? = nil,
+        helpText: String? = nil,
+        multiSelect: Bool = false,
+        allowCustom: Bool = false,
+        steps: [FormStepDescriptor] = [],
+        fields: [FormFieldDescriptor] = [],
+        options: [FormOptionDescriptor] = [],
+        resolved: Bool = false,
+        dismissed: Bool = false,
+        valueText: String? = nil
+    ) {
+        self.formType = formType
+        self.requestId = requestId
+        self.prompt = prompt
+        self.title = title
+        self.description = description
+        self.helpText = helpText
+        self.multiSelect = multiSelect
+        self.allowCustom = allowCustom
+        self.steps = steps
+        self.fields = fields
+        self.options = options
+        self.resolved = resolved
+        self.dismissed = dismissed
+        self.valueText = valueText
+    }
 }
 
 public struct AttachmentRef: Sendable, Hashable, Codable, Identifiable {
@@ -105,6 +173,7 @@ public struct TranscriptEntry: Sendable, Hashable, Identifiable, Codable {
     public var content: String?
     public var channel: String?
     public var fromAgent: String?
+    public var toAgent: String?
     public var isStreaming: Bool
     public var durationMs: Double?
     public var toolCallId: String?
@@ -163,6 +232,7 @@ public struct TranscriptEntry: Sendable, Hashable, Identifiable, Codable {
         self.content = content
         self.channel = nil
         self.fromAgent = nil
+        self.toAgent = nil
         self.isStreaming = isStreaming
         self.durationMs = nil
         self.toolCallId = nil
@@ -363,12 +433,15 @@ public enum TranscriptNormaliser {
             entry.content = json["content"]?.string ?? json["message"]?["content"]?.string ?? json["message"]?["text"]?.string ?? ""
             entry.channel = json["channel"]?.text
             entry.fromAgent = json["fromAgent"]?["id"]?.text ?? json["fromAgent"]?.text
+            entry.toAgent = json["toAgent"]?["id"]?.text ?? json["toAgent"]?.text
             entry.isStreaming = json["isStreaming"]?.bool ?? false
             entry.attachments = parseAttachments(from: json)
 
         case "agent-message":
             entry.role = json["role"]?.string ?? "assistant"
             entry.content = json["content"]?.string ?? json["message"]?["content"]?.string ?? json["message"]?["text"]?.string ?? ""
+            entry.fromAgent = json["fromAgent"]?["id"]?.text ?? json["fromAgent"]?.text
+            entry.toAgent = json["toAgent"]?["id"]?.text ?? json["toAgent"]?.text
             entry.attachments = parseAttachments(from: json)
 
         case "user-attachment":
@@ -429,6 +502,8 @@ public enum TranscriptNormaliser {
             let msg = json["message"] ?? .object([:])
             let msgType = msg["type"]?.string ?? "text"
             entry.channel = msg["channel"]?.text ?? json["channel"]?.text
+            entry.fromAgent = json["fromAgent"]?["id"]?.text ?? json["fromAgent"]?.text ?? msg["fromAgent"]?["id"]?.text ?? msg["fromAgent"]?.text
+            entry.toAgent = json["toAgent"]?["id"]?.text ?? json["toAgent"]?.text ?? msg["toAgent"]?["id"]?.text ?? msg["toAgent"]?.text
             entry.isStreaming = json["streaming"]?.bool ?? false
             entry.role = "assistant"
             entry.attachments = parseAttachments(from: msg)
@@ -589,7 +664,6 @@ public enum TranscriptNormaliser {
         }
         if entry.kind == "message" {
             if entry.role == "system" { return false }
-            if entry.fromAgent != nil && entry.raw["toAgent"] == nil { return false }
         }
         if entry.kind == "turn-started" || entry.kind == "tool-result" { return false }
         if entry.kind == "turn-ended" && entry.turnStatus != "error" { return false }
@@ -722,11 +796,12 @@ public enum TranscriptNormaliser {
         let prompt = container?["prompt"]?.text ?? msg["title"]?.text ?? msg["content"]?.text ?? ""
         let fields = parseFields(container?["fields"]?.array ?? [])
         let options = parseOptions(container?["options"]?.array ?? [])
-        let dismissed = json["widgetDismissed"]?.bool ?? false
+        let steps = parseSteps(container?["steps"]?.array ?? [])
+        let dismissed = (json["widgetDismissed"]?.bool ?? false) || (json["formDismissed"]?.bool ?? false) || (json["formResolution"]?["dismissed"]?.bool ?? false)
         let hasResponse = json["respondedValue"].map { !$0.isNull } ?? false
         let hasResolution = json["formResolution"].map { !$0.isNull } ?? false
-        let resolved = formType == "widget" ? (hasResponse || dismissed) : hasResolution
-        let valueText = json["respondedValue"]?.string ?? json["formResolution"]?["summary"]?.string
+        let resolved = formType == "widget" ? (hasResponse || dismissed || hasResolution) : (hasResolution || dismissed)
+        let valueText = json["respondedValue"]?.text ?? json["formResolution"]?["summary"]?.text
 
         return NormalisedForm(
             formType: formType,
@@ -734,6 +809,10 @@ public enum TranscriptNormaliser {
             prompt: prompt,
             title: container?["title"]?.text,
             description: container?["description"]?.text,
+            helpText: container?["helpText"]?.text,
+            multiSelect: container?["multiSelect"]?.bool ?? false,
+            allowCustom: container?["allowCustom"]?.bool ?? false,
+            steps: steps,
             fields: fields,
             options: options,
             resolved: resolved,
@@ -743,20 +822,56 @@ public enum TranscriptNormaliser {
     }
 
     private static func parseNormalisedForm(_ json: JSONValue) -> NormalisedForm {
-        let fields = parseFields(json["fields"]?.array ?? [])
-        let options = parseOptions(json["options"]?.array ?? [])
+        let box = json["form"] ?? json["widget"] ?? json
+        let formType = json["formType"]?.text
+            ?? (json["widget"] != nil ? "widget" : "user-form")
+        let fields = parseFields(box["fields"]?.array ?? [])
+        let options = parseOptions(box["options"]?.array ?? [])
+        let steps = parseSteps(box["steps"]?.array ?? [])
+        let dismissed = json["status"]?.string == "dismissed"
+            || (json["dismissed"]?.bool ?? false)
+            || (json["formDismissed"]?.bool ?? false)
+            || (json["widgetDismissed"]?.bool ?? false)
+            || (json["formResolution"]?["dismissed"]?.bool ?? false)
+        let valueText = json["value"]?.text
+            ?? json["respondedValue"]?.text
+            ?? json["formResolution"]?["summary"]?.text
+        let resolved = (json["resolved"]?.bool ?? false) || dismissed || valueText != nil
         return NormalisedForm(
-            formType: json["formType"]?.text ?? "widget",
-            requestId: json["requestId"]?.text ?? json["id"]?.text ?? "",
-            prompt: json["prompt"]?.text ?? "",
-            title: json["title"]?.text,
-            description: json["description"]?.text,
+            formType: formType,
+            requestId: box["requestId"]?.text ?? json["requestId"]?.text ?? json["id"]?.text ?? "",
+            prompt: box["prompt"]?.text ?? "",
+            title: box["title"]?.text,
+            description: box["description"]?.text,
+            helpText: box["helpText"]?.text,
+            multiSelect: box["multiSelect"]?.bool ?? false,
+            allowCustom: box["allowCustom"]?.bool ?? false,
+            steps: steps,
             fields: fields,
             options: options,
-            resolved: json["resolved"]?.bool ?? false,
-            dismissed: json["status"]?.string == "dismissed",
-            valueText: json["value"]?.string
+            resolved: resolved,
+            dismissed: dismissed,
+            valueText: valueText
         )
+    }
+
+    private static func parseSteps(_ arr: [JSONValue]) -> [FormStepDescriptor] {
+        arr.enumerated().map { idx, item in
+            let sid = item["id"]?.text ?? "step_\(idx)"
+            let prompt = item["prompt"]?.text ?? item["title"]?.text ?? ""
+            let helpText = item["helpText"]?.text
+            let multiSelect = item["multiSelect"]?.bool ?? false
+            let allowCustom = item["allowCustom"]?.bool ?? false
+            let opts = parseOptions(item["options"]?.array ?? [])
+            return FormStepDescriptor(
+                id: sid,
+                prompt: prompt,
+                helpText: helpText,
+                multiSelect: multiSelect,
+                allowCustom: allowCustom,
+                options: opts
+            )
+        }
     }
 
     private static func parseFields(_ arr: [JSONValue]) -> [FormFieldDescriptor] {

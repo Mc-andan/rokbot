@@ -1254,3 +1254,72 @@ struct AudioWaveformBubble: View {
         return String(format: "%d:%02d", total / 60, total % 60)
     }
 }
+
+// MARK: - Interactive Pop Gesture Enabler (Restores Swipe-Back with Hidden Back Button)
+
+/// Re-enables UIKit's `interactivePopGestureRecognizer` when `.navigationBarBackButtonHidden(true)`
+/// is active, while safely blocking edge-pop on the root view controller so the stack never freezes.
+struct InteractivePopGestureEnabler: UIViewControllerRepresentable {
+    func makeCoordinator() -> Coordinator {
+        Coordinator()
+    }
+
+    func makeUIViewController(context: Context) -> PopEnablerController {
+        let vc = PopEnablerController()
+        vc.coordinator = context.coordinator
+        return vc
+    }
+
+    func updateUIViewController(_ uiViewController: PopEnablerController, context: Context) {
+        uiViewController.ensurePopGestureEnabled()
+    }
+
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        weak var navigationController: UINavigationController?
+
+        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            guard let nav = navigationController else { return false }
+            return nav.viewControllers.count > 1 && nav.presentedViewController == nil
+        }
+
+        func gestureRecognizer(
+            _ gestureRecognizer: UIGestureRecognizer,
+            shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+        ) -> Bool {
+            false
+        }
+    }
+
+    final class PopEnablerController: UIViewController {
+        weak var coordinator: Coordinator?
+
+        override func didMove(toParent parent: UIViewController?) {
+            super.didMove(toParent: parent)
+            ensurePopGestureEnabled()
+        }
+
+        override func viewWillAppear(_ animated: Bool) {
+            super.viewWillAppear(animated)
+            ensurePopGestureEnabled()
+        }
+
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            ensurePopGestureEnabled()
+        }
+
+        func ensurePopGestureEnabled() {
+            guard let nav = navigationController,
+                  let pop = nav.interactivePopGestureRecognizer else { return }
+            coordinator?.navigationController = nav
+            pop.isEnabled = true
+            pop.delegate = coordinator
+        }
+    }
+}
+
+extension View {
+    func enableInteractivePopGesture() -> some View {
+        background(InteractivePopGestureEnabler())
+    }
+}

@@ -229,6 +229,7 @@ struct AvatarStyleView: View {
         }
         .background(p.bgPaper.ignoresSafeArea())
         .navigationBarBackButtonHidden(true)
+        .enableInteractivePopGesture()
         .onAppear {
             if let agent = targetAgent {
                 selectedStyle = session.resolvedAvatarStyle(for: agent)

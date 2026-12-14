@@ -263,18 +263,62 @@ public final class BotDetailViewModel {
         }
     }
 
-    public func createAutomation(name: String, prompt: String, cron: String) async {
-        await perform(success: L10n.t("例行任务已创建", "Routine created")) {
-            _ = try await http.createAgentAutomation(id: agentId, name: name, prompt: prompt, cron: cron)
+    @discardableResult
+    public func createAutomation(
+        name: String,
+        prompt: String,
+        cron: String,
+        triggerType: String = "cron",
+        enabled: Bool = true
+    ) async -> JSONValue? {
+        let created = await perform(success: L10n.t("例行任务已创建", "Routine created")) {
+            try await http.createAgentAutomation(
+                id: agentId,
+                name: name,
+                prompt: prompt,
+                cron: cron,
+                triggerType: triggerType,
+                enabled: enabled
+            )
+        }
+        automations = (try? await http.getAgentAutomations(id: agentId)) ?? automations
+        if let id = created?["id"]?.text ?? created?["automation"]?["id"]?.text,
+           let matched = automations.first(where: { $0["id"]?.text == id }) {
+            return matched
+        }
+        return created?["automation"] ?? created
+    }
+
+    public func updateAutomation(
+        id: String,
+        name: String,
+        prompt: String,
+        cron: String,
+        enabled: Bool,
+        triggerType: String = "cron"
+    ) async {
+        await perform(success: L10n.t("例行任务已保存", "Routine saved")) {
+            try await http.updateAgentAutomation(
+                id: agentId,
+                automationId: id,
+                name: name,
+                prompt: prompt,
+                cron: cron,
+                enabled: enabled,
+                triggerType: triggerType
+            )
         }
         automations = (try? await http.getAgentAutomations(id: agentId)) ?? automations
     }
 
-    public func updateAutomation(id: String, name: String, prompt: String, cron: String, enabled: Bool) async {
-        await perform(success: L10n.t("例行任务已保存", "Routine saved")) {
-            try await http.updateAgentAutomation(id: agentId, automationId: id, name: name, prompt: prompt, cron: cron, enabled: enabled)
+    public func fetchAutomationWebhookCredential(automationId: String) async throws -> JSONValue {
+        let raw = try await http.getAutomationWebhookCredential(id: agentId, automationId: automationId)
+        var obj = raw.object ?? [:]
+        let relPath = raw["url"]?.text ?? raw["webhookUrl"]?.text ?? ""
+        if !relPath.isEmpty, let abs = await http.resolveAbsoluteURL(pathOrUrl: relPath) {
+            obj["resolvedUrl"] = .string(abs.absoluteString)
         }
-        automations = (try? await http.getAgentAutomations(id: agentId)) ?? automations
+        return .object(obj)
     }
 
     public func deleteAutomation(id: String) async {

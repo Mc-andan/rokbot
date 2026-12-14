@@ -626,6 +626,7 @@ struct SettingsView: View {
             .task { await loadAllMain() }
             .navigationDestination(for: SettingsPage.self) { page in
                 destination(for: page)
+                    .enableInteractivePopGesture()
             }
             .sheet(isPresented: $showPairingSheet) {
                 PairingView(session: session, isModal: true, startInLoginForm: true) {
@@ -1293,6 +1294,7 @@ private struct InputSuggestionsView: View {
         }
         .background(p.bgPaper.ignoresSafeArea())
         .navigationBarBackButtonHidden(true)
+        .enableInteractivePopGesture()
         .onAppear { loadCachedSettings() }
         .task { await loadSettings() }
         .alert(L10n.t("清空学习记录？", "Clear Learned Habits?"), isPresented: $showClearHabitsConfirm) {
@@ -1809,6 +1811,7 @@ private struct AccountProfileView: View {
         }
         .background(p.bgPaper.ignoresSafeArea())
         .navigationBarBackButtonHidden(true)
+        .enableInteractivePopGesture()
         .onAppear { populateInitial() }
         .task { await refreshProfile() }
         .photosPicker(isPresented: $showPhotoPicker, selection: $pickerItem, matching: .images)

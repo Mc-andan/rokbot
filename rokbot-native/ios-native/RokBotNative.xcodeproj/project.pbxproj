@@ -26,7 +26,6 @@
 		4F1EC0F44B9CF3B69629D3D3 /* ThemeComponents.swift in Sources */ = {isa = PBXBuildFile; fileRef = 18A11E6D6B636A206255CD72 /* ThemeComponents.swift */; };
 		FD66024393E08AA8E0875DCA /* VNCWebView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 41240DA90E55B7A7405F48D1 /* VNCWebView.swift */; };
 		810984ECCC743774A9B46EAB /* VoiceCallView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4E6D4E77BEB55BACC60027A5 /* VoiceCallView.swift */; };
-		FE779921F47262DB686C6BA4 /* WebhookManagerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2591A39F3AF84E45F90948E5 /* WebhookManagerView.swift */; };
 		DBF3A4DF59FED52E95A13AE4 /* WelcomeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A935DDA71215BF3904FDF195 /* WelcomeView.swift */; };
 		F7E710C42A251CADF7382C7A /* ping-1-open-blip.wav in Resources */ = {isa = PBXBuildFile; fileRef = CC5A09BEBF2CD7681357F32A /* ping-1-open-blip.wav */; };
 		015A57A07419470F2626273C /* ping-2-tick.wav in Resources */ = {isa = PBXBuildFile; fileRef = 9534C76B89F0AAADE82533AF /* ping-2-tick.wav */; };
@@ -53,7 +52,6 @@
 		18A11E6D6B636A206255CD72 /* ThemeComponents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ThemeComponents.swift"; sourceTree = "<group>"; };
 		41240DA90E55B7A7405F48D1 /* VNCWebView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "VNCWebView.swift"; sourceTree = "<group>"; };
 		4E6D4E77BEB55BACC60027A5 /* VoiceCallView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "VoiceCallView.swift"; sourceTree = "<group>"; };
-		2591A39F3AF84E45F90948E5 /* WebhookManagerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "WebhookManagerView.swift"; sourceTree = "<group>"; };
 		A935DDA71215BF3904FDF195 /* WelcomeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "WelcomeView.swift"; sourceTree = "<group>"; };
 		CC5A09BEBF2CD7681357F32A /* ping-1-open-blip.wav */ = {isa = PBXFileReference; lastKnownFileType = audio.wav; path = "ping-1-open-blip.wav"; sourceTree = "<group>"; };
 		9534C76B89F0AAADE82533AF /* ping-2-tick.wav */ = {isa = PBXFileReference; lastKnownFileType = audio.wav; path = "ping-2-tick.wav"; sourceTree = "<group>"; };
@@ -108,7 +106,6 @@
 				18A11E6D6B636A206255CD72 /* ThemeComponents.swift */,
 				41240DA90E55B7A7405F48D1 /* VNCWebView.swift */,
 				4E6D4E77BEB55BACC60027A5 /* VoiceCallView.swift */,
-				2591A39F3AF84E45F90948E5 /* WebhookManagerView.swift */,
 				A935DDA71215BF3904FDF195 /* WelcomeView.swift */,
 			);
 			path = App/Sources;
@@ -232,7 +229,6 @@
 				4F1EC0F44B9CF3B69629D3D3 /* ThemeComponents.swift in Sources */,
 				FD66024393E08AA8E0875DCA /* VNCWebView.swift in Sources */,
 				810984ECCC743774A9B46EAB /* VoiceCallView.swift in Sources */,
-				FE779921F47262DB686C6BA4 /* WebhookManagerView.swift in Sources */,
 				DBF3A4DF59FED52E95A13AE4 /* WelcomeView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

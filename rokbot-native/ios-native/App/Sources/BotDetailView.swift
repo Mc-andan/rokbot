@@ -134,7 +134,6 @@ struct BotDetailView: View {
     @State private var showMembersSheet = false
     @State private var showToolPermissionsSheet = false
     @State private var showSkillsSheet = false
-    @State private var showWebhooksSheet = false
     @State private var showDeleteConfirm = false
     @State private var showCompactConfirm = false
     @State private var isCompacting = false
@@ -390,14 +389,6 @@ struct BotDetailView: View {
                         ) {
                             showRoutinesSheet = true
                         }
-                        RokBotDivider()
-                        detailRow(
-                            icon: "bolt.horizontal.circle",
-                            title: "Webhook",
-                            palette: p
-                        ) {
-                            showWebhooksSheet = true
-                        }
                     }
 
                     PluginSlotRenderer(
@@ -599,6 +590,7 @@ struct BotDetailView: View {
         }
         .background(p.bgPaper.ignoresSafeArea())
         .navigationBarBackButtonHidden(true)
+        .enableInteractivePopGesture()
         .task {
             await vm.load()
             await session.refreshPluginRuntime(agentId: agentId)
@@ -697,13 +689,6 @@ struct BotDetailView: View {
         }
         .sheet(isPresented: $showSkillsSheet) {
             BotSkillsSheet(vm: vm)
-        }
-        .sheet(isPresented: $showWebhooksSheet) {
-            WebhookManagerView(
-                session: session,
-                agentId: agentId,
-                agentName: currentAgent.name
-            )
         }
         .fullScreenCover(item: $vncPayload) { payload in
             VNCWebViewSheet(
@@ -2382,14 +2367,27 @@ private struct EditInstructionsSheet: View {
     }
 }
 
+private func routineTriggerType(for item: JSONValue) -> String {
+    let raw = item["triggerType"]?.text ?? item["schedule"]?["kind"]?.text ?? ""
+    if raw == "webhook" { return "webhook" }
+    let cron = item["cron"]?.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    if raw.isEmpty && cron.isEmpty && (item["webhook"] != nil && item["webhook"]?.isNull == false) {
+        return "webhook"
+    }
+    return "cron"
+}
+
 private struct RoutinesSheet: View {
     @Bindable var vm: BotDetailViewModel
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var scheme
     @State private var showEditor = false
     @State private var editingItem: JSONValue?
+    @State private var navPath: [String] = []
 
     var body: some View {
-        NavigationStack {
+        let p = RokBotPalette.forScheme(scheme)
+        NavigationStack(path: $navPath) {
             List {
                 if vm.automations.isEmpty {
                     ContentUnavailableView(L10n.t("暂无例行任务", "No routines"), systemImage: "clock")
@@ -2398,27 +2396,40 @@ private struct RoutinesSheet: View {
                         let id = item["id"]?.text ?? ""
                         let name = item["name"]?.text ?? "Routine"
                         let cron = item["cron"]?.text ?? ""
+                        let triggerType = routineTriggerType(for: item)
                         let enabled = item["enabled"]?.bool ?? true
-                        HStack {
-                            Button {
-                                editingItem = item
-                                showEditor = true
-                            } label: {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(name).font(.headline)
-                                    if !cron.isEmpty {
-                                        Text(describeRoutineCron(cron))
-                                            .font(.caption.monospaced())
-                                            .foregroundStyle(.secondary)
+                        HStack(spacing: 12) {
+                            NavigationLink(value: id) {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    HStack(spacing: 6) {
+                                        Text(name)
+                                            .font(.headline)
+                                            .foregroundStyle(p.textPrimary)
+                                        Text(enabled ? L10n.t("启用", "Active") : L10n.t("已暂停", "Paused"))
+                                            .font(.system(size: 10.5, weight: .semibold))
+                                            .foregroundStyle(enabled ? p.success : p.textMuted)
+                                            .padding(.horizontal, 7)
+                                            .padding(.vertical, 2)
+                                            .background((enabled ? p.success : p.textMuted).opacity(0.14))
+                                            .clipShape(Capsule())
+                                    }
+                                    HStack(spacing: 5) {
+                                        Image(systemName: triggerType == "webhook" ? "globe" : "clock")
+                                            .font(.system(size: 11.5))
+                                            .foregroundStyle(p.textSecondary)
+                                        if triggerType == "webhook" {
+                                            Text(L10n.t("当 Webhook 被触发时", "When Webhook is triggered"))
+                                                .font(.caption)
+                                                .foregroundStyle(p.textSecondary)
+                                        } else if !cron.isEmpty {
+                                            Text(describeRoutineCron(cron))
+                                                .font(.caption.monospaced())
+                                                .foregroundStyle(p.textSecondary)
+                                        }
                                     }
                                 }
                             }
-                            .buttonStyle(.plain)
-                            Spacer()
-                            Button(L10n.t("运行", "Run")) {
-                                Task { await vm.runAutomationNow(id: id) }
-                            }
-                            .buttonStyle(.bordered)
+
                             Toggle("", isOn: Binding(get: { enabled }, set: { val in
                                 Task { await vm.toggleAutomation(id: id, enabled: val) }
                             }))
@@ -2435,6 +2446,10 @@ private struct RoutinesSheet: View {
             }
             .navigationTitle(L10n.t("例行任务", "Routines"))
             .navigationBarTitleDisplayMode(.inline)
+            .navigationDestination(for: String.self) { routineId in
+                RoutineDetailView(vm: vm, routineId: routineId)
+                    .enableInteractivePopGesture()
+            }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button(L10n.t("关闭", "Close")) { dismiss() } }
                 ToolbarItem(placement: .topBarTrailing) {
@@ -2447,8 +2462,375 @@ private struct RoutinesSheet: View {
                 }
             }
             .sheet(isPresented: $showEditor) {
-                RoutineEditorSheet(vm: vm, existing: editingItem)
+                RoutineEditorSheet(vm: vm, existing: editingItem) { created in
+                    if let newId = created["id"]?.text, !newId.isEmpty {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                            navPath.append(newId)
+                        }
+                    }
+                }
             }
+        }
+    }
+}
+
+private struct RoutineDetailView: View {
+    @Bindable var vm: BotDetailViewModel
+    let routineId: String
+
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var scheme
+
+    @State private var credential: JSONValue? = nil
+    @State private var isLoadingCred: Bool = false
+    @State private var credError: String? = nil
+    @State private var revealSecret: Bool = false
+    @State private var revealHeader: Bool = false
+    @State private var showEditor: Bool = false
+    @State private var showDeleteConfirm: Bool = false
+    @State private var copiedField: String? = nil
+
+    private var item: JSONValue? {
+        vm.automations.first(where: { $0["id"]?.text == routineId })
+    }
+
+    private var name: String { item?["name"]?.text ?? "Routine" }
+    private var prompt: String { item?["prompt"]?.text ?? "" }
+    private var cron: String { item?["cron"]?.text ?? "" }
+    private var enabled: Bool { item?["enabled"]?.bool ?? true }
+    private var triggerType: String { item.map(routineTriggerType(for:)) ?? "cron" }
+
+    private var postURL: String {
+        credential?["resolvedUrl"]?.text
+            ?? credential?["url"]?.text
+            ?? credential?["webhookUrl"]?.text
+            ?? ""
+    }
+
+    private var secretKey: String {
+        credential?["secret"]?.text ?? credential?["key"]?.text ?? ""
+    }
+
+    private var bearerHeader: String {
+        if let h = credential?["header"]?.text, !h.isEmpty { return h }
+        return secretKey.isEmpty ? "" : "Authorization: Bearer \(secretKey)"
+    }
+
+    var body: some View {
+        let p = RokBotPalette.forScheme(scheme)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                // Status card
+                RokBotCardGroup {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(name)
+                                .font(.system(size: 18, weight: .bold))
+                                .foregroundStyle(p.textPrimary)
+                            Text(enabled ? L10n.t("例行任务已启用", "Routine active") : L10n.t("例行任务已暂停", "Routine paused"))
+                                .font(.system(size: 13))
+                                .foregroundStyle(enabled ? p.success : p.textMuted)
+                        }
+                        Spacer()
+                        Toggle("", isOn: Binding(
+                            get: { enabled },
+                            set: { val in Task { await vm.toggleAutomation(id: routineId, enabled: val) } }
+                        ))
+                        .labelsHidden()
+                        .toggleStyle(RokBotMonochromeToggleStyle())
+                    }
+                    .padding(14)
+                }
+
+                // 指令
+                sectionTitle(L10n.t("指令", "Instructions"), palette: p)
+                RokBotCardGroup {
+                    Text(prompt.isEmpty ? L10n.t("无指令内容", "No prompt configured") : prompt)
+                        .font(.system(size: 15))
+                        .foregroundStyle(prompt.isEmpty ? p.textMuted : p.textPrimary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(14)
+                }
+
+                // 何时运行
+                sectionTitle(L10n.t("何时运行", "When it runs"), palette: p)
+                RokBotCardGroup {
+                    HStack(spacing: 10) {
+                        if triggerType == "webhook" {
+                            Text("🌐")
+                                .font(.system(size: 16))
+                            Text(L10n.t("当 Webhook 被触发时", "When Webhook is triggered"))
+                                .font(.system(size: 15, weight: .medium))
+                                .foregroundStyle(p.textPrimary)
+                        } else {
+                            Image(systemName: "clock")
+                                .font(.system(size: 16))
+                                .foregroundStyle(p.blueAccent)
+                            Text(describeRoutineCron(cron))
+                                .font(.system(size: 15, weight: .medium, design: .monospaced))
+                                .foregroundStyle(p.textPrimary)
+                        }
+                        Spacer()
+                    }
+                    .padding(14)
+                }
+
+                // Conditional Webhook Section ONLY when triggerType == "webhook"
+                if triggerType == "webhook" {
+                    sectionTitle("Webhook", palette: p)
+                    RokBotCardGroup {
+                        if isLoadingCred && credential == nil {
+                            HStack {
+                                Spacer()
+                                ProgressView().padding(18)
+                                Spacer()
+                            }
+                        } else if let credError, credential == nil {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text(credError)
+                                    .font(.system(size: 13))
+                                    .foregroundStyle(p.danger)
+                                Button(L10n.t("重试获取凭据", "Retry")) {
+                                    Task { await loadCredential() }
+                                }
+                                .font(.system(size: 13, weight: .semibold))
+                            }
+                            .padding(14)
+                        } else {
+                            VStack(spacing: 0) {
+                                // POST 到
+                                credentialRow(
+                                    label: L10n.t("POST 到", "POST to"),
+                                    value: postURL.isEmpty ? "—" : postURL,
+                                    isMasked: false,
+                                    revealed: true,
+                                    canToggleReveal: false,
+                                    copyKey: "url",
+                                    rawToCopy: postURL,
+                                    palette: p
+                                )
+                                RokBotDivider()
+
+                                // 密钥
+                                credentialRow(
+                                    label: L10n.t("密钥", "Secret"),
+                                    value: secretKey.isEmpty ? "—" : secretKey,
+                                    isMasked: true,
+                                    revealed: revealSecret,
+                                    canToggleReveal: !secretKey.isEmpty,
+                                    onToggleReveal: { revealSecret.toggle() },
+                                    copyKey: "secret",
+                                    rawToCopy: secretKey,
+                                    palette: p
+                                )
+                                RokBotDivider()
+
+                                // 标头
+                                credentialRow(
+                                    label: L10n.t("标头", "Header"),
+                                    value: bearerHeader.isEmpty ? "—" : bearerHeader,
+                                    isMasked: true,
+                                    revealed: revealHeader,
+                                    canToggleReveal: !bearerHeader.isEmpty,
+                                    onToggleReveal: { revealHeader.toggle() },
+                                    copyKey: "header",
+                                    rawToCopy: bearerHeader,
+                                    palette: p
+                                )
+                            }
+                        }
+                    }
+
+                    Text(L10n.t(
+                        "向以上地址发送 HTTP POST 请求并携带 Authorization: Bearer <密钥> 标头即可触发该例行任务。支持 JSON 请求体作为上下文；若任务处于暂停状态，Webhook 将返回 409。",
+                        "Send an HTTP POST to the URL above with the Authorization: Bearer <secret> header to trigger this routine. JSON payloads are passed as context; paused routines reject with HTTP 409."
+                    ))
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(p.textSecondary)
+                    .padding(.horizontal, 4)
+                }
+
+                // Action Bar: 暂停/恢复 · 测试 · 编辑 · 删除
+                HStack(spacing: 10) {
+                    actionButton(
+                        icon: enabled ? "pause.fill" : "play.fill",
+                        title: enabled ? L10n.t("暂停", "Pause") : L10n.t("恢复", "Resume"),
+                        tint: p.textPrimary,
+                        bg: p.bgCard,
+                        palette: p
+                    ) {
+                        Task { await vm.toggleAutomation(id: routineId, enabled: !enabled) }
+                    }
+
+                    actionButton(
+                        icon: "bolt.fill",
+                        title: L10n.t("测试", "Test"),
+                        tint: p.blueAccent,
+                        bg: p.bgCard,
+                        palette: p
+                    ) {
+                        Task { await vm.runAutomationNow(id: routineId) }
+                    }
+
+                    actionButton(
+                        icon: "pencil",
+                        title: L10n.t("编辑", "Edit"),
+                        tint: p.textPrimary,
+                        bg: p.bgCard,
+                        palette: p
+                    ) {
+                        showEditor = true
+                    }
+
+                    actionButton(
+                        icon: "trash",
+                        title: L10n.t("删除", "Delete"),
+                        tint: p.danger,
+                        bg: p.danger.opacity(0.10),
+                        palette: p
+                    ) {
+                        showDeleteConfirm = true
+                    }
+                }
+                .padding(.top, 4)
+            }
+            .padding(16)
+        }
+        .background(p.bgPaper.ignoresSafeArea())
+        .navigationTitle(name)
+        .navigationBarTitleDisplayMode(.inline)
+        .task(id: "\(routineId)|\(triggerType)") {
+            if triggerType == "webhook" {
+                await loadCredential()
+            }
+        }
+        .sheet(isPresented: $showEditor) {
+            RoutineEditorSheet(vm: vm, existing: item)
+        }
+        .confirmationDialog(
+            L10n.t("删除例行任务？", "Delete Routine?"),
+            isPresented: $showDeleteConfirm,
+            titleVisibility: .visible
+        ) {
+            Button(L10n.t("删除", "Delete"), role: .destructive) {
+                Task {
+                    await vm.deleteAutomation(id: routineId)
+                    dismiss()
+                }
+            }
+            Button(L10n.t("取消", "Cancel"), role: .cancel) {}
+        }
+    }
+
+    private func sectionTitle(_ title: String, palette p: RokBotPalette) -> some View {
+        Text(title)
+            .font(.system(size: RokBotType.sectionLabelSize, weight: RokBotType.sectionLabelWeight))
+            .foregroundStyle(p.textSecondary)
+            .padding(.leading, 4)
+    }
+
+    private func credentialRow(
+        label: String,
+        value: String,
+        isMasked: Bool,
+        revealed: Bool,
+        canToggleReveal: Bool,
+        onToggleReveal: (() -> Void)? = nil,
+        copyKey: String,
+        rawToCopy: String,
+        palette p: RokBotPalette
+    ) -> some View {
+        let displayText: String = {
+            if !isMasked || revealed || value == "—" { return value }
+            if copyKey == "header" { return "Authorization: Bearer ••••••••••••••••" }
+            return "••••••••••••••••••••••••"
+        }()
+
+        return HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(label)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(p.textSecondary)
+                Text(displayText)
+                    .font(.system(size: 13, design: .monospaced))
+                    .foregroundStyle(p.textPrimary)
+                    .lineLimit(2)
+                    .textSelection(.enabled)
+            }
+            Spacer(minLength: 8)
+            if canToggleReveal, let onToggleReveal {
+                Button {
+                    RokBotHaptics.tick()
+                    onToggleReveal()
+                } label: {
+                    Image(systemName: revealed ? "eye.slash" : "eye")
+                        .font(.system(size: 14))
+                        .foregroundStyle(p.textSecondary)
+                        .frame(width: 32, height: 32)
+                        .background(p.bgSurface2)
+                        .clipShape(Circle())
+                }
+                .buttonStyle(.plain)
+            }
+            if !rawToCopy.isEmpty {
+                Button {
+                    RokBotHaptics.confirm()
+                    UIPasteboard.general.string = rawToCopy
+                    copiedField = copyKey
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                        if copiedField == copyKey { copiedField = nil }
+                    }
+                } label: {
+                    Image(systemName: copiedField == copyKey ? "checkmark" : "doc.on.doc")
+                        .font(.system(size: 13.5, weight: .medium))
+                        .foregroundStyle(copiedField == copyKey ? p.success : p.textPrimary)
+                        .frame(width: 32, height: 32)
+                        .background(p.bgSurface2)
+                        .clipShape(Circle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+    }
+
+    private func actionButton(
+        icon: String,
+        title: String,
+        tint: Color,
+        bg: Color,
+        palette p: RokBotPalette,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button {
+            RokBotHaptics.lightClick()
+            action()
+        } label: {
+            VStack(spacing: 4) {
+                Image(systemName: icon)
+                    .font(.system(size: 15, weight: .semibold))
+                Text(title)
+                    .font(.system(size: 12, weight: .semibold))
+            }
+            .foregroundStyle(tint)
+            .frame(maxWidth: .infinity)
+            .frame(height: 54)
+            .background(bg)
+            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(p.border, lineWidth: 1))
+        }
+        .buttonStyle(RokBotTactileButtonStyle())
+    }
+
+    private func loadCredential() async {
+        isLoadingCred = true
+        credError = nil
+        defer { isLoadingCred = false }
+        do {
+            credential = try await vm.fetchAutomationWebhookCredential(automationId: routineId)
+        } catch {
+            credError = error.localizedDescription
         }
     }
 }
@@ -2456,12 +2838,16 @@ private struct RoutinesSheet: View {
 private struct RoutineEditorSheet: View {
     @Bindable var vm: BotDetailViewModel
     let existing: JSONValue?
+    var onCreated: ((JSONValue) -> Void)? = nil
+
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var scheme
     @State private var name = ""
+    @State private var triggerType = "cron"
     @State private var cron = "0 9 * * *"
     @State private var prompt = ""
     @State private var enabled = true
+    @State private var isSaving = false
 
     var body: some View {
         let p = RokBotPalette.forScheme(scheme)
@@ -2473,37 +2859,59 @@ private struct RoutineEditorSheet: View {
                         .toggleStyle(RokBotMonochromeToggleStyle())
                 }
 
-                Section(L10n.t("执行计划 (Cron)", "Schedule (Cron)")) {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 8) {
-                            ForEach(routineCronPresets) { preset in
-                                let active = cron.trimmingCharacters(in: .whitespacesAndNewlines) == preset.cron
-                                Button {
-                                    RokBotHaptics.tick()
-                                    cron = preset.cron
-                                } label: {
-                                    Text(L10n.t(preset.labelZh, preset.labelEn))
-                                        .font(.system(size: 13, weight: active ? .semibold : .medium))
-                                        .foregroundStyle(active ? p.accentText : p.textPrimary)
-                                        .padding(.horizontal, 12)
-                                        .padding(.vertical, 6)
-                                        .background(active ? p.accent : p.bgSurface2)
-                                        .clipShape(Capsule())
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                        .padding(.vertical, 2)
+                Section(L10n.t("触发方式", "Trigger")) {
+                    Picker(L10n.t("触发方式", "Trigger"), selection: $triggerType) {
+                        Text(L10n.t("定时计划", "Schedule")).tag("cron")
+                        Text(L10n.t("Webhook 触发", "Webhook Trigger")).tag("webhook")
                     }
+                    .pickerStyle(.segmented)
+                }
 
-                    TextField("0 9 * * *", text: $cron)
-                        .font(.system(size: 14, design: .monospaced))
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
+                if triggerType == "cron" {
+                    Section(L10n.t("执行计划 (Cron)", "Schedule (Cron)")) {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                ForEach(routineCronPresets) { preset in
+                                    let active = cron.trimmingCharacters(in: .whitespacesAndNewlines) == preset.cron
+                                    Button {
+                                        RokBotHaptics.tick()
+                                        cron = preset.cron
+                                    } label: {
+                                        Text(L10n.t(preset.labelZh, preset.labelEn))
+                                            .font(.system(size: 13, weight: active ? .semibold : .medium))
+                                            .foregroundStyle(active ? p.accentText : p.textPrimary)
+                                            .padding(.horizontal, 12)
+                                            .padding(.vertical, 6)
+                                            .background(active ? p.accent : p.bgSurface2)
+                                            .clipShape(Capsule())
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                            .padding(.vertical, 2)
+                        }
 
-                    Text(describeRoutineCron(cron))
+                        TextField("0 9 * * *", text: $cron)
+                            .font(.system(size: 14, design: .monospaced))
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+
+                        Text(describeRoutineCron(cron))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                } else {
+                    Section {
+                        Label(
+                            L10n.t(
+                                "创建后将立即打开详情页，显示专属 Webhook POST URL 与 Bearer 密钥。",
+                                "Creates a dedicated Webhook POST URL and Bearer secret on the Routine Detail view."
+                            ),
+                            systemImage: "globe"
+                        )
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                    }
                 }
 
                 Section(L10n.t("执行提示词", "Prompt")) {
@@ -2515,7 +2923,9 @@ private struct RoutineEditorSheet: View {
             .onAppear {
                 if let existing {
                     name = existing["name"]?.text ?? ""
-                    cron = existing["cron"]?.text ?? "0 9 * * *"
+                    triggerType = routineTriggerType(for: existing)
+                    let existingCron = existing["cron"]?.text ?? ""
+                    cron = existingCron.isEmpty ? "0 9 * * *" : existingCron
                     prompt = existing["prompt"]?.text ?? ""
                     enabled = existing["enabled"]?.bool ?? true
                 }
@@ -2524,16 +2934,35 @@ private struct RoutineEditorSheet: View {
                 ToolbarItem(placement: .cancellationAction) { Button(L10n.t("取消", "Cancel")) { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(L10n.t("保存", "Save")) {
+                        isSaving = true
                         Task {
+                            defer { isSaving = false }
                             if let id = existing?["id"]?.text {
-                                await vm.updateAutomation(id: id, name: name, prompt: prompt, cron: cron, enabled: enabled)
+                                await vm.updateAutomation(
+                                    id: id,
+                                    name: name,
+                                    prompt: prompt,
+                                    cron: triggerType == "webhook" ? "" : cron,
+                                    enabled: enabled,
+                                    triggerType: triggerType
+                                )
+                                dismiss()
                             } else {
-                                await vm.createAutomation(name: name, prompt: prompt, cron: cron)
+                                let created = await vm.createAutomation(
+                                    name: name,
+                                    prompt: prompt,
+                                    cron: triggerType == "webhook" ? "" : cron,
+                                    triggerType: triggerType,
+                                    enabled: enabled
+                                )
+                                dismiss()
+                                if let created {
+                                    onCreated?(created)
+                                }
                             }
-                            dismiss()
                         }
                     }
-                    .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty)
+                    .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty || isSaving)
                 }
             }
         }

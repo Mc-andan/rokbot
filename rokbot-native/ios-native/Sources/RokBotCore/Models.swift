@@ -163,10 +163,16 @@ public struct AgentSummary: Sendable, Hashable, Identifiable, Codable {
     public var awaitingSummary: String?
     public var notifyOnUpdatesEnabled: Bool
     public var isHiddenFromSidebar: Bool
+    public var origin: String?
+    public var isMainAgentFlag: Bool
     public var isGroup: Bool
     public var memberIds: [String]
     public var progressText: String?
     public var activeProgress: AgentActiveProgress?
+
+    public var isMain: Bool {
+        isMainAgentFlag || id == "main" || origin == "system"
+    }
 
     public init(id: String, name: String, title: String = "", description: String = "",
                 isRunning: Bool = false, hasUnread: Bool = false, unreadCount: Int = 0,
@@ -202,6 +208,8 @@ public struct AgentSummary: Sendable, Hashable, Identifiable, Codable {
         self.awaitingSummary = nil
         self.notifyOnUpdatesEnabled = false
         self.isHiddenFromSidebar = false
+        self.origin = nil
+        self.isMainAgentFlag = (id == "main")
         self.isGroup = isGroup
         self.memberIds = memberIds
         self.progressText = nil
@@ -249,6 +257,8 @@ public struct AgentSummary: Sendable, Hashable, Identifiable, Codable {
         }
         notifyOnUpdatesEnabled = json["notifyOnUpdatesEnabled"]?.bool ?? json["notificationsEnabled"]?.bool ?? false
         isHiddenFromSidebar = json["isHiddenFromSidebar"]?.bool ?? false
+        origin = json["origin"]?.string
+        isMainAgentFlag = json["isMain"]?.bool ?? (id == "main" || origin == "system")
         isGroup = json["isGroup"]?.bool ?? false
         memberIds = json["memberIds"]?.array?.compactMap(\.string) ?? []
         if let p = json["activeProgress"] {

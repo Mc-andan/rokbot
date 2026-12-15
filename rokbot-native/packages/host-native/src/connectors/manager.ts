@@ -16,6 +16,7 @@ import type { FetchLike } from '../kernel/providers/types.js';
 import type { HostDatabase } from '../storage/db.js';
 import { HttpError } from '../util/http.js';
 import { uuid } from '../util/ids.js';
+import { decryptVaultSecret, encryptVaultSecret, type EncryptedSecretBlob } from '../util/vault-crypto.js';
 import { CONNECTOR_CATALOG, CUA_DRIVER_CATALOG_ITEM, findCatalogItem, type CatalogEntry } from './catalog.js';
 import { executeLocalMcpTool, getLocalMcpTools, isLocalMcpId } from './local-mcp.js';
 
@@ -26,6 +27,25 @@ function safeJson<T>(raw: unknown, fallback: T): T {
   } catch {
     return fallback;
   }
+}
+
+function sealSecretObject(dataDir: string, obj: Record<string, unknown>): string {
+  if (Object.keys(obj).length === 0) return '{}';
+  const blob = encryptVaultSecret(dataDir, JSON.stringify(obj));
+  return JSON.stringify({ __sealedVault: blob });
+}
+
+function unsealSecretObject(dataDir: string, raw: unknown): Record<string, unknown> {
+  const parsed = safeJson<Record<string, unknown>>(raw, {});
+  const sealed = parsed.__sealedVault as EncryptedSecretBlob | undefined;
+  if (sealed && typeof sealed.cipherText === 'string' && typeof sealed.iv === 'string' && typeof sealed.authTag === 'string') {
+    try {
+      return safeJson<Record<string, unknown>>(decryptVaultSecret(dataDir, sealed), {});
+    } catch {
+      return {};
+    }
+  }
+  return parsed;
 }
 
 export interface ExtendedInstalledConnector extends InstalledConnector {
@@ -107,6 +127,7 @@ export class ConnectorsManager {
       scopes?: string[];
       expiresAtMs?: number | null;
       setDefault?: boolean;
+      extraCredentials?: Record<string, unknown>;
     },
   ): ConnectorAccount {
     const conn = this.getConnector(connectorId);
@@ -126,6 +147,7 @@ export class ConnectorsManager {
     const subject = input.subject?.trim() || (isDemo ? `demo:${conn.id}:${id.slice(-4)}` : undefined);
 
     const creds: Record<string, unknown> = {
+      ...(input.extraCredentials ?? {}),
       demo: isDemo,
       ...(input.accessToken ? { accessToken: input.accessToken } : {}),
       ...(input.refreshToken ? { refreshToken: input.refreshToken } : {}),
@@ -151,7 +173,7 @@ export class ConnectorsManager {
           email ?? null,
           subject ?? null,
           JSON.stringify(input.scopes ?? []),
-          JSON.stringify(creds),
+          sealSecretObject(this.db.dataDir, creds),
           input.expiresAtMs ?? null,
           now,
           now,
@@ -206,11 +228,11 @@ export class ConnectorsManager {
     tx();
   }
 
-  private getAccountCredentials(accountId: string): Record<string, unknown> {
+  getAccountCredentials(accountId: string): Record<string, unknown> {
     const r = this.db.db
       .prepare('SELECT credentials_json FROM connector_accounts WHERE id = ?')
       .get(accountId) as { credentials_json: string } | undefined;
-    return safeJson<Record<string, unknown>>(r?.credentials_json, {});
+    return unsealSecretObject(this.db.dataDir, r?.credentials_json);
   }
 
   /* --------------------------- Installed Connectors --------------------------- */
@@ -233,7 +255,7 @@ export class ConnectorsManager {
     const id = String(r.id);
     const catalogId = r.catalog_id ? String(r.catalog_id) : undefined;
     const cfg = safeJson<Record<string, unknown>>(r.config_json, {});
-    const auth = safeJson<Record<string, unknown>>(r.auth_json, {});
+    const auth = unsealSecretObject(this.db.dataDir, r.auth_json);
     const accounts = this.listAccounts(id);
     const activeAcct = accounts.find((a) => a.isDefault) ?? accounts[0] ?? null;
     const disabledTools = Array.isArray(cfg.disabledTools) ? cfg.disabledTools.map(String) : [];
@@ -341,7 +363,7 @@ export class ConnectorsManager {
         url,
         enabled ? 1 : 0,
         JSON.stringify(config),
-        JSON.stringify(auth),
+        sealSecretObject(this.db.dataDir, auth),
         JSON.stringify(defaultTools),
         initialStatus,
         isLocalMcpId(catalogId ?? id) ? now : null,
@@ -377,7 +399,7 @@ export class ConnectorsManager {
     if (!cur) throw new HttpError(404, `connector not found: ${id}`);
 
     const curCfg = safeJson<Record<string, unknown>>(cur.config_json, {});
-    const curAuth = safeJson<Record<string, unknown>>(cur.auth_json, {});
+    const curAuth = unsealSecretObject(this.db.dataDir, cur.auth_json);
     const nextCfg: Record<string, unknown> = {
       ...curCfg,
       ...(patch.config ?? {}),
@@ -403,7 +425,7 @@ export class ConnectorsManager {
         patch.url !== undefined ? patch.url : String(cur.url),
         patch.enabled !== undefined ? (patch.enabled ? 1 : 0) : Number(cur.enabled),
         JSON.stringify(nextCfg),
-        JSON.stringify(nextAuth),
+        sealSecretObject(this.db.dataDir, nextAuth),
         patch.tools !== undefined ? JSON.stringify(patch.tools) : String(cur.tools_json ?? '[]'),
         now,
         id,
@@ -431,7 +453,7 @@ export class ConnectorsManager {
     const row = this.db.db.prepare('SELECT auth_json, config_json FROM connectors WHERE id = ?').get(connectorId) as
       | { auth_json: string; config_json: string }
       | undefined;
-    const auth = safeJson<Record<string, unknown>>(row?.auth_json, {});
+    const auth = unsealSecretObject(this.db.dataDir, row?.auth_json);
     const cfg = safeJson<Record<string, unknown>>(row?.config_json, {});
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
@@ -469,6 +491,19 @@ export class ConnectorsManager {
     method: string,
     params: Record<string, unknown> = {},
   ): Promise<unknown> {
+    let parsedUrl: URL;
+    try {
+      parsedUrl = new URL(endpointUrl);
+    } catch {
+      throw new HttpError(400, `Invalid MCP URL: ${endpointUrl}`);
+    }
+    if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
+      throw new HttpError(400, 'MCP endpoint must use http or https');
+    }
+    const host = parsedUrl.hostname.toLowerCase();
+    if (host.startsWith('169.254.') || host === 'metadata.google.internal' || host === '0.0.0.0') {
+      throw new HttpError(403, 'MCP endpoint blocked by SSRF guard');
+    }
     const headers = this.buildConnectorHeaders(connectorId);
     const body = JSON.stringify({
       jsonrpc: '2.0',
@@ -509,6 +544,11 @@ export class ConnectorsManager {
     if (rpcMsg.error && typeof rpcMsg.error === 'object') {
       const errObj = rpcMsg.error as { message?: string; code?: number };
       throw new Error(errObj.message ?? `MCP error ${errObj.code ?? ''}`);
+    }
+    // Bound remote MCP JSON-RPC responses to 256 KiB
+    const serialized = JSON.stringify(rpcMsg.result ?? null);
+    if (Buffer.byteLength(serialized, 'utf8') > 256 * 1024) {
+      return { truncated: true, preview: serialized.slice(0, 200_000) };
     }
     return rpcMsg.result;
   }

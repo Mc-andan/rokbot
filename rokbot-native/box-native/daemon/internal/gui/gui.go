@@ -65,6 +65,8 @@ type Backend interface {
 	MouseScroll(ctx context.Context, x, y *int, dx, dy int) error
 	Key(ctx context.Context, keys []string) error
 	TypeText(ctx context.Context, text string, delayMs int) error
+	ClipboardGet(ctx context.Context) (string, error)
+	ClipboardSet(ctx context.Context, text string) error
 	Windows(ctx context.Context) ([]Window, error)
 	FocusWindow(ctx context.Context, id string) error
 }
@@ -484,6 +486,40 @@ func (s *Service) HandleFocusWindow(w http.ResponseWriter, r *http.Request, id s
 	}
 	httpx.WriteOK(w)
 	return nil
+}
+
+// HandleClipboard handles GET|POST /v1/clipboard.
+func (s *Service) HandleClipboard(w http.ResponseWriter, r *http.Request) error {
+	b, err := s.requireBackend()
+	if err != nil {
+		return err
+	}
+	switch r.Method {
+	case http.MethodGet:
+		text, err := b.ClipboardGet(r.Context())
+		if err != nil {
+			return err
+		}
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{"text": text})
+		return nil
+	case http.MethodPost:
+		var req struct {
+			Text string `json:"text"`
+		}
+		if err := httpx.DecodeJSON(r, &req, MaxTypeBytes+4096); err != nil {
+			return err
+		}
+		if len(req.Text) > MaxTypeBytes {
+			return httpx.Errorf(http.StatusRequestEntityTooLarge, httpx.CodeTooLarge, "clipboard text exceeds %d bytes", MaxTypeBytes)
+		}
+		if err := b.ClipboardSet(r.Context(), req.Text); err != nil {
+			return err
+		}
+		httpx.WriteOK(w)
+		return nil
+	default:
+		return httpx.Errorf(http.StatusMethodNotAllowed, httpx.CodeMethodNotAllowed, "GET or POST required")
+	}
 }
 
 // scaleSize returns scaled dimensions clamped to at least 1x1.

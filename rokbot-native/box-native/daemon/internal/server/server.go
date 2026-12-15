@@ -6,6 +6,8 @@ import (
 	"context"
 	"net/http"
 	"os"
+	"os/exec"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -28,6 +30,7 @@ type ForkSummary struct {
 	VNCToken    *string `json:"vncToken"`
 	Cwd         string  `json:"cwd"`
 	GUI         bool    `json:"gui"`
+	Parked      bool    `json:"parked,omitempty"`
 	CreatedAtMs int64   `json:"createdAtMs"`
 }
 
@@ -37,6 +40,7 @@ type ForkManager interface {
 	HandleList(w http.ResponseWriter, r *http.Request) error
 	HandleGet(w http.ResponseWriter, r *http.Request, id int) error
 	HandleDelete(w http.ResponseWriter, r *http.Request, id int) error
+	HandlePark(w http.ResponseWriter, r *http.Request, id int) error
 	Stats() (basePort, maxForks, active int)
 }
 
@@ -88,13 +92,20 @@ func NewExecHandler(d Deps) http.Handler {
 			}
 		}))
 		mux.HandleFunc("/v1/forks/", httpx.Wrap(func(w http.ResponseWriter, r *http.Request) error {
-			rawID := strings.TrimPrefix(r.URL.Path, "/v1/forks/")
-			if rawID == "" || strings.Contains(rawID, "/") {
+			rest := strings.TrimPrefix(r.URL.Path, "/v1/forks/")
+			if rest == "" {
 				return httpx.NotFound("unknown fork route")
 			}
+			rawID, action, hasAction := strings.Cut(rest, "/")
 			id, err := strconv.Atoi(rawID)
 			if err != nil || id <= 0 {
 				return httpx.BadRequest("invalid fork id %q", rawID)
+			}
+			if hasAction {
+				if action == "park" {
+					return d.Forks.HandlePark(w, r, id)
+				}
+				return httpx.NotFound("unknown fork action %q", action)
 			}
 			switch r.Method {
 			case http.MethodGet:
@@ -106,6 +117,10 @@ func NewExecHandler(d Deps) http.Handler {
 			}
 		}))
 	}
+	if d.Window != nil {
+		mux.HandleFunc("/v1/clipboard", httpx.Wrap(d.Window.HandleClipboard))
+	}
+	mountSystemRoutes(mux, d)
 	mux.HandleFunc("/", jsonNotFound)
 	return httpx.RequireAuth(d.Token, mux)
 }
@@ -125,6 +140,7 @@ func NewForkHandler(d Deps) http.Handler {
 	mux.HandleFunc("/health", httpx.Wrap(healthHandler(d)))
 	mountExecAndFiles(mux, d)
 	mountWindow(mux, d.Window)
+	mountSystemRoutes(mux, d)
 	mux.HandleFunc("/", jsonNotFound)
 	return httpx.RequireAuth(d.Token, mux)
 }
@@ -187,6 +203,7 @@ func mountWindow(mux *http.ServeMux, ws *gui.Service) {
 	mux.HandleFunc("/v1/mouse/scroll", httpx.Wrap(ws.HandleMouseScroll))
 	mux.HandleFunc("/v1/keyboard/key", httpx.Wrap(ws.HandleKey))
 	mux.HandleFunc("/v1/keyboard/type", httpx.Wrap(ws.HandleType))
+	mux.HandleFunc("/v1/clipboard", httpx.Wrap(ws.HandleClipboard))
 	mux.HandleFunc("/v1/windows", httpx.Wrap(ws.HandleWindows))
 	mux.HandleFunc("/v1/windows/", httpx.Wrap(func(w http.ResponseWriter, r *http.Request) error {
 		rest := strings.TrimPrefix(r.URL.Path, "/v1/windows/")
@@ -261,6 +278,84 @@ func healthHandler(d Deps) httpx.Handler {
 		})
 		return nil
 	}
+}
+
+var olsonTZPattern = regexp.MustCompile(`^[A-Za-z0-9_+-]+(/[A-Za-z0-9_+-]+)*$`)
+
+func mountSystemRoutes(mux *http.ServeMux, d Deps) {
+	mux.HandleFunc("/v1/system/timezone", httpx.Wrap(func(w http.ResponseWriter, r *http.Request) error {
+		if r.Method != http.MethodPost {
+			return httpx.Errorf(http.StatusMethodNotAllowed, httpx.CodeMethodNotAllowed, "POST required")
+		}
+		var req struct {
+			Timezone string `json:"timezone"`
+		}
+		if err := httpx.DecodeJSON(r, &req, 4096); err != nil {
+			return err
+		}
+		tz := strings.TrimSpace(req.Timezone)
+		if !olsonTZPattern.MatchString(tz) || strings.Contains(tz, "..") {
+			return httpx.BadRequest("invalid timezone %q", req.Timezone)
+		}
+		if _, err := os.Stat("/usr/local/bin/sand-box-timezone"); err == nil {
+			out, err := exec.CommandContext(r.Context(), "/usr/local/bin/sand-box-timezone", tz).CombinedOutput()
+			if err != nil {
+				return httpx.BadRequest("apply timezone %q: %s", tz, strings.TrimSpace(string(out)))
+			}
+		} else if _, err := os.Stat("/usr/share/zoneinfo/" + tz); err != nil && tz != "UTC" {
+			return httpx.BadRequest("unknown timezone %q", tz)
+		}
+		_ = os.Setenv("TZ", tz)
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "timezone": tz})
+		return nil
+	}))
+
+	mux.HandleFunc("/v1/doctor", httpx.Wrap(func(w http.ResponseWriter, r *http.Request) error {
+		if r.Method != http.MethodGet {
+			return httpx.Errorf(http.StatusMethodNotAllowed, httpx.CodeMethodNotAllowed, "GET required")
+		}
+		hasBin := func(name string) bool {
+			_, err := exec.LookPath(name)
+			return err == nil
+		}
+		backendName := "none"
+		display := d.Meta.MainDisplay
+		winAvail := false
+		if d.Window != nil && d.Window.Backend != nil {
+			backendName = d.Window.Backend.Name()
+			display = d.Window.Backend.Display()
+			winAvail = d.Window.Available(r.Context())
+		}
+		tz := os.Getenv("TZ")
+		if tz == "" {
+			if b, err := os.ReadFile("/run/boxd/timezone"); err == nil && strings.TrimSpace(string(b)) != "" {
+				tz = strings.TrimSpace(string(b))
+			} else if b, err := os.ReadFile("/etc/timezone"); err == nil && strings.TrimSpace(string(b)) != "" {
+				tz = strings.TrimSpace(string(b))
+			} else {
+				tz = "UTC"
+			}
+		}
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{
+			"ok":           true,
+			"os":           runtime.GOOS,
+			"arch":         runtime.GOARCH,
+			"display":      display,
+			"timezone":     tz,
+			"guiBackend":   backendName,
+			"guiAvailable": winAvail,
+			"binaries": map[string]bool{
+				"chromium":   hasBin("chromium"),
+				"xdotool":    hasBin("xdotool"),
+				"xclip":      hasBin("xclip"),
+				"ffmpeg":     hasBin("ffmpeg"),
+				"scrot":      hasBin("scrot"),
+				"openbox":    hasBin("openbox"),
+				"websockify": hasBin("websockify"),
+			},
+		})
+		return nil
+	}))
 }
 
 func jsonNotFound(w http.ResponseWriter, r *http.Request) {

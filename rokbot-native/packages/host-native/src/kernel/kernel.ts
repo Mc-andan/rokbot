@@ -6,14 +6,21 @@ import type { BoxManager } from '../box/client.js';
 import type { ConnectorsManager } from '../connectors/manager.js';
 import { mimeForFilename } from '../server/attachments.js';
 import type { AgentRecord, HostDatabase } from '../storage/db.js';
+import { isRichDocumentExtension } from '../util/doc-extract.js';
 import { HttpError } from '../util/http.js';
-import { uuid } from '../util/ids.js';
+import { sha256Hex, uuid } from '../util/ids.js';
+import { classifyAutoReviewAction } from './auto-review.js';
+import { AutoCompactionController } from './compaction.js';
+import { pruneToolMessagesForWindow } from './context-pruning.js';
 import type { CuaRelay } from './cua-relay.js';
+import { GroupOrchestrator } from './group-orchestrator.js';
+import { ProactiveEngine } from './proactive.js';
 import { PromptAssembler, type PromptRole } from './prompt-assembler.js';
-import type { ChatMessage, FetchLike, ToolCall, Usage } from './providers/types.js';
+import type { ChatMessage, FetchLike, ThinkingBlock, ToolCall, Usage } from './providers/types.js';
 import type { ModelRouter } from './router.js';
 import { signWebhookHmac, type AutomationScheduler } from './scheduler.js';
 import { APPROVAL_CARD_TTL_MS, ToolRunner, type ToolExecutionResult } from './tools.js';
+import { recoverInterruptedRuns } from './turn-continuity.js';
 
 export const WEBHOOK_EVENT_NAMES = [
   'message.created',
@@ -258,18 +265,28 @@ export class AgentKernel {
   private readonly pendingWebhooks = new Set<Promise<void>>();
   readonly tools: ToolRunner;
   readonly prompts: PromptAssembler;
+  readonly compactor: AutoCompactionController;
+  readonly groupOrchestrator: GroupOrchestrator;
+  readonly proactive: ProactiveEngine;
 
   constructor(
     private readonly db: HostDatabase,
     private readonly bus: EventBus,
     private readonly router: ModelRouter,
     private readonly boxManager: BoxManager,
-    connectors?: ConnectorsManager,
+    private readonly connectors?: ConnectorsManager,
     cuaRelay?: CuaRelay,
     private readonly attachments?: AttachmentReader,
     private readonly webhookFetchImpl?: FetchLike,
   ) {
     this.prompts = new PromptAssembler(db);
+    this.compactor = new AutoCompactionController(db, bus);
+    this.groupOrchestrator = new GroupOrchestrator(db, 4);
+    this.proactive = new ProactiveEngine(db);
+    this.proactive.setTriggerHandler(async (agentId, userId, promptHint) => {
+      await this.runHiddenTurn(agentId, userId, promptHint, { role: 'parent' });
+      await this.drainAgent(agentId);
+    });
     this.tools = new ToolRunner(
       db,
       boxManager,
@@ -624,6 +641,26 @@ export class AgentKernel {
     );
   }
 
+  /** Enqueues a hidden system-initiated turn (automation/proactive) without adding a visible user message. */
+  async runHiddenTurn(
+    agentId: string,
+    userId: string,
+    promptText: string,
+    opts: { role?: PromptRole } = {},
+  ): Promise<void> {
+    const updated = this.db.updateAgentFields(agentId, { isRunning: true });
+    if (updated) {
+      this.bus.publish(
+        'agent-upserted',
+        { activeAgentId: agentId, agent: this.db.toAgentSummary(updated, false) },
+        { ownerUserId: updated.ownerUserId, agentId },
+      );
+    }
+    this.enqueueTurn(agentId, () =>
+      this.executeTurn(agentId, userId, promptText, undefined, { hiddenPrompt: promptText, role: opts.role }),
+    );
+  }
+
   getPromptAcceptanceStatus(clientNonce: string): { accepted: boolean } | null {
     const row = this.db.db
       .prepare('SELECT response_json FROM send_nonces WHERE client_nonce = ?')
@@ -673,6 +710,7 @@ export class AgentKernel {
     userId: string,
     promptText: string,
     regeneratedFromEntryId?: string,
+    turnOpts?: { hiddenPrompt?: string; role?: PromptRole },
   ): Promise<void> {
     const agent = this.db.getAgentRecord(agentId);
     if (!agent) return;
@@ -711,9 +749,9 @@ export class AgentKernel {
 
     try {
       if (agent.isGroup) {
-        totalUsage = await this.runGroupSpeakers(agent, userId, promptText, requestId, ac.signal, regeneratedFromEntryId);
+        totalUsage = await this.runGroupSpeakers(agent, userId, promptText, requestId, ac.signal, regeneratedFromEntryId, turnOpts);
       } else {
-        totalUsage = await this.runBotLoop(agent, agent, userId, requestId, ac.signal, false, regeneratedFromEntryId);
+        totalUsage = await this.runBotLoop(agent, agent, userId, requestId, ac.signal, false, regeneratedFromEntryId, turnOpts);
       }
       if (ac.signal.aborted) status = 'interrupted';
     } catch (err) {
@@ -818,6 +856,17 @@ export class AgentKernel {
         });
       }
     }
+
+    if (status === 'completed' && totalUsage.input > 0) {
+      const cands = this.router.resolveCandidates(agentId);
+      const summaryThreshold = cands[0]?.summaryThresholdTokens ?? 96_000;
+      this.compactor.compactIfNeeded({
+        agentId,
+        ownerUserId: agent.ownerUserId,
+        estimatedTokens: totalUsage.input + totalUsage.output,
+        summaryThresholdTokens: summaryThreshold,
+      });
+    }
   }
 
   private async runGroupSpeakers(
@@ -827,31 +876,38 @@ export class AgentKernel {
     requestId: string,
     signal: AbortSignal,
     regeneratedFromEntryId?: string,
+    turnOpts?: { hiddenPrompt?: string; role?: PromptRole },
   ): Promise<Usage> {
-    const memberIds = this.db.getGroupMemberIds(group.id);
-    const members = memberIds
-      .map((id) => this.db.getAgentRecord(id))
-      .filter((m): m is AgentRecord => m !== null);
-
-    if (members.length === 0) {
-      return this.runBotLoop(group, group, userId, requestId, signal, true, regeneratedFromEntryId);
+    const initialSpeakers = this.groupOrchestrator.selectInitialSpeakers(group, promptText);
+    if (initialSpeakers.length === 0) {
+      return this.runBotLoop(group, group, userId, requestId, signal, true, regeneratedFromEntryId, turnOpts);
     }
 
-    // Group turn-taking: match explicit @Name mentions first, otherwise turn-take across members (up to 3)
-    const lower = promptText.toLowerCase();
-    const mentioned = members.filter(
-      (m) => lower.includes(`@${m.name.toLowerCase()}`) || lower.includes(`@${m.id.toLowerCase()}`),
-    );
-    const speakers = mentioned.length > 0 ? mentioned : members.slice(0, Math.min(3, members.length));
-
+    const queue: Array<{ speaker: AgentRecord; hop: number }> = initialSpeakers.map((speaker) => ({ speaker, hop: 1 }));
+    const spokenIds = new Set<string>();
     const agg: Usage = { input: 0, output: 0, cacheRead: 0, reasoning: 0 };
-    for (const speaker of speakers) {
+
+    while (queue.length > 0) {
       if (signal.aborted) break;
-      const u = await this.runBotLoop(group, speaker, userId, requestId, signal, true, regeneratedFromEntryId);
+      const { speaker, hop } = queue.shift()!;
+      if (spokenIds.has(speaker.id)) continue;
+      spokenIds.add(speaker.id);
+
+      const u = await this.runBotLoop(group, speaker, userId, requestId, signal, true, regeneratedFromEntryId, turnOpts);
       agg.input += u.input;
       agg.output += u.output;
       agg.cacheRead = (agg.cacheRead ?? 0) + (u.cacheRead ?? 0);
       agg.reasoning = (agg.reasoning ?? 0) + (u.reasoning ?? 0);
+
+      const latestTail = this.db.getTranscriptTail(group.id, undefined, 8).entries;
+      const latestSpeakerMsg = [...latestTail]
+        .reverse()
+        .find((e) => e.kind === 'send-message' && (e as { author?: { id?: string } }).author?.id === speaker.id);
+      const replyTxt = String((latestSpeakerMsg as { message?: { content?: string } } | undefined)?.message?.content ?? '');
+      const followUps = this.groupOrchestrator.extractFollowUpMentions(group, speaker.id, replyTxt, spokenIds, hop);
+      for (const nextSpeaker of followUps) {
+        queue.push({ speaker: nextSpeaker, hop: hop + 1 });
+      }
     }
     return agg;
   }
@@ -969,10 +1025,12 @@ export class AgentKernel {
         }
       }
 
+      const isOfficeDoc = ext === '.docx' || ext === '.xlsx' || ext === '.pptx';
       const isTextLike =
         TEXT_ATTACHMENT_EXTS.has(ext) ||
         resolvedMime.startsWith('text/') ||
-        resolvedMime === 'application/json';
+        resolvedMime === 'application/json' ||
+        isOfficeDoc;
 
       if (isTextLike && this.attachments) {
         try {
@@ -981,11 +1039,13 @@ export class AgentKernel {
             resolvedAbsPath,
             MAX_PROMPT_TEXT_EXCERPT_BYTES,
           );
-          const displayMime = resolvedMime === 'application/octet-stream' ? 'text/plain' : resolvedMime;
-          const header = `[Attached file: "${resolvedName}" (${displayMime}, ${resolvedSize} bytes, path: "${resolvedAbsPath}")]`;
-          const body = `\`\`\`\n${text}\n\`\`\``;
-          notes.push(truncated ? `${header}\n${body}\n[truncated at 32 KiB]` : `${header}\n${body}`);
-          continue;
+          if (text.trim().length > 0 || !isOfficeDoc) {
+            const displayMime = resolvedMime === 'application/octet-stream' ? 'text/plain' : resolvedMime;
+            const header = `[Attached file: "${resolvedName}" (${displayMime}, ${resolvedSize} bytes, path: "${resolvedAbsPath}")]`;
+            const body = `\`\`\`\n${text}\n\`\`\``;
+            notes.push(truncated ? `${header}\n${body}\n[truncated at 32 KiB]` : `${header}\n${body}`);
+            continue;
+          }
         } catch {
           // Fall back to metadata manifest below.
         }
@@ -1081,6 +1141,7 @@ export class AgentKernel {
       userId?: string;
       voiceCallMode?: boolean;
       syncedAttachments?: Array<{ name: string; hostPath: string; boxPath: string }>;
+      injectedUserPrompt?: string;
     },
   ): ChatMessage[] {
     const tail = this.db.getTranscriptTail(conversationAgentId, undefined, 100).entries;
@@ -1340,6 +1401,9 @@ export class AgentKernel {
 
     flushToolCalls();
     flushPending();
+    if (opts?.injectedUserPrompt && opts.injectedUserPrompt.trim()) {
+      msgs.push({ role: 'user', content: opts.injectedUserPrompt });
+    }
     return msgs;
   }
 
@@ -1351,13 +1415,16 @@ export class AgentKernel {
     signal: AbortSignal,
     isGroup: boolean,
     regeneratedFromEntryId?: string,
+    turnOpts?: { hiddenPrompt?: string; role?: PromptRole },
   ): Promise<Usage> {
     const convId = conversation.id;
     const rawTail = this.db.getTranscriptTail(convId, undefined, 20).entries;
     const syncedAttachments = await this.syncTurnAttachmentsToBox(convId, rawTail);
     const messages = this.buildChatHistory(convId, speaker, {
       userId,
+      role: turnOpts?.role,
       syncedAttachments,
+      injectedUserPrompt: turnOpts?.hiddenPrompt,
     });
     const author = isGroup ? { id: speaker.id, name: speaker.name, kind: 'agent' as const } : undefined;
     const agg: Usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0 };
@@ -1366,6 +1433,8 @@ export class AgentKernel {
     for (let step = 0; step < maxSteps; step++) {
       if (signal.aborted) break;
 
+      const stepStartMs = Date.now();
+      let stepFirstTokenMs: number | null = null;
       let textAccum = '';
       let textEntryId: string | null = null;
       let textSeq: number | null = null;
@@ -1376,19 +1445,32 @@ export class AgentKernel {
       let reasoningSeq: number | null = null;
       let reasoningTs: number | null = null;
 
+      const thinkingBlocks: ThinkingBlock[] = [];
       const toolCalls: ToolCall[] = [];
-      let lastCandidateInfo = { providerId: 'prov-demo', profileId: 'prof-demo', model: 'rokbot-demo-1' };
+      let lastCandidateInfo = { providerId: 'prov-demo', profileId: 'prof-demo', model: 'rokbot-demo-1', contextWindowTokens: 128_000 };
+      const pruned = pruneToolMessagesForWindow(messages, {
+        maxContextTokens: this.router.resolveCandidates(speaker.id)[0]?.contextWindowTokens ?? 128_000,
+      });
 
       let sawUsage = false;
       for await (const { event, candidate } of this.router.streamWithFallback(speaker.id, {
-        messages,
+        messages: pruned.messages,
         tools: this.tools.getToolsForAgent(speaker.id),
         signal,
         metadata: { agentId: convId, botId: speaker.id, botName: speaker.name, isGroup },
       })) {
         lastCandidateInfo = candidate;
 
+        if (event.type === 'reasoning-signature') {
+          thinkingBlocks.push({
+            thinking: event.thinking ?? reasoningAccum,
+            signature: event.signature,
+          });
+          continue;
+        }
+
         if (event.type === 'reasoning') {
+          if (stepFirstTokenMs === null) stepFirstTokenMs = Date.now();
           if (!reasoningEntryId) {
             reasoningEntryId = `rsn-${uuid().slice(0, 12)}`;
             reasoningTs = Date.now();
@@ -1454,6 +1536,7 @@ export class AgentKernel {
           }
 
           if (!textEntryId) {
+            if (stepFirstTokenMs === null) stepFirstTokenMs = Date.now();
             textEntryId = `reply-${uuid().slice(0, 12)}`;
             textTs = Date.now();
             textAccum = event.delta;
@@ -1475,6 +1558,7 @@ export class AgentKernel {
               { ownerUserId: conversation.ownerUserId, agentId: convId },
             );
           } else {
+            if (stepFirstTokenMs === null) stepFirstTokenMs = Date.now();
             textAccum += event.delta;
             const updated = this.db.updateTranscriptEntry(convId, {
               kind: 'send-message',
@@ -1514,7 +1598,9 @@ export class AgentKernel {
             cacheRead: event.usage.cacheRead,
             cacheWrite: event.usage.cacheWrite,
             reasoning: event.usage.reasoning,
-            latencyMs: Math.max(1, Date.now() - (textTs ?? reasoningTs ?? Date.now())),
+            latencyMs: Math.max(1, Date.now() - stepStartMs),
+            ttftMs: stepFirstTokenMs !== null ? Math.max(0, stepFirstTokenMs - stepStartMs) : undefined,
+            generationMs: stepFirstTokenMs !== null ? Math.max(1, Date.now() - stepFirstTokenMs) : undefined,
           });
         }
       }
@@ -1540,7 +1626,9 @@ export class AgentKernel {
           model: lastCandidateInfo.model,
           input: estInput,
           output: estOutput,
-          latencyMs: Math.max(1, Date.now() - (textTs ?? reasoningTs ?? Date.now())),
+          latencyMs: Math.max(1, Date.now() - stepStartMs),
+          ttftMs: stepFirstTokenMs !== null ? Math.max(0, stepFirstTokenMs - stepStartMs) : undefined,
+          generationMs: stepFirstTokenMs !== null ? Math.max(1, Date.now() - stepFirstTokenMs) : undefined,
         });
       }
 
@@ -1593,6 +1681,7 @@ export class AgentKernel {
         content: textAccum,
         toolCalls,
         ...(reasoningAccum ? { reasoning: reasoningAccum } : {}),
+        ...(thinkingBlocks.length > 0 ? { thinkingBlocks } : {}),
       });
 
       let pauseForCard = false;
@@ -1656,7 +1745,29 @@ export class AgentKernel {
           continue;
         }
 
-        const review = this.tools.checkAutoReview(speaker.id, userId, tc.name, tc.arguments, requestId);
+        let review = this.tools.checkAutoReview(speaker.id, userId, tc.name, tc.arguments, requestId);
+        if (!review.required && !review.blocked && tc.name === 'box_exec') {
+          const llmReview = await classifyAutoReviewAction({
+            db: this.db,
+            connectors: this.connectors,
+            router: this.router,
+            agentId: speaker.id,
+            userId,
+            toolName: tc.name,
+            args: tc.arguments,
+          });
+          if (llmReview.decision === 'block') {
+            review = { required: false, blocked: true, approvalType: 'auto-review-approval', actionSignature: '', reason: llmReview.reason };
+          } else if (llmReview.source === 'heuristic' || llmReview.source === 'llm') {
+            review = {
+              required: llmReview.decision === 'ask',
+              blocked: false,
+              approvalType: 'auto-review-approval',
+              actionSignature: sha256Hex(Buffer.from(`${tc.name}:${JSON.stringify(tc.arguments)}`)),
+              reason: llmReview.reason,
+            };
+          }
+        }
 
         if (review.blocked) {
           const tcEntry = this.db.appendTranscriptEntry(convId, {
@@ -2274,25 +2385,48 @@ export class AgentKernel {
 
     let textAccum = '';
     try {
-      for await (const { event, candidate } of this.router.streamWithFallback(agentId, {
-        messages,
-        signal,
-        metadata: { agentId, botId: agent.id, botName: agent.name, voiceCall: true },
-      })) {
-        if (event.type === 'text') {
-          textAccum += event.delta;
-        } else if (event.type === 'usage') {
-          this.db.recordUsage({
-            userId,
-            agentId,
-            providerId: candidate.providerId,
-            profileId: candidate.profileId,
-            model: candidate.model,
-            kind: 'voice',
-            input: event.usage.input,
-            output: event.usage.output,
-            cacheRead: event.usage.cacheRead,
-            reasoning: event.usage.reasoning,
+      const voiceTools = this.tools.getToolsForAgent(agentId);
+      for (let step = 0; step < 4; step++) {
+        let stepText = '';
+        const stepCalls: ToolCall[] = [];
+        for await (const { event, candidate } of this.router.streamWithFallback(agentId, {
+          messages,
+          tools: voiceTools,
+          signal,
+          metadata: { agentId, botId: agent.id, botName: agent.name, voiceCall: true },
+        })) {
+          if (event.type === 'text') {
+            stepText += event.delta;
+          } else if (event.type === 'tool-call') {
+            stepCalls.push(event.call);
+          } else if (event.type === 'usage') {
+            this.db.recordUsage({
+              userId,
+              agentId,
+              providerId: candidate.providerId,
+              profileId: candidate.profileId,
+              model: candidate.model,
+              kind: 'voice',
+              input: event.usage.input,
+              output: event.usage.output,
+              cacheRead: event.usage.cacheRead,
+              reasoning: event.usage.reasoning,
+            });
+          }
+        }
+        textAccum += stepText;
+        if (stepCalls.length === 0 || signal?.aborted) break;
+        messages.push({ role: 'assistant', content: stepText, toolCalls: stepCalls });
+        for (const tc of stepCalls) {
+          const res = await this.tools.execute(agentId, userId, tc.name, tc.arguments, {
+            conversationAgentId: agentId,
+          });
+          messages.push({
+            role: 'tool',
+            toolCallId: tc.id,
+            name: tc.name,
+            content: typeof res.output === 'string' ? res.output : JSON.stringify(res.output),
+            isError: res.isError,
           });
         }
       }

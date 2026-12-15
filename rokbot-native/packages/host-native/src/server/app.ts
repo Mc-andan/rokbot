@@ -1,27 +1,50 @@
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, createHmac, randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import http, { type IncomingMessage, type ServerResponse } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { hashPassword, verifyPassword } from '../auth/passwords.js';
 import { AuthService, WEB_COOKIE_NAME } from '../auth/service.js';
 import { BoxManager } from '../box/client.js';
 import { ConnectorsManager } from '../connectors/manager.js';
+import { OAuthPkceManager } from '../connectors/oauth.js';
 import { EventBus } from '../events/bus.js';
+import { PushDispatcher } from '../notifications/push.js';
 import { CuaRelay } from '../kernel/cua-relay.js';
 import { AgentKernel } from '../kernel/kernel.js';
 import type { FetchLike } from '../kernel/providers/types.js';
 import { ModelRouter } from '../kernel/router.js';
 import { AutomationScheduler, verifyWebhookBearer, verifyWebhookHmac } from '../kernel/scheduler.js';
+import { TeachRecordingService } from '../kernel/teach.js';
+import { recoverInterruptedRuns } from '../kernel/turn-continuity.js';
 import { HostDatabase } from '../storage/db.js';
-import { badRequest, cookie, HttpError, notFound, readBody, readJson, sendJson } from '../util/http.js';
+import { runCheckpointAndVacuum, runIntegrityCheck } from '../storage/maintenance.js';
+import {
+  badRequest,
+  cookie,
+  forbidden,
+  HttpError,
+  isHttpsRequest,
+  notFound,
+  readBody,
+  readJson,
+  resolveAllowedCorsOrigin,
+  sendJson,
+} from '../util/http.js';
 import { uuid } from '../util/ids.js';
+import { RateLimiter } from '../util/rate-limit.js';
 import { handleAdminApi } from './admin-routes.js';
 import { ADMIN_HTML } from './admin-ui.js';
-import { AttachmentService } from './attachments.js';
+import { handleAiServerRoute } from './aiserver-routes.js';
+import { AttachmentService, serveRangeFile } from './attachments.js';
+import { renderCanvasShellHtml, renderSandboxedCanvasFrame } from './canvas-compiler.js';
 import { handleExtRoutes } from './ext-routes.js';
+import { handlePublicFederationIncoming } from './federation.js';
 import { LinkPreviewService, type DnsLookupFn } from './link-preview.js';
+import { LocalExecBridge } from './local-exec.js';
 import { handleLocalRoute } from './local-routes.js';
+import { handlePublicMigrationInbox } from './migrate.js';
 import { HOST_VERSION, RpcRouter } from './rpc.js';
 import { VncProxy } from './vnc.js';
 import { VoiceGateway } from './voice.js';
@@ -67,8 +90,7 @@ function isHashedStaticAsset(relPath: string, ext: string): boolean {
   return /(?:^|\/)[^/]+[-.][a-f0-9A-F_-]{8,}\.[a-z0-9]+$/i.test(relPath);
 }
 
-const CORS_HEADERS: Record<string, string> = {
-  'Access-Control-Allow-Origin': '*',
+const CORS_COMMON_HEADERS: Record<string, string> = {
   'Access-Control-Allow-Methods': 'GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS',
   'Access-Control-Allow-Headers':
     'Authorization, Content-Type, Range, If-Range, Last-Event-ID, x-rokbot-foreground, x-rokbot-client, x-rokbot-admin-password, x-sand-slim-avatars, x-rokbot-web, x-rokbot-csrf',
@@ -93,37 +115,6 @@ export interface HostServerOptions {
   linkPreviewLookupFn?: DnsLookupFn;
 }
 
-function renderSandboxedCanvasHtml(rawHtml: string, title: string, theme: 'light' | 'dark', nonce: string): {
-  html: string;
-  csp: string;
-} {
-  // Attach CSP nonce to any inline <script> tags authored in the canvas HTML
-  const withNonce = rawHtml.replace(/<script\b(?![^>]*\bnonce=)([^>]*)>/gi, `<script nonce="${nonce}"$1>`);
-  const safeTitle = title.replace(/[<>&"]/g, (ch) =>
-    ch === '<' ? '&lt;' : ch === '>' ? '&gt;' : ch === '&' ? '&amp;' : '&quot;',
-  );
-  const bg = theme === 'dark' ? '#141414' : '#FCFCFC';
-  const fg = theme === 'dark' ? '#F5F5F7' : '#141414';
-  const hasDocShell = /<!doctype|<html\b/i.test(withNonce);
-  const html = hasDocShell
-    ? withNonce.replace(/<html\b([^>]*)>/i, `<html$1 data-theme="${theme}">`)
-    : `<!doctype html>
-<html lang="en" data-theme="${theme}">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>${safeTitle}</title>
-<style>html,body{margin:0;padding:0;background:${bg};color:${fg};font-family:system-ui,-apple-system,sans-serif;}</style>
-</head>
-<body>${withNonce}</body>
-</html>`;
-  const csp =
-    `sandbox allow-scripts; default-src 'none'; script-src 'nonce-${nonce}'; style-src 'unsafe-inline'; ` +
-    `img-src data: blob:; media-src data: blob:; font-src data:; connect-src 'none'; form-action 'none'; ` +
-    `base-uri 'none'; frame-ancestors 'self'`;
-  return { html, csp };
-}
-
 export class HostServer {
   readonly db: HostDatabase;
   readonly auth: AuthService;
@@ -135,8 +126,13 @@ export class HostServer {
   readonly attachments: AttachmentService;
   readonly kernel: AgentKernel;
   readonly scheduler: AutomationScheduler;
+  readonly attachmentService?: AttachmentService;
   readonly voice: VoiceGateway;
   readonly vnc: VncProxy;
+  readonly teach: TeachRecordingService;
+  readonly localExec: LocalExecBridge;
+  readonly push: PushDispatcher;
+  readonly oauth: OAuthPkceManager;
   readonly linkPreview: LinkPreviewService;
   readonly rpc: RpcRouter;
   readonly httpServer: http.Server;
@@ -145,6 +141,8 @@ export class HostServer {
   private readonly requestedPort: number;
   private readonly webDistDir: string;
   private readonly fetchImpl?: FetchLike;
+  private readonly rateLimiter = new RateLimiter();
+  private maintenanceTimer: ReturnType<typeof setInterval> | null = null;
   private actualPort = 0;
 
   constructor(opts: HostServerOptions) {
@@ -191,17 +189,25 @@ export class HostServer {
     this.scheduler.setTriggerHandler(async (agentId, prompt) => {
       const ag = this.db.getAgentRecord(agentId);
       if (!ag) return;
-      this.kernel.sendPrompt({
-        agentId,
-        userId: ag.ownerUserId,
-        clientNonce: uuid(),
-        prompt,
-        recordHabit: false,
-      });
+      if (prompt.includes('[Inbound Webhook Payload]')) {
+        this.kernel.sendPrompt({
+          agentId,
+          userId: ag.ownerUserId,
+          clientNonce: uuid(),
+          prompt,
+          recordHabit: false,
+        });
+      } else {
+        await this.kernel.runHiddenTurn(agentId, ag.ownerUserId, prompt, { role: 'automation' });
+      }
       await this.kernel.drainAgent(agentId);
     });
     this.voice = new VoiceGateway(this.db, this.bus, this.kernel, opts.fetchImpl);
     this.vnc = new VncProxy(this.boxManager);
+    this.teach = new TeachRecordingService(this.db, this.bus, this.boxManager);
+    this.localExec = new LocalExecBridge();
+    this.push = new PushDispatcher(this.db, opts.fetchImpl);
+    this.oauth = new OAuthPkceManager(this.db, this.connectors, opts.fetchImpl);
     this.linkPreview = new LinkPreviewService(this.db.linkPreviewCacheDir, {
       lookupFn: opts.linkPreviewLookupFn,
     });
@@ -216,6 +222,7 @@ export class HostServer {
       attachments: this.attachments,
       scheduler: this.scheduler,
       voice: this.voice,
+      teach: this.teach,
     });
 
     this.httpServer = http.createServer((req, res) => {
@@ -248,6 +255,14 @@ export class HostServer {
   }
 
   async start(startScheduler = true): Promise<void> {
+    const integrity = runIntegrityCheck(this.db.db);
+    if (!integrity.ok) {
+      this.db.recordSecurityAudit({
+        eventType: 'db_integrity_check_failed',
+        outcome: 'error',
+        detail: { messages: integrity.messages },
+      });
+    }
     await new Promise<void>((resolve, reject) => {
       this.httpServer.once('error', reject);
       this.httpServer.listen(this.requestedPort, this.host, () => {
@@ -257,14 +272,39 @@ export class HostServer {
         resolve();
       });
     });
-    if (startScheduler) this.scheduler.start();
+    if (startScheduler) {
+      recoverInterruptedRuns(this.db, this.bus);
+      this.scheduler.start();
+      this.kernel.proactive.start();
+    }
+    if (!this.maintenanceTimer) {
+      this.maintenanceTimer = setInterval(() => {
+        try {
+          runCheckpointAndVacuum(this.db.db);
+        } catch {
+          // ignore periodic maintenance failure
+        }
+      }, 30 * 60 * 1000);
+      this.maintenanceTimer.unref?.();
+    }
   }
 
   async stop(): Promise<void> {
+    if (this.maintenanceTimer) {
+      clearInterval(this.maintenanceTimer);
+      this.maintenanceTimer = null;
+    }
     this.scheduler.stop();
+    this.kernel.proactive.stop();
     await this.kernel.stopAll();
     this.bus.closeAll();
     this.voice.closeAll();
+    this.localExec.closeAll();
+    try {
+      runCheckpointAndVacuum(this.db.db);
+    } catch {
+      // ignore on shutdown
+    }
     await new Promise<void>((resolve) => {
       this.httpServer.close(() => resolve());
     });
@@ -280,14 +320,29 @@ export class HostServer {
     return `${proto}://${host}`;
   }
 
-  private applyCors(res: ServerResponse): void {
-    for (const [k, v] of Object.entries(CORS_HEADERS)) {
+  private applyCors(req: IncomingMessage, res: ServerResponse): void {
+    const globalSettings = this.db.getJsonScope<Record<string, unknown>>('global', {});
+    const extraAllowlist = Array.isArray(globalSettings.corsAllowedOrigins)
+      ? globalSettings.corsAllowedOrigins.filter((x): x is string => typeof x === 'string')
+      : [];
+    const allowedOrigin = resolveAllowedCorsOrigin(req, extraAllowlist);
+    if (allowedOrigin) {
+      res.setHeader('Access-Control-Allow-Origin', allowedOrigin);
+      res.setHeader('Access-Control-Allow-Credentials', 'true');
+      res.setHeader('Vary', 'Origin');
+    }
+    for (const [k, v] of Object.entries(CORS_COMMON_HEADERS)) {
       res.setHeader(k, v);
+    }
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    if (!req.url?.startsWith('/canvas/')) {
+      res.setHeader('X-Frame-Options', 'SAMEORIGIN');
     }
   }
 
   private async handleRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
-    this.applyCors(res);
+    this.applyCors(req, res);
     const method = (req.method ?? 'GET').toUpperCase();
     if (method === 'OPTIONS') {
       res.writeHead(204);
@@ -349,6 +404,7 @@ export class HostServer {
       if ((pathname === '/connect/login' || pathname === '/connect/pair') && method === 'POST') {
         const body = (await readJson(req, 32 * 1024)) as Record<string, unknown>;
         const remoteIp = req.socket.remoteAddress ?? '127.0.0.1';
+        this.rateLimiter.consumeOrThrow(`connect-login:${remoteIp}`, 30, 60_000, 'too many login attempts; retry later');
         const result = this.auth.login(
           {
             deviceName: String(body.deviceName ?? ''),
@@ -364,9 +420,22 @@ export class HostServer {
           origin,
           remoteIp,
         );
+        this.db.recordSecurityAudit({
+          eventType: 'device_login',
+          actorUserId: result.user.id,
+          actorDeviceId: result.deviceId,
+          targetId: result.deviceId,
+          remoteIp,
+          outcome: 'allowed',
+          detail: { platform: result.platform, username: result.user.username },
+        });
         const headers: Record<string, string> = {};
         if (result.platform === 'web') {
-          headers['Set-Cookie'] = cookie(WEB_COOKIE_NAME, result.token, { maxAgeSec: 30 * 86400 });
+          headers['Set-Cookie'] = cookie(WEB_COOKIE_NAME, result.token, {
+            maxAgeSec: 30 * 86400,
+            sameSite: 'Strict',
+            secure: isHttpsRequest(req),
+          });
         }
         sendJson(
           res,
@@ -436,11 +505,19 @@ export class HostServer {
       if (pathname === '/web/api/logout' && method === 'POST') {
         try {
           const auth = this.auth.authenticateDeviceRequest(req);
-          if (auth.device) this.db.revokeDevice(auth.device.id);
+          if (auth.device) {
+            this.db.revokeDevice(auth.device.id);
+            this.boxManager.revokeTicketsForDevice(auth.device.id);
+          }
         } catch {
           // clear cookie regardless
         }
-        sendJson(res, 200, { ok: true }, { 'Set-Cookie': cookie(WEB_COOKIE_NAME, '', { maxAgeSec: 0 }) });
+        sendJson(
+          res,
+          200,
+          { ok: true },
+          { 'Set-Cookie': cookie(WEB_COOKIE_NAME, '', { maxAgeSec: 0, sameSite: 'Strict', secure: isHttpsRequest(req) }) },
+        );
         return;
       }
 
@@ -455,21 +532,132 @@ export class HostServer {
         return;
       }
 
-      /* ---------------------- 4b. Public Canvas Share (/canvas/:token) ---------------------- */
-      const publicCanvasMatch = /^\/canvas\/([A-Za-z0-9_-]{43})$/.exec(pathname);
-      if (publicCanvasMatch && method === 'GET') {
-        const token = publicCanvasMatch[1]!;
+      /* ---------------------- 4b. Invites, OAuth Callback, Federation Incoming ---------------------- */
+      if (pathname === '/api/federation/incoming' && method === 'POST') {
+        await handlePublicFederationIncoming(req, res, this.db);
+        return;
+      }
+
+      if (pathname === '/oauth/callback' && method === 'GET') {
+        const state = url.searchParams.get('state') ?? '';
+        const code = url.searchParams.get('code') ?? '';
+        const result = await this.oauth.completeCallback({ state, code });
+        sendJson(res, 200, result);
+        return;
+      }
+
+      const inviteMatch = /^\/invite\/([^/]+)$/.exec(pathname);
+      if (inviteMatch && (method === 'GET' || method === 'POST')) {
+        const token = decodeURIComponent(inviteMatch[1]!);
+        const invites = this.db.getJsonScope<Array<{
+          id: string;
+          token: string;
+          label?: string;
+          role?: 'admin' | 'member';
+          maxUses?: number;
+          uses?: number;
+          expiresAtMs?: number | null;
+          revokedAtMs?: number | null;
+          createdAtMs: number;
+        }>>('invite_tokens', []);
+        const inv = invites.find((i) => i.token === token);
+        const now = Date.now();
+        if (
+          !inv ||
+          inv.revokedAtMs ||
+          (inv.expiresAtMs && inv.expiresAtMs <= now) ||
+          (typeof inv.maxUses === 'number' && inv.maxUses > 0 && (inv.uses ?? 0) >= inv.maxUses)
+        ) {
+          throw notFound('invite not found or expired');
+        }
+        if (method === 'GET') {
+          sendJson(res, 200, {
+            ok: true,
+            label: inv.label ?? 'Account Invite',
+            role: inv.role === 'admin' ? 'admin' : 'member',
+            authMode: 'account-password',
+            expiresAtMs: inv.expiresAtMs ?? null,
+          });
+          return;
+        }
+        const body = (await readJson(req, 32 * 1024)) as Record<string, unknown>;
+        const username = typeof body.username === 'string' ? body.username.trim() : '';
+        const password = typeof body.password === 'string' ? body.password : '';
+        const displayName = typeof body.displayName === 'string' ? body.displayName.trim() : username;
+        const user = this.auth.createUser({
+          username,
+          displayName,
+          password,
+          role: inv.role === 'admin' ? 'admin' : 'member',
+        });
+        this.db.setJsonScope(
+          'invite_tokens',
+          invites.map((i) => (i.id === inv.id ? { ...i, uses: (i.uses ?? 0) + 1 } : i)),
+        );
+        this.db.recordSecurityAudit({
+          eventType: 'invite_redeemed',
+          actorUserId: user.id,
+          targetId: inv.id,
+          remoteIp: req.socket.remoteAddress ?? null,
+          outcome: 'allowed',
+          detail: { username: user.username, role: user.role },
+        });
+        sendJson(res, 201, {
+          ok: true,
+          user: { id: user.id, username: user.username, displayName: user.displayName, role: user.role },
+        });
+        return;
+      }
+
+      /* ---------------------- 4c. Public Migration Inbox & Canvas Share ---------------------- */
+      const migInboxMatch = /^\/api\/migrate\/inbox\/([^/]+)$/.exec(pathname);
+      if (migInboxMatch && (method === 'GET' || method === 'POST')) {
+        await handlePublicMigrationInbox(req, res, decodeURIComponent(migInboxMatch[1]!), this.db);
+        return;
+      }
+
+      const publicCanvasFrameMatch = /^\/canvas\/([A-Za-z0-9_-]{43})(\/frame)?$/.exec(pathname);
+      if (publicCanvasFrameMatch && method === 'GET') {
+        const token = publicCanvasFrameMatch[1]!;
+        const isFrame = Boolean(publicCanvasFrameMatch[2]) || url.searchParams.get('shell') !== '1';
         const globalSettings = this.db.getJsonScope<Record<string, unknown>>('global', {});
         if (globalSettings.publicCanvasSharingEnabled === false) {
           throw notFound('canvas not found');
         }
-        const row = this.db.db
+        let row = this.db.db
           .prepare("SELECT * FROM canvases WHERE visibility = 'public' AND public_token = ?")
           .get(token) as Record<string, unknown> | undefined;
-        if (!row) throw notFound('canvas not found');
+        let resolvedTitle = row ? String(row.title ?? 'Canvas') : '';
+        let resolvedHtml = row ? String(row.html ?? '') : '';
+        let resolvedVersion = row ? Number(row.version ?? 1) : 1;
+        let resolvedId = row ? String(row.id ?? '') : '';
+        if (!row) {
+          const libPage = this.db.db
+            .prepare('SELECT * FROM library_pages WHERE is_public = 1 AND public_token = ?')
+            .get(token) as Record<string, unknown> | undefined;
+          if (!libPage) throw notFound('canvas not found');
+          resolvedId = String(libPage.id);
+          resolvedTitle = String(libPage.title ?? 'Page');
+          resolvedHtml = `<article style="padding:20px;max-width:760px;margin:0 auto;white-space:pre-wrap;line-height:1.6">${String(libPage.content ?? '').replace(/</g, '&lt;')}</article>`;
+          row = libPage;
+        }
         const theme = url.searchParams.get('theme') === 'dark' ? 'dark' : 'light';
-        const nonce = randomBytes(16).toString('base64');
-        const { html, csp } = renderSandboxedCanvasHtml(String(row.html ?? ''), String(row.title ?? 'Canvas'), theme, nonce);
+        if (!isFrame) {
+          const shell = renderCanvasShellHtml({
+            title: resolvedTitle,
+            frameSrc: `/canvas/${encodeURIComponent(token)}/frame?theme=${theme}`,
+            theme,
+            version: resolvedVersion,
+          });
+          res.writeHead(200, {
+            'Content-Type': 'text/html; charset=utf-8',
+            'Cache-Control': 'no-store',
+            'X-Content-Type-Options': 'nosniff',
+          });
+          res.end(shell);
+          return;
+        }
+        const { html, csp } = renderSandboxedCanvasFrame(resolvedHtml, resolvedTitle, theme, resolvedId);
         res.writeHead(200, {
           'Content-Type': 'text/html; charset=utf-8',
           'Content-Security-Policy': csp,
@@ -512,7 +700,10 @@ export class HostServer {
       }
 
       /* ---------------------- 5. Inbound HMAC / Bearer Webhooks ---------------------- */
-      const hookMatch = /^\/webhooks\/trigger\/([^/]+)$/.exec(pathname);
+      const hookMatch =
+        /^\/webhooks\/trigger\/([^/]+)$/.exec(pathname) ??
+        /^\/hooks\/v1\/([^/]+)$/.exec(pathname) ??
+        /^\/automations\/webhook\/([^/]+)$/.exec(pathname);
       if (hookMatch && method === 'POST') {
         const webhookId = decodeURIComponent(hookMatch[1]!);
         const row = this.db.db.prepare('SELECT * FROM webhooks WHERE id = ?').get(webhookId) as
@@ -669,18 +860,108 @@ export class HostServer {
         return;
       }
 
+      /* ---------------------- 6b. Ticketed Media Stream (?ticket=) ---------------------- */
+      if (pathname === '/local/attachments/stream' && (method === 'GET' || method === 'HEAD')) {
+        const streamTicket = url.searchParams.get('ticket');
+        if (streamTicket && !req.headers.authorization && !req.headers.cookie) {
+          const agentId = url.searchParams.get('agentId') ?? '';
+          const rawPath = url.searchParams.get('path') ?? '';
+          const expStr = url.searchParams.get('exp') ?? '0';
+          const exp = Number(expStr);
+          if (!Number.isFinite(exp) || exp <= Date.now()) {
+            throw forbidden('expired audio stream ticket');
+          }
+          const secret = this.db.getJsonScope<{ key?: string }>('audio_ticket_secret', {}).key ?? '';
+          const expected = secret
+            ? createHmac('sha256', secret).update(`${agentId}|${rawPath}|${expStr}`).digest('hex')
+            : '';
+          if (!expected || expected !== streamTicket) {
+            throw forbidden('invalid audio stream ticket');
+          }
+          const file = this.attachments.resolveAttachmentFile(agentId, rawPath);
+          const download = url.searchParams.get('download') === '1' || url.searchParams.get('disposition') === 'attachment';
+          serveRangeFile(req, res, {
+            absPath: file.absPath,
+            size: file.size,
+            contentType: file.contentType,
+            name: file.name,
+            disposition: download ? 'attachment' : 'inline',
+            cacheControl: 'private, max-age=300',
+          });
+          return;
+        }
+      }
+
       /* ---------------------- 7. Authenticated Device Routes ---------------------- */
       const auth = this.auth.authenticateDeviceRequest(req);
 
-      const canvasFrameMatch = /^\/canvas\/app\/([^/]+)\/frame$/.exec(pathname);
-      if (canvasFrameMatch && method === 'GET') {
-        const canvasId = decodeURIComponent(canvasFrameMatch[1]!);
+      if (pathname === '/web/api/change-password' && method === 'POST') {
+        const body = (await readJson(req, 32 * 1024)) as Record<string, unknown>;
+        const currentPassword = typeof body.currentPassword === 'string' ? body.currentPassword : '';
+        const newPassword = typeof body.newPassword === 'string' ? body.newPassword : '';
+        if (!verifyPassword(currentPassword, auth.user.passwordHash)) {
+          throw new HttpError(403, 'current password is incorrect');
+        }
+        if (newPassword.length < 8 || newPassword.length > 128) {
+          throw badRequest('newPassword must be 8..128 characters');
+        }
+        this.db.updateUserPassword(auth.user.id, hashPassword(newPassword));
+        if (body.revokeOtherDevices === true && auth.device?.id) {
+          this.db.revokeOtherDevices(auth.user.id, auth.device.id);
+        }
+        sendJson(res, 200, { ok: true });
+        return;
+      }
+
+      if (pathname.startsWith('/aiserver.v1.')) {
+        const handledAi = await handleAiServerRoute(req, res, pathname, auth, {
+          db: this.db,
+          auth: this.auth,
+          connectors: this.connectors,
+          boxManager: this.boxManager,
+          rpc: this.rpc,
+        });
+        if (!handledAi) throw notFound(`unknown ConnectRPC route: ${pathname}`);
+        return;
+      }
+
+      const canvasAppMatch = /^\/canvas\/app\/([^/]+)(\/frame)?$/.exec(pathname);
+      if (canvasAppMatch && method === 'GET') {
+        const canvasId = decodeURIComponent(canvasAppMatch[1]!);
+        const isFrame = Boolean(canvasAppMatch[2]);
         const row = this.db.db.prepare('SELECT * FROM canvases WHERE id = ?').get(canvasId) as Record<string, unknown> | undefined;
-        if (!row) throw notFound('canvas not found');
-        this.auth.assertAgentAccess(auth, String(row.agent_id));
+        let title = '';
+        let htmlSrc = '';
+        let version = 1;
+        if (row) {
+          this.auth.assertAgentAccess(auth, String(row.agent_id));
+          title = String(row.title ?? 'Canvas');
+          htmlSrc = String(row.html ?? '');
+          version = Number(row.version ?? 1);
+        } else {
+          const libPage = this.db.db.prepare('SELECT * FROM library_pages WHERE id = ?').get(canvasId) as Record<string, unknown> | undefined;
+          if (!libPage) throw notFound('canvas not found');
+          this.auth.assertAgentAccess(auth, String(libPage.agent_id));
+          title = String(libPage.title ?? 'Page');
+          htmlSrc = `<article style="padding:20px;max-width:760px;margin:0 auto;white-space:pre-wrap;line-height:1.6">${String(libPage.content ?? '').replace(/</g, '&lt;')}</article>`;
+        }
         const theme = url.searchParams.get('theme') === 'dark' ? 'dark' : 'light';
-        const nonce = randomBytes(16).toString('base64');
-        const { html, csp } = renderSandboxedCanvasHtml(String(row.html ?? ''), String(row.title ?? 'Canvas'), theme, nonce);
+        if (!isFrame) {
+          const shell = renderCanvasShellHtml({
+            title,
+            frameSrc: `/canvas/app/${encodeURIComponent(canvasId)}/frame?theme=${theme}`,
+            theme,
+            version,
+          });
+          res.writeHead(200, {
+            'Content-Type': 'text/html; charset=utf-8',
+            'Cache-Control': 'no-store',
+            'X-Content-Type-Options': 'nosniff',
+          });
+          res.end(shell);
+          return;
+        }
+        const { html, csp } = renderSandboxedCanvasFrame(htmlSrc, title, theme, canvasId);
         res.writeHead(200, {
           'Content-Type': 'text/html; charset=utf-8',
           'Content-Security-Policy': csp,
@@ -693,7 +974,8 @@ export class HostServer {
 
       if (pathname.startsWith('/api/')) {
         if (method !== 'POST') throw new HttpError(405, 'method not allowed');
-        const rpcMethod = pathname.slice('/api/'.length);
+        const rawRpcMethod = pathname.slice('/api/'.length);
+        const rpcMethod = rawRpcMethod.startsWith('box:') ? rawRpcMethod.slice(4) : rawRpcMethod;
         const body = await readJson(req, 40 * 1024 * 1024);
         // API_CONTRACT §2.3: sendPrompt body limit 256 KB
         if (rpcMethod === 'sendPrompt' && Number(req.headers['content-length'] ?? '0') > 256 * 1024) {
@@ -705,6 +987,18 @@ export class HostServer {
       }
 
       if (pathname.startsWith('/local/')) {
+        if (
+          pathname.startsWith('/local/audio/') ||
+          pathname === '/local/voice/session' ||
+          pathname === '/local/avatar/generate'
+        ) {
+          this.rateLimiter.consumeOrThrow(
+            `media:${auth.user.id}:${req.socket.remoteAddress ?? ''}`,
+            60,
+            60_000,
+            'media/voice rate limit exceeded',
+          );
+        }
         const handledExt = await handleExtRoutes(req, res, url, auth, {
           db: this.db,
           auth: this.auth,
@@ -727,6 +1021,8 @@ export class HostServer {
             scheduler: this.scheduler,
             attachments: this.attachments,
             voice: this.voice,
+            localExec: this.localExec,
+            oauth: this.oauth,
             linkPreview: this.linkPreview,
             rpc: this.rpc,
             fetchImpl: this.fetchImpl,
@@ -795,12 +1091,19 @@ export class HostServer {
           )
           .run(notificationId, auth.user.id, agentId, 'test', notif.title, notif.body, deepLink, createdAt, Date.now());
         this.bus.publishNotification(auth.user.id, notif);
+        const pushResult = suppressed
+          ? null
+          : await this.push.dispatchToDeviceConfig(
+              auth.device?.pushConfig as Record<string, unknown> | undefined,
+              notif,
+            );
         sendJson(res, 200, {
           ok: true,
           delivered: !suppressed,
           suppressed,
           ...(suppressed ? { reason: 'foreground' } : {}),
           provider: String(auth.device?.pushConfig?.provider ?? 'sse'),
+          ...(pushResult ? { pushResult } : {}),
           notificationId,
         });
         return;

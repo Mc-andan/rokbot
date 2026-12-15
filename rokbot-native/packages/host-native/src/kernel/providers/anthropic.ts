@@ -73,14 +73,25 @@ function buildMessagesAndSystem(messages: ChatMessage[]): {
         break;
       }
       case 'assistant': {
-        if (!m.toolCalls || m.toolCalls.length === 0) {
+        if ((!m.toolCalls || m.toolCalls.length === 0) && (!m.thinkingBlocks || m.thinkingBlocks.length === 0)) {
           mapped.push({ role: 'assistant', content: m.content });
         } else {
           const blocks: Record<string, unknown>[] = [];
+          if (m.thinkingBlocks && m.thinkingBlocks.length > 0) {
+            for (const tb of m.thinkingBlocks) {
+              if (tb.thinking) {
+                blocks.push({
+                  type: 'thinking',
+                  thinking: tb.thinking,
+                  ...(tb.signature ? { signature: tb.signature } : {}),
+                });
+              }
+            }
+          }
           if (m.content !== '') {
             blocks.push({ type: 'text', text: m.content });
           }
-          for (const tc of m.toolCalls) {
+          for (const tc of m.toolCalls ?? []) {
             blocks.push({
               type: 'tool_use',
               id: tc.id,
@@ -155,6 +166,7 @@ function isRetryableStreamError(data: Record<string, unknown>): boolean {
 class AnthropicDecoder implements StreamDecoder {
   finished = false;
   private readonly pendingBlocks = new Map<number, PendingToolBlock>();
+  private readonly pendingThinking = new Map<number, { thinking: string; signature: string }>();
   private sawToolUse = false;
   private stopReason: unknown;
   private usage: Usage | undefined;
@@ -222,11 +234,15 @@ class AnthropicDecoder implements StreamDecoder {
               return [{ type: 'text', delta: block.text }];
             }
             return [];
-          case 'thinking':
-            if (typeof block.thinking === 'string' && block.thinking.length > 0) {
-              return [{ type: 'reasoning', delta: block.thinking }];
+          case 'thinking': {
+            const sig = typeof block.signature === 'string' ? block.signature : '';
+            const txt = typeof block.thinking === 'string' ? block.thinking : '';
+            this.pendingThinking.set(index, { thinking: txt, signature: sig });
+            if (txt.length > 0) {
+              return [{ type: 'reasoning', delta: txt }];
             }
             return [];
+          }
           default:
             return [];
         }
@@ -242,11 +258,23 @@ class AnthropicDecoder implements StreamDecoder {
               return [{ type: 'text', delta: delta.text }];
             }
             return [];
-          case 'thinking_delta':
+          case 'thinking_delta': {
             if (typeof delta.thinking === 'string' && delta.thinking.length > 0) {
+              const cur = this.pendingThinking.get(index) ?? { thinking: '', signature: '' };
+              cur.thinking += delta.thinking;
+              this.pendingThinking.set(index, cur);
               return [{ type: 'reasoning', delta: delta.thinking }];
             }
             return [];
+          }
+          case 'signature_delta': {
+            if (typeof delta.signature === 'string' && delta.signature.length > 0) {
+              const cur = this.pendingThinking.get(index) ?? { thinking: '', signature: '' };
+              cur.signature += delta.signature;
+              this.pendingThinking.set(index, cur);
+            }
+            return [];
+          }
           case 'input_json_delta': {
             const pending = this.pendingBlocks.get(index);
             if (pending && typeof delta.partial_json === 'string') {
@@ -261,6 +289,14 @@ class AnthropicDecoder implements StreamDecoder {
 
       case 'content_block_stop': {
         const index = typeof data.index === 'number' ? data.index : 0;
+        const think = this.pendingThinking.get(index);
+        if (think) {
+          this.pendingThinking.delete(index);
+          if (think.signature) {
+            return [{ type: 'reasoning-signature', signature: think.signature, thinking: think.thinking }];
+          }
+          return [];
+        }
         const pending = this.pendingBlocks.get(index);
         if (!pending) return [];
         this.pendingBlocks.delete(index);

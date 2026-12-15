@@ -22,14 +22,15 @@ type FakeEvent struct {
 
 // FakeBackend is an in-memory GUI backend for unit tests and non-Linux hosts.
 type FakeBackend struct {
-	mu      sync.Mutex
-	display string
-	width   int
-	height  int
-	cursor  Point
-	buttons map[string]bool
-	windows []Window
-	Events  []FakeEvent
+	mu        sync.Mutex
+	display   string
+	width     int
+	height    int
+	cursor    Point
+	buttons   map[string]bool
+	clipboard string
+	windows   []Window
+	Events    []FakeEvent
 }
 
 // NewFake creates a FakeBackend with the given display name and resolution.
@@ -205,6 +206,20 @@ func (f *FakeBackend) TypeText(_ context.Context, text string, delayMs int) erro
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.Events = append(f.Events, FakeEvent{Kind: "keyboard.type", Args: map[string]any{"text": text, "delayMs": delayMs}})
+	return nil
+}
+
+func (f *FakeBackend) ClipboardGet(_ context.Context) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.clipboard, nil
+}
+
+func (f *FakeBackend) ClipboardSet(_ context.Context, text string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.clipboard = text
+	f.Events = append(f.Events, FakeEvent{Kind: "clipboard.set", Args: map[string]any{"text": text}})
 	return nil
 }
 

@@ -76,11 +76,68 @@ export function parseCookies(header: string | undefined): Record<string, string>
   return out;
 }
 
-export function cookie(name: string, value: string, opts: { maxAgeSec?: number; path?: string; httpOnly?: boolean } = {}): string {
-  const parts = [`${name}=${encodeURIComponent(value)}`, `Path=${opts.path ?? '/'}`, 'SameSite=Strict'];
+export function cookie(
+  name: string,
+  value: string,
+  opts: { maxAgeSec?: number; path?: string; httpOnly?: boolean; sameSite?: 'Strict' | 'Lax' | 'None'; secure?: boolean } = {},
+): string {
+  const parts = [`${name}=${encodeURIComponent(value)}`, `Path=${opts.path ?? '/'}`, `SameSite=${opts.sameSite ?? 'Strict'}`];
   if (opts.httpOnly !== false) parts.push('HttpOnly');
+  if (opts.secure) parts.push('Secure');
   if (opts.maxAgeSec !== undefined) parts.push(`Max-Age=${opts.maxAgeSec}`);
   return parts.join('; ');
+}
+
+export function isHttpsRequest(req: IncomingMessage): boolean {
+  const xf = req.headers['x-forwarded-proto'];
+  if (typeof xf === 'string' && xf.split(',')[0]?.trim().toLowerCase() === 'https') return true;
+  return Boolean((req.socket as { encrypted?: boolean } | undefined)?.encrypted);
+}
+
+/**
+ * Validates HTTP `Origin` against the request `Host` (same-origin), loopback origins,
+ * native app shells (`app://`, `capacitor://`, `file://`), or configured `ROKBOT_CORS_ORIGINS`.
+ */
+export function resolveAllowedCorsOrigin(req: IncomingMessage, extraAllowlist: readonly string[] = []): string | null {
+  const rawOrigin = req.headers.origin;
+  if (typeof rawOrigin !== 'string' || !rawOrigin.trim()) return null;
+  const origin = rawOrigin.trim();
+  if (origin === 'null') return null;
+
+  const hostHeader = typeof req.headers.host === 'string' ? req.headers.host.trim().toLowerCase() : '';
+  try {
+    const parsed = new URL(origin);
+    if (parsed.protocol === 'app:' || parsed.protocol === 'capacitor:' || parsed.protocol === 'file:') {
+      return origin;
+    }
+    if (hostHeader && parsed.host.toLowerCase() === hostHeader) {
+      return origin;
+    }
+    const hostname = parsed.hostname.toLowerCase();
+    if (hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '::1' || hostname === '[::1]') {
+      return origin;
+    }
+  } catch {
+    return null;
+  }
+
+  const configured = (process.env.ROKBOT_CORS_ORIGINS ?? '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  for (const allowed of [...extraAllowlist, ...configured]) {
+    if (allowed === origin) return origin;
+  }
+  return null;
+}
+
+/** Ensures browser `Origin` (when present) matches host/loopback for sensitive mutations. */
+export function assertSafeMutationOrigin(req: IncomingMessage): void {
+  const rawOrigin = req.headers.origin;
+  if (typeof rawOrigin !== 'string' || !rawOrigin.trim()) return;
+  if (!resolveAllowedCorsOrigin(req)) {
+    throw forbidden('origin not allowed');
+  }
 }
 
 /* ------------------------------ arg helpers ------------------------------ */

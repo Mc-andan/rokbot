@@ -52,6 +52,7 @@ type forkInstance struct {
 	srv     *http.Server
 	ln      net.Listener
 	xvnc    *exec.Cmd
+	openbox *exec.Cmd
 }
 
 // Manager implements server.ForkManager.
@@ -166,6 +167,7 @@ func (m *Manager) HandleCreate(w http.ResponseWriter, r *http.Request) error {
 
 	var displayPtr, tokenPtr *string
 	var xvncCmd *exec.Cmd
+	var openboxCmd *exec.Cmd
 	var winBackend gui.Backend
 	defaultEnv := map[string]string{"ROKBOT_FORK_ID": strconv.Itoa(id)}
 
@@ -188,6 +190,7 @@ func (m *Manager) HandleCreate(w http.ResponseWriter, r *http.Request) error {
 				return fmt.Errorf("start display %s: %w", disp, serr)
 			}
 			xvncCmd = cmd
+			openboxCmd = startForkOpenbox(disp)
 			winBackend = gui.NewX11(disp)
 		}
 	}
@@ -243,6 +246,7 @@ func (m *Manager) HandleCreate(w http.ResponseWriter, r *http.Request) error {
 		srv:     srv,
 		ln:      ln,
 		xvnc:    xvncCmd,
+		openbox: openboxCmd,
 	}
 	m.forks[id] = inst
 	_ = m.writeVNCTokensLocked()
@@ -291,6 +295,38 @@ func (m *Manager) HandleDelete(w http.ResponseWriter, r *http.Request, id int) e
 	return nil
 }
 
+// HandlePark handles POST /v1/forks/{id}/park.
+func (m *Manager) HandlePark(w http.ResponseWriter, r *http.Request, id int) error {
+	if r.Method != http.MethodPost {
+		return httpx.Errorf(http.StatusMethodNotAllowed, httpx.CodeMethodNotAllowed, "POST required")
+	}
+	var req struct {
+		Parked *bool `json:"parked"`
+	}
+	if r.Body != nil {
+		_ = httpx.DecodeJSON(r, &req, 4096)
+	}
+	parked := true
+	if req.Parked != nil {
+		parked = *req.Parked
+	}
+	m.mu.Lock()
+	inst := m.forks[id]
+	if inst == nil {
+		m.mu.Unlock()
+		return httpx.NotFound("fork %d not found", id)
+	}
+	inst.summary.Parked = parked
+	summary := inst.summary
+	m.mu.Unlock()
+
+	if parked && inst.execSvc != nil {
+		inst.execSvc.KillAll()
+	}
+	httpx.WriteJSON(w, http.StatusOK, summary)
+	return nil
+}
+
 func (m *Manager) destroy(id int, purge bool) error {
 	m.mu.Lock()
 	inst := m.forks[id]
@@ -308,6 +344,10 @@ func (m *Manager) destroy(id int, purge bool) error {
 	_ = inst.ln.Close()
 	inst.execSvc.KillAll()
 
+	if inst.openbox != nil && inst.openbox.Process != nil {
+		_ = inst.openbox.Process.Kill()
+		_, _ = inst.openbox.Process.Wait()
+	}
 	if inst.xvnc != nil && inst.xvnc.Process != nil {
 		_ = inst.xvnc.Process.Kill()
 		_, _ = inst.xvnc.Process.Wait()
@@ -361,6 +401,34 @@ func parseDisplayNum(d string, fallback int) int {
 	return n
 }
 
+func scrubbedChildEnv(extra ...string) []string {
+	raw := os.Environ()
+	out := make([]string, 0, len(raw)+len(extra))
+	for _, entry := range raw {
+		if strings.HasPrefix(entry, "BOXD_TOKEN=") || strings.HasPrefix(entry, "BOXD_TOKEN_FILE=") {
+			continue
+		}
+		out = append(out, entry)
+	}
+	return append(out, extra...)
+}
+
+func startForkOpenbox(disp string) *exec.Cmd {
+	var cmd *exec.Cmd
+	if _, err := exec.LookPath("dbus-launch"); err == nil {
+		cmd = exec.Command("dbus-launch", "--exit-with-session", "openbox")
+	} else if _, err := exec.LookPath("openbox"); err == nil {
+		cmd = exec.Command("openbox")
+	} else {
+		return nil
+	}
+	cmd.Env = scrubbedChildEnv("DISPLAY=" + disp)
+	if err := cmd.Start(); err != nil {
+		return nil
+	}
+	return cmd
+}
+
 func startXvnc(bin string, dispNum, width, height int) (*exec.Cmd, error) {
 	disp := fmt.Sprintf(":%d", dispNum)
 	rfbPort := strconv.Itoa(5900 + dispNum)
@@ -373,6 +441,7 @@ func startXvnc(bin string, dispNum, width, height int) (*exec.Cmd, error) {
 		"-SecurityTypes", "None",
 		"-AlwaysShared",
 	)
+	cmd.Env = scrubbedChildEnv()
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}

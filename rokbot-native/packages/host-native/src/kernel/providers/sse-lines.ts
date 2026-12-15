@@ -132,6 +132,7 @@ export interface DriveOptions {
   headers: Record<string, string>;
   payload: unknown;
   signal?: AbortSignal;
+  idleTimeoutMs?: number;
 }
 
 export function joinUrl(baseUrl: string, path: string): string {
@@ -260,21 +261,49 @@ export async function* driveSseStream(opts: DriveOptions, decoder: StreamDecoder
     throw new ProviderError('Upstream returned an empty body', res.status, true, providerId);
   }
 
+  const idleTimeoutMs = opts.idleTimeoutMs ?? 90_000;
+  let idleTimedOut = false;
+  const combinedController = new AbortController();
+  const onCallerAbort = () => combinedController.abort();
+  signal?.addEventListener('abort', onCallerAbort, { once: true });
+
+  let idleTimer: ReturnType<typeof setTimeout> | null = null;
+  const resetIdleTimer = () => {
+    if (idleTimer) clearTimeout(idleTimer);
+    if (idleTimeoutMs > 0) {
+      idleTimer = setTimeout(() => {
+        idleTimedOut = true;
+        combinedController.abort();
+      }, idleTimeoutMs);
+    }
+  };
+  resetIdleTimer();
+
   try {
     for await (const ev of parseSse(res.body)) {
-      if (signal?.aborted) break;
+      resetIdleTimer();
+      if (combinedController.signal.aborted) break;
       for (const out of decoder.push(ev)) yield out;
       if (decoder.finished) break;
     }
   } catch (e) {
     if (e instanceof ProviderError) throw e;
+    if (idleTimedOut && !signal?.aborted) {
+      throw new ProviderError(`Stream idle timeout after ${idleTimeoutMs}ms`, 504, true, providerId);
+    }
     if (isAbortError(e, signal)) {
       yield cancelled;
       return;
     }
     throw new ProviderError(`Stream error: ${describe(e)}`, null, true, providerId);
+  } finally {
+    if (idleTimer) clearTimeout(idleTimer);
+    signal?.removeEventListener('abort', onCallerAbort);
   }
 
+  if (idleTimedOut && !signal?.aborted) {
+    throw new ProviderError(`Stream idle timeout after ${idleTimeoutMs}ms`, 504, true, providerId);
+  }
   if (signal?.aborted) {
     yield cancelled;
     return;

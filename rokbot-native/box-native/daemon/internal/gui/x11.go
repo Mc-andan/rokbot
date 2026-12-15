@@ -45,9 +45,21 @@ func (x *X11Backend) Available(ctx context.Context) bool {
 	return err == nil
 }
 
+func scrubbedX11Env(display string) []string {
+	raw := os.Environ()
+	out := make([]string, 0, len(raw)+1)
+	for _, entry := range raw {
+		if strings.HasPrefix(entry, "BOXD_TOKEN=") || strings.HasPrefix(entry, "BOXD_TOKEN_FILE=") || strings.HasPrefix(entry, "DISPLAY=") {
+			continue
+		}
+		out = append(out, entry)
+	}
+	return append(out, "DISPLAY="+display)
+}
+
 func (x *X11Backend) run(ctx context.Context, name string, args ...string) (string, string, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
-	cmd.Env = append(os.Environ(), "DISPLAY="+x.display)
+	cmd.Env = scrubbedX11Env(x.display)
 	var outBuf, errBuf bytes.Buffer
 	cmd.Stdout = &outBuf
 	cmd.Stderr = &errBuf
@@ -268,9 +280,58 @@ func (x *X11Backend) Key(ctx context.Context, keys []string) error {
 	return err
 }
 
+func hasNonASCII(s string) bool {
+	for _, r := range s {
+		if r > 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
 func (x *X11Backend) TypeText(ctx context.Context, text string, delayMs int) error {
+	if hasNonASCII(text) {
+		if err := x.ClipboardSet(ctx, text); err == nil {
+			if _, _, kerr := x.run(ctx, "xdotool", "key", "--clearmodifiers", "ctrl+v"); kerr == nil {
+				return nil
+			}
+		}
+	}
 	_, _, err := x.run(ctx, "xdotool", "type", "--clearmodifiers", "--delay", strconv.Itoa(delayMs), "--", text)
 	return err
+}
+
+func (x *X11Backend) ClipboardGet(ctx context.Context) (string, error) {
+	if _, err := exec.LookPath("xclip"); err != nil {
+		return "", httpx.Errorf(http.StatusNotImplemented, httpx.CodeUnsupported, "xclip is not installed")
+	}
+	out, _, err := x.run(ctx, "xclip", "-selection", "clipboard", "-o")
+	if err != nil {
+		// Empty clipboard exits non-zero in xclip when CLIPBOARD target has no owner.
+		return "", nil
+	}
+	return out, nil
+}
+
+func (x *X11Backend) ClipboardSet(ctx context.Context, text string) error {
+	if _, err := exec.LookPath("xclip"); err != nil {
+		return httpx.Errorf(http.StatusNotImplemented, httpx.CodeUnsupported, "xclip is not installed")
+	}
+	cmd := exec.CommandContext(ctx, "xclip", "-selection", "clipboard", "-i")
+	cmd.Env = scrubbedX11Env(x.display)
+	cmd.Stdin = strings.NewReader(text)
+	// xclip forks a background selection owner that keeps stdout/stderr open;
+	// attach /dev/null instead of bytes.Buffer so cmd.Run() does not block forever.
+	devNull, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+	if err == nil {
+		defer devNull.Close()
+		cmd.Stdout = devNull
+		cmd.Stderr = devNull
+	}
+	if err := cmd.Run(); err != nil {
+		return formatErr("xclip", err, "")
+	}
+	return nil
 }
 
 func (x *X11Backend) Windows(ctx context.Context) ([]Window, error) {

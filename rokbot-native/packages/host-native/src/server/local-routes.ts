@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { createHmac, randomBytes } from 'node:crypto';
 import os from 'node:os';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import {
@@ -11,6 +11,7 @@ import { hashPassword, verifyPassword } from '../auth/passwords.js';
 import { ADMIN_COOKIE_NAME, type AuthContext, type AuthService } from '../auth/service.js';
 import type { BoxManager } from '../box/client.js';
 import type { ConnectorsManager } from '../connectors/manager.js';
+import type { OAuthPkceManager } from '../connectors/oauth.js';
 import { handleConnectorRoutes } from '../connectors/routes.js';
 import { getPluginEngine } from '../plugins/engine.js';
 import { handlePluginRoutes } from '../plugins/routes.js';
@@ -26,8 +27,13 @@ import { badRequest, conflict, forbidden, HttpError, notFound, parseCookies, rea
 import { newToken, sha256Hex, uuid } from '../util/ids.js';
 import { generateArtisticAvatarPng } from '../util/png.js';
 import { serveRangeFile, type AttachmentService } from './attachments.js';
+import { compileCanvasTsx } from './canvas-compiler.js';
 import { generateMediaImage, getVoiceOptions, transcribeAudio } from './external-services.js';
+import { handleFederationLocalRoutes } from './federation.js';
 import type { LinkPreviewService } from './link-preview.js';
+import { handleLocalExecRoutes, type LocalExecBridge } from './local-exec.js';
+import { executeMigrationImport, parseMigrationPayload, type ParsedMigrationPackage } from './migrate.js';
+import { handleShareRoutes } from './sharing.js';
 import { HOST_VERSION, type RpcRouter } from './rpc.js';
 import * as voiceModule from './voice.js';
 import { handleR24ParityRoute } from './r24-routes.js';
@@ -53,6 +59,8 @@ export interface LocalDeps {
   scheduler: AutomationScheduler;
   attachments: AttachmentService;
   voice: VoiceGateway;
+  localExec?: LocalExecBridge;
+  oauth?: OAuthPkceManager;
   linkPreview: LinkPreviewService;
   rpc: RpcRouter;
   fetchImpl?: FetchLike;
@@ -1266,6 +1274,24 @@ export async function handleLocalRoute(
     return true;
   }
 
+  if (pathname === '/local/audio/ticket' && method === 'POST') {
+    const body = (await readJson(req, 32 * 1024)) as Record<string, unknown>;
+    const agentId = String(body.agentId ?? '');
+    const rawPath = String(body.path ?? '');
+    deps.auth.assertAgentAccess(auth, agentId);
+    deps.attachments.resolveAttachmentFile(agentId, rawPath);
+    let secret = deps.db.getJsonScope<{ key?: string }>('audio_ticket_secret', {}).key;
+    if (!secret) {
+      secret = newToken();
+      deps.db.setJsonScope('audio_ticket_secret', { key: secret });
+    }
+    const exp = String(Date.now() + 5 * 60 * 1000);
+    const ticket = createHmac('sha256', secret).update(`${agentId}|${rawPath}|${exp}`).digest('hex');
+    const streamUrl = `/local/attachments/stream?agentId=${encodeURIComponent(agentId)}&path=${encodeURIComponent(rawPath)}&exp=${exp}&ticket=${encodeURIComponent(ticket)}`;
+    sendJson(res, 200, { ok: true, ticket, exp: Number(exp), streamUrl });
+    return true;
+  }
+
   if (pathname === '/local/attachments/stream' && (method === 'GET' || method === 'HEAD')) {
     const agentId = url.searchParams.get('agentId') ?? '';
     const rawPath = url.searchParams.get('path') ?? '';
@@ -1402,6 +1428,9 @@ export async function handleLocalRoute(
       html: String(r.html),
       visibility,
       publicToken,
+      version: Number(r.version ?? 1),
+      publishedAtMs: r.published_at_ms !== null && r.published_at_ms !== undefined ? Number(r.published_at_ms) : null,
+      hasSourceTsx: Boolean(r.source_tsx),
       appUrl: `${origin}/canvas/app/${encodeURIComponent(id)}`,
       publicUrl: visibility === 'public' && publicToken ? `${origin}/canvas/${publicToken}` : null,
       createdAtMs: Number(r.created_at_ms),
@@ -1438,7 +1467,12 @@ export async function handleLocalRoute(
     const agentId = String(body.agentId ?? '');
     deps.auth.assertAgentAccess(auth, agentId);
     const title = String(body.title ?? '').trim() || 'Untitled Canvas';
-    const html = typeof body.html === 'string' ? body.html : '';
+    const sourceTsx = typeof body.sourceTsx === 'string' ? body.sourceTsx : typeof body.tsx === 'string' ? body.tsx : null;
+    let html = typeof body.html === 'string' ? body.html : '';
+    if (sourceTsx) {
+      const compiled = await compileCanvasTsx(sourceTsx, title);
+      html = compiled.html;
+    }
     const vis = body.visibility === 'public' ? 'public' : 'private';
     const settings = deps.db.getHostSettings(auth.user.id) as Record<string, unknown>;
     if (vis === 'public' && settings.publicCanvasSharingEnabled === false) {
@@ -1447,12 +1481,13 @@ export async function handleLocalRoute(
     const id = `cnv-${uuid().slice(0, 12)}`;
     const now = Date.now();
     const token = vis === 'public' ? newToken() : null;
+    const publishedAtMs = vis === 'public' ? now : null;
     deps.db.db
       .prepare(
-        `INSERT INTO canvases (id, agent_id, user_id, title, html, visibility, public_token, created_at_ms, updated_at_ms)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO canvases (id, agent_id, user_id, title, html, source_tsx, version, published_at_ms, visibility, public_token, created_at_ms, updated_at_ms)
+         VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)`,
       )
-      .run(id, agentId, auth.user.id, title, html, vis, token, now, now);
+      .run(id, agentId, auth.user.id, title, html, sourceTsx, publishedAtMs, vis, token, now, now);
     const created = deps.db.db.prepare('SELECT * FROM canvases WHERE id = ?').get(id) as Record<string, unknown>;
     sendJson(res, 201, { ok: true, canvas: mapCanvasRow(created) });
     return true;
@@ -1473,10 +1508,22 @@ export async function handleLocalRoute(
     if (!sub && (method === 'PUT' || method === 'PATCH')) {
       const body = (await readJson(req, 4 * 1024 * 1024)) as Record<string, unknown>;
       const nextTitle = typeof body.title === 'string' && body.title.trim() ? body.title.trim() : String(row.title);
-      const nextHtml = typeof body.html === 'string' ? body.html : String(row.html);
+      const nextSourceTsx =
+        typeof body.sourceTsx === 'string'
+          ? body.sourceTsx
+          : typeof body.tsx === 'string'
+            ? body.tsx
+            : row.source_tsx
+              ? String(row.source_tsx)
+              : null;
+      let nextHtml = typeof body.html === 'string' ? body.html : String(row.html);
+      if (typeof body.sourceTsx === 'string' || typeof body.tsx === 'string') {
+        const compiled = await compileCanvasTsx(nextSourceTsx ?? '', nextTitle);
+        nextHtml = compiled.html;
+      }
       deps.db.db
-        .prepare('UPDATE canvases SET title = ?, html = ?, updated_at_ms = ? WHERE id = ?')
-        .run(nextTitle, nextHtml, Date.now(), canvasId);
+        .prepare('UPDATE canvases SET title = ?, html = ?, source_tsx = ?, version = COALESCE(version, 1) + 1, updated_at_ms = ? WHERE id = ?')
+        .run(nextTitle, nextHtml, nextSourceTsx, Date.now(), canvasId);
       const updated = deps.db.db.prepare('SELECT * FROM canvases WHERE id = ?').get(canvasId) as Record<string, unknown>;
       sendJson(res, 200, { ok: true, canvas: mapCanvasRow(updated) });
       return true;
@@ -1495,9 +1542,10 @@ export async function handleLocalRoute(
         throw forbidden('public canvas sharing disabled');
       }
       const token = vis === 'public' ? (row.public_token ? String(row.public_token) : newToken()) : null;
+      const pubAt = vis === 'public' ? (row.published_at_ms ? Number(row.published_at_ms) : Date.now()) : null;
       deps.db.db
-        .prepare('UPDATE canvases SET visibility = ?, public_token = ?, updated_at_ms = ? WHERE id = ?')
-        .run(vis, token, Date.now(), canvasId);
+        .prepare('UPDATE canvases SET visibility = ?, public_token = ?, published_at_ms = ?, updated_at_ms = ? WHERE id = ?')
+        .run(vis, token, pubAt, Date.now(), canvasId);
       const updated = deps.db.db.prepare('SELECT * FROM canvases WHERE id = ?').get(canvasId) as Record<string, unknown>;
       sendJson(res, 200, { canvas: mapCanvasRow(updated) });
       return true;
@@ -1507,10 +1555,11 @@ export async function handleLocalRoute(
       if (settings.publicCanvasSharingEnabled === false) {
         throw forbidden('public canvas sharing disabled');
       }
+      const now = Date.now();
       const token = newToken();
       deps.db.db
-        .prepare("UPDATE canvases SET visibility = 'public', public_token = ?, updated_at_ms = ? WHERE id = ?")
-        .run(token, Date.now(), canvasId);
+        .prepare("UPDATE canvases SET visibility = 'public', public_token = ?, published_at_ms = COALESCE(published_at_ms, ?), updated_at_ms = ? WHERE id = ?")
+        .run(token, now, now, canvasId);
       const updated = deps.db.db.prepare('SELECT * FROM canvases WHERE id = ?').get(canvasId) as Record<string, unknown>;
       sendJson(res, 200, { canvas: mapCanvasRow(updated) });
       return true;
@@ -2552,15 +2601,46 @@ export async function handleLocalRoute(
     return true;
   }
 
+  const migUploadMatch = /^\/local\/migrate\/upload\/([^/]+)$/.exec(pathname);
+  if (migUploadMatch && method === 'POST') {
+    const tokenId = decodeURIComponent(migUploadMatch[1]!);
+    const tokens = deps.db.getJsonScope<Record<string, unknown>[]>(`migrate_tokens:${auth.user.id}`, []);
+    const tok = tokens.find((t) => t.id === tokenId);
+    const rawBuf = await readBody(req, 32 * 1024 * 1024);
+    const pkg = parseMigrationPayload(
+      rawBuf,
+      String(req.headers['content-type'] ?? ''),
+      tokenId,
+      String(tok?.scope ?? 'single'),
+      String(tok?.label ?? 'Uploaded Migration Package'),
+    );
+    const packages = deps.db.getJsonScope<ParsedMigrationPackage[]>(`migrate_packages:${auth.user.id}`, []);
+    packages.unshift(pkg);
+    deps.db.setJsonScope(`migrate_packages:${auth.user.id}`, packages);
+    if (tok) {
+      deps.db.setJsonScope(
+        `migrate_tokens:${auth.user.id}`,
+        tokens.map((t) => (t.id === tokenId ? { ...t, uploads: Number(t.uploads ?? 0) + 1 } : t)),
+      );
+    }
+    sendJson(res, 201, { ok: true, package: pkg });
+    return true;
+  }
+
   const migPkgMatch = /^\/local\/migrate\/packages\/([^/]+)(\/import)?$/.exec(pathname);
   if (migPkgMatch) {
     const pkgId = decodeURIComponent(migPkgMatch[1]!);
-    const packages = deps.db.getJsonScope<Record<string, unknown>[]>(`migrate_packages:${auth.user.id}`, []);
+    const packages = deps.db.getJsonScope<ParsedMigrationPackage[]>(`migrate_packages:${auth.user.id}`, []);
     const pkg = packages.find((p) => p.id === pkgId);
     if (!pkg) throw notFound(`migration package not found: ${pkgId}`);
     if (migPkgMatch[2] === '/import' && method === 'POST') {
-      await readJson(req, 256 * 1024);
-      sendJson(res, 200, { ok: true, id: pkgId, bots: [], secrets: [] });
+      const body = (await readJson(req, 256 * 1024).catch(() => ({}))) as Record<string, unknown>;
+      const result = executeMigrationImport(deps.db, auth.user.id, pkg, {
+        mergeUserMemory: body.mergeUserMemory !== false,
+        selectedBotKeys: Array.isArray(body.selectedBotKeys) ? body.selectedBotKeys.map(String) : undefined,
+      });
+      deps.bus.publishAgentsSnapshot(auth.user.id);
+      sendJson(res, 200, { ok: true, id: pkgId, ...result, secrets: [] });
       return true;
     }
     if (method === 'GET') {
@@ -3056,7 +3136,7 @@ export async function handleLocalRoute(
       sendJson(res, 200, { servers: deps.connectors.listInstalled() });
       return true;
     }
-    if (rpcMethod === 'SetRokBotMcpToolPermissions') {
+    if (rpcMethod === 'SetRokBotMcpToolPermissions' || rpcMethod === 'SetGrokBotMcpToolPermissions') {
       const agentId = typeof body.agentId === 'string' && body.agentId.trim() ? body.agentId.trim() : 'main';
       deps.auth.assertAgentAccess(auth, agentId);
       const permissions = deps.connectors.setBotToolPermissions(
@@ -3147,10 +3227,26 @@ export async function handleLocalRoute(
     throw notFound(`unknown mobile-rpc method: ${rpcMethod}`);
   }
 
+  if (pathname === '/local/app-intents' && method === 'GET') {
+    sendJson(res, 200, {
+      ok: true,
+      intents: [
+        { name: 'ListGrokBotAgents', description: 'List accessible bots and status summaries' },
+        { name: 'UpdateGrokBotAgent', description: 'Update bot title, instructions, or notification flags' },
+        { name: 'SendGrokBotUserMessage', description: 'Send a prompt message to a bot' },
+        { name: 'GetGrokBotSendStatus', description: 'Check prompt acceptance status by clientNonce' },
+        { name: 'RunGrokBotRoutine', description: 'Trigger an automation routine by agentId and automationId' },
+        { name: 'StartGrokBotVoiceCall', description: 'Return voice call URL & state for a bot' },
+      ],
+    });
+    return true;
+  }
+
   const appIntentMatch = /^\/local\/app-intents\/([^/]+)$/.exec(pathname);
   if (appIntentMatch && method === 'POST') {
-    const intentMethod = decodeURIComponent(appIntentMatch[1]!);
+    const intentParam = decodeURIComponent(appIntentMatch[1]!);
     const body = (await readJson(req, 128 * 1024)) as Record<string, unknown>;
+    const intentMethod = intentParam === 'execute' && typeof body.intent === 'string' ? body.intent : intentParam;
     if (intentMethod === 'ListGrokBotAgents') {
       const recs = deps.db.listAgentRecordsForUser(auth.user.id, auth.user.role);
       sendJson(res, 200, { agents: recs.map((r) => deps.db.toAgentSummary(r, true)) });
@@ -3171,7 +3267,80 @@ export async function handleLocalRoute(
       sendJson(res, 200, resData);
       return true;
     }
+    if (intentMethod === 'RunGrokBotRoutine') {
+      const resData = await deps.rpc.dispatch('runAgentAutomationNow', body, auth, req);
+      sendJson(res, 200, resData ?? { ok: true });
+      return true;
+    }
+    if (intentMethod === 'StartGrokBotVoiceCall') {
+      const agentId = String(body.agentId ?? body.id ?? 'main');
+      deps.auth.assertAgentAccess(auth, agentId);
+      sendJson(res, 200, { ok: true, agentId, wsPath: `/local/voice/realtime?agentId=${encodeURIComponent(agentId)}` });
+      return true;
+    }
     throw notFound(`unknown app-intent method: ${intentMethod}`);
+  }
+
+  if (deps.localExec && pathname.startsWith('/local/exec/')) {
+    const handled = await handleLocalExecRoutes(req, res, url, auth, deps.localExec, deps.auth);
+    if (handled) return true;
+  }
+
+  if (pathname.startsWith('/local/federation/')) {
+    const handled = await handleFederationLocalRoutes(req, res, url, auth, deps.db, deps.fetchImpl);
+    if (handled) return true;
+  }
+
+  if (pathname.startsWith('/local/share/')) {
+    const handled = await handleShareRoutes(req, res, url, auth, deps.db, deps.auth);
+    if (handled) return true;
+  }
+
+  if (deps.oauth && pathname.startsWith('/local/oauth/')) {
+    if (pathname === '/local/oauth/start' && method === 'POST') {
+      const body = (await readJson(req, 32 * 1024)) as Record<string, unknown>;
+      const connectorId = String(body.connectorId ?? '').trim();
+      const authorizeUrl = String(body.authorizeUrl ?? '').trim();
+      const clientId = String(body.clientId ?? '').trim();
+      const redirectUri = String(body.redirectUri ?? `${origin}/oauth/callback`).trim();
+      if (!connectorId || !authorizeUrl || !clientId) {
+        throw badRequest('connectorId, authorizeUrl, and clientId are required');
+      }
+      sendJson(
+        res,
+        200,
+        deps.oauth.startAuthorization({
+          userId: auth.user.id,
+          connectorId,
+          authorizeUrl,
+          tokenUrl: typeof body.tokenUrl === 'string' ? body.tokenUrl : undefined,
+          clientId,
+          redirectUri,
+          scopes: Array.isArray(body.scopes) ? body.scopes.map(String) : undefined,
+        }),
+      );
+      return true;
+    }
+    if (pathname === '/local/oauth/callback' && method === 'POST') {
+      const body = (await readJson(req, 32 * 1024)) as Record<string, unknown>;
+      const result = await deps.oauth.completeCallback({
+        state: String(body.state ?? ''),
+        code: String(body.code ?? ''),
+        label: typeof body.label === 'string' ? body.label : undefined,
+      });
+      sendJson(res, 200, result);
+      return true;
+    }
+    if (pathname === '/local/oauth/refresh' && method === 'POST') {
+      const body = (await readJson(req, 32 * 1024)) as Record<string, unknown>;
+      const result = await deps.oauth.refreshAccountToken({
+        userId: auth.user.id,
+        connectorId: String(body.connectorId ?? ''),
+        accountId: String(body.accountId ?? ''),
+      });
+      sendJson(res, 200, result);
+      return true;
+    }
   }
 
   return false;

@@ -4,7 +4,6 @@ import { hashPassword, verifyPassword } from './passwords.js';
 import {
   AGENT_ID_RE,
   TOKEN_RE,
-  newPairingCode,
   newToken,
   sha256Hex,
   uuid,
@@ -13,9 +12,8 @@ import { HttpError, parseCookies } from '../util/http.js';
 
 export const ADMIN_COOKIE_NAME = 'rokbot_admin';
 export const WEB_COOKIE_NAME = 'rokbot_web';
-const PAIRING_CODE_RE = /^[A-HJ-NP-Z2-9]{6}$/;
-const DEFAULT_PAIRING_TTL_MS = 5 * 60 * 1000;
 const ADMIN_SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const MIN_PASSWORD_LEN = 8;
 
 export interface AuthContext {
   user: UserRow;
@@ -66,8 +64,8 @@ export class AuthService {
     if (this.isInitialized()) {
       throw new HttpError(409, 'host is already initialized');
     }
-    if (!params.password || params.password.length < 4 || params.password.length > 128) {
-      throw new HttpError(400, 'password must be 4..128 characters');
+    if (!params.password || params.password.length < MIN_PASSWORD_LEN || params.password.length > 128) {
+      throw new HttpError(400, `password must be ${MIN_PASSWORD_LEN}..128 characters`);
     }
     const now = Date.now();
     const username = (params.username ?? 'admin').trim() || 'admin';
@@ -97,8 +95,8 @@ export class AuthService {
     if (!username || username.length > 64) {
       throw new HttpError(400, 'username must be 1..64 characters');
     }
-    if (!params.password || params.password.length < 4 || params.password.length > 128) {
-      throw new HttpError(400, 'password must be 4..128 characters');
+    if (!params.password || params.password.length < MIN_PASSWORD_LEN || params.password.length > 128) {
+      throw new HttpError(400, `password must be ${MIN_PASSWORD_LEN}..128 characters`);
     }
     if (this.db.getUserByUsername(username)) {
       throw new HttpError(409, 'username already exists');
@@ -153,41 +151,6 @@ export class AuthService {
       createdAtMs: now,
       updatedAtMs: now,
     });
-  }
-
-  createPairingKey(forUserId: string, createdByUserId: string, ttlMs = DEFAULT_PAIRING_TTL_MS): {
-    id: string;
-    code: string;
-    expiresAtMs: number;
-  } {
-    const code = newPairingCode();
-    const id = uuid();
-    const now = Date.now();
-    const expiresAtMs = now + ttlMs;
-    this.db.db
-      .prepare(
-        `INSERT INTO pairing_keys (id, code_hash, user_id, created_by_user_id, expires_at_ms, created_at_ms)
-         VALUES (?, ?, ?, ?, ?, ?)`,
-      )
-      .run(id, sha256Hex(code), forUserId, createdByUserId, expiresAtMs, now);
-    return { id, code, expiresAtMs };
-  }
-
-  listPairingKeys(): { id: string; userId: string; expiresAtMs: number; usedAtMs: number | null; createdAtMs: number }[] {
-    const rows = this.db.db
-      .prepare('SELECT id, user_id, expires_at_ms, used_at_ms, created_at_ms FROM pairing_keys ORDER BY created_at_ms DESC LIMIT 50')
-      .all() as Record<string, unknown>[];
-    return rows.map((r) => ({
-      id: String(r.id),
-      userId: String(r.user_id),
-      expiresAtMs: Number(r.expires_at_ms),
-      usedAtMs: r.used_at_ms !== null && r.used_at_ms !== undefined ? Number(r.used_at_ms) : null,
-      createdAtMs: Number(r.created_at_ms),
-    }));
-  }
-
-  revokePairingKey(id: string): void {
-    this.db.db.prepare('DELETE FROM pairing_keys WHERE id = ?').run(id);
   }
 
   private checkPairRateLimit(ip: string): void {

@@ -371,6 +371,41 @@ export class EventBus {
     return true;
   }
 
+  private scopePayloadForSubscriber(sub: EventSubscriber, channel: string, payload: unknown): unknown {
+    if (sub.role === 'admin' || !payload || typeof payload !== 'object') return payload;
+    const p = payload as Record<string, unknown>;
+    const allowedIds = new Set(this.db.listAgentRecordsForUser(sub.userId, sub.role).map((a) => a.id));
+
+    if (channel === 'host-settings') {
+      const copy: Record<string, unknown> = { ...p };
+      if (Array.isArray(copy.pinnedAgentIds)) {
+        copy.pinnedAgentIds = copy.pinnedAgentIds.filter((id) => typeof id === 'string' && allowedIds.has(id));
+      }
+      if (Array.isArray(copy.sidebarSections)) {
+        copy.sidebarSections = copy.sidebarSections.map((sec) => {
+          if (!sec || typeof sec !== 'object') return sec;
+          const s = sec as Record<string, unknown>;
+          return Array.isArray(s.agentIds)
+            ? { ...s, agentIds: s.agentIds.filter((id) => typeof id === 'string' && allowedIds.has(id)) }
+            : sec;
+        });
+      }
+      return copy;
+    }
+
+    if (Array.isArray(p.namedBots)) {
+      return {
+        ...p,
+        namedBots: p.namedBots.filter((b) => {
+          if (!b || typeof b !== 'object') return false;
+          const bid = (b as Record<string, unknown>).id;
+          return typeof bid === 'string' && allowedIds.has(bid);
+        }),
+      };
+    }
+    return payload;
+  }
+
   private buildAgentsPayloadForUser(userId: string, role: UserRole, slimAvatars: boolean) {
     const records = this.db.listAgentRecordsForUser(userId, role);
     const agents = records.map((r) => this.db.toAgentSummary(r, slimAvatars));
@@ -379,8 +414,9 @@ export class EventBus {
   }
 
   private transformPayloadForSubscriber(sub: EventSubscriber, channel: string, payload: unknown): unknown {
-    if (channel === 'agents' && payload && typeof payload === 'object') {
-      const p = payload as Record<string, unknown>;
+    const scoped = this.scopePayloadForSubscriber(sub, channel, payload);
+    if (channel === 'agents' && scoped && typeof scoped === 'object') {
+      const p = scoped as Record<string, unknown>;
       if (p.__dynamicAgents) {
         return this.buildAgentsPayloadForUser(sub.userId, sub.role, sub.slimAvatars);
       }
@@ -393,8 +429,8 @@ export class EventBus {
         };
       }
     }
-    if (channel === 'agent-upserted' && sub.slimAvatars && payload && typeof payload === 'object') {
-      const p = payload as Record<string, unknown>;
+    if (channel === 'agent-upserted' && sub.slimAvatars && scoped && typeof scoped === 'object') {
+      const p = scoped as Record<string, unknown>;
       if (p.agent && typeof p.agent === 'object') {
         return {
           ...p,
@@ -402,11 +438,16 @@ export class EventBus {
         };
       }
     }
-    return payload;
+    return scoped;
   }
 
   private writeSseFrame(res: ServerResponse, id: string, data: unknown): void {
     try {
+      if (res.writableEnded || res.destroyed) return;
+      if (res.writableLength > 256 * 1024) {
+        res.destroy();
+        return;
+      }
       res.write(`id: ${id}\ndata: ${JSON.stringify(data)}\n\n`);
     } catch {
       // closed socket handled on close listener

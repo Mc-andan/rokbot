@@ -7,6 +7,7 @@ import { getPluginEngine } from '../plugins/engine.js';
 import { generateMediaImage, runWebFetch, runWebSearch } from '../server/external-services.js';
 import type { HostDatabase } from '../storage/db.js';
 import { getDecryptedEnvForAgent } from '../server/r24-routes.js';
+import { extractDocumentText } from '../util/doc-extract.js';
 import { sha256Hex, uuid } from '../util/ids.js';
 import { scrubSecrets } from '../util/vault-crypto.js';
 import { generateArtisticAvatarPng, makeDemoPng } from '../util/png.js';
@@ -557,6 +558,163 @@ export const KERNEL_TOOL_SPECS: ToolSpec[] = [
         reason: { type: 'string' },
       },
       required: ['skillName', 'content'],
+    },
+  },
+  {
+    name: 'load_skill',
+    description: 'Load full Markdown instructions for a cataloged skill on demand by skillId or name.',
+    parameters: {
+      type: 'object',
+      properties: {
+        skillId: { type: 'string' },
+        name: { type: 'string' },
+      },
+    },
+  },
+  {
+    name: 'vault_list_secrets',
+    description: 'List metadata (names, scopes, envVarName) for secrets stored in Vault without revealing secret plaintext.',
+    parameters: { type: 'object', properties: {} },
+  },
+  {
+    name: 'vault_get_secret_meta',
+    description: 'Inspect metadata for a named Vault secret without returning its plaintext value.',
+    parameters: {
+      type: 'object',
+      properties: { name: { type: 'string' } },
+      required: ['name'],
+    },
+  },
+  {
+    name: 'canvas_create',
+    description: 'Create an interactive HTML or React TSX Canvas artifact and return its appUrl.',
+    parameters: {
+      type: 'object',
+      properties: {
+        title: { type: 'string' },
+        html: { type: 'string' },
+        sourceTsx: { type: 'string' },
+      },
+      required: ['title'],
+    },
+  },
+  {
+    name: 'canvas_update',
+    description: 'Update an existing Canvas artifact title, HTML, or TSX source.',
+    parameters: {
+      type: 'object',
+      properties: {
+        canvasId: { type: 'string' },
+        title: { type: 'string' },
+        html: { type: 'string' },
+        sourceTsx: { type: 'string' },
+      },
+      required: ['canvasId'],
+    },
+  },
+  {
+    name: 'notes_list',
+    description: 'List saved Library documents/notes for the current bot.',
+    parameters: { type: 'object', properties: {} },
+  },
+  {
+    name: 'notes_save',
+    description: 'Create or update a persistent Library document/note for the current bot.',
+    parameters: {
+      type: 'object',
+      properties: {
+        docId: { type: 'string' },
+        title: { type: 'string' },
+        content: { type: 'string' },
+        format: { type: 'string' },
+      },
+      required: ['title', 'content'],
+    },
+  },
+  {
+    name: 'doc_extract_text',
+    description: 'Extract readable UTF-8 text from .docx, .xlsx, .pptx, .pdf, or text attachments in agent storage.',
+    parameters: {
+      type: 'object',
+      properties: { path: { type: 'string' }, maxChars: { type: 'number' } },
+      required: ['path'],
+    },
+  },
+  {
+    name: 'search_transcripts',
+    description: 'Full-text FTS5 search over accessible bot conversation transcripts.',
+    parameters: {
+      type: 'object',
+      properties: {
+        query: { type: 'string' },
+        agentId: { type: 'string' },
+        limit: { type: 'number' },
+      },
+      required: ['query'],
+    },
+  },
+  {
+    name: 'spawn_subagent',
+    description: 'Launch an asynchronous subagent background task and track its taskId.',
+    parameters: {
+      type: 'object',
+      properties: {
+        prompt: { type: 'string' },
+        description: { type: 'string' },
+        subagentType: { type: 'string', enum: ['generalPurpose', 'computerUse', 'browserUse', 'automation'] },
+      },
+      required: ['prompt'],
+    },
+  },
+  {
+    name: 'wake_parent',
+    description: 'Deliver a completion summary or blocker update back to a parent conversation.',
+    parameters: {
+      type: 'object',
+      properties: {
+        parentAgentId: { type: 'string' },
+        summary: { type: 'string' },
+      },
+      required: ['parentAgentId', 'summary'],
+    },
+  },
+  {
+    name: 'list_routines',
+    description: 'List configured automations/routines and recent run statuses for the bot.',
+    parameters: { type: 'object', properties: {} },
+  },
+  {
+    name: 'group_broadcast_note',
+    description: 'Append a coordination note to group workspace memory or trigger follow-up group context.',
+    parameters: {
+      type: 'object',
+      properties: { note: { type: 'string' } },
+      required: ['note'],
+    },
+  },
+  {
+    name: 'proactive_schedule_hint',
+    description: 'Update proactive outreach promptHint or schedule note for this bot.',
+    parameters: {
+      type: 'object',
+      properties: {
+        promptHint: { type: 'string' },
+        enabled: { type: 'boolean' },
+      },
+      required: ['promptHint'],
+    },
+  },
+  {
+    name: 'await_shell',
+    description: 'Execute or wait for completion of a shell command with extended polling budget.',
+    parameters: {
+      type: 'object',
+      properties: {
+        command: { type: 'string' },
+        cwd: { type: 'string' },
+        timeoutMs: { type: 'number' },
+      },
+      required: ['command'],
     },
   },
 ];
@@ -1128,7 +1286,15 @@ export class ToolRunner {
     return existingClient;
   }
 
-  private async executeBoxGuiAction(client: BoxdClient, args: Record<string, unknown>): Promise<ToolExecutionResult> {
+  private async executeBoxGuiAction(client: BoxdClient, args: Record<string, unknown>, convId?: string): Promise<ToolExecutionResult> {
+    if (convId && this.boxManager.getScreenSeat(convId) === 'user') {
+      return {
+        output: {
+          error: 'Screen control is currently held by the user (screenSeat=user). Wait for handBackForeverBox before performing GUI actions.',
+        },
+        isError: true,
+      };
+    }
     const action = String(args.action ?? '');
     const hasCoords = args.x !== undefined && args.y !== undefined;
     const coords = hasCoords ? { x: Number(args.x), y: Number(args.y) } : {};
@@ -1667,7 +1833,206 @@ export class ToolRunner {
       };
     }
 
-    if (toolName === 'box_exec') {
+    if (toolName === 'load_skill') {
+      const skillId = typeof args.skillId === 'string' ? args.skillId.trim() : '';
+      const name = typeof args.name === 'string' ? args.name.trim() : '';
+      const row = (
+        skillId
+          ? this.db.db.prepare('SELECT id, name, description, content FROM skills WHERE id = ?').get(skillId)
+          : this.db.db.prepare('SELECT id, name, description, content FROM skills WHERE LOWER(name) = LOWER(?)').get(name)
+      ) as { id: string; name: string; description: string; content: string } | undefined;
+      if (!row) return { output: { error: 'skill not found' }, isError: true };
+      return { output: { ok: true, id: row.id, name: row.name, description: row.description, content: row.content } };
+    }
+
+    if (toolName === 'vault_list_secrets') {
+      const rows = this.db.db
+        .prepare(
+          "SELECT id, name, scope, agent_id, env_var_name, description, updated_at_ms FROM vault_secrets WHERE user_id = ? AND (scope = 'global' OR agent_id = ?) ORDER BY updated_at_ms DESC",
+        )
+        .all(userId, convId) as Record<string, unknown>[];
+      return {
+        output: {
+          secrets: rows.map((r) => ({
+            id: String(r.id),
+            name: String(r.name),
+            scope: String(r.scope),
+            agentId: r.agent_id ? String(r.agent_id) : null,
+            envVarName: r.env_var_name ? String(r.env_var_name) : null,
+            description: String(r.description ?? ''),
+          })),
+        },
+      };
+    }
+
+    if (toolName === 'vault_get_secret_meta') {
+      const name = String(args.name ?? '').trim();
+      const row = this.db.db
+        .prepare("SELECT id, name, scope, agent_id, env_var_name, description, updated_at_ms FROM vault_secrets WHERE user_id = ? AND name = ? AND (scope = 'global' OR agent_id = ?)")
+        .get(userId, name, convId) as Record<string, unknown> | undefined;
+      if (!row) return { output: { error: `secret not found: ${name}` }, isError: true };
+      return {
+        output: {
+          id: String(row.id),
+          name: String(row.name),
+          scope: String(row.scope),
+          envVarName: row.env_var_name ? String(row.env_var_name) : null,
+          description: String(row.description ?? ''),
+          redacted: true,
+        },
+      };
+    }
+
+    if (toolName === 'canvas_create' || toolName === 'canvas_update') {
+      const now = Date.now();
+      if (toolName === 'canvas_create') {
+        const id = `cnv-${uuid().slice(0, 12)}`;
+        const title = String(args.title ?? 'Interactive Canvas').trim() || 'Interactive Canvas';
+        const html = typeof args.html === 'string' ? args.html : typeof args.sourceTsx === 'string' ? `<pre>${String(args.sourceTsx)}</pre>` : '';
+        this.db.db
+          .prepare(
+            `INSERT INTO canvases (id, agent_id, user_id, title, html, source_tsx, version, visibility, created_at_ms, updated_at_ms)
+             VALUES (?, ?, ?, ?, ?, ?, 1, 'private', ?, ?)`,
+          )
+          .run(id, convId, userId, title, html, typeof args.sourceTsx === 'string' ? args.sourceTsx : null, now, now);
+        return { output: { ok: true, id, title, appUrl: `/canvas/app/${id}` } };
+      }
+      const canvasId = String(args.canvasId ?? '').trim();
+      const row = this.db.db.prepare('SELECT * FROM canvases WHERE id = ? AND agent_id = ?').get(canvasId, convId) as Record<string, unknown> | undefined;
+      if (!row) return { output: { error: `canvas not found: ${canvasId}` }, isError: true };
+      const title = typeof args.title === 'string' ? args.title : String(row.title);
+      const html = typeof args.html === 'string' ? args.html : String(row.html);
+      this.db.db
+        .prepare('UPDATE canvases SET title = ?, html = ?, version = COALESCE(version, 1) + 1, updated_at_ms = ? WHERE id = ?')
+        .run(title, html, now, canvasId);
+      return { output: { ok: true, id: canvasId, title, appUrl: `/canvas/app/${canvasId}` } };
+    }
+
+    if (toolName === 'notes_list') {
+      return { output: { docs: this.db.listLibraryDocs(convId) } };
+    }
+
+    if (toolName === 'notes_save') {
+      const title = String(args.title ?? 'Note').trim() || 'Note';
+      const content = String(args.content ?? '');
+      const docId = typeof args.docId === 'string' && args.docId.trim() ? args.docId.trim() : undefined;
+      const format = typeof args.format === 'string' ? args.format : 'markdown';
+      const saved = docId
+        ? this.db.updateLibraryDoc(docId, { title, content, format }) ??
+          this.db.createLibraryDoc({ agentId: convId, userId, title, content, format })
+        : this.db.createLibraryDoc({ agentId: convId, userId, title, content, format });
+      return { output: { ok: true, doc: saved } };
+    }
+
+    if (toolName === 'doc_extract_text') {
+      const rawPath = String(args.path ?? '').trim();
+      if (!rawPath) return { output: { error: 'path required' }, isError: true };
+      const resolved = path.resolve(rawPath);
+      const agentRoot = path.resolve(this.db.agentsDir, convId);
+      const realRoot = fs.existsSync(agentRoot) ? fs.realpathSync(agentRoot) : agentRoot;
+      const realPath = fs.existsSync(resolved) ? fs.realpathSync(resolved) : resolved;
+      if (!realPath.startsWith(realRoot + path.sep)) {
+        return { output: { error: 'path outside agent storage' }, isError: true };
+      }
+      if (!fs.existsSync(realPath)) return { output: { error: 'file not found' }, isError: true };
+      const buf = fs.readFileSync(realPath);
+      const extracted = extractDocumentText(buf, realPath);
+      const maxChars = typeof args.maxChars === 'number' ? Math.max(200, Math.min(200_000, args.maxChars)) : 32_768;
+      if (extracted) {
+        return {
+          output: {
+            ok: true,
+            path: rawPath,
+            text: extracted.text.slice(0, maxChars),
+            truncated: extracted.truncated || extracted.text.length > maxChars,
+          },
+        };
+      }
+      const utf = buf.toString('utf8');
+      return { output: { ok: true, path: rawPath, text: utf.slice(0, maxChars), truncated: utf.length > maxChars } };
+    }
+
+    if (toolName === 'search_transcripts') {
+      const query = String(args.query ?? '').trim();
+      const targetAgentId = typeof args.agentId === 'string' && args.agentId ? args.agentId : undefined;
+      const agents = targetAgentId
+        ? [this.db.getAgentRecord(targetAgentId)].filter((a): a is NonNullable<typeof a> => Boolean(a))
+        : this.db.listAgentRecordsForUser(userId, 'member');
+      const res = this.db.searchTranscriptEntries({
+        agents,
+        query,
+        limit: typeof args.limit === 'number' ? Math.max(1, Math.min(50, args.limit)) : 15,
+        cursorOffset: 0,
+        singleAgentId: targetAgentId,
+      });
+      return { output: res };
+    }
+
+    if (toolName === 'spawn_subagent') {
+      const taskId = `sub-${uuid().slice(0, 10)}`;
+      const prompt = String(args.prompt ?? '').trim();
+      if (!prompt) return { output: { error: 'prompt required' }, isError: true };
+      const subagentType = String(args.subagentType ?? 'generalPurpose');
+      if (this.hooks.runSubagentFn) {
+        const res = await this.hooks.runSubagentFn({
+          parentAgentId: agentId,
+          conversationAgentId: convId,
+          userId,
+          prompt,
+          subagentType: (['generalPurpose', 'computerUse', 'browserUse', 'automation'].includes(subagentType)
+            ? subagentType
+            : 'generalPurpose') as PromptRole,
+        });
+        return { output: { taskId, status: 'completed', ...res } };
+      }
+      return { output: { ok: true, taskId, status: 'queued' } };
+    }
+
+    if (toolName === 'wake_parent') {
+      const parentId = String(args.parentAgentId ?? '').trim();
+      const summary = String(args.summary ?? '').trim();
+      if (!parentId || !summary) return { output: { error: 'parentAgentId and summary required' }, isError: true };
+      if (this.agentMessageFn) {
+        const res = await this.agentMessageFn({ fromAgentId: convId, userId, toAgentId: parentId, message: summary });
+        return { output: { ok: true, delivered: res.ok } };
+      }
+      return { output: { error: 'inter-agent relay unavailable' }, isError: true };
+    }
+
+    if (toolName === 'list_routines') {
+      const rows = this.db.db
+        .prepare('SELECT id, name, trigger_type, cron, enabled, last_run_at_ms, last_status FROM automations WHERE agent_id = ? ORDER BY created_at_ms DESC')
+        .all(convId);
+      return { output: { routines: rows } };
+    }
+
+    if (toolName === 'group_broadcast_note') {
+      const note = String(args.note ?? '').trim();
+      if (!note) return { output: { error: 'note required' }, isError: true };
+      const cur = this.db.getAgentMemory(convId).content;
+      const next = cur.trim() ? `${cur.trimEnd()}\n- [Group Note] ${note}` : `- [Group Note] ${note}`;
+      this.db.setAgentMemory(convId, next);
+      return { output: { ok: true, convId, recorded: true } };
+    }
+
+    if (toolName === 'proactive_schedule_hint') {
+      const promptHint = String(args.promptHint ?? '').trim();
+      const enabled = args.enabled !== false;
+      const now = Date.now();
+      this.db.db
+        .prepare(
+          `INSERT INTO proactive_configs (agent_id, enabled, cooldown_minutes, prompt_hint, updated_at_ms)
+           VALUES (?, ?, 60, ?, ?)
+           ON CONFLICT(agent_id) DO UPDATE SET
+             enabled = excluded.enabled,
+             prompt_hint = excluded.prompt_hint,
+             updated_at_ms = excluded.updated_at_ms`,
+        )
+        .run(convId, enabled ? 1 : 0, promptHint, now);
+      return { output: { ok: true, agentId: convId, enabled, promptHint } };
+    }
+
+    if (toolName === 'box_exec' || toolName === 'await_shell') {
       const cmd = String(args.command ?? 'echo ok');
       const client = await this.ensureBoxClient(convId);
       if (!client) {
@@ -1701,6 +2066,14 @@ export class ToolRunner {
       toolName === 'box_gui_action' ||
       toolName === 'box_request_takeover'
     ) {
+      if (toolName === 'box_gui_action' && this.boxManager.getScreenSeat(convId) === 'user') {
+        return {
+          output: {
+            error: 'Screen control is currently held by the user (screenSeat=user). Wait for handBackForeverBox before performing GUI actions.',
+          },
+          isError: true,
+        };
+      }
       const client = await this.ensureBoxClient(convId);
       if (!client) {
         return { output: { error: BOX_UNCONFIGURED_MSG }, isError: true };
@@ -1780,7 +2153,7 @@ export class ToolRunner {
         }
 
         if (toolName === 'box_gui_action') {
-          return await this.executeBoxGuiAction(client, args);
+          return await this.executeBoxGuiAction(client, args, convId);
         }
 
         // box_request_takeover

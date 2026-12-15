@@ -39,6 +39,8 @@ export interface RoutingLogEntry {
 export class ModelRouter {
   private readonly routingLog: RoutingLogEntry[] = [];
   private readonly demoProvider = new DemoLlmProvider('prov-demo');
+  private readonly providerCooldownUntil = new Map<string, number>();
+  private readonly pinnedCandidate = new Map<string, { profileId: string; expiresAtMs: number }>();
 
   constructor(
     private readonly db: HostDatabase,
@@ -216,15 +218,22 @@ export class ModelRouter {
       scenarioRoutes,
     };
     this.db.saveModelConfig(nextConfig, 'ok', null);
+    this.providerCooldownUntil.clear();
+    this.pinnedCandidate.clear();
     return this.getPublicResponse(true);
   }
 
   resolveCandidates(agentId: string, scenario?: ScenarioKey): ResolvedCandidate[] {
     const { config } = this.db.getModelConfigRow();
     const scRoute = scenario ? config.scenarioRoutes?.[scenario] : undefined;
+    const baseRoute = config.botRoutes?.[agentId] ?? config.defaultRoute;
     const route = scRoute
-      ? { profileId: scRoute.profileId, effort: scRoute.effort, fallbacks: [] }
-      : config.botRoutes?.[agentId] ?? config.defaultRoute;
+      ? {
+          profileId: scRoute.profileId,
+          effort: scRoute.effort,
+          fallbacks: baseRoute ? [{ profileId: baseRoute.profileId, effort: baseRoute.effort }, ...(baseRoute.fallbacks ?? [])] : [],
+        }
+      : baseRoute;
 
     if (!route) {
       return [
@@ -240,12 +249,21 @@ export class ModelRouter {
       ];
     }
 
-    const ordered: { profileId: string; effort: string }[] = [
-      { profileId: route.profileId, effort: route.effort || 'default' },
-      ...(route.fallbacks ?? []).map((f) => ({ profileId: f.profileId, effort: f.effort || route.effort || 'default' })),
-    ];
+    const seenProfile = new Set<string>();
+    const ordered: { profileId: string; effort: string }[] = [];
+    const pushOrdered = (profileId: string, effort: string) => {
+      if (seenProfile.has(profileId)) return;
+      seenProfile.add(profileId);
+      ordered.push({ profileId, effort });
+    };
+    pushOrdered(route.profileId, route.effort || 'default');
+    for (const f of route.fallbacks ?? []) {
+      pushOrdered(f.profileId, f.effort || route.effort || 'default');
+    }
 
-    const out: ResolvedCandidate[] = [];
+    const now = Date.now();
+    const healthy: ResolvedCandidate[] = [];
+    const cooled: ResolvedCandidate[] = [];
     for (const item of ordered) {
       const profile = config.profiles.find((p) => p.id === item.profileId);
       if (!profile) continue;
@@ -270,7 +288,7 @@ export class ModelRouter {
             this.opts.fetchImpl,
           );
 
-      out.push({
+      const cand: ResolvedCandidate = {
         providerId: provCfg.id,
         profileId: profile.id,
         model: profile.model,
@@ -278,7 +296,24 @@ export class ModelRouter {
         contextWindowTokens: profile.contextWindowTokens ?? 128_000,
         summaryThresholdTokens: profile.summaryThresholdTokens ?? 96_000,
         provider,
-      });
+      };
+      const coolUntil = this.providerCooldownUntil.get(provCfg.id) ?? 0;
+      if (coolUntil > now) {
+        cooled.push(cand);
+      } else {
+        healthy.push(cand);
+      }
+    }
+
+    const out = healthy.length > 0 ? [...healthy, ...cooled] : cooled;
+    const pinKey = `${agentId}:${scenario ?? 'chat'}`;
+    const pinned = this.pinnedCandidate.get(pinKey);
+    if (pinned && pinned.expiresAtMs > now) {
+      const idx = out.findIndex((c) => c.profileId === pinned.profileId);
+      if (idx > 0 && (this.providerCooldownUntil.get(out[idx]!.providerId) ?? 0) <= now) {
+        const [chosen] = out.splice(idx, 1);
+        if (chosen) out.unshift(chosen);
+      }
     }
 
     if (out.length === 0) {
@@ -301,49 +336,77 @@ export class ModelRouter {
     scenario?: ScenarioKey,
   ): AsyncGenerator<{ event: StreamEvent; candidate: ResolvedCandidate }, void, void> {
     const candidates = this.resolveCandidates(agentId, scenario);
+    const pinKey = `${agentId}:${scenario ?? 'chat'}`;
     let lastError: unknown;
 
     for (let i = 0; i < candidates.length; i++) {
       const cand = candidates[i]!;
       let emittedAny = false;
-      try {
-        for await (const event of cand.provider.stream({
-          ...req,
-          model: cand.model,
-          effort: cand.effort,
-        })) {
-          emittedAny = true;
-          yield { event, candidate: cand };
+      let strippedParams = false;
+      attemptLoop: while (true) {
+        try {
+          for await (const event of cand.provider.stream({
+            ...req,
+            model: cand.model,
+            effort: strippedParams ? 'default' : cand.effort,
+            ...(strippedParams ? { temperature: undefined } : {}),
+          })) {
+            emittedAny = true;
+            yield { event, candidate: cand };
+          }
+          this.providerCooldownUntil.delete(cand.providerId);
+          this.pinnedCandidate.set(pinKey, { profileId: cand.profileId, expiresAtMs: Date.now() + 5 * 60_000 });
+          this.recordLog({
+            atMs: Date.now(),
+            agentId,
+            scenario,
+            profileId: cand.profileId,
+            providerId: cand.providerId,
+            model: cand.model,
+            attempt: i + 1,
+            ok: true,
+          });
+          return;
+        } catch (err) {
+          lastError = err;
+          const errMsg = err instanceof Error ? err.message : String(err);
+          const status = err instanceof ProviderError ? err.status : null;
+          // Adaptive unsupported-param drop (e.g. reasoning_effort / temperature unsupported)
+          if (
+            !emittedAny &&
+            !strippedParams &&
+            status === 400 &&
+            /(?:unsupported|unknown|invalid).*(?:effort|reasoning|temperature|parameter)/i.test(errMsg)
+          ) {
+            strippedParams = true;
+            continue attemptLoop;
+          }
+
+          if (/quota|billing|insufficient_quota|credit balance/i.test(errMsg)) {
+            this.providerCooldownUntil.set(cand.providerId, Date.now() + 5 * 60_000);
+          } else if (status === 429 || (status !== null && status >= 500)) {
+            this.providerCooldownUntil.set(cand.providerId, Date.now() + 15_000);
+          }
+
+          this.recordLog({
+            atMs: Date.now(),
+            agentId,
+            scenario,
+            profileId: cand.profileId,
+            providerId: cand.providerId,
+            model: cand.model,
+            attempt: i + 1,
+            ok: false,
+            error: errMsg,
+          });
+          const retryable = err instanceof ProviderError ? err.retryable : false;
+          if (!emittedAny && retryable && i + 1 < candidates.length && !req.signal?.aborted) {
+            const backoffMs = Math.min(250, 30 * 2 ** i);
+            await new Promise((r) => setTimeout(r, backoffMs));
+            break attemptLoop;
+          }
+          throw err;
         }
-        this.recordLog({
-          atMs: Date.now(),
-          agentId,
-          scenario,
-          profileId: cand.profileId,
-          providerId: cand.providerId,
-          model: cand.model,
-          attempt: i + 1,
-          ok: true,
-        });
-        return;
-      } catch (err) {
-        lastError = err;
-        this.recordLog({
-          atMs: Date.now(),
-          agentId,
-          scenario,
-          profileId: cand.profileId,
-          providerId: cand.providerId,
-          model: cand.model,
-          attempt: i + 1,
-          ok: false,
-          error: err instanceof Error ? err.message : String(err),
-        });
-        const retryable = err instanceof ProviderError ? err.retryable : false;
-        if (!emittedAny && retryable && i + 1 < candidates.length && !req.signal?.aborted) {
-          continue;
-        }
-        throw err;
       }
     }
 

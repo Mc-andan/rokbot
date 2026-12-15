@@ -294,6 +294,7 @@ CREATE TABLE IF NOT EXISTS proactive_configs (
   custom_hint TEXT,
   topics_json TEXT NOT NULL DEFAULT '[]',
   max_daily_messages INTEGER NOT NULL DEFAULT 5,
+  last_sent_at_ms INTEGER NOT NULL DEFAULT 0,
   updated_at_ms INTEGER NOT NULL
 );
 
@@ -635,6 +636,39 @@ CREATE TABLE IF NOT EXISTS bot_templates (
 );
 
 CREATE INDEX IF NOT EXISTS idx_bot_templates_user ON bot_templates(user_id, updated_at_ms DESC);
+
+CREATE TABLE IF NOT EXISTS security_audit_logs (
+  id TEXT PRIMARY KEY,
+  event_type TEXT NOT NULL,
+  actor_user_id TEXT,
+  actor_device_id TEXT,
+  remote_ip TEXT,
+  target_id TEXT,
+  outcome TEXT NOT NULL DEFAULT 'ok',
+  detail_json TEXT NOT NULL DEFAULT '{}',
+  created_at_ms INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_sec_audit_created ON security_audit_logs(created_at_ms DESC);
+CREATE INDEX IF NOT EXISTS idx_sec_audit_type ON security_audit_logs(event_type, created_at_ms DESC);
+
+CREATE TABLE IF NOT EXISTS activity_inbox (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  agent_id TEXT REFERENCES agents(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL DEFAULT 'info',
+  title TEXT NOT NULL,
+  body TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'unread',
+  payload_json TEXT NOT NULL DEFAULT '{}',
+  read_at_ms INTEGER,
+  resolved_at_ms INTEGER,
+  created_at_ms INTEGER NOT NULL,
+  updated_at_ms INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_activity_inbox_user ON activity_inbox(user_id, created_at_ms DESC);
+CREATE INDEX IF NOT EXISTS idx_activity_inbox_agent ON activity_inbox(agent_id, created_at_ms DESC);
 `;
 
 function ensureColumn(db: Database.Database, table: string, column: string, ddl: string): void {
@@ -646,6 +680,17 @@ function ensureColumn(db: Database.Database, table: string, column: string, ddl:
 
 export function openSqlite(dbPath: string): Database.Database {
   const db = new Database(dbPath);
+  db.pragma('busy_timeout = 5000');
+  try {
+    const tableCountRow = db
+      .prepare("SELECT COUNT(*) AS cnt FROM sqlite_master WHERE type = 'table'")
+      .get() as { cnt: number };
+    if ((tableCountRow?.cnt ?? 0) === 0) {
+      db.pragma('auto_vacuum = INCREMENTAL');
+    }
+  } catch {
+    // ignore on pre-existing files
+  }
   db.pragma('journal_mode = WAL');
   db.pragma('synchronous = NORMAL');
   db.pragma('foreign_keys = ON');
@@ -667,6 +712,7 @@ export function openSqlite(dbPath: string): Database.Database {
   ensureColumn(db, 'agent_tasks', 'task_key', 'TEXT');
   ensureColumn(db, 'agent_tasks', 'notes', "TEXT NOT NULL DEFAULT ''");
   ensureColumn(db, 'proactive_configs', 'quiet_hours_mode', "TEXT NOT NULL DEFAULT 'inherit'");
+  ensureColumn(db, 'proactive_configs', 'last_sent_at_ms', 'INTEGER NOT NULL DEFAULT 0');
   ensureColumn(db, 'automations', 'trigger_type', "TEXT NOT NULL DEFAULT 'cron'");
   ensureColumn(db, 'automations', 'last_status', 'TEXT');
   ensureColumn(db, 'automations', 'time_zone', 'TEXT');
@@ -688,5 +734,12 @@ export function openSqlite(dbPath: string): Database.Database {
   ensureColumn(db, 'voice_calls', 'transferred_from_agent_id', 'TEXT');
   ensureColumn(db, 'voice_calls', 'transferred_to_agent_id', 'TEXT');
   ensureColumn(db, 'voice_calls', 'updated_at_ms', 'INTEGER');
+  ensureColumn(db, 'canvases', 'version', 'INTEGER NOT NULL DEFAULT 1');
+  ensureColumn(db, 'canvases', 'published_at_ms', 'INTEGER');
+  ensureColumn(db, 'canvases', 'source_tsx', 'TEXT');
+  ensureColumn(db, 'token_usage_events', 'ttft_ms', 'INTEGER');
+  ensureColumn(db, 'token_usage_events', 'generation_ms', 'INTEGER');
+  ensureColumn(db, 'usage_ledger', 'ttft_ms', 'INTEGER');
+  ensureColumn(db, 'usage_ledger', 'generation_ms', 'INTEGER');
   return db;
 }

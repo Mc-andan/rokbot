@@ -14,8 +14,21 @@ import { FREE_MODEL_PRESETS, quickConnectPreset, type QuickConnectBody } from '.
 import type { ModelRouter } from '../kernel/router.js';
 import { isValidCron, type AutomationScheduler } from '../kernel/scheduler.js';
 import type { HostDatabase, UserRole } from '../storage/db.js';
-import { buildUsageOverview } from '../storage/usage.js';
-import { badRequest, cookie, HttpError, notFound, readJson, sendJson } from '../util/http.js';
+import { buildUsageOverview, buildUsageReport } from '../storage/usage.js';
+import {
+  assertSafeMutationOrigin,
+  badRequest,
+  cookie,
+  forbidden,
+  HttpError,
+  isHttpsRequest,
+  notFound,
+  readJson,
+  sendJson,
+} from '../util/http.js';
+import { RateLimiter } from '../util/rate-limit.js';
+
+const adminRateLimiter = new RateLimiter();
 import { newToken, uuid } from '../util/ids.js';
 import { HOST_VERSION } from './rpc.js';
 
@@ -121,6 +134,13 @@ export async function handleAdminApi(
   const method = (req.method ?? 'GET').toUpperCase();
   const sub = url.pathname.slice('/admin/api'.length);
 
+  if (method === 'POST' || method === 'PUT' || method === 'PATCH' || method === 'DELETE') {
+    assertSafeMutationOrigin(req);
+    if (req.headers['sec-fetch-site'] === 'cross-site') {
+      throw forbidden('cross-site admin mutation forbidden');
+    }
+  }
+
   /* -------------------------- Public Admin Routes -------------------------- */
   if (sub === '/status' && method === 'GET') {
     sendJson(res, 200, {
@@ -136,11 +156,21 @@ export async function handleAdminApi(
     if (req.headers['x-rokbot-csrf'] !== '1') {
       throw new HttpError(403, 'missing x-rokbot-csrf: 1 header');
     }
+    const remoteIp = req.socket.remoteAddress ?? '127.0.0.1';
+    adminRateLimiter.consumeOrThrow(`admin-setup:${remoteIp}`, 15, 60_000, 'too many setup attempts; retry later');
     const body = (await readJson(req, 64 * 1024)) as Record<string, unknown>;
     const user = deps.auth.setupFirstRun({
       username: typeof body.username === 'string' ? body.username : 'admin',
       displayName: typeof body.displayName === 'string' ? body.displayName : 'Admin',
       password: String(body.password ?? ''),
+    });
+    deps.db.recordSecurityAudit({
+      eventType: 'admin_setup',
+      actorUserId: user.id,
+      targetId: user.id,
+      remoteIp,
+      outcome: 'allowed',
+      detail: { username: user.username },
     });
     const { sessionId } = deps.auth.createAdminSession(user.username, String(body.password ?? ''));
     sendJson(
@@ -151,7 +181,7 @@ export async function handleAdminApi(
         initialized: true,
         user: { id: user.id, username: user.username, displayName: user.displayName, role: user.role },
       },
-      { 'Set-Cookie': cookie(ADMIN_COOKIE_NAME, sessionId, { maxAgeSec: 7 * 86400 }) },
+      { 'Set-Cookie': cookie(ADMIN_COOKIE_NAME, sessionId, { maxAgeSec: 7 * 86400, sameSite: 'Strict', secure: isHttpsRequest(req) }) },
     );
     return true;
   }
@@ -160,11 +190,21 @@ export async function handleAdminApi(
     if (req.headers['x-rokbot-csrf'] !== '1') {
       throw new HttpError(403, 'missing x-rokbot-csrf: 1 header');
     }
+    const remoteIp = req.socket.remoteAddress ?? '127.0.0.1';
+    adminRateLimiter.consumeOrThrow(`admin-login:${remoteIp}`, 25, 60_000, 'too many admin login attempts; retry later');
     const body = (await readJson(req, 32 * 1024)) as Record<string, unknown>;
     const { sessionId, user } = deps.auth.createAdminSession(
       typeof body.username === 'string' ? body.username : undefined,
       String(body.password ?? ''),
     );
+    deps.db.recordSecurityAudit({
+      eventType: 'admin_login',
+      actorUserId: user.id,
+      targetId: user.id,
+      remoteIp,
+      outcome: 'allowed',
+      detail: { username: user.username },
+    });
     sendJson(
       res,
       200,
@@ -172,7 +212,7 @@ export async function handleAdminApi(
         ok: true,
         user: { id: user.id, username: user.username, displayName: user.displayName, role: user.role },
       },
-      { 'Set-Cookie': cookie(ADMIN_COOKIE_NAME, sessionId, { maxAgeSec: 7 * 86400 }) },
+      { 'Set-Cookie': cookie(ADMIN_COOKIE_NAME, sessionId, { maxAgeSec: 7 * 86400, sameSite: 'Strict', secure: isHttpsRequest(req) }) },
     );
     return true;
   }
@@ -186,7 +226,7 @@ export async function handleAdminApi(
       res,
       200,
       { ok: true },
-      { 'Set-Cookie': cookie(ADMIN_COOKIE_NAME, '', { maxAgeSec: 0 }) },
+      { 'Set-Cookie': cookie(ADMIN_COOKIE_NAME, '', { maxAgeSec: 0, sameSite: 'Strict', secure: isHttpsRequest(req) }) },
     );
     return true;
   }
@@ -266,18 +306,27 @@ export async function handleAdminApi(
     if (!existing) throw notFound(`user not found: ${targetId}`);
     const body = (await readJson(req, 32 * 1024)) as Record<string, unknown>;
     const password = typeof body.password === 'string' ? body.password : '';
-    if (password.length < 4 || password.length > 128) {
-      throw badRequest('password must be 4..128 characters');
+    if (password.length < 8 || password.length > 128) {
+      throw badRequest('password must be 8..128 characters');
     }
     deps.db.updateUserPassword(targetId, hashPassword(password));
+    deps.db.recordSecurityAudit({
+      eventType: 'admin_user_password_reset',
+      actorUserId: auth.user.id,
+      targetId,
+      outcome: 'allowed',
+      detail: { revokeDevices: body.revokeDevices === true },
+    });
     let revokedDevices = 0;
     if (body.revokeDevices === true) {
       for (const dev of deps.db.listDevices()) {
         if (dev.userId === targetId && !dev.revokedAtMs) {
           deps.db.revokeDevice(dev.id);
+          deps.boxManager.revokeTicketsForDevice(dev.id);
           revokedDevices += 1;
         }
       }
+      deps.boxManager.revokeTicketsForUser(targetId);
     }
     sendJson(res, 200, { ok: true, id: targetId, revokedDevices });
     return true;
@@ -297,8 +346,8 @@ export async function handleAdminApi(
         if (admins.length <= 1) throw badRequest('cannot demote the last admin user');
       }
       if (typeof body.password === 'string' && body.password.length > 0) {
-        if (body.password.length < 4 || body.password.length > 128) {
-          throw badRequest('password must be 4..128 characters');
+        if (body.password.length < 8 || body.password.length > 128) {
+          throw badRequest('password must be 8..128 characters');
         }
         deps.db.updateUserPassword(targetId, hashPassword(body.password));
       }
@@ -349,7 +398,15 @@ export async function handleAdminApi(
 
   const devDelMatch = /^\/devices\/([^/]+)\/revoke$/.exec(sub);
   if (devDelMatch && method === 'POST') {
-    deps.db.revokeDevice(decodeURIComponent(devDelMatch[1]!));
+    const devId = decodeURIComponent(devDelMatch[1]!);
+    deps.db.revokeDevice(devId);
+    deps.boxManager.revokeTicketsForDevice(devId);
+    deps.db.recordSecurityAudit({
+      eventType: 'admin_device_revoked',
+      actorUserId: auth.user.id,
+      targetId: devId,
+      outcome: 'allowed',
+    });
     sendJson(res, 200, { ok: true });
     return true;
   }
@@ -911,9 +968,93 @@ export async function handleAdminApi(
     return true;
   }
 
-  if (sub === '/backup/import' && method === 'POST') {
-    const body = (await readJson(req, 4 * 1024 * 1024)) as Record<string, unknown>;
-    const sections = (body.sections && typeof body.sections === 'object' ? body.sections : body) as Record<string, unknown>;
+  if (sub === '/backup/summary' && method === 'GET') {
+    const agentRecords = deps.db.listAgentRecordsForUser(auth.user.id, 'admin');
+    const skillsCnt = (deps.db.db.prepare('SELECT COUNT(*) AS c FROM skills').get() as { c: number }).c;
+    const webhooksCnt = (deps.db.db.prepare('SELECT COUNT(*) AS c FROM webhooks').get() as { c: number }).c;
+    sendJson(res, 200, {
+      ok: true,
+      counts: {
+        agents: agentRecords.length,
+        connectors: deps.connectors.listInstalled().length,
+        skills: skillsCnt,
+        automations: deps.scheduler.listAll().length,
+        autoApproveRules: deps.connectors.listAutoApproveRules().length,
+        webhooks: webhooksCnt,
+        users: deps.db.countUsers(),
+      },
+    });
+    return true;
+  }
+
+  if (sub === '/usage/export.csv' && method === 'GET') {
+    const tz = url.searchParams.get('timeZone') || 'UTC';
+    const range = url.searchParams.get('range') || '30d';
+    const report = buildUsageReport(deps.db, auth.user.id, 'admin', {
+      timeZone: tz,
+      range,
+      from: url.searchParams.get('from') ?? undefined,
+      to: url.searchParams.get('to') ?? undefined,
+      scope: 'all',
+      filters: {},
+      offset: 0,
+      limit: 5000,
+    });
+    const lines = ['id,agentId,providerId,profileId,model,input,output,cached,reasoning,durationMs,status,createdAtMs'];
+    for (const r of report.items) {
+      lines.push(
+        [r.id, r.agentId, r.providerId, r.profileId, r.model, r.input, r.output, r.cached, r.reasoning, r.durationMs ?? '', r.status, r.createdAtMs]
+          .map((v) => `"${String(v).replace(/"/g, '""')}"`)
+          .join(','),
+      );
+    }
+    const csv = lines.join('\n');
+    res.writeHead(200, {
+      'Content-Type': 'text/csv; charset=utf-8',
+      'Content-Disposition': 'attachment; filename="usage-admin-export.csv"',
+    });
+    res.end(csv);
+    return true;
+  }
+
+  if ((sub === '/backup/preview' || sub === '/backup/restore' || sub === '/backup/import') && method === 'POST') {
+    const body = (await readJson(req, 8 * 1024 * 1024)) as Record<string, unknown>;
+    const rawSections = (body.sections && typeof body.sections === 'object' ? body.sections : body) as Record<string, unknown>;
+    if (sub !== '/backup/import' && typeof body.checksumSha256 === 'string' && body.checksumSha256.trim()) {
+      const actual = createHash('sha256').update(JSON.stringify(rawSections)).digest('hex');
+      if (actual !== body.checksumSha256.trim()) {
+        throw badRequest('backup checksumSha256 mismatch');
+      }
+    }
+    const onlySections = Array.isArray(body.selectedSections)
+      ? new Set(body.selectedSections.map(String))
+      : null;
+    const sectionSummary = {
+      settings: Boolean(rawSections.settings && (!onlySections || onlySections.has('settings'))),
+      modelRouting: Boolean(rawSections.modelRouting && (!onlySections || onlySections.has('modelRouting'))),
+      agents: !onlySections || onlySections.has('agents') ? (Array.isArray(rawSections.agents) ? rawSections.agents.length : 0) : 0,
+      connectors: !onlySections || onlySections.has('connectors') ? (Array.isArray(rawSections.connectors) ? rawSections.connectors.length : 0) : 0,
+      skills: !onlySections || onlySections.has('skills') ? (Array.isArray(rawSections.skills) ? rawSections.skills.length : 0) : 0,
+      automations: !onlySections || onlySections.has('automations') ? (Array.isArray(rawSections.automations) ? rawSections.automations.length : 0) : 0,
+      autoApproveRules: !onlySections || onlySections.has('autoApproveRules') ? (Array.isArray(rawSections.autoApproveRules) ? rawSections.autoApproveRules.length : 0) : 0,
+      webhooks: !onlySections || onlySections.has('webhooks') ? (Array.isArray(rawSections.webhooks) ? rawSections.webhooks.length : 0) : 0,
+      botToolPermissions:
+        !onlySections || onlySections.has('botToolPermissions')
+          ? rawSections.botToolPermissions && typeof rawSections.botToolPermissions === 'object' && !Array.isArray(rawSections.botToolPermissions)
+            ? Object.keys(rawSections.botToolPermissions).length
+            : 0
+          : 0,
+    };
+    if (sub === '/backup/preview') {
+      sendJson(res, 200, { ok: true, valid: true, summary: sectionSummary });
+      return true;
+    }
+    const sections: Record<string, unknown> = {};
+    for (const k of Object.keys(rawSections)) {
+      if (!onlySections || onlySections.has(k)) {
+        sections[k] = rawSections[k];
+      }
+    }
     const restored = {
       settings: 0,
       modelRouting: 0,
@@ -1305,6 +1446,67 @@ export async function handleAdminApi(
   if (sub === '/agents' && method === 'GET') {
     const recs = deps.db.listAgentRecordsForUser(auth.user.id, 'admin');
     sendJson(res, 200, { ok: true, agents: recs.map((r) => deps.db.toAgentSummary(r, true)) });
+    return true;
+  }
+
+  if (sub === '/vnc/viewer' && method === 'GET') {
+    sendJson(res, 200, { ok: true, viewers: deps.boxManager.listVncViewers() });
+    return true;
+  }
+
+  if (sub === '/security/audit' && method === 'GET') {
+    const limitRaw = Number(url.searchParams.get('limit') ?? '100');
+    const limit = Number.isFinite(limitRaw) ? Math.max(1, Math.min(500, limitRaw)) : 100;
+    sendJson(res, 200, { ok: true, entries: deps.db.listSecurityAuditLogs(limit) });
+    return true;
+  }
+
+  if (sub === '/invites' && method === 'GET') {
+    const invites = deps.db.getJsonScope<Record<string, unknown>[]>('invite_tokens', []);
+    sendJson(res, 200, { ok: true, invites });
+    return true;
+  }
+
+  if (sub === '/invites' && method === 'POST') {
+    const body = (await readJson(req, 32 * 1024).catch(() => ({}))) as Record<string, unknown>;
+    const invites = deps.db.getJsonScope<Record<string, unknown>[]>('invite_tokens', []);
+    const id = `inv-${uuid().slice(0, 10)}`;
+    const token = newToken();
+    const now = Date.now();
+    const ttlHours = typeof body.ttlHours === 'number' && body.ttlHours > 0 ? Math.min(720, body.ttlHours) : 72;
+    const item = {
+      id,
+      token,
+      label: typeof body.label === 'string' && body.label.trim() ? body.label.trim() : 'Account Invite',
+      role: body.role === 'admin' ? 'admin' : 'member',
+      maxUses: typeof body.maxUses === 'number' && body.maxUses > 0 ? Math.floor(body.maxUses) : 1,
+      uses: 0,
+      createdByUserId: auth.user.id,
+      createdAtMs: now,
+      expiresAtMs: now + ttlHours * 3600_000,
+      revokedAtMs: null,
+    };
+    invites.unshift(item);
+    deps.db.setJsonScope('invite_tokens', invites);
+    deps.db.recordSecurityAudit({
+      eventType: 'admin_invite_created',
+      actorUserId: auth.user.id,
+      targetId: id,
+      outcome: 'allowed',
+      detail: { role: item.role, maxUses: item.maxUses },
+    });
+    const publicBase = deps.origin ?? `${url.protocol}//${url.host}`;
+    sendJson(res, 201, { ok: true, invite: item, inviteUrl: `${publicBase}/invite/${token}` });
+    return true;
+  }
+
+  const inviteDelMatch = /^\/invites\/([^/]+)$/.exec(sub);
+  if (inviteDelMatch && method === 'DELETE') {
+    const targetId = decodeURIComponent(inviteDelMatch[1]!);
+    const invites = deps.db.getJsonScope<Record<string, unknown>[]>('invite_tokens', []);
+    const next = invites.map((i) => (i.id === targetId ? { ...i, revokedAtMs: Date.now() } : i));
+    deps.db.setJsonScope('invite_tokens', next);
+    sendJson(res, 200, { ok: true, id: targetId });
     return true;
   }
 

@@ -59,12 +59,6 @@ async function main() {
   await server.start(true);
 
   const adminUser = server.db.getFirstAdminUser();
-  let pairingCode = '';
-  if (adminUser) {
-    const key = server.auth.createPairingKey(adminUser.id, adminUser.id);
-    pairingCode = key.code;
-  }
-
   console.log(`[rokbot-host] Listening on ${server.url} (data=${server.db.dataDir})`);
   console.log(`[rokbot-host] Web UI: ${server.url}/web/ | Admin Console: ${server.url}/admin/`);
   console.log(
@@ -77,8 +71,8 @@ async function main() {
       `[rokbot-host] Cloud Box: exec=${boxEndpoint.execBaseUrl} window=${boxEndpoint.windowBaseUrl} vnc=${desktopVnc}`,
     );
   }
-  if (pairingCode) {
-    console.log(`[rokbot-host] One-time pairing code (5m): ${pairingCode}`);
+  if (adminUser) {
+    console.log(`[rokbot-host] Account sign-in ready for @${adminUser.username}`);
   }
 
   const shutdown = async () => {

@@ -7,7 +7,7 @@ import type { EventBus } from '../events/bus.js';
 import type { AgentKernel } from '../kernel/kernel.js';
 import type { FetchLike } from '../kernel/providers/types.js';
 import type { HostDatabase } from '../storage/db.js';
-import { HttpError } from '../util/http.js';
+import { HttpError, resolveAllowedCorsOrigin } from '../util/http.js';
 import { newToken, sha256Hex, uuid } from '../util/ids.js';
 import { synthesizeSpeechFromConfig, transcribeAudio } from './external-services.js';
 
@@ -456,7 +456,7 @@ function mergeVoiceCallTurns(
 }
 
 export class VoiceGateway {
-  private readonly wss = new WebSocketServer({ noServer: true });
+  private readonly wss = new WebSocketServer({ noServer: true, maxPayload: 2 * 1024 * 1024 });
   private readonly pending = new Map<string, PendingVoiceSession>();
   private readonly activeCallsByDevice = new Map<string, { callId: string; agentId: string; startedAt: number; ws: WebSocket }>();
   private readonly activeCallsByAgent = new Map<string, ActiveAgentCall>();
@@ -1181,6 +1181,12 @@ export class VoiceGateway {
   /* --------------------------- Realtime WebSocket --------------------------- */
 
   handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer): void {
+    const originHeader = typeof req.headers.origin === 'string' ? req.headers.origin : undefined;
+    if (originHeader && originHeader !== 'null' && !resolveAllowedCorsOrigin(req)) {
+      socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
+      socket.destroy();
+      return;
+    }
     const protoHeader = req.headers['sec-websocket-protocol'] ?? '';
     const protocols = protoHeader
       .split(',')
@@ -1642,6 +1648,14 @@ export class VoiceGateway {
       }
     }
     if (!resolvedUserText) {
+      // Fail closed when real audio PCM was submitted in non-demo mode and STT produced nothing
+      if (userPcm && userPcm.length > 0 && this.kernel && !this.kernel.isDemoLlmMode()) {
+        sendEvent('error', {
+          code: 'stt_unavailable',
+          message: 'Speech transcription failed or STT provider is unconfigured',
+        });
+        return;
+      }
       resolvedUserText = '语音对话输入';
     }
 
@@ -1767,17 +1781,28 @@ export class VoiceGateway {
         audio: synth.buffer.toString('base64'),
         mimeType: synth.contentType,
       });
-      // Emit silent PCM delta frame to preserve Realtime event ordering without playing a chime over real speech
-      sendEvent('response.audio.delta', {
-        response_id: respId,
-        item_id: outItemId,
-        delta: Buffer.alloc(480).toString('base64'),
-      });
+      // Emit real synthesized 24kHz PCM16 waveform frames so PCM-only Realtime clients receive valid audio deltas
+      const { pcm } = synthesizeDemoWav(replyText, activeCall.voice);
+      const chunkBytes = 4800; // 100ms at 24kHz mono PCM16
+      for (let off = 0; off < pcm.length; off += chunkBytes) {
+        sendEvent('response.audio.delta', {
+          response_id: respId,
+          item_id: outItemId,
+          delta: pcm.subarray(off, Math.min(pcm.length, off + chunkBytes)).toString('base64'),
+        });
+      }
     } else {
-      const { wav: botWav, pcm: botPcm } = synthesizeDemoWav(replyText, activeCall.voice);
-      botTurnRecord.hasCachedAudio = this.cacheTurnWav(session.agentId, 'assistant', replyText, botWav);
-      const pcmDelta = botPcm.subarray(0, Math.min(botPcm.length, 2400)).toString('base64');
-      sendEvent('response.audio.delta', { response_id: respId, item_id: outItemId, delta: pcmDelta });
+      const botPcm = isValidWavBuffer(synth.buffer) ? synth.buffer.subarray(44) : synthesizeDemoWav(replyText, activeCall.voice).pcm;
+      const wavToCache = isValidWavBuffer(synth.buffer) ? synth.buffer : encodePcm16ToWav(botPcm, SAMPLE_RATE, 1);
+      botTurnRecord.hasCachedAudio = this.cacheTurnWav(session.agentId, 'assistant', replyText, wavToCache);
+      const chunkBytes = 4800;
+      for (let off = 0; off < botPcm.length; off += chunkBytes) {
+        sendEvent('response.audio.delta', {
+          response_id: respId,
+          item_id: outItemId,
+          delta: botPcm.subarray(off, Math.min(botPcm.length, off + chunkBytes)).toString('base64'),
+        });
+      }
     }
 
     if (respState.cancelled || respState.abortController.signal.aborted) {
@@ -1786,6 +1811,7 @@ export class VoiceGateway {
 
     respState.completed = true;
     sendEvent('response.audio.done', { response_id: respId });
+    sendEvent('response.playback.done', { response_id: respId, item_id: outItemId });
     sendEvent('response.done', { response: { id: respId, status: 'completed' } });
     setActiveResponse?.(null);
   }

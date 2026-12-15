@@ -13,10 +13,21 @@ export interface ToolCall {
   arguments: Record<string, unknown>;
 }
 
+export interface ThinkingBlock {
+  thinking: string;
+  signature?: string;
+}
+
 export type ChatMessage =
   | { role: 'system'; content: string }
   | { role: 'user'; content: string; images?: { mimeType: string; base64: string }[] }
-  | { role: 'assistant'; content: string; toolCalls?: ToolCall[]; reasoning?: string }
+  | {
+      role: 'assistant';
+      content: string;
+      toolCalls?: ToolCall[];
+      reasoning?: string;
+      thinkingBlocks?: ThinkingBlock[];
+    }
   | { role: 'tool'; toolCallId: string; name: string; content: string; isError?: boolean };
 
 export interface ToolSpec {
@@ -50,6 +61,7 @@ export interface Usage {
 export type StreamEvent =
   | { type: 'text'; delta: string }
   | { type: 'reasoning'; delta: string }
+  | { type: 'reasoning-signature'; signature: string; thinking?: string }
   /** Emitted once a tool call is complete (arguments fully parsed). */
   | { type: 'tool-call'; call: ToolCall }
   | { type: 'usage'; usage: Usage }

@@ -164,4 +164,14 @@ func TestForkLifecycleAndAuth(t *testing.T) {
 	if st != http.StatusCreated || int(fReused["id"].(float64)) != 1 {
 		t.Fatalf("expected fork id 1 to be reused, got %d %v", st, fReused)
 	}
+
+	// Park and unpark fork 1.
+	st, parked := doAuth(http.MethodPost, ts.URL+"/v1/forks/1/park", map[string]any{"parked": true})
+	if st != http.StatusOK || parked["parked"] != true {
+		t.Fatalf("expected fork 1 parked=true, got %d %v", st, parked)
+	}
+	st, unparked := doAuth(http.MethodPost, ts.URL+"/v1/forks/1/park", map[string]any{"parked": false})
+	if st != http.StatusOK || unparked["parked"] != nil {
+		t.Fatalf("expected fork 1 unparked, got %d %v", st, unparked)
+	}
 }

@@ -23,7 +23,7 @@
     "node": ">=22"
   },
   "scripts": {
-    "build": "pnpm --filter @rokbot/protocol build && tsc -p tsconfig.json && esbuild src/cli.ts --bundle --platform=node --format=esm --external:better-sqlite3 --external:ws --outfile=dist/cli.standalone.mjs",
+    "build": "pnpm --filter @rokbot/protocol build && tsc -p tsconfig.json && esbuild src/cli.ts --bundle --platform=node --format=esm --external:better-sqlite3 --external:ws --external:esbuild --outfile=dist/cli.standalone.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
     "start": "node dist/cli.js --port 18990 --data ./.data"
@@ -31,13 +31,13 @@
   "dependencies": {
     "@rokbot/protocol": "workspace:*",
     "better-sqlite3": "^13.2.0",
+    "esbuild": "^0.28.2",
     "ws": "^8.23.2"
   },
   "devDependencies": {
     "@types/better-sqlite3": "^9.6.0",
     "@types/node": "^26.6.12",
     "@types/ws": "^8.18.2",
-    "esbuild": "^0.28.2",
     "typescript": "^5.9.3",
     "vitest": "^3.2.7"
   }

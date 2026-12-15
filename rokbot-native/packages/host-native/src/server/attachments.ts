@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import path from 'node:path';
 import type { HostDatabase } from '../storage/db.js';
+import { extractDocumentText, isRichDocumentExtension } from '../util/doc-extract.js';
 import { HttpError, badRequest, forbidden, notFound } from '../util/http.js';
 import { sha256Hex, uuid } from '../util/ids.js';
 
@@ -28,15 +29,16 @@ const IMAGE_MIME: Record<string, string> = {
 
 const MAX_DEFAULT_BYTES = 25 * 1024 * 1024;
 const MAX_VIDEO_BYTES = 200 * 1024 * 1024;
-const MAX_READ_CHUNK = 4 * 1024 * 1024;
+const MAX_READ_CHUNK = 8 * 1024 * 1024;
 const MAX_CONNECT_ATT_BYTES = 32 * 1024 * 1024;
+const STALE_UPLOAD_TTL_MS = 60 * 60 * 1000;
 
-interface ActiveChunkUpload {
+interface DiskUploadMeta {
   agentId: string;
   filename: string;
   totalSize: number;
-  receivedBytes: number;
-  parts: Map<number, Buffer>;
+  updatedAtMs: number;
+  ranges: Array<[number, number]>;
 }
 
 export function validateFilename(name: string): string {
@@ -66,6 +68,9 @@ export function mimeForFilename(name: string): string {
   if (ext === 'mpeg' || ext === 'mpg') return 'video/mpeg';
   if (ext === 'ogv') return 'video/ogg';
   if (ext === 'pdf') return 'application/pdf';
+  if (ext === 'docx') return 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+  if (ext === 'xlsx') return 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+  if (ext === 'pptx') return 'application/vnd.openxmlformats-officedocument.presentationml.presentation';
   if (ext === 'zip') return 'application/zip';
   if (ext === 'json') return 'application/json';
   if (ext === 'md' || ext === 'markdown') return 'text/markdown';
@@ -152,6 +157,9 @@ export function serveRangeFile(
     'Cache-Control': opts.cacheControl ?? 'no-store',
   };
 
+  if (req.headers['sec-fetch-site'] === 'cross-site') {
+    throw forbidden('cross-site media range access forbidden');
+  }
   const method = (req.method ?? 'GET').toUpperCase();
   const parsed = parseByteRangeHeader(req.headers.range, opts.size);
 
@@ -208,14 +216,46 @@ export function maxSizeForFilename(name: string): number {
 }
 
 export class AttachmentService {
-  private readonly chunkUploads = new Map<string, ActiveChunkUpload>();
+  private readonly stagingRoot: string;
 
-  constructor(private readonly db: HostDatabase) {}
+  constructor(private readonly db: HostDatabase) {
+    this.stagingRoot = path.join(path.dirname(this.db.agentsDir), '.uploads');
+  }
+
+  private assertRealContained(targetPath: string, baseRoot: string): string {
+    const realBase = fs.existsSync(baseRoot) ? fs.realpathSync(baseRoot) : baseRoot;
+    if (fs.existsSync(targetPath)) {
+      const lst = fs.lstatSync(targetPath);
+      if (lst.isSymbolicLink()) {
+        throw forbidden('symlinks are forbidden inside agent storage');
+      }
+      if (lst.isFile() && lst.nlink > 1) {
+        throw forbidden('hardlinks are forbidden inside agent storage');
+      }
+      const realTarget = fs.realpathSync(targetPath);
+      if (!realTarget.startsWith(realBase + path.sep) && realTarget !== realBase) {
+        throw forbidden('resolved path escapes allowed agent data root');
+      }
+      return targetPath;
+    }
+    let probe = path.dirname(targetPath);
+    while (probe && !fs.existsSync(probe)) {
+      const parent = path.dirname(probe);
+      if (parent === probe) break;
+      probe = parent;
+    }
+    if (fs.existsSync(probe)) {
+      const realParent = fs.realpathSync(probe);
+      if (!realParent.startsWith(realBase + path.sep) && realParent !== realBase) {
+        throw forbidden('resolved parent escapes allowed agent data root');
+      }
+    }
+    return targetPath;
+  }
 
   resolveSafeAgentPath(rawPath: string, expectedAgentId?: string): string {
     if (!rawPath || typeof rawPath !== 'string') throw badRequest('missing path');
     if (rawPath.includes('\0')) throw badRequest('invalid path');
-    // Check raw segments for `..` before resolving
     const normalizedInput = rawPath.replace(/\\/g, '/');
     if (normalizedInput.split('/').includes('..')) {
       throw forbidden('path traversal forbidden');
@@ -223,11 +263,33 @@ export class AttachmentService {
     const baseRoot = expectedAgentId
       ? path.resolve(this.db.agentsDir, expectedAgentId)
       : path.resolve(this.db.agentsDir);
+    const realBase = fs.existsSync(baseRoot) ? fs.realpathSync(baseRoot) : baseRoot;
     const resolved = path.resolve(rawPath);
-    if (!resolved.startsWith(baseRoot + path.sep) && resolved !== baseRoot) {
+    const inLogicalBase = resolved.startsWith(baseRoot + path.sep) || resolved === baseRoot;
+    const inRealBase = resolved.startsWith(realBase + path.sep) || resolved === realBase;
+    if (!inLogicalBase && !inRealBase) {
       throw forbidden('path outside allowed agent data root');
     }
-    return resolved;
+    return this.assertRealContained(resolved, baseRoot);
+  }
+
+  private gcStaleUploads(): void {
+    try {
+      if (!fs.existsSync(this.stagingRoot)) return;
+      const cutoff = Date.now() - STALE_UPLOAD_TTL_MS;
+      for (const name of fs.readdirSync(this.stagingRoot)) {
+        if (!name.endsWith('.meta.json')) continue;
+        const metaPath = path.join(this.stagingRoot, name);
+        const st = fs.statSync(metaPath);
+        if (st.mtimeMs < cutoff) {
+          const stem = name.slice(0, -'.meta.json'.length);
+          fs.rmSync(metaPath, { force: true });
+          fs.rmSync(path.join(this.stagingRoot, `${stem}.part`), { force: true });
+        }
+      }
+    } catch {
+      // ignore cleanup failures
+    }
   }
 
   uploadSingle(agentId: string, userId: string, filenameRaw: string, bytesBase64: string): { path: string } {
@@ -262,46 +324,69 @@ export class AttachmentService {
       throw badRequest('chunk exceeds totalSize');
     }
 
-    const key = `${params.agentId}:${params.uploadId}`;
-    let state = this.chunkUploads.get(key);
-    if (!state) {
-      state = {
+    this.gcStaleUploads();
+    fs.mkdirSync(this.stagingRoot, { recursive: true });
+    const safeStem = sha256Hex(Buffer.from(`${params.agentId}:${params.uploadId}`, 'utf8'));
+    const metaPath = path.join(this.stagingRoot, `${safeStem}.meta.json`);
+    const partPath = path.join(this.stagingRoot, `${safeStem}.part`);
+
+    let meta: DiskUploadMeta;
+    if (!fs.existsSync(metaPath)) {
+      meta = {
         agentId: params.agentId,
         filename,
         totalSize: params.totalSize,
-        receivedBytes: 0,
-        parts: new Map(),
+        updatedAtMs: Date.now(),
+        ranges: [],
       };
-      this.chunkUploads.set(key, state);
-    } else if (state.totalSize !== params.totalSize || state.filename !== filename) {
-      throw badRequest('chunk metadata mismatch');
-    }
-
-    if (!state.parts.has(params.offset)) {
-      state.receivedBytes += chunk.length;
+      const fdInit = fs.openSync(partPath, 'w');
+      fs.closeSync(fdInit);
     } else {
-      state.receivedBytes = state.receivedBytes - state.parts.get(params.offset)!.length + chunk.length;
-    }
-    state.parts.set(params.offset, chunk);
-
-    if (params.offset + chunk.length === params.totalSize && state.receivedBytes >= params.totalSize) {
-      // Reassemble ordered by offset
-      const orderedOffsets = [...state.parts.keys()].sort((a, b) => a - b);
-      const assembled = Buffer.alloc(params.totalSize);
-      let cursor = 0;
-      for (const off of orderedOffsets) {
-        const part = state.parts.get(off)!;
-        if (off !== cursor) {
-          throw badRequest('incomplete or out-of-order chunk sequence');
-        }
-        part.copy(assembled, off);
-        cursor += part.length;
+      meta = JSON.parse(fs.readFileSync(metaPath, 'utf8')) as DiskUploadMeta;
+      if (meta.agentId !== params.agentId || meta.totalSize !== params.totalSize || meta.filename !== filename) {
+        throw badRequest('chunk metadata mismatch');
       }
-      this.chunkUploads.delete(key);
+      meta.updatedAtMs = Date.now();
+    }
+
+    const fd = fs.openSync(partPath, 'r+');
+    try {
+      if (chunk.length > 0) {
+        fs.writeSync(fd, chunk, 0, chunk.length, params.offset);
+      }
+    } finally {
+      fs.closeSync(fd);
+    }
+
+    // Merge uploaded ranges
+    const end = params.offset + chunk.length;
+    const rawRanges = [...meta.ranges, [params.offset, end] as [number, number]].sort((a, b) => a[0] - b[0]);
+    const merged: Array<[number, number]> = [];
+    for (const [s, e] of rawRanges) {
+      if (merged.length === 0 || s > merged[merged.length - 1]![1]) {
+        merged.push([s, e]);
+      } else {
+        merged[merged.length - 1]![1] = Math.max(merged[merged.length - 1]![1], e);
+      }
+    }
+    meta.ranges = merged;
+
+    const complete =
+      params.totalSize === 0 ||
+      (merged.length === 1 && merged[0]![0] === 0 && merged[0]![1] >= params.totalSize);
+    if (params.offset + chunk.length === params.totalSize && !complete) {
+      throw badRequest('incomplete or out-of-order chunk sequence');
+    }
+
+    if (complete && params.offset + chunk.length === params.totalSize) {
+      const assembled = fs.readFileSync(partPath).subarray(0, params.totalSize);
+      fs.rmSync(metaPath, { force: true });
+      fs.rmSync(partPath, { force: true });
       const { path: committedPath } = this.commitBuffer(params.agentId, params.userId, filename, assembled);
       return { committedPath };
     }
 
+    fs.writeFileSync(metaPath, JSON.stringify(meta));
     return {};
   }
 
@@ -325,6 +410,7 @@ export class AttachmentService {
     bytesBase64: string;
     totalSize: number;
     mime: string;
+    resolvedName: string;
   } {
     const resolved = this.resolveSafeAgentPath(rawPath, agentId);
     if (!fs.existsSync(resolved)) throw notFound('attachment not found');
@@ -343,10 +429,58 @@ export class AttachmentService {
       bytesBase64: buf.toString('base64'),
       totalSize: stat.size,
       mime: mimeForFilename(resolved),
+      resolvedName: path.basename(resolved),
     };
   }
 
-  readImageDataUrl(rawPath: string, enforceImageMime = false): { dataUrl: string } {
+  private readImageDimensions(buf: Buffer): { width: number; height: number } | null {
+    // PNG: 8-byte sig + IHDR width/height at offsets 16, 20
+    if (buf.length >= 24 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) {
+      return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
+    }
+    // GIF: GIF87a / GIF89a width/height at offsets 6, 8 (LE)
+    if (buf.length >= 10 && buf.toString('ascii', 0, 3) === 'GIF') {
+      return { width: buf.readUInt16LE(6), height: buf.readUInt16LE(8) };
+    }
+    // WebP RIFF/VP8X/VP8L/VP8
+    if (buf.length >= 30 && buf.toString('ascii', 0, 4) === 'RIFF' && buf.toString('ascii', 8, 12) === 'WEBP') {
+      const chunk = buf.toString('ascii', 12, 16);
+      if (chunk === 'VP8X' && buf.length >= 30) {
+        const w = 1 + (buf[24]! | (buf[25]! << 8) | (buf[26]! << 16));
+        const h = 1 + (buf[27]! | (buf[28]! << 8) | (buf[29]! << 16));
+        return { width: w, height: h };
+      }
+      if (chunk === 'VP8 ' && buf.length >= 30) {
+        return { width: buf.readUInt16LE(26) & 0x3fff, height: buf.readUInt16LE(28) & 0x3fff };
+      }
+    }
+    // JPEG SOF0..SOF3
+    if (buf.length >= 4 && buf[0] === 0xff && buf[1] === 0xd8) {
+      let i = 2;
+      while (i + 9 < buf.length) {
+        if (buf[i] !== 0xff) {
+          i += 1;
+          continue;
+        }
+        const marker = buf[i + 1]!;
+        if (marker >= 0xc0 && marker <= 0xc3) {
+          return { width: buf.readUInt16BE(i + 7), height: buf.readUInt16BE(i + 5) };
+        }
+        if (marker === 0xd9 || marker === 0xda) break;
+        const segLen = buf.readUInt16BE(i + 2);
+        if (segLen < 2) break;
+        i += 2 + segLen;
+      }
+    }
+    return null;
+  }
+
+  readImageDataUrl(rawPath: string, enforceImageMime = false): {
+    dataUrl: string;
+    width?: number;
+    height?: number;
+    scale: number;
+  } {
     const cleaned = rawPath.startsWith('file://') ? rawPath.slice(7) : rawPath;
     const resolved = this.resolveSafeAgentPath(cleaned);
     if (!fs.existsSync(resolved)) throw notFound('image not found');
@@ -360,13 +494,36 @@ export class AttachmentService {
       throw new HttpError(413, 'image exceeds 32 MB limit');
     }
     const buf = fs.readFileSync(resolved);
-    return { dataUrl: `data:${mime ?? mimeForFilename(resolved)};base64,${buf.toString('base64')}` };
+    const dims = this.readImageDimensions(buf);
+    return {
+      dataUrl: `data:${mime ?? mimeForFilename(resolved)};base64,${buf.toString('base64')}`,
+      ...(dims ? { width: dims.width, height: dims.height } : {}),
+      scale: 1,
+    };
   }
 
-  readText(agentId: string, rawPath: string, maxBytes = 256 * 1024): { text: string; truncated: boolean } {
+  readText(agentId: string, rawPath: string, maxBytes = 256 * 1024): {
+    kind: 'text' | 'binary';
+    text: string;
+    truncated: boolean;
+    bytes: number;
+  } {
     const resolved = this.resolveSafeAgentPath(rawPath, agentId);
     if (!fs.existsSync(resolved)) throw notFound('attachment not found');
     const stat = fs.statSync(resolved);
+    if (isRichDocumentExtension(resolved) && stat.size <= 32 * 1024 * 1024) {
+      const fullBuf = fs.readFileSync(resolved);
+      const doc = extractDocumentText(fullBuf, resolved);
+      if (doc && doc.kind === 'text') {
+        const sliced = doc.text.length > maxBytes ? doc.text.slice(0, maxBytes) : doc.text;
+        return {
+          kind: 'text',
+          text: sliced,
+          truncated: doc.truncated || doc.text.length > maxBytes,
+          bytes: stat.size,
+        };
+      }
+    }
     const cap = Math.min(stat.size, maxBytes);
     const buf = Buffer.alloc(cap);
     const fd = fs.openSync(resolved, 'r');
@@ -375,7 +532,26 @@ export class AttachmentService {
     } finally {
       fs.closeSync(fd);
     }
-    return { text: buf.toString('utf8'), truncated: stat.size > cap };
+    const probeLen = Math.min(buf.length, 8192);
+    let controlCount = 0;
+    let hasNul = false;
+    for (let i = 0; i < probeLen; i++) {
+      const b = buf[i]!;
+      if (b === 0) {
+        hasNul = true;
+        break;
+      }
+      if (b < 0x20 && b !== 0x09 && b !== 0x0a && b !== 0x0d) {
+        controlCount += 1;
+      }
+    }
+    const isBinary = hasNul || (probeLen > 0 && controlCount / probeLen > 0.3);
+    return {
+      kind: isBinary ? 'binary' : 'text',
+      text: isBinary ? '' : buf.toString('utf8'),
+      truncated: stat.size > cap,
+      bytes: stat.size,
+    };
   }
 
   /* --------------------------- Library Files ----------------------------- */

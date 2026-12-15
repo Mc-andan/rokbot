@@ -8,6 +8,7 @@ import type { ConnectorsManager } from '../connectors/manager.js';
 import type { EventBus } from '../events/bus.js';
 import type { CuaRelay } from '../kernel/cua-relay.js';
 import type { AgentKernel } from '../kernel/kernel.js';
+import type { TeachRecordingService } from '../kernel/teach.js';
 import { isValidCron, type AutomationScheduler } from '../kernel/scheduler.js';
 import { normalizeAvatarStyle, type AgentRecord, type HostDatabase } from '../storage/db.js';
 import {
@@ -67,36 +68,155 @@ const HOST_ONLY_METHODS = new Set([
   'assignAgentToSidebarSection',
 ]);
 
-const ADMIN_METHODS = new Set([
-  'publishBotTemplate',
-  'deleteBotTemplate',
-  'setBotTemplateVisibility',
-  'getListenerConnectUrl',
-  'completeGithubConnect',
-  'installMcpEntry',
-  'updateMcpPluginInstall',
-  'removeMcpServer',
-  'uninstallMcpPlugin',
-  'authenticateMcpServer',
-  'renameMcpAccount',
-  'removeMcpAccount',
-  'setMcpCustomInstructions',
-  'toggleMcpToolDisabled',
-  'publishSkill',
-  'resyncPublishedSkill',
-  'unpublishSkill',
-  'unpublishPluginListing',
-  'packSkillForPublish',
-  'settleSkillPublish',
-  'prepareSkillUnpublish',
-  'preparePluginListingUnpublish',
-  'setBoxSecrets',
-  'getBoxSecretsStatus',
-  'carryBoxSecretsToBot',
-  'revealBoxCardSecrets',
-  'completeMcpOAuth',
-  'updateForeverBox',
-  'updateHostNow',
+/**
+ * Explicit fail-closed allowlist of RPC methods callable by non-admin (`member`) users.
+ * Any method absent from this set requires `admin` role unless also listed in HOST_ONLY_METHODS.
+ */
+const MEMBER_ALLOWED_METHODS = new Set([
+  'listAgents',
+  'countAgents',
+  'getAgent',
+  'createAgent',
+  'createAgentFromTemplate',
+  'duplicateAgent',
+  'updateAgent',
+  'agents.setAvatarStyle',
+  'setAgentAvatarBytes',
+  'deleteAgents',
+  'seedConversationName',
+  'setAgentUnread',
+  'setAgentHiddenFromSidebar',
+  'setAgentNotifyOnUpdates',
+  'setAgentVoice',
+  'markAgentRead',
+  'markAgentViewed',
+  'openAgent',
+  'searchMessages',
+  'searchAgents',
+  'searchFiles',
+  'searchMedia',
+  'searchConversation',
+  'createGroup',
+  'setGroupMembers',
+  'getAgentTranscriptTail',
+  'getAgentTranscriptPage',
+  'openAgentTail',
+  'getAgentTranscript',
+  'openAgentWindowed',
+  'getAgentTranscriptWindow',
+  'getAgentThread',
+  'getAgentExchange',
+  'getConversationOutline',
+  'sendPrompt',
+  'promptAcceptanceStatus',
+  'interruptAgentRun',
+  'kickstartAgent',
+  'startFreshConversation',
+  'rollBackConversation',
+  'editMessage',
+  'regenerateMessage',
+  'branchConversation',
+  'sendDraft',
+  'discardDraft',
+  'reactToMessage',
+  'voteFeedback',
+  'resolveAutoReviewApproval',
+  'resolveLocalToolPermission',
+  'resolveConnectorGrant',
+  'resolveVirtualCardApproval',
+  'resolveApproval',
+  'submitUserForm',
+  'submitForm',
+  'dismissUserForm',
+  'respondToWidget',
+  'dismissWidget',
+  'submitSecret',
+  'storeSecret',
+  'uploadAttachmentChunk',
+  'uploadAttachment',
+  'readAttachmentChunk',
+  'readAttachmentImage',
+  'readAttachmentText',
+  'getHostSettings',
+  'setHostSettings',
+  'getHostStatus',
+  'getHostCapabilities',
+  'setWindowFocused',
+  'getTrays',
+  'dismissTray',
+  'clearTrays',
+  'getAsyncTasks',
+  'getForeverBoxStatus',
+  'ensureForeverBox',
+  'handBackForeverBox',
+  'getAgentAutomations',
+  'listAllAutomations',
+  'createAgentAutomation',
+  'updateAgentAutomation',
+  'deleteAgentAutomation',
+  'setAgentAutomationEnabled',
+  'runAgentAutomationNow',
+  'runAutomationWebhook',
+  'getAutomationWebhookCredential',
+  'rotateAutomationWebhookSecret',
+  'getAgentWorkflows',
+  'createAgentWorkflow',
+  'getAgentTodos',
+  'getSubagents',
+  'getAgentTasks',
+  'createAgentTask',
+  'updateAgentTask',
+  'deleteAgentTask',
+  'markAgentTaskDone',
+  'markAgentTaskRead',
+  'setAgentTaskPinned',
+  'getVoiceCall',
+  'recordVoiceCall',
+  'setVoiceCallPresence',
+  'nudgeVoiceCall',
+  'listLibraryPins',
+  'setLibraryPin',
+  'getDocumentPayload',
+  'connectors.list',
+  'connectors.catalog',
+  'agents.toolPermissions.get',
+  'agents.toolPermissions.set',
+  'skillsCatalog',
+  'getMcpState',
+  'listBoxMcpServers',
+  'getMcpCatalog',
+  'listBotTemplates',
+  'getAgentAvatar',
+  'getAgentNotificationAvatar',
+  'rokbot.context.overview',
+  'rokbot.context.inspect',
+  'rokbot.context.compact',
+  'rokbot.task-progress.list',
+  'rokbot.task-progress.get',
+  'rokbot.proactive.trigger',
+  'getActivityInbox',
+  'markActivityRead',
+  'resolveActivityItem',
+  'setScreenSeat',
+  'getScreenSeat',
+  'startTeachRecording',
+  'stopTeachRecording',
+  'getTeachRecordingStatus',
+  'recordTeachEvent',
+  'getBoxRuntimeInfo',
+  'listBoxWindows',
+  'focusBoxWindow',
+  'resizeBoxViewport',
+  'resetForeverBox',
+  'setAgentInstructions',
+  'updateAgentWorkflow',
+  'deleteAgentWorkflow',
+  'runAgentWorkflow',
+  'setDraft',
+  'getDraft',
+  'getPendingForms',
+  'getPendingWidgets',
+  'SetGrokBotMcpToolPermissions',
 ]);
 
 export interface RpcDeps {
@@ -110,6 +230,7 @@ export interface RpcDeps {
   attachments: AttachmentService;
   scheduler: AutomationScheduler;
   voice: VoiceGateway;
+  teach?: TeachRecordingService;
 }
 
 function isSlimAvatars(req: IncomingMessage): boolean {
@@ -143,8 +264,15 @@ export class RpcRouter {
     if (HOST_ONLY_METHODS.has(method)) {
       throw forbidden(`${method}: host-only RPC cannot be called by devices`);
     }
-    if (ADMIN_METHODS.has(method)) {
-      this.deps.auth.assertAdmin(auth);
+    if (auth.user.role !== 'admin' && !MEMBER_ALLOWED_METHODS.has(method)) {
+      this.deps.db.recordSecurityAudit({
+        eventType: 'rpc_denied_non_admin',
+        actorUserId: auth.user.id,
+        actorDeviceId: auth.device?.id ?? null,
+        targetId: method,
+        outcome: 'denied',
+      });
+      throw forbidden(`${method}: admin role required`);
     }
 
     const args = asArgs(rawBody, method);
@@ -537,7 +665,14 @@ export class RpcRouter {
 
       case 'searchConversation': {
         const agentId = str(args, 'agentId', method, { min: 1 });
-        return this.runSearchMessages({ ...args, agentId, includeBots: false }, method, auth, false);
+        const beforeSeq = optNum(args, 'beforeSeq', method);
+        return this.runSearchMessages(
+          { ...args, agentId, includeBots: false },
+          method,
+          auth,
+          false,
+          beforeSeq !== undefined ? Math.floor(beforeSeq) : undefined,
+        );
       }
 
       /* --------------------------- Groups --------------------------- */
@@ -960,7 +1095,35 @@ export class RpcRouter {
       case 'discardDraft': {
         const agentId = str(args, 'agentId', method, { min: 1 });
         this.deps.auth.assertAgentAccess(auth, agentId);
+        this.deps.db.setJsonScope(`draft:${auth.user.id}:${agentId}`, { text: '', updatedAtMs: Date.now() });
         return null;
+      }
+
+      case 'setDraft': {
+        const agentId = optStr(args, 'agentId', method) ?? str(args, 'id', method, { min: 1 });
+        this.deps.auth.assertAgentAccess(auth, agentId);
+        const text = optStr(args, 'text', method) ?? '';
+        const draft = { agentId, text, updatedAtMs: Date.now() };
+        this.deps.db.setJsonScope(`draft:${auth.user.id}:${agentId}`, draft);
+        return { ok: true, draft };
+      }
+
+      case 'getDraft': {
+        const agentId = optStr(args, 'agentId', method) ?? str(args, 'id', method, { min: 1 });
+        this.deps.auth.assertAgentAccess(auth, agentId);
+        const draft = this.deps.db.getJsonScope<{ text?: string; updatedAtMs?: number }>(
+          `draft:${auth.user.id}:${agentId}`,
+          { text: '', updatedAtMs: 0 },
+        );
+        return { ok: true, agentId, text: draft.text ?? '', updatedAtMs: draft.updatedAtMs ?? 0 };
+      }
+
+      case 'setAgentInstructions': {
+        const id = optStr(args, 'id', method) ?? str(args, 'agentId', method, { min: 1 });
+        this.deps.auth.assertAgentAccess(auth, id);
+        const instructions = optStr(args, 'instructions', method) ?? '';
+        const updated = this.deps.db.updateAgentFields(id, { instructions })!;
+        return { ok: true, agent: this.deps.db.toAgentSummary(updated, slim) };
       }
 
       case 'reactToMessage': {
@@ -1110,6 +1273,16 @@ export class RpcRouter {
         return null;
       }
 
+      case 'getPendingForms':
+      case 'getPendingWidgets': {
+        const agentId = optStr(args, 'agentId', method) ?? str(args, 'id', method, { min: 1 });
+        this.deps.auth.assertAgentAccess(auth, agentId);
+        const targetKind = method === 'getPendingForms' ? 'user-form' : 'widget';
+        const tail = this.deps.db.getTranscriptTail(agentId, undefined, 200).entries;
+        const pending = tail.filter((e) => e.kind === targetKind && (e as { status?: string }).status === 'pending');
+        return { ok: true, items: pending };
+      }
+
       case 'submitSecret':
       case 'storeSecret': {
         const agentId = optStr(args, 'agentId', method);
@@ -1178,6 +1351,25 @@ export class RpcRouter {
 
       case 'readAttachmentImage': {
         const filePath = str(args, 'path', method, { min: 1 });
+        const cleaned = filePath.startsWith('file://') ? filePath.slice(7) : filePath;
+        const explicitAgentId = optStr(args, 'agentId', method);
+        const absCleaned = path.resolve(cleaned);
+        const realAgentsDir = fs.existsSync(this.deps.db.agentsDir)
+          ? fs.realpathSync(this.deps.db.agentsDir)
+          : path.resolve(this.deps.db.agentsDir);
+        const relLogical = path.relative(this.deps.db.agentsDir, absCleaned);
+        const relReal = path.relative(realAgentsDir, absCleaned);
+        const pickedRel =
+          relLogical && !relLogical.startsWith('..') && !path.isAbsolute(relLogical)
+            ? relLogical
+            : relReal && !relReal.startsWith('..') && !path.isAbsolute(relReal)
+              ? relReal
+              : '';
+        const inferredAgentId = explicitAgentId ?? (pickedRel ? pickedRel.split(path.sep)[0] : undefined);
+        if (!inferredAgentId) {
+          throw forbidden('readAttachmentImage: cannot infer target agent');
+        }
+        this.deps.auth.assertAgentAccess(auth, inferredAgentId);
         return this.deps.attachments.readImageDataUrl(filePath, false);
       }
 
@@ -1250,14 +1442,14 @@ export class RpcRouter {
         const id = optStr(args, 'id', method) ?? optStr(args, 'agentId', method);
         if (!id) throw badRequest(`${method}: args.id: must be string`);
         this.deps.auth.assertAgentAccess(auth, id);
-        return this.deps.boxManager.getStatus(id);
+        return this.deps.boxManager.getStatus(id, { userId: auth.user.id, deviceId: auth.device?.id });
       }
 
       case 'ensureForeverBox': {
         const id = optStr(args, 'id', method) ?? optStr(args, 'agentId', method);
         if (!id) throw badRequest(`${method}: args.id: must be string`);
         this.deps.auth.assertAgentAccess(auth, id);
-        const st = await this.deps.boxManager.ensureBox(id);
+        const st = await this.deps.boxManager.ensureBox(id, { userId: auth.user.id, deviceId: auth.device?.id });
         this.deps.bus.publish('forever-box', st, { ownerUserId: auth.user.id, agentId: id });
         return st;
       }
@@ -1267,9 +1459,127 @@ export class RpcRouter {
         if (!id) throw badRequest(`${method}: args.id: must be string`);
         this.deps.auth.assertAgentAccess(auth, id);
         this.deps.boxManager.setHandoff(id, null);
+        this.deps.boxManager.setScreenSeat(id, 'agent');
         this.deps.db.updateAgentFields(id, { awaitingUserResponse: null });
-        this.deps.bus.publish('forever-box', { agentId: id, handoff: null }, { ownerUserId: auth.user.id, agentId: id });
-        return null;
+        this.deps.bus.publish('forever-box', { agentId: id, handoff: null, screenSeat: 'agent' }, { ownerUserId: auth.user.id, agentId: id });
+        const resumeMessage = optStr(args, 'message', method);
+        if (resumeMessage && resumeMessage.trim()) {
+          this.deps.kernel.sendPrompt({
+            agentId: id,
+            userId: auth.user.id,
+            clientNonce: uuid(),
+            prompt: resumeMessage.trim(),
+            recordHabit: false,
+          });
+        }
+        return { ok: true, agentId: id, screenSeat: 'agent' };
+      }
+
+      case 'setScreenSeat': {
+        const id = optStr(args, 'agentId', method) ?? str(args, 'id', method, { min: 1 });
+        this.deps.auth.assertAgentAccess(auth, id);
+        const rawSeat = optStr(args, 'seat', method) ?? optStr(args, 'mode', method) ?? 'agent';
+        const seat = rawSeat === 'user' || rawSeat === 'shared' ? rawSeat : 'agent';
+        this.deps.boxManager.setScreenSeat(id, seat);
+        this.deps.bus.publish('forever-box', { agentId: id, screenSeat: seat }, { ownerUserId: auth.user.id, agentId: id });
+        return { ok: true, agentId: id, screenSeat: seat };
+      }
+
+      case 'getScreenSeat': {
+        const id = optStr(args, 'agentId', method) ?? str(args, 'id', method, { min: 1 });
+        this.deps.auth.assertAgentAccess(auth, id);
+        return { ok: true, agentId: id, screenSeat: this.deps.boxManager.getScreenSeat(id) };
+      }
+
+      case 'startTeachRecording': {
+        const id = optStr(args, 'agentId', method) ?? str(args, 'id', method, { min: 1 });
+        this.deps.auth.assertAgentAccess(auth, id);
+        if (!this.deps.teach) throw notFound('teach recording service unavailable');
+        return this.deps.teach.startRecording(id, auth.user.id, { title: optStr(args, 'title', method) });
+      }
+
+      case 'recordTeachEvent': {
+        const id = optStr(args, 'agentId', method) ?? str(args, 'id', method, { min: 1 });
+        this.deps.auth.assertAgentAccess(auth, id);
+        if (!this.deps.teach) throw notFound('teach recording service unavailable');
+        const kindRaw = optStr(args, 'kind', method) ?? 'note';
+        const kind = (['click', 'double_click', 'type', 'key', 'scroll', 'navigate', 'note'].includes(kindRaw)
+          ? kindRaw
+          : 'note') as 'click' | 'double_click' | 'type' | 'key' | 'scroll' | 'navigate' | 'note';
+        return {
+          ok: true,
+          event: this.deps.teach.recordEvent(id, {
+            kind,
+            x: optNum(args, 'x', method),
+            y: optNum(args, 'y', method),
+            text: optStr(args, 'text', method),
+            key: optStr(args, 'key', method),
+            url: optStr(args, 'url', method),
+            selector: optStr(args, 'selector', method),
+            label: optStr(args, 'label', method),
+          }),
+        };
+      }
+
+      case 'stopTeachRecording': {
+        const id = optStr(args, 'agentId', method) ?? str(args, 'id', method, { min: 1 });
+        this.deps.auth.assertAgentAccess(auth, id);
+        if (!this.deps.teach) throw notFound('teach recording service unavailable');
+        return this.deps.teach.stopRecording(id, auth.user.id, {
+          saveSkill: optBool(args, 'saveSkill', method),
+        });
+      }
+
+      case 'getTeachRecordingStatus': {
+        const id = optStr(args, 'agentId', method) ?? str(args, 'id', method, { min: 1 });
+        this.deps.auth.assertAgentAccess(auth, id);
+        if (!this.deps.teach) throw notFound('teach recording service unavailable');
+        return this.deps.teach.getStatus(id);
+      }
+
+      case 'getBoxRuntimeInfo': {
+        const id = optStr(args, 'agentId', method) ?? str(args, 'id', method, { min: 1 });
+        this.deps.auth.assertAgentAccess(auth, id);
+        const st = await this.deps.boxManager.getStatus(id);
+        return {
+          ok: true,
+          agentId: id,
+          state: st.state,
+          screenSeat: this.deps.boxManager.getScreenSeat(id),
+          hostVersion: st.hostVersion,
+          windows: st.windows,
+        };
+      }
+
+      case 'listBoxWindows': {
+        const id = optStr(args, 'agentId', method) ?? str(args, 'id', method, { min: 1 });
+        this.deps.auth.assertAgentAccess(auth, id);
+        const st = await this.deps.boxManager.getStatus(id);
+        return { ok: true, agentId: id, windows: st.windows };
+      }
+
+      case 'focusBoxWindow': {
+        const id = optStr(args, 'agentId', method) ?? str(args, 'id', method, { min: 1 });
+        this.deps.auth.assertAgentAccess(auth, id);
+        const windowId = optStr(args, 'windowId', method) ?? String(optNum(args, 'windowIndex', method) ?? 1);
+        return { ok: true, agentId: id, focusedWindowId: windowId };
+      }
+
+      case 'resizeBoxViewport': {
+        const id = optStr(args, 'agentId', method) ?? str(args, 'id', method, { min: 1 });
+        this.deps.auth.assertAgentAccess(auth, id);
+        const width = Math.max(320, Math.min(3840, optNum(args, 'width', method) ?? 1280));
+        const height = Math.max(240, Math.min(2160, optNum(args, 'height', method) ?? 800));
+        return { ok: true, agentId: id, width, height };
+      }
+
+      case 'resetForeverBox': {
+        const id = optStr(args, 'agentId', method) ?? str(args, 'id', method, { min: 1 });
+        this.deps.auth.assertAgentAccess(auth, id);
+        this.deps.boxManager.setHandoff(id, null);
+        this.deps.boxManager.setScreenSeat(id, 'agent');
+        const st = await this.deps.boxManager.ensureBox(id);
+        return { ok: true, status: st };
       }
 
       /* ---------------------- Automations & Skills ---------------------- */
@@ -1442,6 +1752,62 @@ export class RpcRouter {
         return { id: wfId, name, publishedByCurrentUser: true };
       }
 
+      case 'updateAgentWorkflow': {
+        const id = optStr(args, 'agentId', method) ?? str(args, 'id', method, { min: 1 });
+        this.deps.auth.assertAgentAccess(auth, id);
+        const wfId = optStr(args, 'workflowId', method) ?? str(args, 'wfId', method, { min: 1 });
+        const cur = this.deps.db.db.prepare('SELECT id, name, description, content FROM skills WHERE id = ?').get(wfId) as
+          | Record<string, unknown>
+          | undefined;
+        if (!cur) throw notFound(`workflow not found: ${wfId}`);
+        const name = optStr(args, 'name', method) ?? String(cur.name);
+        const content = optStr(args, 'content', method) ?? String(cur.content ?? '');
+        const description = optStr(args, 'description', method) ?? String(cur.description ?? '');
+        this.deps.db.db
+          .prepare('UPDATE skills SET name = ?, description = ?, content = ?, updated_at_ms = ? WHERE id = ?')
+          .run(name, description, content, Date.now(), wfId);
+        this.deps.bus.publish('workflows', { agentId: id }, { ownerUserId: auth.user.id, agentId: id });
+        return { ok: true, id: wfId, name, description };
+      }
+
+      case 'deleteAgentWorkflow': {
+        const id = optStr(args, 'agentId', method) ?? str(args, 'id', method, { min: 1 });
+        this.deps.auth.assertAgentAccess(auth, id);
+        const wfId = optStr(args, 'workflowId', method) ?? str(args, 'wfId', method, { min: 1 });
+        this.deps.db.db.prepare('DELETE FROM skills WHERE id = ? AND (agent_id = ? OR agent_id IS NULL)').run(wfId, id);
+        this.deps.bus.publish('workflows', { agentId: id }, { ownerUserId: auth.user.id, agentId: id });
+        return { ok: true, id: wfId };
+      }
+
+      case 'runAgentWorkflow': {
+        const id = optStr(args, 'agentId', method) ?? str(args, 'id', method, { min: 1 });
+        this.deps.auth.assertAgentAccess(auth, id);
+        const wfId = optStr(args, 'workflowId', method) ?? str(args, 'wfId', method, { min: 1 });
+        const wf = this.deps.db.db.prepare('SELECT id, name, content FROM skills WHERE id = ?').get(wfId) as
+          | { id: string; name: string; content: string }
+          | undefined;
+        if (!wf) throw notFound(`workflow not found: ${wfId}`);
+        const inputText = optStr(args, 'input', method) ?? '';
+        const prompt = `Execute workflow "${wf.name}":\n\n${wf.content}${inputText ? `\n\nInput:\n${inputText}` : ''}`;
+        return this.deps.kernel.sendPrompt({
+          agentId: id,
+          userId: auth.user.id,
+          clientNonce: uuid(),
+          prompt,
+          recordHabit: false,
+        });
+      }
+
+      case 'SetGrokBotMcpToolPermissions': {
+        const agentId = optStr(args, 'agentId', method) ?? optStr(args, 'id', method) ?? 'main';
+        this.deps.auth.assertAgentAccess(auth, agentId);
+        const permissions = this.deps.connectors.setBotToolPermissions(
+          agentId,
+          args as Parameters<ConnectorsManager['setBotToolPermissions']>[1],
+        );
+        return { ok: true, permissions };
+      }
+
       case 'getAgentTodos': {
         const id = str(args, 'id', method, { min: 1 });
         this.deps.auth.assertAgentAccess(auth, id);
@@ -1543,6 +1909,27 @@ export class RpcRouter {
           this.publishTaskUpdate(rec.ownerUserId, agentId, snapshot, slim);
         }
         return null;
+      }
+
+      case 'getActivityInbox': {
+        const status = optStr(args, 'status', method);
+        const agentId = optStr(args, 'agentId', method);
+        const limit = optNum(args, 'limit', method);
+        const items = this.deps.db.listActivityInbox(auth.user.id, { status, agentId, limit });
+        return { ok: true, items, unreadCount: items.filter((i) => i.status === 'unread').length };
+      }
+
+      case 'markActivityRead': {
+        const itemId = optStr(args, 'id', method) ?? optStr(args, 'itemId', method);
+        const updated = this.deps.db.markActivityRead(auth.user.id, itemId);
+        return { ok: true, updated };
+      }
+
+      case 'resolveActivityItem': {
+        const itemId = optStr(args, 'id', method) ?? str(args, 'itemId', method, { min: 1 });
+        const resolution = optStr(args, 'resolution', method);
+        const resolved = this.deps.db.resolveActivityItem(auth.user.id, itemId, resolution);
+        return { ok: resolved, resolved };
       }
 
       /* ---------------------- Voice Calls ---------------------- */
@@ -1883,7 +2270,7 @@ export class RpcRouter {
     }
   }
 
-  runSearchMessages(args: Args, method: string, auth: AuthContext, includeAgentItems: boolean) {
+  runSearchMessages(args: Args, method: string, auth: AuthContext, includeAgentItems: boolean, beforeSeq?: number) {
     const query = (optStr(args, 'query', method) ?? '').trim();
     const agentId = optStr(args, 'agentId', method);
     const limit = Math.max(1, Math.min(200, optNum(args, 'limit', method) ?? 50));
@@ -1897,6 +2284,7 @@ export class RpcRouter {
         bots: [],
         matches: [],
         items: [],
+        isComplete: true,
         coverage: { kind: 'complete' as const },
       };
     }
@@ -1928,11 +2316,13 @@ export class RpcRouter {
           }))
       : [];
 
-    const { matches, nextCursor, scannedUntilMs } = this.deps.db.searchTranscriptEntries({
+    const { matches, nextCursor, scannedUntilMs, isComplete, nextBeforeSeq } = this.deps.db.searchTranscriptEntries({
       agents,
       query,
       limit,
       cursorOffset,
+      beforeSeq,
+      singleAgentId: agentId,
     });
 
     const botHits = includeAgentItems
@@ -1954,6 +2344,8 @@ export class RpcRouter {
       bots,
       matches,
       items,
+      isComplete,
+      ...(nextBeforeSeq !== undefined ? { nextBeforeSeq } : {}),
       ...(nextCursor ? { nextCursor } : {}),
       coverage: {
         kind: nextCursor ? ('resumable' as const) : ('complete' as const),

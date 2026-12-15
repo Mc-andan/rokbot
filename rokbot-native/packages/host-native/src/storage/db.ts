@@ -15,6 +15,7 @@ import {
   type TolerantTranscriptEntry,
 } from '@rokbot/protocol';
 import { openSqlite } from './schema.js';
+import { SearchIndex } from './search.js';
 import { badRequest } from '../util/http.js';
 import { uuid } from '../util/ids.js';
 
@@ -422,6 +423,7 @@ export class HostDatabase {
   readonly userMemoryDir: string;
   readonly voiceCacheDir: string;
   readonly linkPreviewCacheDir: string;
+  readonly search: SearchIndex;
   readonly snapshotEpoch: number = Date.now();
   private snapshotSeqCounter = 0;
   onTaskCompleted?: (agentId: string, task: { id: string; title: string; status: string }) => void;
@@ -439,6 +441,7 @@ export class HostDatabase {
     fs.mkdirSync(this.linkPreviewCacheDir, { recursive: true });
     this.dbPath = path.join(this.dataDir, 'host.db');
     this.db = openSqlite(this.dbPath);
+    this.search = new SearchIndex(this.db);
     this.ensureR14SchemaAndIndexes();
     this.seedDefaults();
   }
@@ -457,10 +460,8 @@ export class HostDatabase {
     }
 
     const indexStatements = [
-      'CREATE INDEX IF NOT EXISTS idx_messages_conv_created ON messages(conversation_id, created_at_ms)',
       'CREATE INDEX IF NOT EXISTS idx_webhooks_agent_enabled ON webhooks(agent_id, enabled)',
       'CREATE INDEX IF NOT EXISTS idx_plugins_enabled ON plugins(enabled)',
-      'CREATE INDEX IF NOT EXISTS idx_audit_logs_created ON audit_logs(created_at_ms)',
       'CREATE INDEX IF NOT EXISTS idx_transcript_agent_ts ON transcript_entries(agent_id, timestamp_ms)',
     ];
     for (const ddl of indexStatements) {
@@ -933,7 +934,10 @@ export class HostDatabase {
       const del = this.db.prepare('DELETE FROM agents WHERE id = ?');
       for (const id of ids) {
         const res = del.run(id);
-        if (res.changes > 0) deleted.push(id);
+        if (res.changes > 0) {
+          this.search.removeAgent(id);
+          deleted.push(id);
+        }
       }
     });
     tx();
@@ -1246,6 +1250,7 @@ export class HostDatabase {
           (full as { replyTo?: string }).replyTo ?? null,
           JSON.stringify(full),
         );
+      this.search.indexTranscriptEntry(agentId, full);
       return full;
     });
     return tx();
@@ -1280,6 +1285,7 @@ export class HostDatabase {
         (full as { replyTo?: string }).replyTo ?? null,
         JSON.stringify(full),
       );
+    this.search.indexTranscriptEntry(agentId, full);
     return full;
   }
 
@@ -1422,71 +1428,25 @@ export class HostDatabase {
     query: string;
     limit: number;
     cursorOffset: number;
-  }): { matches: SearchHitRow[]; nextCursor?: string; scannedUntilMs?: number } {
-    const trimmed = params.query.trim();
-    if (!trimmed || params.agents.length === 0) {
-      return { matches: [] };
-    }
-    const lowerQuery = trimmed.toLowerCase();
-    const agentById = new Map(params.agents.map((a) => [a.id, a]));
-    const placeholders = params.agents.map(() => '?').join(',');
-    const rows = this.db
-      .prepare(
-        `SELECT agent_id, id, seq, kind, timestamp_ms, payload_json
-         FROM transcript_entries
-         WHERE branched = 0
-           AND agent_id IN (${placeholders})
-           AND kind IN ('message', 'send-message', 'agent-message', 'user-attachment')
-         ORDER BY timestamp_ms DESC, seq DESC`,
-      )
-      .all(...params.agents.map((a) => a.id)) as {
-        agent_id: string;
-        id: string;
-        seq: number;
-        kind: string;
-        timestamp_ms: number;
-        payload_json: string;
-      }[];
-
-    const allHits: SearchHitRow[] = [];
-    let scannedUntilMs: number | undefined;
-    for (const r of rows) {
-      scannedUntilMs = r.timestamp_ms;
-      const entry = safeJsonParse<TolerantTranscriptEntry | null>(r.payload_json, null);
-      if (!entry) continue;
-      const extracted = extractSearchableText(entry);
-      if (!extracted) continue;
-      const idx = extracted.text.toLowerCase().indexOf(lowerQuery);
-      if (idx === -1) continue;
-      const { snippet, matchStart, matchEnd } = buildCenteredSnippet(extracted.text, idx, trimmed.length);
-      const ag = agentById.get(r.agent_id);
-      allHits.push({
-        kind: 'message',
-        agentId: r.agent_id,
-        agentName: ag?.name ?? r.agent_id,
-        entryId: r.id,
-        seq: r.seq,
-        role: extracted.role,
-        snippet,
-        matchStart,
-        matchEnd,
-        timestamp: r.timestamp_ms,
-        timestampMs: r.timestamp_ms,
-      });
-    }
-
-    const offset = Math.max(0, params.cursorOffset);
-    const page = allHits.slice(offset, offset + params.limit);
-    const nextCursor = offset + params.limit < allHits.length ? String(offset + params.limit) : undefined;
-    return {
-      matches: page,
-      ...(nextCursor ? { nextCursor } : {}),
-      ...(scannedUntilMs !== undefined ? { scannedUntilMs } : {}),
-    };
+    beforeSeq?: number;
+    singleAgentId?: string;
+    perBotCap?: number;
+  }): { matches: SearchHitRow[]; nextCursor?: string; scannedUntilMs?: number; isComplete: boolean; nextBeforeSeq?: number } {
+    const agentNamesById = new Map(params.agents.map((a) => [a.id, a.name]));
+    return this.search.searchMessages({
+      agentNamesById,
+      query: params.query,
+      limit: params.limit,
+      cursorOffset: params.cursorOffset,
+      beforeSeq: params.beforeSeq,
+      singleAgentId: params.singleAgentId,
+      perBotCap: params.perBotCap,
+    });
   }
 
   clearTranscript(agentId: string): void {
     this.db.prepare('DELETE FROM transcript_entries WHERE agent_id = ?').run(agentId);
+    this.search.removeAgent(agentId);
   }
 
   /* ---------------------------- Host Settings ---------------------------- */
@@ -2169,6 +2129,8 @@ export class HostDatabase {
     cacheWrite?: number;
     reasoning?: number;
     latencyMs?: number;
+    ttftMs?: number;
+    generationMs?: number;
     costUsd?: number;
   }): void {
     const id = uuid();
@@ -2176,8 +2138,8 @@ export class HostDatabase {
     this.db
       .prepare(
         `INSERT INTO usage_ledger
-         (id, user_id, agent_id, provider_id, profile_id, model, kind, status, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens, created_at_ms)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         (id, user_id, agent_id, provider_id, profile_id, model, kind, status, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens, ttft_ms, generation_ms, created_at_ms)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -2193,14 +2155,16 @@ export class HostDatabase {
         entry.cacheRead ?? 0,
         entry.cacheWrite ?? 0,
         entry.reasoning ?? 0,
+        entry.ttftMs ?? null,
+        entry.generationMs ?? null,
         now,
       );
 
     this.db
       .prepare(
         `INSERT INTO token_usage_events
-         (id, user_id, agent_id, provider_id, profile_id, model, kind, status, input_tokens, output_tokens, cached_tokens, reasoning_tokens, latency_ms, cost_usd, created_at_ms)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         (id, user_id, agent_id, provider_id, profile_id, model, kind, status, input_tokens, output_tokens, cached_tokens, reasoning_tokens, latency_ms, ttft_ms, generation_ms, cost_usd, created_at_ms)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -2216,8 +2180,179 @@ export class HostDatabase {
         entry.cacheRead ?? 0,
         entry.reasoning ?? 0,
         entry.latencyMs ?? null,
+        entry.ttftMs ?? null,
+        entry.generationMs ?? null,
         entry.costUsd ?? null,
         now,
       );
+  }
+
+  /* --------------------------- Activity Inbox ---------------------------- */
+
+  createActivityItem(params: {
+    userId: string;
+    agentId?: string | null;
+    kind: string;
+    title: string;
+    body?: string;
+    payload?: Record<string, unknown>;
+  }) {
+    const id = `act-${uuid().slice(0, 12)}`;
+    const now = Date.now();
+    this.db
+      .prepare(
+        `INSERT INTO activity_inbox
+         (id, user_id, agent_id, kind, title, body, status, payload_json, read_at_ms, resolved_at_ms, created_at_ms, updated_at_ms)
+         VALUES (?, ?, ?, ?, ?, ?, 'unread', ?, NULL, NULL, ?, ?)`,
+      )
+      .run(id, params.userId, params.agentId ?? null, params.kind, params.title, params.body ?? '', JSON.stringify(params.payload ?? {}), now, now);
+    return {
+      id,
+      userId: params.userId,
+      agentId: params.agentId ?? null,
+      kind: params.kind,
+      title: params.title,
+      body: params.body ?? '',
+      status: 'unread',
+      payload: params.payload ?? {},
+      readAtMs: null,
+      resolvedAtMs: null,
+      createdAtMs: now,
+      updatedAtMs: now,
+    };
+  }
+
+  listActivityInbox(userId: string, opts: { status?: string; agentId?: string; limit?: number } = {}) {
+    const cap = Math.max(1, Math.min(200, opts.limit ?? 50));
+    const where: string[] = ['user_id = ?'];
+    const params: unknown[] = [userId];
+    if (opts.status === 'unread' || opts.status === 'read' || opts.status === 'resolved') {
+      where.push('status = ?');
+      params.push(opts.status);
+    } else if (opts.status === 'unresolved') {
+      where.push("status != 'resolved'");
+    }
+    if (opts.agentId) {
+      where.push('agent_id = ?');
+      params.push(opts.agentId);
+    }
+    const rows = this.db
+      .prepare(`SELECT * FROM activity_inbox WHERE ${where.join(' AND ')} ORDER BY created_at_ms DESC LIMIT ?`)
+      .all(...params, cap) as Record<string, unknown>[];
+    return rows.map((r) => ({
+      id: String(r.id),
+      userId: String(r.user_id),
+      agentId: r.agent_id ? String(r.agent_id) : null,
+      kind: String(r.kind),
+      title: String(r.title),
+      body: String(r.body ?? ''),
+      status: String(r.status),
+      payload: safeJsonParse<Record<string, unknown>>(String(r.payload_json ?? '{}'), {}),
+      readAtMs: r.read_at_ms !== null && r.read_at_ms !== undefined ? Number(r.read_at_ms) : null,
+      resolvedAtMs: r.resolved_at_ms !== null && r.resolved_at_ms !== undefined ? Number(r.resolved_at_ms) : null,
+      createdAtMs: Number(r.created_at_ms),
+      updatedAtMs: Number(r.updated_at_ms),
+    }));
+  }
+
+  markActivityRead(userId: string, itemId?: string): number {
+    const now = Date.now();
+    if (itemId) {
+      return this.db
+        .prepare("UPDATE activity_inbox SET status = CASE WHEN status = 'unread' THEN 'read' ELSE status END, read_at_ms = COALESCE(read_at_ms, ?), updated_at_ms = ? WHERE id = ? AND user_id = ?")
+        .run(now, now, itemId, userId).changes;
+    }
+    return this.db
+      .prepare("UPDATE activity_inbox SET status = 'read', read_at_ms = COALESCE(read_at_ms, ?), updated_at_ms = ? WHERE user_id = ? AND status = 'unread'")
+      .run(now, now, userId).changes;
+  }
+
+  resolveActivityItem(userId: string, itemId: string, resolution?: string): boolean {
+    const now = Date.now();
+    const row = this.db
+      .prepare('SELECT payload_json FROM activity_inbox WHERE id = ? AND user_id = ?')
+      .get(itemId, userId) as { payload_json: string } | undefined;
+    if (!row) return false;
+    const payload = safeJsonParse<Record<string, unknown>>(row.payload_json, {});
+    if (resolution) payload.resolution = resolution;
+    this.db
+      .prepare("UPDATE activity_inbox SET status = 'resolved', read_at_ms = COALESCE(read_at_ms, ?), resolved_at_ms = ?, payload_json = ?, updated_at_ms = ? WHERE id = ? AND user_id = ?")
+      .run(now, now, JSON.stringify(payload), now, itemId, userId);
+    return true;
+  }
+
+  recordSecurityAudit(entry: {
+    eventType: string;
+    actorUserId?: string | null;
+    actorDeviceId?: string | null;
+    remoteIp?: string | null;
+    targetId?: string | null;
+    outcome?: string;
+    detail?: Record<string, unknown>;
+  }): void {
+    try {
+      this.db
+        .prepare(
+          `INSERT INTO security_audit_logs
+           (id, event_type, actor_user_id, actor_device_id, remote_ip, target_id, outcome, detail_json, created_at_ms)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          uuid(),
+          entry.eventType,
+          entry.actorUserId ?? null,
+          entry.actorDeviceId ?? null,
+          entry.remoteIp ?? null,
+          entry.targetId ?? null,
+          entry.outcome ?? 'ok',
+          JSON.stringify(entry.detail ?? {}),
+          Date.now(),
+        );
+    } catch {
+      // avoid cascading failure inside error paths
+    }
+  }
+
+  listSecurityAuditLogs(limit = 100, eventType?: string): Array<{
+    id: string;
+    eventType: string;
+    actorUserId: string | null;
+    actorDeviceId: string | null;
+    remoteIp: string | null;
+    targetId: string | null;
+    outcome: string;
+    detail: Record<string, unknown>;
+    createdAtMs: number;
+  }> {
+    const safeLimit = Math.max(1, Math.min(500, limit));
+    const rows = (
+      eventType
+        ? this.db
+            .prepare(
+              'SELECT * FROM security_audit_logs WHERE event_type = ? ORDER BY created_at_ms DESC LIMIT ?',
+            )
+            .all(eventType, safeLimit)
+        : this.db.prepare('SELECT * FROM security_audit_logs ORDER BY created_at_ms DESC LIMIT ?').all(safeLimit)
+    ) as Record<string, unknown>[];
+    return rows.map((r) => ({
+      id: String(r.id),
+      eventType: String(r.event_type),
+      actorUserId: r.actor_user_id ? String(r.actor_user_id) : null,
+      actorDeviceId: r.actor_device_id ? String(r.actor_device_id) : null,
+      remoteIp: r.remote_ip ? String(r.remote_ip) : null,
+      targetId: r.target_id ? String(r.target_id) : null,
+      outcome: String(r.outcome),
+      detail: (() => {
+        try {
+          const parsed = typeof r.detail_json === 'string' ? JSON.parse(r.detail_json) : null;
+          return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+            ? (parsed as Record<string, unknown>)
+            : {};
+        } catch {
+          return {};
+        }
+      })(),
+      createdAtMs: Number(r.created_at_ms),
+    }));
   }
 }

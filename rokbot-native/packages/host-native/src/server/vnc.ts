@@ -3,7 +3,7 @@ import https from 'node:https';
 import net from 'node:net';
 import type { Duplex } from 'node:stream';
 import type { BoxManager } from '../box/client.js';
-import { cookie, parseCookies } from '../util/http.js';
+import { cookie, parseCookies, resolveAllowedCorsOrigin } from '../util/http.js';
 
 const VNC_SAFE_CHARS_RE = /^[a-zA-Z0-9_.@/-]+$/;
 const VNC_STATIC_EXT_RE =
@@ -2148,9 +2148,9 @@ export class VncProxy {
     const effectiveTicket = queryTicket ?? cookies[`rokbot_vnc_${parsed.slot}`];
 
     const valid = this.boxManager.validateVncTicket(effectiveTicket);
-    if (effectiveTicket && !valid) {
-      res.writeHead(403, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ error: 'invalid or expired vnc ticket' }));
+    if (!valid || valid.slot !== parsed.slot) {
+      res.writeHead(effectiveTicket ? 403 : 401, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: effectiveTicket ? 'invalid or expired vnc ticket' : 'missing vnc ticket' }));
       return true;
     }
 
@@ -2175,8 +2175,9 @@ export class VncProxy {
         };
         if (effectiveTicket && valid) {
           headers['Set-Cookie'] = cookie(`rokbot_vnc_${parsed.slot}`, effectiveTicket, {
-            path: `/vnc/${parsed.slot}`,
-            maxAgeSec: 1800,
+            path: `/vnc/${parsed.slot}/`,
+            maxAgeSec: 600,
+            sameSite: 'Strict',
           });
         }
         res.writeHead(upstream.status, headers);
@@ -2205,8 +2206,9 @@ code{background:#0f1217;padding:2px 6px;border-radius:6px}</style></head>
       };
       if (effectiveTicket && valid) {
         headers['Set-Cookie'] = cookie(`rokbot_vnc_${parsed.slot}`, effectiveTicket, {
-          path: `/vnc/${parsed.slot}`,
-          maxAgeSec: 1800,
+          path: `/vnc/${parsed.slot}/`,
+          maxAgeSec: 600,
+          sameSite: 'Strict',
         });
       }
       res.writeHead(200, headers);
@@ -2230,7 +2232,14 @@ code{background:#0f1217;padding:2px 6px;border-radius:6px}</style></head>
     const cookies = parseCookies(req.headers.cookie);
     const ticket = url.searchParams.get('ticket') ?? cookies[`rokbot_vnc_${parsed.slot}`];
     const valid = this.boxManager.validateVncTicket(ticket);
-    if (!valid) {
+    if (!valid || valid.slot !== parsed.slot) {
+      socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+
+    const originHeader = typeof req.headers.origin === 'string' ? req.headers.origin : undefined;
+    if (originHeader && originHeader !== 'null' && !resolveAllowedCorsOrigin(req)) {
       socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
       socket.destroy();
       return;
@@ -2245,7 +2254,7 @@ code{background:#0f1217;padding:2px 6px;border-radius:6px}</style></head>
 
     const targetUrl = new URL(remoteOrigin);
     const port = Number(targetUrl.port || (targetUrl.protocol === 'https:' ? 443 : 80));
-    const tokenParam = url.searchParams.get('token') ?? valid.token;
+    const tokenParam = valid.token;
     const upstreamPath =
       parsed.slot === 'desktop'
         ? '/websockify'
@@ -2280,10 +2289,31 @@ code{background:#0f1217;padding:2px 6px;border-radius:6px}</style></head>
       socket.write(headers);
       if (upstreamHead.length > 0) socket.write(upstreamHead);
       if (head.length > 0) upstreamSocket.write(head);
+      const viewerId = `${valid.agentId}:${Date.now()}:${Math.random().toString(36).slice(2, 8)}`;
+      this.boxManager.registerVncViewer({
+        id: viewerId,
+        agentId: valid.agentId,
+        slot: valid.slot,
+        ...(valid.userId ? { userId: valid.userId } : {}),
+        ...(valid.deviceId ? { deviceId: valid.deviceId } : {}),
+        connectedAtMs: Date.now(),
+        remoteAddr: req.socket.remoteAddress,
+      });
+      const cleanupViewer = (): void => {
+        this.boxManager.unregisterVncViewer(viewerId);
+      };
       upstreamSocket.pipe(socket);
       socket.pipe(upstreamSocket);
-      socket.on('error', () => upstreamSocket.destroy());
-      upstreamSocket.on('error', () => socket.destroy());
+      socket.on('close', cleanupViewer);
+      upstreamSocket.on('close', cleanupViewer);
+      socket.on('error', () => {
+        cleanupViewer();
+        upstreamSocket.destroy();
+      });
+      upstreamSocket.on('error', () => {
+        cleanupViewer();
+        socket.destroy();
+      });
     });
 
     upstreamReq.on('response', (upstreamRes) => {

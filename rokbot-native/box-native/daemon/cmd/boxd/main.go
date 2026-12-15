@@ -87,6 +87,8 @@ func main() {
 	if err := httpx.ValidToken(token); err != nil {
 		log.Fatalf("boxd: invalid token: %v", err)
 	}
+	_ = os.Unsetenv("BOXD_TOKEN")
+	_ = os.Unsetenv("BOXD_TOKEN_FILE")
 
 	roots := strings.Split(*fsRoots, ":")
 	guard, err := pathguard.New(roots, extraDeny...)

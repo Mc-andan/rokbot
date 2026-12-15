@@ -148,3 +148,24 @@ func TestDisabledWindowServiceReturns501(t *testing.T) {
 		t.Fatalf("expected 501 when GUI disabled, got %d", st)
 	}
 }
+
+func TestFakeClipboardRoute(t *testing.T) {
+	fake := gui.NewFake(":1", 1280, 800)
+	ts := setupWindowServer(t, fake)
+
+	st, _, _ := callWin(t, http.MethodPost, ts.URL+"/v1/clipboard", map[string]any{"text": "你好 RokBot"})
+	if st != http.StatusOK {
+		t.Fatalf("clipboard set failed: %d", st)
+	}
+	st, _, b := callWin(t, http.MethodGet, ts.URL+"/v1/clipboard", nil)
+	if st != http.StatusOK {
+		t.Fatalf("clipboard get failed: %d", st)
+	}
+	var out struct {
+		Text string `json:"text"`
+	}
+	_ = json.Unmarshal(b, &out)
+	if out.Text != "你好 RokBot" {
+		t.Fatalf("unexpected clipboard text: %q", out.Text)
+	}
+}

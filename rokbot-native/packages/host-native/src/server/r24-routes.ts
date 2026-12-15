@@ -3,29 +3,12 @@ import type { AuthContext } from '../auth/service.js';
 import type { HostDatabase } from '../storage/db.js';
 import { normalizeAvatarStyle } from '../storage/db.js';
 import { badRequest, conflict, notFound, readJson, sendJson } from '../util/http.js';
+import { computeUnifiedDiff } from '../util/diff.js';
 import { newToken, uuid } from '../util/ids.js';
 import { decryptVaultSecret, encryptVaultSecret } from '../util/vault-crypto.js';
 import type { LocalDeps } from './local-routes.js';
 
 const VALID_ENV_VAR_RE = /^[A-Z_][A-Z0-9_]*$/i;
-
-function computeLineDiff(fromText: string, toText: string): string {
-  const a = fromText.split('\n');
-  const b = toText.split('\n');
-  const lines: string[] = [];
-  const max = Math.max(a.length, b.length);
-  for (let i = 0; i < max; i += 1) {
-    const oldLine = a[i];
-    const newLine = b[i];
-    if (oldLine === newLine) {
-      lines.push(` ${oldLine ?? ''}`);
-    } else {
-      if (oldLine !== undefined) lines.push(`-${oldLine}`);
-      if (newLine !== undefined) lines.push(`+${newLine}`);
-    }
-  }
-  return lines.join('\n');
-}
 
 export function sanitizeEnvVarName(name: string): string {
   const cleaned = name
@@ -621,7 +604,7 @@ export async function handleR24ParityRoute(
       toVersion,
       fromContent,
       toContent,
-      diffUnified: computeLineDiff(fromContent, toContent),
+      diffUnified: computeUnifiedDiff(fromContent, toContent),
     });
     return true;
   }

@@ -295,10 +295,65 @@ export class BoxdClient {
       { method: 'DELETE' },
     );
   }
+
+  async parkFork(id: number, parked = true): Promise<BoxdFork & { parked?: boolean }> {
+    return this.requestJson<BoxdFork & { parked?: boolean }>(
+      this.endpoint.execBaseUrl,
+      `/v1/forks/${id}/park`,
+      { method: 'POST', body: JSON.stringify({ parked }) },
+    );
+  }
+
+  async clipboardGet(): Promise<{ text: string }> {
+    return this.requestJson<{ text: string }>(this.endpoint.windowBaseUrl, '/v1/clipboard');
+  }
+
+  async clipboardSet(text: string): Promise<{ ok: boolean }> {
+    return this.requestJson<{ ok: boolean }>(this.endpoint.windowBaseUrl, '/v1/clipboard', {
+      method: 'POST',
+      body: JSON.stringify({ text }),
+    });
+  }
+
+  async setTimezone(timezone: string): Promise<{ ok: boolean; timezone: string }> {
+    return this.requestJson<{ ok: boolean; timezone: string }>(this.endpoint.execBaseUrl, '/v1/system/timezone', {
+      method: 'POST',
+      body: JSON.stringify({ timezone }),
+    });
+  }
+
+  async doctor(): Promise<Record<string, unknown>> {
+    return this.requestJson<Record<string, unknown>>(this.endpoint.execBaseUrl, '/v1/doctor');
+  }
 }
 
+const VNC_TICKET_TTL_MS = 10 * 60 * 1000;
+
+interface VncTicketEntry {
+  agentId: string;
+  slot: 'desktop' | 'fork';
+  token: string;
+  deviceId?: string;
+  userId?: string;
+  expiresAtMs: number;
+}
+
+export interface VncViewerRecord {
+  id: string;
+  agentId: string;
+  slot: 'desktop' | 'fork';
+  userId?: string;
+  deviceId?: string;
+  connectedAtMs: number;
+  remoteAddr?: string;
+}
+
+export type ScreenSeatMode = 'agent' | 'user' | 'shared';
+
 export class BoxManager {
-  private readonly vncTickets = new Map<string, { agentId: string; slot: 'desktop' | 'fork'; token: string; expiresAtMs: number }>();
+  private readonly vncTickets = new Map<string, VncTicketEntry>();
+  private readonly vncViewers = new Map<string, VncViewerRecord>();
+  private readonly screenSeats = new Map<string, ScreenSeatMode>();
 
   constructor(
     private readonly db: HostDatabase,
@@ -354,26 +409,96 @@ export class BoxManager {
     return def ? new BoxdClient(def) : null;
   }
 
-  issueVncTicket(agentId: string, slot: 'desktop' | 'fork' = 'desktop', vncToken = '1'): string {
+  private pruneExpiredVncTickets(now = Date.now()): void {
+    for (const [k, entry] of this.vncTickets) {
+      if (entry.expiresAtMs <= now) {
+        this.vncTickets.delete(k);
+      }
+    }
+  }
+
+  issueVncTicket(
+    agentId: string,
+    slot: 'desktop' | 'fork' = 'desktop',
+    vncToken = '1',
+    binding?: { deviceId?: string; userId?: string },
+  ): string {
+    this.pruneExpiredVncTickets();
     const ticket = newToken();
     this.vncTickets.set(ticket, {
       agentId,
       slot,
       token: vncToken,
-      expiresAtMs: Date.now() + 30 * 60 * 1000,
+      ...(binding?.deviceId ? { deviceId: binding.deviceId } : {}),
+      ...(binding?.userId ? { userId: binding.userId } : {}),
+      expiresAtMs: Date.now() + VNC_TICKET_TTL_MS,
     });
     return ticket;
   }
 
-  validateVncTicket(ticket: string | null | undefined): { agentId: string; slot: 'desktop' | 'fork'; token: string } | null {
+  validateVncTicket(
+    ticket: string | null | undefined,
+  ): { agentId: string; slot: 'desktop' | 'fork'; token: string; userId?: string; deviceId?: string } | null {
     if (!ticket) return null;
+    const now = Date.now();
+    this.pruneExpiredVncTickets(now);
     const entry = this.vncTickets.get(ticket);
     if (!entry) return null;
-    if (entry.expiresAtMs <= Date.now()) {
+    if (entry.expiresAtMs <= now) {
       this.vncTickets.delete(ticket);
       return null;
     }
-    return { agentId: entry.agentId, slot: entry.slot, token: entry.token };
+    entry.expiresAtMs = now + VNC_TICKET_TTL_MS;
+    return {
+      agentId: entry.agentId,
+      slot: entry.slot,
+      token: entry.token,
+      ...(entry.userId ? { userId: entry.userId } : {}),
+      ...(entry.deviceId ? { deviceId: entry.deviceId } : {}),
+    };
+  }
+
+  revokeTicketsForDevice(deviceId: string): number {
+    let removed = 0;
+    for (const [k, v] of this.vncTickets) {
+      if (v.deviceId === deviceId) {
+        this.vncTickets.delete(k);
+        removed += 1;
+      }
+    }
+    return removed;
+  }
+
+  revokeTicketsForUser(userId: string): number {
+    let removed = 0;
+    for (const [k, v] of this.vncTickets) {
+      if (v.userId === userId) {
+        this.vncTickets.delete(k);
+        removed += 1;
+      }
+    }
+    return removed;
+  }
+
+  registerVncViewer(rec: VncViewerRecord): void {
+    this.vncViewers.set(rec.id, rec);
+  }
+
+  unregisterVncViewer(id: string): void {
+    this.vncViewers.delete(id);
+  }
+
+  listVncViewers(): VncViewerRecord[] {
+    return [...this.vncViewers.values()];
+  }
+
+  getScreenSeat(agentId: string): ScreenSeatMode {
+    return this.screenSeats.get(agentId) ?? 'agent';
+  }
+
+  setScreenSeat(agentId: string, seat: ScreenSeatMode): ScreenSeatMode {
+    this.screenSeats.set(agentId, seat);
+    return seat;
   }
 
   private buildVncUrl(ticket: string, slot: 'desktop' | 'fork' = 'desktop', vncToken?: string): string {
@@ -384,13 +509,13 @@ export class BoxManager {
     return `/vnc/${slot}/vnc.html?path=${encodeURIComponent(wsPath)}&autoconnect=true&resize=scale`;
   }
 
-  async getStatus(agentId: string): Promise<ForeverBoxStatus> {
+  async getStatus(agentId: string, binding?: { deviceId?: string; userId?: string }): Promise<ForeverBoxStatus> {
     const row = this.db.db.prepare('SELECT * FROM boxes WHERE agent_id = ?').get(agentId) as
       | Record<string, unknown>
       | undefined;
     const slot: 'desktop' | 'fork' = row?.fork_id ? 'fork' : 'desktop';
     const vncToken = row?.vnc_token ? String(row.vnc_token) : '1';
-    const ticket = this.issueVncTicket(agentId, slot, vncToken);
+    const ticket = this.issueVncTicket(agentId, slot, vncToken, binding);
     const vncUrl = this.buildVncUrl(ticket, slot, slot === 'fork' ? vncToken : undefined);
 
     const client = this.getClientForAgent(agentId);
@@ -416,7 +541,7 @@ export class BoxManager {
     };
   }
 
-  async ensureBox(agentId: string): Promise<ForeverBoxStatus> {
+  async ensureBox(agentId: string, binding?: { deviceId?: string; userId?: string }): Promise<ForeverBoxStatus> {
     const now = Date.now();
     const existing = this.db.db.prepare('SELECT * FROM boxes WHERE agent_id = ?').get(agentId) as
       | Record<string, unknown>
@@ -527,7 +652,7 @@ export class BoxManager {
       );
 
     const slot: 'desktop' | 'fork' = forkId ? 'fork' : 'desktop';
-    const ticket = this.issueVncTicket(agentId, slot, vncToken ?? '1');
+    const ticket = this.issueVncTicket(agentId, slot, vncToken ?? '1', binding);
     const vncUrl = this.buildVncUrl(ticket, slot, slot === 'fork' ? (vncToken ?? undefined) : undefined);
 
     return {
@@ -590,5 +715,25 @@ export class BoxManager {
 
   assertBoxToken(token: string | undefined): void {
     if (!token) throw new HttpError(401, 'missing box token');
+  }
+
+  async syncTimezone(agentId: string, timezone: string): Promise<{ ok: boolean; timezone: string }> {
+    const client = this.getClientForAgent(agentId);
+    if (!client) return { ok: true, timezone };
+    return client.setTimezone(timezone);
+  }
+
+  async parkFork(
+    agentId: string,
+    parked = true,
+  ): Promise<(BoxdFork & { parked?: boolean }) | { ok: boolean; parked: boolean }> {
+    const row = this.db.db.prepare('SELECT fork_id FROM boxes WHERE agent_id = ?').get(agentId) as
+      | { fork_id?: number | null }
+      | undefined;
+    const client = this.getClientForAgent(agentId);
+    if (!client || !row?.fork_id) {
+      return { ok: true, parked: false };
+    }
+    return client.parkFork(Number(row.fork_id), parked);
   }
 }

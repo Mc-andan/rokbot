@@ -22,7 +22,7 @@ import type { ModelRouter } from '../kernel/router.js';
 import { isValidCron, type AutomationScheduler } from '../kernel/scheduler.js';
 import { normalizeAvatarStyle, type AgentRecord, type HostDatabase } from '../storage/db.js';
 import { buildUsageOverview, buildUsageReport } from '../storage/usage.js';
-import { badRequest, forbidden, HttpError, notFound, parseCookies, readBody, readJson, sendJson } from '../util/http.js';
+import { badRequest, conflict, forbidden, HttpError, notFound, parseCookies, readBody, readJson, sendJson } from '../util/http.js';
 import { newToken, sha256Hex, uuid } from '../util/ids.js';
 import { generateArtisticAvatarPng } from '../util/png.js';
 import { serveRangeFile, type AttachmentService } from './attachments.js';
@@ -30,6 +30,7 @@ import { generateMediaImage, getVoiceOptions, transcribeAudio } from './external
 import type { LinkPreviewService } from './link-preview.js';
 import { HOST_VERSION, type RpcRouter } from './rpc.js';
 import * as voiceModule from './voice.js';
+import { handleR24ParityRoute } from './r24-routes.js';
 import { normalizeVoicePreference, synthesizeDemoWav, type VoiceGateway } from './voice.js';
 
 type SynthesizeSpeechAudioFn = (opts: {
@@ -525,6 +526,10 @@ export async function handleLocalRoute(
         role: auth.user.role,
       },
     });
+    return true;
+  }
+
+  if (await handleR24ParityRoute(req, res, url, pathname, method, origin, auth, deps)) {
     return true;
   }
 
@@ -1207,7 +1212,19 @@ export async function handleLocalRoute(
   if (pathname === '/local/files' && method === 'GET') {
     const agentId = url.searchParams.get('agentId') ?? '';
     deps.auth.assertAgentAccess(auth, agentId);
-    sendJson(res, 200, deps.attachments.listLibraryFiles(agentId));
+    const listing = deps.attachments.listLibraryFiles(agentId);
+    const q = (url.searchParams.get('q') ?? '').trim().toLowerCase();
+    const limitParam = Number(url.searchParams.get('limit') ?? 0);
+    const cursor = Number(url.searchParams.get('cursor') ?? 0) || 0;
+    const filtered = q ? listing.files.filter((f) => f.name.toLowerCase().includes(q) || f.contentType.toLowerCase().includes(q)) : listing.files;
+    if (limitParam > 0) {
+      const limit = Math.min(200, Math.max(1, limitParam));
+      const slice = filtered.slice(cursor, cursor + limit);
+      const nextCursor = cursor + slice.length < filtered.length ? String(cursor + slice.length) : null;
+      sendJson(res, 200, { ...listing, files: slice, total: filtered.length, nextCursor });
+      return true;
+    }
+    sendJson(res, 200, { ...listing, files: filtered, total: filtered.length });
     return true;
   }
 
@@ -1317,7 +1334,19 @@ export async function handleLocalRoute(
   if (pathname === '/local/docs' && method === 'GET') {
     const agentId = url.searchParams.get('agentId') ?? '';
     deps.auth.assertAgentAccess(auth, agentId);
-    sendJson(res, 200, { ok: true, docs: deps.db.listLibraryDocs(agentId) });
+    const allDocs = deps.db.listLibraryDocs(agentId);
+    const q = (url.searchParams.get('q') ?? '').trim().toLowerCase();
+    const limitParam = Number(url.searchParams.get('limit') ?? 0);
+    const cursor = Number(url.searchParams.get('cursor') ?? 0) || 0;
+    const filtered = q ? allDocs.filter((d) => d.title.toLowerCase().includes(q) || (d.content ?? '').toLowerCase().includes(q)) : allDocs;
+    if (limitParam > 0) {
+      const limit = Math.min(200, Math.max(1, limitParam));
+      const slice = filtered.slice(cursor, cursor + limit);
+      const nextCursor = cursor + slice.length < filtered.length ? String(cursor + slice.length) : null;
+      sendJson(res, 200, { ok: true, docs: slice, total: filtered.length, nextCursor });
+      return true;
+    }
+    sendJson(res, 200, { ok: true, docs: filtered, total: filtered.length });
     return true;
   }
 
@@ -1386,8 +1415,20 @@ export async function handleLocalRoute(
     const rows = agentId
       ? (deps.db.db.prepare('SELECT * FROM canvases WHERE agent_id = ? ORDER BY updated_at_ms DESC').all(agentId) as Record<string, unknown>[])
       : (deps.db.db.prepare('SELECT * FROM canvases WHERE user_id = ? ORDER BY updated_at_ms DESC').all(auth.user.id) as Record<string, unknown>[]);
+    const q = (url.searchParams.get('q') ?? '').trim().toLowerCase();
+    const mapped = rows.map(mapCanvasRow).filter((c) => !q || c.title.toLowerCase().includes(q));
+    const limitParam = Number(url.searchParams.get('limit') ?? 0);
+    const cursor = Number(url.searchParams.get('cursor') ?? 0) || 0;
+    if (limitParam > 0) {
+      const limit = Math.min(200, Math.max(1, limitParam));
+      const slice = mapped.slice(cursor, cursor + limit);
+      const nextCursor = cursor + slice.length < mapped.length ? String(cursor + slice.length) : null;
+      sendJson(res, 200, { canvases: slice, total: mapped.length, nextCursor });
+      return true;
+    }
     sendJson(res, 200, {
-      canvases: rows.map(mapCanvasRow),
+      canvases: mapped,
+      total: mapped.length,
     });
     return true;
   }
@@ -2162,7 +2203,19 @@ export async function handleLocalRoute(
 
   /* ------------------------- 66-72. Tasks & Proactive ------------------------- */
   if (pathname === '/local/tasks/overview' && method === 'GET') {
-    sendJson(res, 200, { ok: true, items: deps.db.getTasksOverview(auth.user.id, auth.user.role) });
+    const allItems = deps.db.getTasksOverview(auth.user.id, auth.user.role);
+    const filter = (url.searchParams.get('filter') ?? '').toLowerCase();
+    const agentId = url.searchParams.get('agentId') ?? '';
+    const q = (url.searchParams.get('q') ?? '').trim().toLowerCase();
+    const items = allItems.filter((it) => {
+      if (agentId && it.agentId !== agentId) return false;
+      if (q && !String(it.name ?? '').toLowerCase().includes(q)) return false;
+      if (filter === 'open') return Number(it.openTaskCount ?? 0) > 0;
+      if (filter === 'blocked' || filter === 'review') return Number(it.blockedTaskCount ?? 0) > 0;
+      if (filter === 'running') return Boolean(it.isRunning);
+      return true;
+    });
+    sendJson(res, 200, { ok: true, items });
     return true;
   }
 
@@ -2680,6 +2733,27 @@ export async function handleLocalRoute(
   }
 
   /* ---------------------- Skills & Revisions ---------------------- */
+  const mapSkillRow = (r: Record<string, unknown>) => {
+    const id = String(r.id);
+    const pend = deps.db.db
+      .prepare("SELECT COUNT(*) AS c FROM skill_reviews WHERE skill_id = ? AND status = 'pending'")
+      .get(id) as { c: number } | undefined;
+    return {
+      id,
+      agentId: r.agent_id ? String(r.agent_id) : null,
+      name: String(r.name),
+      description: String(r.description ?? ''),
+      content: String(r.content ?? ''),
+      published: Boolean(r.published),
+      version: Number(r.version ?? 1),
+      authorType: String(r.author_type ?? 'user'),
+      turnId: r.turn_id ? String(r.turn_id) : null,
+      pendingReviewCount: Number(pend?.c ?? 0),
+      createdAtMs: Number(r.created_at_ms),
+      updatedAtMs: Number(r.updated_at_ms),
+    };
+  };
+
   if (pathname === '/local/skills' && (method === 'GET' || method === 'POST')) {
     if (method === 'GET') {
       const agentId = url.searchParams.get('agentId');
@@ -2689,16 +2763,7 @@ export async function handleLocalRoute(
         : (deps.db.db.prepare('SELECT * FROM skills ORDER BY updated_at_ms DESC').all() as Record<string, unknown>[]);
       sendJson(res, 200, {
         ok: true,
-        skills: rows.map((r) => ({
-          id: String(r.id),
-          agentId: r.agent_id ? String(r.agent_id) : null,
-          name: String(r.name),
-          description: String(r.description),
-          content: String(r.content),
-          published: Boolean(r.published),
-          createdAtMs: Number(r.created_at_ms),
-          updatedAtMs: Number(r.updated_at_ms),
-        })),
+        skills: rows.map(mapSkillRow),
       });
       return true;
     }
@@ -2710,17 +2775,35 @@ export async function handleLocalRoute(
     const name = String(body.name ?? 'Skill').trim() || 'Skill';
     const description = String(body.description ?? '');
     const content = String(body.content ?? '');
+    const authorType = typeof body.authorType === 'string' ? body.authorType : 'user';
+    const turnId = typeof body.turnId === 'string' ? body.turnId : null;
     deps.db.db
       .prepare(
-        'INSERT INTO skills (id, agent_id, name, description, content, published_by_user_id, published, created_at_ms, updated_at_ms) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)',
+        'INSERT INTO skills (id, agent_id, name, description, content, published_by_user_id, published, version, author_type, turn_id, created_at_ms, updated_at_ms) VALUES (?, ?, ?, ?, ?, ?, 0, 1, ?, ?, ?, ?)',
       )
-      .run(id, agentId, name, description, content, auth.user.id, now, now);
+      .run(id, agentId, name, description, content, auth.user.id, authorType, turnId, now, now);
     deps.db.db
       .prepare(
         'INSERT INTO skill_revisions (id, skill_id, version, content, summary, author_id, published, created_at_ms) VALUES (?, ?, 1, ?, ?, ?, 0, ?)',
       )
       .run(uuid(), id, content, 'Initial revision', auth.user.id, now);
-    sendJson(res, 201, { ok: true, skill: { id, agentId, name, description, content, published: false, createdAtMs: now, updatedAtMs: now } });
+    sendJson(res, 201, {
+      ok: true,
+      skill: {
+        id,
+        agentId,
+        name,
+        description,
+        content,
+        published: false,
+        version: 1,
+        authorType,
+        turnId,
+        pendingReviewCount: 0,
+        createdAtMs: now,
+        updatedAtMs: now,
+      },
+    });
     return true;
   }
 
@@ -2774,33 +2857,41 @@ export async function handleLocalRoute(
     if (!sub && method === 'GET') {
       sendJson(res, 200, {
         ok: true,
-        skill: {
-          id: String(row.id),
-          agentId: row.agent_id ? String(row.agent_id) : null,
-          name: String(row.name),
-          description: String(row.description),
-          content: String(row.content),
-          published: Boolean(row.published),
-          createdAtMs: Number(row.created_at_ms),
-          updatedAtMs: Number(row.updated_at_ms),
-        },
+        skill: mapSkillRow(row),
       });
       return true;
     }
     if (!sub && (method === 'PUT' || method === 'PATCH')) {
       const body = (await readJson(req, 256 * 1024)) as Record<string, unknown>;
+      const maxVer = (deps.db.db.prepare('SELECT COALESCE(MAX(version), 0) AS m FROM skill_revisions WHERE skill_id = ?').get(skillId) as { m: number }).m;
+      const currentVer = Number(row.version ?? maxVer ?? 1);
+      if (typeof body.expectedVersion === 'number' && body.expectedVersion !== currentVer) {
+        throw conflict(`skill version mismatch: expected ${body.expectedVersion}, actual ${currentVer}`);
+      }
       const now = Date.now();
+      const nextVer = Math.max(maxVer, currentVer) + 1;
       const nextName = typeof body.name === 'string' ? body.name : String(row.name);
       const nextDesc = typeof body.description === 'string' ? body.description : String(row.description);
       const nextContent = typeof body.content === 'string' ? body.content : String(row.content);
-      const maxVer = (deps.db.db.prepare('SELECT COALESCE(MAX(version), 0) AS m FROM skill_revisions WHERE skill_id = ?').get(skillId) as { m: number }).m;
+      const nextAuthorType = typeof body.authorType === 'string' ? body.authorType : String(row.author_type ?? 'user');
+      const nextTurnId = typeof body.turnId === 'string' ? body.turnId : row.turn_id ? String(row.turn_id) : null;
       deps.db.db
-        .prepare('UPDATE skills SET name = ?, description = ?, content = ?, updated_at_ms = ? WHERE id = ?')
-        .run(nextName, nextDesc, nextContent, now, skillId);
+        .prepare('UPDATE skills SET name = ?, description = ?, content = ?, version = ?, author_type = ?, turn_id = ?, updated_at_ms = ? WHERE id = ?')
+        .run(nextName, nextDesc, nextContent, nextVer, nextAuthorType, nextTurnId, now, skillId);
       deps.db.db
         .prepare('INSERT INTO skill_revisions (id, skill_id, version, content, summary, author_id, published, created_at_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-        .run(uuid(), skillId, maxVer + 1, nextContent, typeof body.summary === 'string' ? body.summary : `Updated v${maxVer + 1}`, auth.user.id, Number(row.published), now);
-      sendJson(res, 200, { ok: true, id: skillId, version: maxVer + 1, name: nextName, description: nextDesc, content: nextContent, updatedAtMs: now });
+        .run(uuid(), skillId, nextVer, nextContent, typeof body.summary === 'string' ? body.summary : `Updated v${nextVer}`, auth.user.id, Number(row.published), now);
+      sendJson(res, 200, {
+        ok: true,
+        id: skillId,
+        version: nextVer,
+        name: nextName,
+        description: nextDesc,
+        content: nextContent,
+        authorType: nextAuthorType,
+        turnId: nextTurnId,
+        updatedAtMs: now,
+      });
       return true;
     }
     if (!sub && method === 'DELETE') {
@@ -2834,12 +2925,13 @@ export async function handleLocalRoute(
       : typeof rawSchedule?.kind === 'string'
         ? rawSchedule.kind
         : undefined;
-    if (rawTrigger !== undefined && rawTrigger !== 'cron' && rawTrigger !== 'webhook') {
-      throw badRequest('triggerType must be cron or webhook');
+    if (rawTrigger !== undefined && rawTrigger !== 'cron' && rawTrigger !== 'webhook' && rawTrigger !== 'event' && rawTrigger !== 'manual') {
+      throw badRequest('triggerType must be cron, webhook, event, or manual');
     }
-    const triggerType = rawTrigger === 'webhook' ? 'webhook' : 'cron';
+    const triggerType = (rawTrigger ?? 'cron') as 'cron' | 'webhook' | 'event' | 'manual';
+    const timeZone = typeof body.timeZone === 'string' ? body.timeZone : typeof rawSchedule?.timeZone === 'string' ? rawSchedule.timeZone : undefined;
     const cron =
-      triggerType === 'webhook'
+      triggerType !== 'cron'
         ? ''
         : String(body.cron ?? rawSchedule?.cron ?? '').trim();
     const prompt = String(body.prompt ?? '').trim();
@@ -2849,6 +2941,12 @@ export async function handleLocalRoute(
       name,
       triggerType,
       cron,
+      timeZone,
+      scheduleMeta: body.scheduleMeta && typeof body.scheduleMeta === 'object' ? (body.scheduleMeta as Record<string, unknown>) : undefined,
+      triggerPresentation: typeof body.triggerPresentation === 'string' ? body.triggerPresentation : undefined,
+      triggerDescription: typeof body.triggerDescription === 'string' ? body.triggerDescription : undefined,
+      eventTrigger: body.eventTrigger && typeof body.eventTrigger === 'object' ? (body.eventTrigger as Record<string, unknown>) : undefined,
+      deliveryTarget: typeof body.deliveryTarget === 'string' ? body.deliveryTarget : undefined,
       prompt,
       enabled: body.enabled !== false,
     });
@@ -2856,7 +2954,7 @@ export async function handleLocalRoute(
     return true;
   }
 
-  const autoMatch = /^\/local\/automations\/([^/]+)(\/run|\/webhook)?$/.exec(pathname);
+  const autoMatch = /^\/local\/automations\/([^/]+)(\/run|\/rerun|\/runs|\/webhook)?$/.exec(pathname);
   if (autoMatch) {
     const autoId = decodeURIComponent(autoMatch[1]!);
     const sub = autoMatch[2] ?? '';
@@ -2864,8 +2962,19 @@ export async function handleLocalRoute(
     if (!row) throw notFound(`automation not found: ${autoId}`);
     deps.auth.assertAgentAccess(auth, row.agent_id);
 
-    if (sub === '/run' && method === 'POST') {
-      await deps.scheduler.triggerNow(row.agent_id, autoId);
+    if (sub === '/runs' && method === 'GET') {
+      sendJson(
+        res,
+        200,
+        deps.scheduler.listRuns(autoId, {
+          cursor: url.searchParams.get('cursor') ?? undefined,
+          limit: Number(url.searchParams.get('limit') ?? 30) || 30,
+        }),
+      );
+      return true;
+    }
+    if ((sub === '/run' || sub === '/rerun') && method === 'POST') {
+      await deps.scheduler.triggerNow(row.agent_id, autoId, undefined, sub === '/rerun' ? 'rerun' : 'manual');
       sendJson(res, 200, { ok: true, id: autoId, triggered: true });
       return true;
     }
@@ -2885,23 +2994,30 @@ export async function handleLocalRoute(
         : typeof rawSchedule?.kind === 'string'
           ? rawSchedule.kind
           : undefined;
-      if (rawTrigger !== undefined && rawTrigger !== 'cron' && rawTrigger !== 'webhook') {
-        throw badRequest('triggerType must be cron or webhook');
+      if (rawTrigger !== undefined && rawTrigger !== 'cron' && rawTrigger !== 'webhook' && rawTrigger !== 'event' && rawTrigger !== 'manual') {
+        throw badRequest('triggerType must be cron, webhook, event, or manual');
       }
-      const triggerType = rawTrigger as 'cron' | 'webhook' | undefined;
+      const triggerType = rawTrigger as 'cron' | 'webhook' | 'event' | 'manual' | undefined;
+      const timeZone = typeof body.timeZone === 'string' ? body.timeZone : typeof rawSchedule?.timeZone === 'string' ? rawSchedule.timeZone : undefined;
       const cron =
         typeof body.cron === 'string'
           ? body.cron
           : typeof rawSchedule?.cron === 'string'
             ? rawSchedule.cron
             : undefined;
-      if (triggerType !== 'webhook' && typeof cron === 'string' && cron.trim().length > 0 && !isValidCron(cron)) {
+      if ((triggerType === undefined || triggerType === 'cron') && typeof cron === 'string' && cron.trim().length > 0 && !isValidCron(cron)) {
         throw badRequest('invalid cron expression');
       }
       const updated = deps.scheduler.updateAutomation(row.agent_id, autoId, {
         name: typeof body.name === 'string' ? body.name : undefined,
         triggerType,
         cron,
+        timeZone,
+        scheduleMeta: body.scheduleMeta && typeof body.scheduleMeta === 'object' ? (body.scheduleMeta as Record<string, unknown>) : undefined,
+        triggerPresentation: typeof body.triggerPresentation === 'string' ? body.triggerPresentation : undefined,
+        triggerDescription: typeof body.triggerDescription === 'string' ? body.triggerDescription : undefined,
+        eventTrigger: body.eventTrigger && typeof body.eventTrigger === 'object' ? (body.eventTrigger as Record<string, unknown>) : undefined,
+        deliveryTarget: typeof body.deliveryTarget === 'string' ? body.deliveryTarget : undefined,
         prompt: typeof body.prompt === 'string' ? body.prompt : undefined,
         enabled: typeof body.enabled === 'boolean' ? body.enabled : undefined,
       });

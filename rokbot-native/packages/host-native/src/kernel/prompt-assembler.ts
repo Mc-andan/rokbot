@@ -749,9 +749,11 @@ export class PromptAssembler {
 
     /* ----------------------- 3. CONVERSATION TIER ----------------------- */
     const sessionLines = [
-      `## Current session`,
+      `## Current session & native tools`,
+      `- When returning structured data (weather, calendar events, quotes/portfolios, X posts, receipts/shipments/tickets/reservations, places/flights/hotels, drafted messages, or interactive widgets), invoke \`render_card\` instead of printing raw JSON blocks into your text reply.`,
+      `- When suggesting improvements or new procedural skills for this bot, call \`ProposeSkillUpdate\` so the user can inspect the diff and approve it.`,
       params.voiceCallMode
-        ? `- Mode: Live Voice Call (reply in concise spoken plain text, NO markdown or URLs)`
+        ? `- Mode: Live Voice Call (reply in concise spoken plain text, NO markdown or URLs; if another specialist bot should take over, trigger voice call transfer).`
         : params.isGroup
           ? `- Mode: Group Chat ("${conversation.name}", id: \`${conversation.id}\`). You are speaking as ${speaker.name} (\`${speaker.id}\`).`
           : `- Mode: Direct Message with ${speaker.name} (\`${speaker.id}\`)`,

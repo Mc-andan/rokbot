@@ -103,7 +103,10 @@ fun BotDetailScreen(
     onDeleted: () -> Unit,
     onOpenUsage: (String) -> Unit = {},
     onOpenLibrary: (agentId: String, agentName: String?) -> Unit = { _, _ -> },
-    onOpenSearch: (String) -> Unit = {}
+    onOpenSearch: (String) -> Unit = {},
+    onOpenAutomations: (String) -> Unit = {},
+    onOpenVault: (String) -> Unit = {},
+    onOpenSkillDetail: (String, SkillItem) -> Unit = { _, _ -> }
 ) {
     val homeState by repository.homeState.collectAsState()
     val colors = RokBotPalette
@@ -142,6 +145,8 @@ fun BotDetailScreen(
     var showMemorySheet by remember { mutableStateOf(false) }
     var showRoutinesSheet by remember { mutableStateOf(false) }
     var showSkillsSheet by remember { mutableStateOf(false) }
+    var showSkillReviewsSheet by remember { mutableStateOf(false) }
+    var showShareSheet by remember { mutableStateOf(false) }
     var showModelRouteSheet by remember { mutableStateOf(false) }
     var showMembersSheet by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
@@ -554,6 +559,13 @@ fun BotDetailScreen(
                     leadingIcon = Icons.Rounded.Tune,
                     onClick = { onOpenToolsPermissions(agentId) }
                 )
+                InsetDivider()
+                InsetNavRow(
+                    title = tr("密钥保险库", "Vault Secrets"),
+                    subtitle = tr("管理此 Bot 的加密环境变量与密钥", "Manage encrypted secrets for this Bot"),
+                    leadingIcon = Icons.Rounded.Key,
+                    onClick = { onOpenVault(agentId) }
+                )
                 if (!agent.isGroup) {
                     InsetDivider()
                     InsetNavRow(
@@ -676,6 +688,14 @@ fun BotDetailScreen(
                                 }
                             )
                             if (!agent.isGroup) {
+                                DropdownMenuItem(
+                                    text = { Text(tr("分享模板", "Share Template")) },
+                                    leadingIcon = { Icon(Icons.Rounded.IosShare, contentDescription = null) },
+                                    onClick = {
+                                        showMoreMenu = false
+                                        showShareSheet = true
+                                    }
+                                )
                                 DropdownMenuItem(
                                     text = { Text(tr("复制 Bot", "Duplicate")) },
                                     leadingIcon = { Icon(Icons.Rounded.ContentCopy, contentDescription = null) },
@@ -821,6 +841,7 @@ fun BotDetailScreen(
             automations = automations,
             repository = repository,
             onAutomationsChanged = { automations = it },
+            onOpenFullScreen = { onOpenAutomations(agentId) },
             onDismiss = { showRoutinesSheet = false }
         )
     }
@@ -831,7 +852,41 @@ fun BotDetailScreen(
             skills = skills,
             repository = repository,
             onSkillsChanged = { skills = it },
+            onOpenSkillDetail = { sk ->
+                showSkillsSheet = false
+                onOpenSkillDetail(agentId, sk)
+            },
+            onOpenReviewQueue = {
+                showSkillsSheet = false
+                showSkillReviewsSheet = true
+            },
             onDismiss = { showSkillsSheet = false }
+        )
+    }
+
+    if (showSkillReviewsSheet) {
+        SkillReviewQueueSheet(
+            agentId = agentId,
+            repository = repository,
+            onDismiss = { showSkillReviewsSheet = false },
+            onResolved = {
+                scope.launch {
+                    skills = runCatching { repository.api.listAgentSkills(agentId) }.getOrDefault(skills)
+                }
+            }
+        )
+    }
+
+    if (showShareSheet) {
+        BotShareSheet(
+            agent = agent,
+            repository = repository,
+            gatewayUrl = effectiveGatewayUrl,
+            onDismiss = { showShareSheet = false },
+            onImported = { created ->
+                showShareSheet = false
+                if (created.id.isNotBlank()) onOpenChat(created.id)
+            }
         )
     }
 
@@ -1002,7 +1057,7 @@ private fun GroupMembersPickerSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         containerColor = colors.bgHeader,
-        shape = RoundedCornerShape(topStart = RokBotRadius.sheet, topEnd = RokBotRadius.sheet)
+        shape = SquircleSheetShape()
     ) {
         Column(
             modifier = Modifier
@@ -1180,7 +1235,7 @@ private fun BotMemorySheet(
     ModalBottomSheet(
         onDismissRequest = { requestClose() },
         containerColor = colors.bgHeader,
-        shape = RoundedCornerShape(topStart = RokBotRadius.sheet, topEnd = RokBotRadius.sheet)
+        shape = SquircleSheetShape()
     ) {
         Column(
             modifier = Modifier
@@ -1297,7 +1352,7 @@ private fun BotMemorySheet(
                     minLines = 8,
                     maxLines = 16,
                     enabled = !saving,
-                    shape = RoundedCornerShape(RokBotRadius.card),
+                    shape = SquircleShape(RokBotRadius.card),
                     supportingText = {
                         Text(
                             text = "${draftContent.length}/20000",
@@ -1337,6 +1392,8 @@ private fun SkillsManagementSheet(
     skills: List<SkillItem>,
     repository: ChatRepository,
     onSkillsChanged: (List<SkillItem>) -> Unit,
+    onOpenSkillDetail: (SkillItem) -> Unit,
+    onOpenReviewQueue: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val colors = RokBotPalette
@@ -1378,7 +1435,7 @@ private fun SkillsManagementSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         containerColor = colors.bgHeader,
-        shape = RoundedCornerShape(topStart = RokBotRadius.sheet, topEnd = RokBotRadius.sheet)
+        shape = SquircleSheetShape()
     ) {
         Column(
             modifier = Modifier
@@ -1396,6 +1453,10 @@ private fun SkillsManagementSheet(
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.weight(1f)
                 )
+                TextButton(onClick = onOpenReviewQueue) {
+                    Text(tr("审查队列", "Reviews"), color = colors.blueAccent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                }
+                Spacer(Modifier.width(4.dp))
                 Button(
                     onClick = {
                         editName = ""
@@ -1421,19 +1482,10 @@ private fun SkillsManagementSheet(
                         if (idx > 0) InsetDivider()
                         InsetNavRow(
                             title = skill.name,
-                            subtitle = skill.description?.takeIf { it.isNotBlank() } ?: tr("点击查看、编辑或回滚版本", "Tap to edit or restore revisions"),
+                            subtitle = skill.description?.takeIf { it.isNotBlank() }
+                                ?: tr("v${skill.version.coerceAtLeast(1)} · 点击查看版本对比与详情", "v${skill.version.coerceAtLeast(1)} · Tap for diff & history"),
                             leadingIcon = Icons.Rounded.Psychology,
-                            onClick = {
-                                creating = false
-                                activeSkill = skill
-                                editName = skill.name
-                                editDesc = skill.description.orEmpty()
-                                editContent = skill.content
-                                revisions = emptyList()
-                                scope.launch {
-                                    revisions = runCatching { repository.api.getSkillRevisions(skill.id) }.getOrDefault(emptyList())
-                                }
-                            }
+                            onClick = { onOpenSkillDetail(skill) }
                         )
                     }
                 }
@@ -1595,7 +1647,7 @@ private fun BotModelRouteSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         containerColor = colors.bgHeader,
-        shape = RoundedCornerShape(topStart = RokBotRadius.sheet, topEnd = RokBotRadius.sheet)
+        shape = SquircleSheetShape()
     ) {
         Column(
             modifier = Modifier

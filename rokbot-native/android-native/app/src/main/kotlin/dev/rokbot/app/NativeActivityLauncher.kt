@@ -3,6 +3,7 @@ package dev.rokbot.app
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import dev.rokbot.nativeapp.*
 
 object NativeActivityLauncher {
@@ -89,7 +90,14 @@ object NativeActivityLauncher {
 
     fun launchProfile(context: Context) = startSimple(context, ProfileActivity::class.java)
     fun launchAvatarStyle(context: Context) = startSimple(context, AvatarStyleActivity::class.java)
-    fun launchPushSettings(context: Context) = startSimple(context, PushSettingsActivity::class.java)
+    fun launchPushSettings(context: Context) {
+        val intent = Intent(context, MainActivity::class.java).apply {
+            action = Intent.ACTION_VIEW
+            data = Uri.parse("rokbot-local://settings/push")
+            addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        }
+        startWithTransition(context, intent)
+    }
     fun launchSuggestionsSettings(context: Context) = startSimple(context, SuggestionsSettingsActivity::class.java)
     fun launchProactiveSettings(
         context: Context,

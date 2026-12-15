@@ -103,6 +103,13 @@ sealed interface HostEvent {
     data class ReasoningDelta(val agentId: String, val entryId: String, val delta: String) : HostEvent
     data class TaskProgressUpdated(val agentId: String, val progress: ActiveProgress?) : HostEvent
     data class InvalidateChannel(val channel: String, val agentId: String?) : HostEvent
+    data class VoiceTransferred(
+        val callId: String,
+        val fromAgentId: String,
+        val toAgentId: String,
+        val toAgentName: String,
+        val handoffGreeting: String?
+    ) : HostEvent
     data class NotificationReceived(val notification: NotificationItem) : HostEvent
     data class Unknown(val channel: String, val payload: JsonElement?) : HostEvent
 }
@@ -175,10 +182,19 @@ object HostEventDecoder {
                 }
                 HostEvent.TaskProgressUpdated(agentId, snap)
             }
-            "forever-box", "automations", "workflows", "outline", "todos", "mcp-servers", "mcp-auth", "tray" -> {
+            "forever-box", "automations", "workflows", "outline", "todos", "mcp-servers", "mcp-auth", "tray", "skills-review", "main-agent" -> {
                 val obj = payload as? JsonObject
                 val agentId = obj?.get("agentId")?.jsonPrimitive?.contentOrNull
                 HostEvent.InvalidateChannel(channel, agentId)
+            }
+            "voice.transferred", "voice-transfer" -> {
+                val obj = payload as? JsonObject ?: return null
+                val callId = obj["callId"]?.jsonPrimitive?.contentOrNull ?: return null
+                val fromAgentId = obj["fromAgentId"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                val toAgentId = obj["toAgentId"]?.jsonPrimitive?.contentOrNull ?: return null
+                val toAgentName = obj["toAgentName"]?.jsonPrimitive?.contentOrNull ?: toAgentId
+                val handoffGreeting = obj["handoffGreeting"]?.jsonPrimitive?.contentOrNull
+                HostEvent.VoiceTransferred(callId, fromAgentId, toAgentId, toAgentName, handoffGreeting)
             }
             else -> HostEvent.Unknown(channel, payload)
         }

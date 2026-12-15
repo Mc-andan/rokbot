@@ -48,9 +48,11 @@ import dev.rokbot.app.ui.theme.tr
 import dev.rokbot.design.tokens.RokBotRadius
 import dev.rokbot.design.tokens.RokBotSize
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
 
 internal sealed interface RoutineTestRunStatus {
     val message: String
@@ -76,7 +78,10 @@ internal fun RoutineDetailScreen(
     onTestRun: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit,
-    onCopy: (label: String, value: String) -> Unit
+    onCopy: (label: String, value: String) -> Unit,
+    onRerun: (() -> Unit)? = null,
+    onSyncTimeZone: ((String) -> Unit)? = null,
+    fillFullScreen: Boolean = false
 ) {
     val colors = RokBotPalette
     val isZh = LocalIsChinese.current
@@ -92,8 +97,18 @@ internal fun RoutineDetailScreen(
     var reloadKey by remember { mutableIntStateOf(0) }
 
     var runs by remember(routine.id) { mutableStateOf<List<RoutineRunRecord>>(emptyList()) }
+    var runsNextCursor by remember(routine.id) { mutableStateOf<String?>(null) }
     var runsLoading by remember(routine.id) { mutableStateOf(true) }
+    var runsLoadingMore by remember(routine.id) { mutableStateOf(false) }
+    var rerunning by remember(routine.id) { mutableStateOf(false) }
     var expandedRunIds by remember(routine.id) { mutableStateOf<Set<String>>(emptySet()) }
+    val scope = rememberCoroutineScope()
+    val deviceTz = remember { TimeZone.getDefault().id }
+    val routineTz = routine.timeZone?.takeIf { it.isNotBlank() }
+    val hasTzMismatch = !isWebhook &&
+        routine.triggerType.equals("cron", ignoreCase = true) &&
+        routineTz != null &&
+        !routineTz.equals(deviceTz, ignoreCase = true)
 
     LaunchedEffect(routine.id, isWebhook, reloadKey) {
         if (isWebhook) {
@@ -108,16 +123,21 @@ internal fun RoutineDetailScreen(
 
     LaunchedEffect(routine.id, runHistoryRefreshKey) {
         runsLoading = true
-        runs = runCatching { repository.api.getAutomationRuns(agentId, routine.id, limit = 10) }
-            .getOrDefault(emptyList())
-            .take(10)
+        val page = runCatching { repository.api.getAutomationRunsPage(routine.id, cursor = null, limit = 10) }.getOrNull()
+        if (page != null) {
+            runs = page.runs
+            runsNextCursor = page.nextCursor
+        } else {
+            runs = runCatching { repository.api.getAutomationRuns(agentId, routine.id, limit = 10) }.getOrDefault(emptyList())
+            runsNextCursor = null
+        }
         runsLoading = false
     }
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(max = 650.dp)
+            .then(if (fillFullScreen) Modifier else Modifier.heightIn(max = 650.dp))
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -166,6 +186,45 @@ internal fun RoutineDetailScreen(
                 enabled = !isActionBusy,
                 onCheckedChange = onToggleEnabled
             )
+        }
+
+        if (hasTzMismatch) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = colors.warning.copy(alpha = if (colors.isDark) 0.18f else 0.10f),
+                border = BorderStroke(RokBotSize.border, colors.warning.copy(alpha = 0.40f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Schedule,
+                        contentDescription = null,
+                        tint = colors.warning,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = tr(
+                            "时区差异：任务使用 $routineTz，当前设备为 $deviceTz",
+                            "Time zone mismatch: routine uses $routineTz, device is $deviceTz"
+                        ),
+                        color = colors.textPrimary,
+                        fontSize = 12.5.sp,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (onSyncTimeZone != null) {
+                        TextButton(
+                            onClick = { onSyncTimeZone(deviceTz) },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                        ) {
+                            Text(tr("同步", "Sync"), color = colors.warning, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+            }
         }
 
         // Live test-run inline status banner
@@ -264,15 +323,25 @@ internal fun RoutineDetailScreen(
                 Spacer(Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = if (isWebhook) {
-                            tr("当 Webhook 被触发时", "When webhook is triggered")
-                        } else {
-                            describeRoutineCron(routine.cron, isZh)
+                        text = when (routine.triggerType.lowercase(Locale.US)) {
+                            "webhook" -> tr("当 Webhook 被触发时", "When webhook is triggered")
+                            "event" -> routine.triggerDescription?.takeIf { it.isNotBlank() }
+                                ?: tr("当事件触发时", "When event occurs")
+                            "manual" -> tr("仅手动触发", "Manual trigger only")
+                            else -> describeRoutineCron(routine.cron, isZh)
                         },
                         color = colors.textPrimary,
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Medium
                     )
+                    if (!routineTz.isNullOrBlank() && routine.triggerType.equals("cron", ignoreCase = true)) {
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = tr("时区：$routineTz", "Time zone: $routineTz"),
+                            color = colors.textSecondary,
+                            fontSize = 12.sp
+                        )
+                    }
                     if (!routine.lastStatus.isNullOrBlank()) {
                         Spacer(Modifier.height(2.dp))
                         Text(
@@ -428,15 +497,68 @@ internal fun RoutineDetailScreen(
             )
         }
 
-        // Recent Runs (limit 10, expandable status/duration/output rows)
-        SectionLabel(tr("最近运行", "Recent Runs"))
+        // Recent Runs (paginated via GET /local/automations/:id/runs + Load More + Rerun)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            SectionLabel(tr("最近运行", "Recent Runs"), modifier = Modifier.weight(1f))
+            TextButton(
+                enabled = !rerunning && !isActionBusy,
+                onClick = {
+                    if (onRerun != null) {
+                        onRerun()
+                    } else {
+                        rerunning = true
+                        scope.launch {
+                            runCatching { repository.api.rerunAutomation(routine.id) }
+                                .onSuccess {
+                                    haptics.confirm()
+                                    val page = runCatching {
+                                        repository.api.getAutomationRunsPage(routine.id, cursor = null, limit = 10)
+                                    }.getOrNull()
+                                    if (page != null) {
+                                        runs = page.runs
+                                        runsNextCursor = page.nextCursor
+                                    }
+                                }
+                            rerunning = false
+                        }
+                    }
+                }
+            ) {
+                if (rerunning) {
+                    CircularProgressIndicator(modifier = Modifier.size(12.dp), strokeWidth = 1.8.dp)
+                    Spacer(Modifier.width(4.dp))
+                }
+                Text(tr("重新运行", "Rerun"), fontSize = 12.5.sp)
+            }
+        }
         RoutineRunHistoryCard(
             runs = runs,
             loading = runsLoading,
+            loadingMore = runsLoadingMore,
+            hasMore = runsNextCursor != null,
             expandedIds = expandedRunIds,
             onToggleExpand = { id ->
                 haptics.tick()
                 expandedRunIds = if (id in expandedRunIds) expandedRunIds - id else expandedRunIds + id
+            },
+            onLoadMore = {
+                val cur = runsNextCursor ?: return@RoutineRunHistoryCard
+                if (runsLoadingMore) return@RoutineRunHistoryCard
+                runsLoadingMore = true
+                scope.launch {
+                    val page = runCatching {
+                        repository.api.getAutomationRunsPage(routine.id, cursor = cur, limit = 10)
+                    }.getOrNull()
+                    if (page != null) {
+                        val existingIds = runs.map { it.id }.toSet()
+                        runs = runs + page.runs.filter { it.id !in existingIds }
+                        runsNextCursor = page.nextCursor
+                    }
+                    runsLoadingMore = false
+                }
             }
         )
 
@@ -555,8 +677,11 @@ private fun MorphCopyButton(
 private fun RoutineRunHistoryCard(
     runs: List<RoutineRunRecord>,
     loading: Boolean,
+    loadingMore: Boolean = false,
+    hasMore: Boolean = false,
     expandedIds: Set<String>,
-    onToggleExpand: (String) -> Unit
+    onToggleExpand: (String) -> Unit,
+    onLoadMore: () -> Unit = {}
 ) {
     val colors = RokBotPalette
     val isZh = LocalIsChinese.current
@@ -596,7 +721,7 @@ private fun RoutineRunHistoryCard(
                 }
             }
             else -> {
-                runs.take(10).forEachIndexed { idx, run ->
+                runs.forEachIndexed { idx, run ->
                     if (idx > 0) InsetDivider()
                     val rowId = run.id.ifBlank { "run_$idx" }
                     val expanded = rowId in expandedIds
@@ -682,6 +807,27 @@ private fun RoutineRunHistoryCard(
                                     lineHeight = 17.sp
                                 )
                             }
+                        }
+                    }
+                }
+                if (hasMore) {
+                    InsetDivider()
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(enabled = !loadingMore, onClick = onLoadMore)
+                            .padding(vertical = 11.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (loadingMore) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        } else {
+                            Text(
+                                text = tr("加载更多运行记录", "Load more runs"),
+                                color = colors.blueAccent,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium
+                            )
                         }
                     }
                 }

@@ -44,6 +44,7 @@ import { Modal } from '@/components/common/Modal';
 import { RokBotSwitch } from '@/components/common/RokBotSwitch';
 import { SegmentedTabs } from '@/components/common/SegmentedTabs';
 import { AvatarPhotoCropperModal } from './AvatarPhotoCropperModal';
+import { SkillsPanel } from './SkillsPanel';
 import {
   BotToolsSubTab,
   CanvasSubTab,
@@ -1209,31 +1210,35 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
         {normalizedTab === 'tools' && <BotToolsSubTab agentId={agent.id} />}
 
         {normalizedTab === 'skills' && (
-          <div data-testid="detail-skills-tab" className="space-y-3">
-            <h3 className="text-[12px] font-medium text-[var(--rok-text-muted)]">
-              {bi('已绑定技能与工作流', 'Bound Skills & Workflows', lang)}
-            </h3>
-            {workflows.length === 0 ? (
-              <div className="p-4 rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] text-xs text-[var(--rok-text-muted)]">
-                {bi('暂无已绑定技能', 'No skills bound yet', lang)}
-              </div>
-            ) : (
-              <div className="space-y-2">
-                {workflows.map((w) => (
-                  <div
-                    key={w.id}
-                    className="p-3 rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] flex items-center justify-between text-[13.5px]"
-                  >
-                    <span className="font-medium truncate">{w.name}</span>
-                    {w.publishedByCurrentUser && (
-                      <span className="text-[11px] px-2 py-0.5 rounded-full bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-secondary)]">
-                        {bi('已发布', 'Published', lang)}
-                      </span>
-                    )}
-                  </div>
-                ))}
-              </div>
-            )}
+          <div data-testid="detail-skills-tab" className="space-y-4">
+            <SkillsPanel agentId={agent.id} />
+
+            <div className="pt-3 border-t border-[var(--rok-border-subtle)] space-y-2">
+              <h3 className="text-[12px] font-medium text-[var(--rok-text-muted)]">
+                {bi('已绑定工作流', 'Bound Workflows', lang)}
+              </h3>
+              {workflows.length === 0 ? (
+                <div className="p-3 rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] text-xs text-[var(--rok-text-muted)]">
+                  {bi('暂无已绑定工作流', 'No workflows bound yet', lang)}
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  {workflows.map((w) => (
+                    <div
+                      key={w.id}
+                      className="p-3 rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] flex items-center justify-between text-[13.5px]"
+                    >
+                      <span className="font-medium truncate">{w.name}</span>
+                      {w.publishedByCurrentUser && (
+                        <span className="text-[11px] px-2 py-0.5 rounded-full bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-secondary)]">
+                          {bi('已发布', 'Published', lang)}
+                        </span>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
           </div>
         )}
 

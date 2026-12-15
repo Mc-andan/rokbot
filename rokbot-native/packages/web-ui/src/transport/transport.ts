@@ -19,9 +19,13 @@ export interface TransportAccount {
   id: string;
   gatewayUrl: string;
   deviceId: string;
+  clientDeviceId?: string;
   label: string;
   user?: { id: string; username: string; displayName: string; role: 'admin' | 'member' } | null;
   adminTrusted?: boolean;
+  tailcatLink?: string;
+  publicServer?: string;
+  preferTailcat?: boolean;
   pairedAt: number;
   /** Token is only present in browser mode when paired to non-same-origin or explicit bearer storage; never present in desktop renderer. */
   token?: string;
@@ -32,6 +36,10 @@ export interface PairParams {
   username?: string;
   password: string;
   deviceName?: string;
+  keepPrevious?: boolean;
+  tailcatLink?: string;
+  publicServer?: string;
+  preferTailcat?: boolean;
 }
 
 export interface TransportRequestOptions {
@@ -112,9 +120,13 @@ export function fromDesktopAccount(a: DesktopAccount): TransportAccount {
     id: a.id,
     gatewayUrl: a.gatewayUrl,
     deviceId: a.deviceId,
+    ...(a.clientDeviceId ? { clientDeviceId: a.clientDeviceId } : {}),
     label: a.label,
     user: a.user,
     adminTrusted: a.adminTrusted,
+    ...(a.tailcatLink ? { tailcatLink: a.tailcatLink } : {}),
+    ...(a.publicServer ? { publicServer: a.publicServer } : {}),
+    ...(typeof a.preferTailcat === 'boolean' ? { preferTailcat: a.preferTailcat } : {}),
     pairedAt: a.pairedAt,
   };
 }

@@ -11,7 +11,7 @@ export const ToastHost: React.FC = () => {
   return (
     <div
       data-testid="toast-host"
-      className="fixed bottom-4 left-1/2 -translate-x-1/2 z-[80] flex flex-col gap-2 items-center pointer-events-none px-4 w-full max-w-md"
+      className="fixed bottom-20 left-1/2 -translate-x-1/2 z-[80] flex flex-col gap-2 items-center pointer-events-none px-4 w-full max-w-md"
     >
       {toasts.map((t) => {
         const bg =

@@ -33,6 +33,11 @@ import { useRosterStore } from '@/stores/roster-store';
 import { useSessionStore } from '@/stores/session-store';
 import { useUiStore } from '@/stores/ui-store';
 import { api } from '@/transport';
+import {
+  getDesktopBridge,
+  openHostAdminUrl,
+  type DesktopRuntimePreferences,
+} from '@/transport/desktop-bridge';
 import { Avatar } from '@/components/common/Avatar';
 import { RokBotLivingAvatar, resolveAvatarStyle } from '@/components/common/LivingAvatar';
 import { Modal } from '@/components/common/Modal';
@@ -158,6 +163,34 @@ export const AccountSettingsPanel: React.FC = () => {
   const [showNewPw, setShowNewPw] = useState(false);
   const [showConfirmPw, setShowConfirmPw] = useState(false);
   const [revokeOtherDevices, setRevokeOtherDevices] = useState(false);
+
+  const bridge = getDesktopBridge();
+  const [runtimePrefs, setRuntimePrefs] = useState<DesktopRuntimePreferences>(() => ({
+    spellCheckEnabled: bridge?.bootSnapshot?.preferences?.runtime?.spellCheckEnabled ?? true,
+    hardwareAccelerationEnabled:
+      bridge?.bootSnapshot?.preferences?.runtime?.hardwareAccelerationEnabled ?? true,
+    openAtLogin: bridge?.bootSnapshot?.preferences?.openAtLogin ?? false,
+    restartRequired: false,
+  }));
+  const [mainBotId, setMainBotId] = useState<string>(hostSettings.mainAgentId ?? '');
+
+  useEffect(() => {
+    setMainBotId(hostSettings.mainAgentId ?? '');
+  }, [hostSettings.mainAgentId]);
+
+  useEffect(() => {
+    if (!bridge) return;
+    void Promise.all([
+      bridge.app.getRuntimePreferences?.().catch(() => null),
+      bridge.app.getOpenAtLogin?.().catch(() => null),
+    ]).then(([rt, login]) => {
+      setRuntimePrefs((prev) => ({
+        ...prev,
+        ...(rt ?? {}),
+        ...(typeof login === 'boolean' ? { openAtLogin: login } : {}),
+      }));
+    });
+  }, [bridge]);
   const [pwBusy, setPwBusy] = useState(false);
 
   const [signOutConfirmOpen, setSignOutConfirmOpen] = useState(false);
@@ -743,6 +776,133 @@ export const AccountSettingsPanel: React.FC = () => {
               ))}
             </select>
           </div>
+
+          <div className="pt-3 border-t border-[var(--rok-border-subtle)] flex items-center justify-between gap-2">
+            <div>
+              <div className="text-[13.5px] font-medium">{bi('主要 Bot (Main Bot)', 'Main Bot', lang)}</div>
+              <div className="text-[11.5px] text-[var(--rok-text-muted)]">
+                {bi('在侧边栏以星标置顶标识默认主要助手', 'Starred primary Bot in sidebar', lang)}
+              </div>
+            </div>
+            <select
+              data-testid="settings-main-agent-select"
+              value={mainBotId}
+              onChange={(e) => {
+                const nextId = e.target.value || null;
+                setMainBotId(nextId ?? '');
+                void api.setMainAgent(nextId).then(() => refreshHostContext());
+              }}
+              className="h-8 px-2.5 rounded-[10px] bg-[var(--rok-bg-surface-2)] text-xs outline-none max-w-[180px]"
+            >
+              <option value="">{bi('无默认主要 Bot', 'None', lang)}</option>
+              {agents
+                .filter((a) => !a.isGroup)
+                .map((a) => (
+                  <option key={a.id} value={a.id}>
+                    {a.name}
+                  </option>
+                ))}
+            </select>
+          </div>
+        </div>
+      </section>
+
+      {/* Desktop Runtime & Host Admin */}
+      <section data-testid="settings-desktop-runtime-section" className="space-y-2">
+        <div className="text-[12px] font-medium text-[var(--rok-text-muted)]">
+          {bi('桌面运行时与主机控制台', 'Desktop Runtime & Host Admin', lang)}
+        </div>
+        <div className="p-4 rounded-[16px] bg-[var(--rok-bg-paper)] border border-[var(--rok-border-subtle)] space-y-3">
+          {bridge && (
+            <>
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <div className="text-[13.5px] font-medium">
+                    {bi('硬件加速 (GPU)', 'Hardware Acceleration', lang)}
+                  </div>
+                  <div className="text-[11.5px] text-[var(--rok-text-muted)]">
+                    {bi('关闭可排查部分显卡渲染异常（需重启生效）', 'Disable if GPU rendering glitches occur (relaunch required)', lang)}
+                  </div>
+                </div>
+                <RokBotSwitch
+                  testId="settings-hw-accel-switch"
+                  checked={runtimePrefs.hardwareAccelerationEnabled}
+                  onChange={(checked) => {
+                    void bridge.app.setHardwareAccelerationEnabled?.(checked).then((next) => {
+                      if (next) setRuntimePrefs((p) => ({ ...p, ...next }));
+                    });
+                  }}
+                />
+              </div>
+
+              {runtimePrefs.restartRequired && (
+                <div
+                  data-testid="settings-hw-restart-banner"
+                  className="p-2.5 rounded-[12px] bg-amber-500/12 border border-amber-500/30 flex items-center justify-between gap-2 text-xs"
+                >
+                  <span>{bi('更改硬件加速需要重启桌面应用生效', 'Relaunch required to apply hardware acceleration change', lang)}</span>
+                  <button
+                    type="button"
+                    data-testid="settings-relaunch-btn"
+                    onClick={() => void bridge.app.relaunchDesktop?.()}
+                    className="h-7 px-3 rounded-full bg-amber-500 text-white font-semibold cursor-pointer"
+                  >
+                    {bi('立即重启', 'Relaunch', lang)}
+                  </button>
+                </div>
+              )}
+
+              <div className="pt-2.5 border-t border-[var(--rok-border-subtle)] flex items-center justify-between gap-3">
+                <div className="text-[13.5px] font-medium">
+                  {bi('拼写检查', 'Spellcheck', lang)}
+                </div>
+                <RokBotSwitch
+                  testId="settings-spellcheck-switch"
+                  checked={runtimePrefs.spellCheckEnabled}
+                  onChange={(checked) => {
+                    void bridge.app.setSpellCheckEnabled?.(checked).then((next) => {
+                      if (next) setRuntimePrefs((p) => ({ ...p, ...next }));
+                    });
+                  }}
+                />
+              </div>
+
+              <div className="pt-2.5 border-t border-[var(--rok-border-subtle)] flex items-center justify-between gap-3">
+                <div className="text-[13.5px] font-medium">
+                  {bi('开机自启动', 'Open at Login', lang)}
+                </div>
+                <RokBotSwitch
+                  testId="settings-open-at-login-switch"
+                  checked={Boolean(runtimePrefs.openAtLogin)}
+                  onChange={(checked) => {
+                    void bridge.app.setOpenAtLogin?.(checked).then((res) => {
+                      setRuntimePrefs((p) => ({ ...p, openAtLogin: Boolean(res) }));
+                    });
+                  }}
+                />
+              </div>
+            </>
+          )}
+
+          <div className={`${bridge ? 'pt-2.5 border-t border-[var(--rok-border-subtle)]' : ''} flex items-center justify-between gap-3`}>
+            <div>
+              <div className="text-[13.5px] font-medium">
+                {bi('Host 管理后台', 'Host Admin Console', lang)}
+              </div>
+              <div className="text-[11.5px] text-[var(--rok-text-muted)]">
+                {bi('在浏览器中安全管理宿主机模型、用户与设备', 'Manage host models, users, and devices securely', lang)}
+              </div>
+            </div>
+            <button
+              type="button"
+              data-testid="settings-open-host-admin-btn"
+              onClick={() => void openHostAdminUrl(activeAccount?.gatewayUrl)}
+              className="h-8 px-3.5 rounded-full bg-[var(--rok-bg-surface-2)] hover:bg-[var(--rok-border)] text-xs font-semibold flex items-center gap-1.5 cursor-pointer shrink-0"
+            >
+              <span>{bi('打开 /admin/', 'Open /admin/', lang)}</span>
+              <ExternalLink className="w-3.5 h-3.5" />
+            </button>
+          </div>
         </div>
       </section>
 
@@ -1292,12 +1452,18 @@ export const ModelsSettingsPanel: React.FC = () => {
             )}
           </p>
         </div>
-        {isAdmin && adminPortalUrl ? (
+        {isAdmin && (getDesktopBridge() || adminPortalUrl) ? (
           <a
             data-testid="models-host-admin-link"
-            href={adminPortalUrl}
+            href={adminPortalUrl || '#'}
             target="_blank"
             rel="noopener noreferrer"
+            onClick={(e) => {
+              if (getDesktopBridge()) {
+                e.preventDefault();
+                void openHostAdminUrl(activeAccount?.gatewayUrl);
+              }
+            }}
             className="h-8 px-3.5 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-xs font-semibold inline-flex items-center gap-1.5 shrink-0 hover:opacity-90 transition"
           >
             <span>{bi('打开 Host 管理后台', 'Open Host Admin', lang)}</span>
@@ -1775,12 +1941,23 @@ export const AppearanceSettingsPanel: React.FC = () => {
     typeof Notification !== 'undefined' ? Notification.permission : 'unsupported',
   );
 
+  const bridge = getDesktopBridge();
+  const [desktopNotifPerm, setDesktopNotifPerm] = useState<'granted' | 'denied' | 'default' | null>(null);
+
   useEffect(() => {
     void api
       .getNotificationSettings()
       .then((r) => setFrequency(r.frequency))
       .catch(() => undefined);
-  }, []);
+    if (bridge?.notify) {
+      void bridge.notify.getPermission?.().then((p) => {
+        if (p) setDesktopNotifPerm(p);
+      }).catch(() => undefined);
+      void bridge.notify.getPreferences?.().then((prefs) => {
+        if (prefs?.frequency) setFrequency(prefs.frequency);
+      }).catch(() => undefined);
+    }
+  }, [bridge]);
 
   return (
     <div data-testid="settings-panel-appearance" className="space-y-5">
@@ -1800,9 +1977,10 @@ export const AppearanceSettingsPanel: React.FC = () => {
             <RokBotSwitch
               testId="settings-notifications-enabled-switch"
               checked={hostSettings.notifications?.isEnabled ?? false}
-              onChange={(checked) =>
-                void updateHostSettings({ notifications: { isEnabled: checked } })
-              }
+              onChange={(checked) => {
+                void updateHostSettings({ notifications: { isEnabled: checked } });
+                void bridge?.notify?.setPreferences?.({ enabled: checked });
+              }}
             />
           </div>
 
@@ -1818,7 +1996,10 @@ export const AppearanceSettingsPanel: React.FC = () => {
             <RokBotSwitch
               testId="settings-play-sound-switch"
               checked={playNotificationSoundEnabled && hostSettings.playNotificationSound !== false}
-              onChange={(checked) => setPlayNotificationSound(checked)}
+              onChange={(checked) => {
+                setPlayNotificationSound(checked);
+                void bridge?.notify?.setPreferences?.({ playSound: checked });
+              }}
             />
           </div>
 
@@ -1830,6 +2011,7 @@ export const AppearanceSettingsPanel: React.FC = () => {
                 const f = e.target.value as 'every-reply' | 'task-complete';
                 setFrequency(f);
                 void api.updateNotificationSettings(f);
+                void bridge?.notify?.setPreferences?.({ frequency: f });
               }}
               className="h-8 px-2.5 rounded-lg bg-[var(--rok-bg-surface-2)] text-xs outline-none"
             >
@@ -1899,6 +2081,35 @@ export const AppearanceSettingsPanel: React.FC = () => {
               <ShieldAlert className="w-3.5 h-3.5 inline mr-1" />
               {bi('发送测试推送', 'Send test push', lang)}
             </button>
+
+            {bridge?.notify && (
+              <>
+                {desktopNotifPerm && desktopNotifPerm !== 'granted' && bridge.notify.requestPermission && (
+                  <button
+                    type="button"
+                    data-testid="settings-native-notif-perm-btn"
+                    onClick={() => {
+                      void bridge.notify.requestPermission?.().then((p) => {
+                        if (p) setDesktopNotifPerm(p);
+                      });
+                    }}
+                    className="h-8 px-3.5 rounded-full bg-[var(--rok-bg-surface-2)] text-xs font-semibold cursor-pointer"
+                  >
+                    {bi('授权系统通知', 'Grant OS Permission', lang)}
+                  </button>
+                )}
+                {bridge.notify.openSettings && (
+                  <button
+                    type="button"
+                    data-testid="settings-native-notif-os-btn"
+                    onClick={() => void bridge.notify.openSettings?.()}
+                    className="h-8 px-3.5 rounded-full border border-[var(--rok-border)] text-xs font-semibold cursor-pointer"
+                  >
+                    {bi('系统通知设置', 'OS Notification Settings', lang)}
+                  </button>
+                )}
+              </>
+            )}
           </div>
         </div>
       </section>

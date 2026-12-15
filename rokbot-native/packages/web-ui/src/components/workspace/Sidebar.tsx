@@ -1,13 +1,17 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowDown,
   ArrowUp,
   Bell,
   BellOff,
   Bot,
   Check,
+  CheckSquare,
   ChevronDown,
   ChevronRight,
+  ExternalLink,
+  Eye,
   EyeOff,
   Layers,
   LayoutGrid,
@@ -15,17 +19,22 @@ import {
   ListPlus,
   MailCheck,
   MoreHorizontal,
+  PanelLeft,
+  PanelLeftClose,
   Pencil,
   Pin,
   Plus,
   Search,
   Settings,
+  Square,
+  Star,
   Trash2,
   UserPlus,
   Users,
   X,
 } from 'lucide-react';
 import type { AgentSummary, SidebarSection } from '@rokbot/protocol';
+import { getDesktopBridge, isMacDesktopFrameless } from '@/transport/desktop-bridge';
 import { bi } from '@/lib/i18n';
 import {
   buildOfficialBotSections,
@@ -158,6 +167,13 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
   const setNewGroupOpen = useUiStore((s) => s.setNewGroupOpen);
   const setSearchOpen = useUiStore((s) => s.setSearchOpen);
   const setNotificationsOpen = useUiStore((s) => s.setNotificationsOpen);
+  const sidebarCollapsed = useUiStore((s) => s.sidebarCollapsed);
+  const toggleSidebarCollapsed = useUiStore((s) => s.toggleSidebarCollapsed);
+  const hiddenDrawerOpen = useUiStore((s) => s.hiddenDrawerOpen);
+  const setHiddenDrawerOpen = useUiStore((s) => s.setHiddenDrawerOpen);
+  const setTraysOpen = useUiStore((s) => s.setTraysOpen);
+  const setTasksHubOpen = useUiStore((s) => s.setTasksHubOpen);
+  const trays = useSessionStore((s) => s.trays);
   const pushToast = useUiStore((s) => s.pushToast);
 
   const isGrouped = listArrangement === 'lastMessage';
@@ -200,10 +216,71 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
   const [switchingAccountId, setSwitchingAccountId] = useState<string | null>(null);
   const [pendingDropOver, setPendingDropOver] = useState(false);
   const [pinnedDropOver, setPinnedDropOver] = useState(false);
+  const [multiSelectMode, setMultiSelectMode] = useState(false);
+  const [selectedBatchIds, setSelectedBatchIds] = useState<string[]>([]);
+  const [batchBusy, setBatchBusy] = useState(false);
   const longPressTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const pinnedIds = hostSettings.pinnedAgentIds ?? [];
   const sidebarSections: SidebarSection[] = hostSettings.sidebarSections ?? [];
+  const mainAgentId = hostSettings.mainAgentId ?? null;
+  const hiddenAgents = useMemo(() => agents.filter((a) => a.isHiddenFromSidebar), [agents]);
+  const visibleAgents = useMemo(() => agents.filter((a) => !a.isHiddenFromSidebar), [agents]);
+  const framelessMac = !isCompact && isMacDesktopFrameless();
+
+  const toggleBatchId = useCallback((id: string) => {
+    setSelectedBatchIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  }, []);
+
+  const isAgentMain = useCallback(
+    (agent: AgentSummary) =>
+      Boolean((agent as { isMain?: boolean }).isMain) || (Boolean(mainAgentId) && agent.id === mainAgentId),
+    [mainAgentId],
+  );
+
+  const handleBatchPin = async () => {
+    if (selectedBatchIds.length === 0 || batchBusy) return;
+    setBatchBusy(true);
+    try {
+      for (const id of selectedBatchIds) {
+        if (!pinnedIds.includes(id)) {
+          await togglePin(id);
+        }
+      }
+      pushToast(bi(`已置顶 ${selectedBatchIds.length} 个 Bot`, `Pinned ${selectedBatchIds.length} bots`, lang), 'success');
+      setMultiSelectMode(false);
+      setSelectedBatchIds([]);
+    } finally {
+      setBatchBusy(false);
+    }
+  };
+
+  const handleBatchHide = async () => {
+    if (selectedBatchIds.length === 0 || batchBusy) return;
+    setBatchBusy(true);
+    try {
+      await Promise.all(selectedBatchIds.map((id) => api.setAgentHiddenFromSidebar(id, true)));
+      await loadAgents();
+      pushToast(bi(`已隐藏 ${selectedBatchIds.length} 个 Bot`, `Hidden ${selectedBatchIds.length} bots`, lang), 'info');
+      setMultiSelectMode(false);
+      setSelectedBatchIds([]);
+    } finally {
+      setBatchBusy(false);
+    }
+  };
+
+  const handleBatchDelete = async () => {
+    if (selectedBatchIds.length === 0 || batchBusy) return;
+    setBatchBusy(true);
+    try {
+      await deleteAgents(selectedBatchIds);
+      pushToast(bi(`已删除 ${selectedBatchIds.length} 个 Bot`, `Deleted ${selectedBatchIds.length} bots`, lang), 'success');
+      setMultiSelectMode(false);
+      setSelectedBatchIds([]);
+    } finally {
+      setBatchBusy(false);
+    }
+  };
 
   const openContextMenu = useCallback(
     (agent: AgentSummary, x: number, y: number) => {
@@ -516,10 +593,20 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
         onDragStart={(e) => {
           e.dataTransfer?.setData('text/plain', agent.id);
         }}
-        onClick={() => selectAgent(agent.id)}
+        onClick={() => {
+          if (multiSelectMode) {
+            toggleBatchId(agent.id);
+            return;
+          }
+          selectAgent(agent.id);
+        }}
         onKeyDown={(e) => {
           if (e.key === 'Enter' || e.key === ' ') {
             e.preventDefault();
+            if (multiSelectMode) {
+              toggleBatchId(agent.id);
+              return;
+            }
             selectAgent(agent.id);
           }
         }}
@@ -565,6 +652,15 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
             size={80}
             className="max-w-full h-auto"
           />
+          {isAgentMain(agent) && (
+            <span
+              data-testid={`sidebar-main-badge-${agent.id}`}
+              title={bi('主要 Bot', 'Main Bot', lang)}
+              className="absolute -top-0.5 -right-0.5 w-5 h-5 rounded-full bg-amber-400 text-[#0B0B0B] ring-2 ring-[#f5f5f5] dark:ring-[var(--rok-bg-sidebar)] flex items-center justify-center shadow-sm"
+            >
+              <Star className="w-2.5 h-2.5 fill-current" />
+            </span>
+          )}
           {isUnread && groupKey !== 'running' && groupKey !== 'pending' && (
             <span
               data-testid={`sidebar-unread-dot-${agent.id}`}
@@ -642,22 +738,45 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
             : 'hover:bg-[#1c1c1c0a] dark:hover:bg-white/6'
         }`}
       >
-        <RokBotLivingAvatar
-          id={agent.id}
-          name={agent.name}
-          avatarStyle={(agent as { avatarStyle?: string }).avatarStyle}
-          avatarShape={(agent as { avatarShape?: string }).avatarShape}
-          avatarColor={(agent as { avatarColor?: string }).avatarColor}
-          avatarUrl={agent.avatarUrl}
-          avatarDataUrl={agent.avatarDataUrl}
-          isGroup={agent.isGroup}
-          memberAgents={members}
-          showRunningDot={groupKey === 'running'}
-          showPendingDot={groupKey === 'pending'}
-          thinking={groupKey === 'running'}
-          dimmed={offline}
-          size={36}
-        />
+        {multiSelectMode && (
+          <span
+            data-testid={`sidebar-batch-checkbox-${agent.id}`}
+            className="shrink-0 text-[var(--rok-blue-accent)]"
+          >
+            {selectedBatchIds.includes(agent.id) ? (
+              <CheckSquare className="w-4 h-4" />
+            ) : (
+              <Square className="w-4 h-4 text-[var(--rok-text-muted)]" />
+            )}
+          </span>
+        )}
+        <div className="relative shrink-0">
+          <RokBotLivingAvatar
+            id={agent.id}
+            name={agent.name}
+            avatarStyle={(agent as { avatarStyle?: string }).avatarStyle}
+            avatarShape={(agent as { avatarShape?: string }).avatarShape}
+            avatarColor={(agent as { avatarColor?: string }).avatarColor}
+            avatarUrl={agent.avatarUrl}
+            avatarDataUrl={agent.avatarDataUrl}
+            isGroup={agent.isGroup}
+            memberAgents={members}
+            showRunningDot={groupKey === 'running'}
+            showPendingDot={groupKey === 'pending'}
+            thinking={groupKey === 'running'}
+            dimmed={offline}
+            size={36}
+          />
+          {isAgentMain(agent) && (
+            <span
+              data-testid={`sidebar-main-badge-${agent.id}`}
+              title={bi('主要 Bot', 'Main Bot', lang)}
+              className="absolute -top-0.5 -right-0.5 w-4 h-4 rounded-full bg-amber-400 text-[#0B0B0B] ring-2 ring-[#f5f5f5] dark:ring-[var(--rok-bg-sidebar)] flex items-center justify-center"
+            >
+              <Star className="w-2.5 h-2.5 fill-current" />
+            </span>
+          )}
+        </div>
 
         <div className="flex-1 min-w-0">
           <div className="text-[13.5px] font-medium truncate text-[var(--rok-text-primary)]">
@@ -700,13 +819,179 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
   const userName = profile.displayName || activeAccount?.user?.displayName || 'RokBot';
   const userInitial = (userName.trim()[0] || 'R').toUpperCase();
 
+  if (sidebarCollapsed && !isCompact) {
+    return (
+      <aside
+        data-testid="sidebar-collapsed-rail"
+        className="w-[88px] h-full flex flex-col items-center rok-tier-sidebar border-r border-[#1c1c1c0f] dark:border-[var(--rok-border-subtle)] select-none relative"
+      >
+        <div
+          className={`w-full flex flex-col items-center gap-2 pt-3 pb-2 shrink-0 ${
+            framelessMac ? 'rok-titlebar-drag pt-8' : ''
+          }`}
+        >
+          <button
+            type="button"
+            data-testid="sidebar-rail-toggle-btn"
+            onClick={toggleSidebarCollapsed}
+            title={bi('展开侧边栏 (⌘B)', 'Expand sidebar (⌘B)', lang)}
+            aria-label={bi('展开侧边栏', 'Expand sidebar', lang)}
+            className="rok-titlebar-no-drag w-9 h-9 rounded-full bg-[#1c1c1c0d] hover:bg-[#1c1c1c17] dark:bg-white/10 dark:hover:bg-white/15 flex items-center justify-center cursor-pointer"
+          >
+            <PanelLeft className="w-4 h-4 text-[var(--rok-text-primary)]" />
+          </button>
+          <button
+            type="button"
+            data-testid="sidebar-search-toggle-btn"
+            onClick={() => setSearchOpen(true)}
+            title={bi('搜索 (⌘K)', 'Search (⌘K)', lang)}
+            className="rok-titlebar-no-drag w-9 h-9 rounded-full bg-[#1c1c1c0d] hover:bg-[#1c1c1c17] dark:bg-white/10 dark:hover:bg-white/15 flex items-center justify-center cursor-pointer"
+          >
+            <Search className="w-4 h-4 text-[var(--rok-text-primary)]" />
+          </button>
+        </div>
+
+        <div className="flex-1 w-full overflow-y-auto px-2 py-1 space-y-2 flex flex-col items-center">
+          {visibleAgents.map((agent) => {
+            const gKey = classifyAgentGroup(agent);
+            const selected = agent.id === selectedAgentId;
+            return (
+              <button
+                key={agent.id}
+                type="button"
+                data-testid={`sidebar-agent-${agent.id}`}
+                onClick={() => selectAgent(agent.id)}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  openContextMenu(agent, e.clientX, e.clientY);
+                }}
+                title={agent.name}
+                className={`relative w-[68px] py-1.5 rounded-[14px] flex flex-col items-center gap-1 transition cursor-pointer ${
+                  selected
+                    ? 'bg-[#1c1c1c16] dark:bg-white/14'
+                    : 'hover:bg-[#1c1c1c0a] dark:hover:bg-white/6'
+                }`}
+              >
+                <div className="relative">
+                  <RokBotLivingAvatar
+                    id={agent.id}
+                    name={agent.name}
+                    avatarStyle={(agent as { avatarStyle?: string }).avatarStyle}
+                    avatarShape={(agent as { avatarShape?: string }).avatarShape}
+                    avatarColor={(agent as { avatarColor?: string }).avatarColor}
+                    avatarUrl={agent.avatarUrl}
+                    avatarDataUrl={agent.avatarDataUrl}
+                    isGroup={agent.isGroup}
+                    showRunningDot={gKey === 'running'}
+                    showPendingDot={gKey === 'pending'}
+                    thinking={gKey === 'running'}
+                    dimmed={offline}
+                    size={42}
+                  />
+                  {isAgentMain(agent) && (
+                    <span
+                      data-testid={`sidebar-main-badge-${agent.id}`}
+                      className="absolute -top-0.5 -right-0.5 w-4 h-4 rounded-full bg-amber-400 text-[#0B0B0B] ring-2 ring-[var(--rok-surface-sidebar)] flex items-center justify-center"
+                    >
+                      <Star className="w-2.5 h-2.5 fill-current" />
+                    </span>
+                  )}
+                </div>
+                <span className="text-[10.5px] leading-tight truncate max-w-[64px] text-[var(--rok-text-secondary)]">
+                  {agent.name}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="w-full py-2.5 flex flex-col items-center gap-1.5 border-t border-[var(--rok-border-subtle)] shrink-0">
+          {trays.length > 0 && (
+            <button
+              type="button"
+              data-testid="sidebar-trays-btn"
+              onClick={() => setTraysOpen(true)}
+              title={bi('异常托盘中心', 'Failures & Trays', lang)}
+              className="w-9 h-9 rounded-full bg-amber-500/15 text-amber-600 dark:text-amber-300 flex items-center justify-center cursor-pointer"
+            >
+              <AlertTriangle className="w-4 h-4" />
+            </button>
+          )}
+          <button
+            type="button"
+            data-testid="sidebar-new-bot-btn"
+            onClick={() => setNewBotOpen(true)}
+            title={bi('新建 Bot (⌘N)', 'New Bot (⌘N)', lang)}
+            className="w-9 h-9 rounded-full bg-[#1c1c1c0d] hover:bg-[#1c1c1c17] dark:bg-white/10 flex items-center justify-center cursor-pointer"
+          >
+            <Plus className="w-4 h-4 text-[var(--rok-text-primary)]" />
+          </button>
+          <button
+            type="button"
+            data-testid="sidebar-open-settings-btn"
+            onClick={() => openSettings('account')}
+            title={bi('设置', 'Settings', lang)}
+            className="w-9 h-9 rounded-full hover:bg-[#1c1c1c0d] dark:hover:bg-white/10 flex items-center justify-center cursor-pointer"
+          >
+            <Settings className="w-4 h-4 text-[var(--rok-text-secondary)]" />
+          </button>
+        </div>
+      </aside>
+    );
+  }
+
   return (
     <aside
       data-testid="sidebar"
-      className="h-full flex flex-col bg-[#f5f5f5] dark:bg-[var(--rok-bg-sidebar)] border-r border-[#1c1c1c0f] dark:border-[var(--rok-border-subtle)] select-none relative"
+      className="h-full flex flex-col rok-tier-sidebar bg-[#f5f5f5] dark:bg-[var(--rok-bg-sidebar)] border-r border-[#1c1c1c0f] dark:border-[var(--rok-border-subtle)] select-none relative"
     >
-      {/* Clean top toolbar: Bell (group toggle), Search (Cmd-K), + New, New Group */}
-      <div className="h-12 px-3 flex items-center justify-end gap-1.5 shrink-0 relative">
+      {/* macOS frameless traffic-light drag strip sits cleanly above toolbar icons */}
+      {framelessMac && <div className="h-8 w-full shrink-0 rok-titlebar-drag" />}
+      {/* Clean top toolbar: Rail toggle, Bell (group toggle), Search (Cmd-K), + New, New Group */}
+      <div
+        className={`h-11 px-3 flex items-center justify-between gap-1 shrink-0 relative ${
+          framelessMac ? 'rok-titlebar-drag' : ''
+        }`}
+      >
+        <div className="flex items-center gap-1">
+          {!isCompact && (
+            <button
+              type="button"
+              data-testid="sidebar-rail-toggle-btn"
+              onClick={toggleSidebarCollapsed}
+              aria-label={bi('收起为图标栏 (⌘B)', 'Collapse to 88px rail (⌘B)', lang)}
+              title={bi('收起为图标栏 (⌘B)', 'Collapse to 88px rail (⌘B)', lang)}
+              className="rok-titlebar-no-drag w-8 h-8 rounded-full bg-[#1c1c1c0d] hover:bg-[#1c1c1c17] dark:bg-white/10 dark:hover:bg-white/15 flex items-center justify-center transition cursor-pointer"
+            >
+              <PanelLeftClose className="w-4 h-4 text-[var(--rok-text-primary)]" />
+            </button>
+          )}
+          <button
+            type="button"
+            data-testid="sidebar-tasks-hub-btn"
+            onClick={() => setTasksHubOpen(true)}
+            aria-label={bi('任务与线程中心', 'Tasks & Threads Hub', lang)}
+            title={bi('任务与线程中心', 'Tasks & Threads Hub', lang)}
+            className="rok-titlebar-no-drag w-8 h-8 rounded-full bg-[#1c1c1c0d] hover:bg-[#1c1c1c17] dark:bg-white/10 dark:hover:bg-white/15 flex items-center justify-center transition cursor-pointer"
+          >
+            <ListChecks className="w-4 h-4 text-[var(--rok-text-primary)]" />
+          </button>
+          {trays.length > 0 && (
+            <button
+              type="button"
+              data-testid="sidebar-trays-btn"
+              onClick={() => setTraysOpen(true)}
+              aria-label={bi('异常与托盘通知', 'Failures & Trays', lang)}
+              title={bi('异常与托盘通知', 'Failures & Trays', lang)}
+              className="rok-titlebar-no-drag h-8 px-2 rounded-full bg-amber-500/15 hover:bg-amber-500/25 text-amber-700 dark:text-amber-300 flex items-center gap-1 text-[11px] font-semibold transition cursor-pointer"
+            >
+              <AlertTriangle className="w-3.5 h-3.5" />
+              <span>{trays.length}</span>
+            </button>
+          )}
+        </div>
+
+        <div className="flex items-center gap-1.5">
         <button
           type="button"
           data-testid="sidebar-notifications-btn"
@@ -835,6 +1120,7 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
         >
           <Users className="w-4 h-4 text-[var(--rok-text-primary)]" />
         </button>
+        </div>
       </div>
 
       {/* Inline filter bar (collapsible or visible when active) */}
@@ -1297,7 +1583,77 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
             )}
           </>
         )}
+        {hiddenAgents.length > 0 && (
+          <div className="px-2 pt-2">
+            <button
+              type="button"
+              data-testid="sidebar-hidden-bots-btn"
+              onClick={() => setHiddenDrawerOpen(true)}
+              className="w-full h-8 px-2.5 rounded-[10px] flex items-center justify-between text-[12px] text-[var(--rok-text-secondary)] hover:bg-[#1c1c1c0a] dark:hover:bg-white/10 cursor-pointer"
+            >
+              <span className="flex items-center gap-1.5">
+                <EyeOff className="w-3.5 h-3.5" />
+                <span>{bi('已隐藏 Bot', 'Hidden Bots', lang)}</span>
+              </span>
+              <span className="text-[11px] font-mono px-1.5 rounded-full bg-[var(--rok-bg-surface-2)]">
+                {hiddenAgents.length}
+              </span>
+            </button>
+          </div>
+        )}
       </div>
+
+      {multiSelectMode && (
+        <div
+          data-testid="sidebar-batch-bar"
+          className="mx-2 mb-1.5 px-2.5 py-2 rounded-[12px] bg-[var(--rok-surface-elevated)] border border-[var(--rok-hairline-ring)] shadow-sm flex items-center justify-between gap-1.5 text-[12px] shrink-0"
+        >
+          <span className="font-semibold truncate">
+            {bi(`已选 ${selectedBatchIds.length}`, `${selectedBatchIds.length} selected`, lang)}
+          </span>
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              data-testid="sidebar-batch-pin-btn"
+              disabled={selectedBatchIds.length === 0 || batchBusy}
+              onClick={() => void handleBatchPin()}
+              className="h-7 px-2 rounded-[8px] bg-[var(--rok-bg-surface-2)] hover:bg-[var(--rok-border)] font-medium disabled:opacity-40 cursor-pointer"
+            >
+              {bi('置顶', 'Pin', lang)}
+            </button>
+            <button
+              type="button"
+              data-testid="sidebar-batch-hide-btn"
+              disabled={selectedBatchIds.length === 0 || batchBusy}
+              onClick={() => void handleBatchHide()}
+              className="h-7 px-2 rounded-[8px] bg-[var(--rok-bg-surface-2)] hover:bg-[var(--rok-border)] font-medium disabled:opacity-40 cursor-pointer"
+            >
+              {bi('隐藏', 'Hide', lang)}
+            </button>
+            <button
+              type="button"
+              data-testid="sidebar-batch-delete-btn"
+              disabled={selectedBatchIds.length === 0 || batchBusy}
+              onClick={() => void handleBatchDelete()}
+              className="h-7 px-2 rounded-[8px] bg-[var(--rok-danger)]/15 text-[var(--rok-danger)] font-medium disabled:opacity-40 cursor-pointer"
+            >
+              {bi('删除', 'Delete', lang)}
+            </button>
+            <button
+              type="button"
+              data-testid="sidebar-batch-cancel-btn"
+              onClick={() => {
+                setMultiSelectMode(false);
+                setSelectedBatchIds([]);
+              }}
+              aria-label={bi('取消多选', 'Cancel multi-select', lang)}
+              className="w-7 h-7 rounded-[8px] hover:bg-[var(--rok-bg-surface-2)] flex items-center justify-center cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Bottom footer: [32px User Avatar + Name -> AccountSwitcher] + [Settings] + [Apps icon] */}
       <div className="h-[52px] px-3 bg-[#f5f5f5] dark:bg-[var(--rok-bg-sidebar)] flex items-center justify-between gap-2 shrink-0 relative">
@@ -1692,6 +2048,67 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
             </button>
             <button
               type="button"
+              data-testid="sidebar-menu-set-main"
+              onClick={() => {
+                const targetId = isAgentMain(menuAgent.agent) ? null : menuAgent.agent.id;
+                void api
+                  .setMainAgent(targetId)
+                  .then(async () => {
+                    await Promise.all([refreshHostContext(), loadAgents()]);
+                    pushToast(
+                      targetId
+                        ? bi(`已将 ${menuAgent.agent.name} 设为主要 Bot`, `Set ${menuAgent.agent.name} as Main Bot`, lang)
+                        : bi('已取消主要 Bot 标记', 'Cleared Main Bot', lang),
+                      'success',
+                    );
+                  })
+                  .catch((err) => pushToast(err instanceof Error ? err.message : 'Failed', 'danger'));
+                closeContextMenu();
+              }}
+              className="w-full px-3.5 py-2 flex items-center gap-2.5 hover:bg-[var(--rok-bg-surface-2)] text-left"
+            >
+              <Star className={`w-4 h-4 ${isAgentMain(menuAgent.agent) ? 'text-amber-500 fill-current' : ''}`} />
+              <span>
+                {isAgentMain(menuAgent.agent)
+                  ? bi('取消主要 Bot', 'Unset Main Bot', lang)
+                  : bi('设为主要 Bot', 'Set as Main Bot', lang)}
+              </span>
+            </button>
+            <button
+              type="button"
+              data-testid="sidebar-menu-popout"
+              onClick={() => {
+                const targetId = menuAgent.agent.id;
+                const bridge = getDesktopBridge();
+                if (bridge?.window?.openPopout) {
+                  void bridge.window.openPopout(targetId);
+                } else if (bridge?.openPopout) {
+                  void bridge.openPopout(targetId);
+                } else if (typeof window !== 'undefined') {
+                  window.open(`?popout=1&agentId=${encodeURIComponent(targetId)}`, '_blank', 'width=520,height=720');
+                }
+                closeContextMenu();
+              }}
+              className="w-full px-3.5 py-2 flex items-center gap-2.5 hover:bg-[var(--rok-bg-surface-2)] text-left"
+            >
+              <ExternalLink className="w-4 h-4" />
+              <span>{bi('独立窗口打开', 'Open Popout', lang)}</span>
+            </button>
+            <button
+              type="button"
+              data-testid="sidebar-menu-multi-select"
+              onClick={() => {
+                setMultiSelectMode(true);
+                setSelectedBatchIds([menuAgent.agent.id]);
+                closeContextMenu();
+              }}
+              className="w-full px-3.5 py-2 flex items-center gap-2.5 hover:bg-[var(--rok-bg-surface-2)] text-left"
+            >
+              <CheckSquare className="w-4 h-4" />
+              <span>{bi('多选批量操作', 'Multi-select', lang)}</span>
+            </button>
+            <button
+              type="button"
               onClick={() => {
                 void api
                   .setAgentHiddenFromSidebar(menuAgent.agent.id, true)
@@ -1992,6 +2409,56 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
             </button>
           </div>
         </form>
+      </Modal>
+
+      <Modal
+        open={hiddenDrawerOpen}
+        onClose={() => setHiddenDrawerOpen(false)}
+        title={bi('已隐藏的 Bot', 'Hidden Bots', lang)}
+        maxWidthClass="max-w-md"
+      >
+        <div data-testid="hidden-bots-drawer" className="space-y-2.5">
+          {hiddenAgents.length === 0 ? (
+            <p className="text-[13px] text-[var(--rok-text-muted)] text-center py-6">
+              {bi('当前没有被隐藏的 Bot', 'No hidden bots right now', lang)}
+            </p>
+          ) : (
+            hiddenAgents.map((agent) => (
+              <div
+                key={agent.id}
+                className="flex items-center justify-between gap-3 px-3 py-2 rounded-[12px] bg-[var(--rok-bg-surface-2)] border border-[var(--rok-border-subtle)]"
+              >
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <RokBotLivingAvatar id={agent.id} name={agent.name} size={32} />
+                  <div className="min-w-0">
+                    <div className="text-[13.5px] font-medium truncate">{agent.name}</div>
+                    {typeof agent.subtitle === 'string' && agent.subtitle && (
+                      <div className="text-[11.5px] text-[var(--rok-text-muted)] truncate">
+                        {agent.subtitle}
+                      </div>
+                    )}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  data-testid={`hidden-bot-unhide-${agent.id}`}
+                  onClick={() => {
+                    void api
+                      .setAgentHiddenFromSidebar(agent.id, false)
+                      .then(async () => {
+                        await loadAgents();
+                        pushToast(bi(`已恢复 ${agent.name}`, `Restored ${agent.name}`, lang), 'success');
+                      });
+                  }}
+                  className="h-8 px-3 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-[12px] font-medium flex items-center gap-1 shrink-0 cursor-pointer"
+                >
+                  <Eye className="w-3.5 h-3.5" />
+                  <span>{bi('恢复', 'Unhide', lang)}</span>
+                </button>
+              </div>
+            ))
+          )}
+        </div>
       </Modal>
     </aside>
   );

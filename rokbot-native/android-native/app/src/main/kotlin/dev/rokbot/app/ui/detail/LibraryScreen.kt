@@ -1,5 +1,6 @@
 package dev.rokbot.app.ui.detail
 
+import android.content.Intent
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.widget.Toast
@@ -8,9 +9,11 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -32,9 +35,13 @@ import coil3.network.NetworkHeaders
 import coil3.network.httpHeaders
 import coil3.request.ImageRequest
 import dev.rokbot.app.data.model.AttachmentRef
+import dev.rokbot.app.data.model.CanvasItem
 import dev.rokbot.app.data.model.LibraryDoc
+import dev.rokbot.app.data.model.LibraryLinkItem
+import dev.rokbot.app.data.model.LibraryPageItem
 import dev.rokbot.app.data.model.LibraryPin
 import dev.rokbot.app.data.model.LocalFileItem
+import dev.rokbot.app.data.model.UnifiedLibraryItem
 import dev.rokbot.app.data.repo.ChatRepository
 import dev.rokbot.app.ui.chat.FilePreviewSheet
 import dev.rokbot.app.ui.chat.MediaLightboxDialog
@@ -58,7 +65,20 @@ import java.util.Locale
 
 private const val MAX_LIBRARY_UPLOAD_BYTES = 20L * 1024L * 1024L
 
-private enum class LibraryFilterTab { ALL, FILES, MEDIA, DOCS, PINNED }
+private enum class LibraryFilterTab(val kindKey: String) {
+    ALL("all"),
+    FILE("file"),
+    DOC("doc"),
+    CANVAS("canvas"),
+    LINK("link"),
+    PAGE("page")
+}
+
+private enum class LibrarySortMode(val sortKey: String) {
+    RECENT("recent"),
+    TITLE("title"),
+    PINNED("pinned")
+}
 
 private fun isMediaFile(item: LocalFileItem): Boolean {
     val mime = item.contentType.lowercase(Locale.US)
@@ -80,7 +100,8 @@ fun LibraryScreen(
     agentId: String,
     agentName: String,
     repository: ChatRepository,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    onOpenCanvas: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
     val colors = RokBotPalette
@@ -89,6 +110,7 @@ fun LibraryScreen(
     val scope = rememberCoroutineScope()
 
     var filter by remember { mutableStateOf(LibraryFilterTab.ALL) }
+    var sortMode by remember { mutableStateOf(LibrarySortMode.RECENT) }
     var searchQuery by remember { mutableStateOf("") }
     var loading by remember { mutableStateOf(true) }
     var uploading by remember { mutableStateOf(false) }
@@ -98,13 +120,23 @@ fun LibraryScreen(
     var canEditFiles by remember { mutableStateOf(true) }
     var pins by remember { mutableStateOf<List<LibraryPin>>(emptyList()) }
     var docs by remember { mutableStateOf<List<LibraryDoc>>(emptyList()) }
+    var links by remember { mutableStateOf<List<LibraryLinkItem>>(emptyList()) }
+    var pages by remember { mutableStateOf<List<LibraryPageItem>>(emptyList()) }
+    var canvases by remember { mutableStateOf<List<CanvasItem>>(emptyList()) }
+    var unifiedItems by remember { mutableStateOf<List<UnifiedLibraryItem>>(emptyList()) }
+    var kindCounts by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
 
     var previewAttachment by remember { mutableStateOf<AttachmentRef?>(null) }
     var lightboxState by remember { mutableStateOf<Pair<List<MediaLightboxItem>, Int>?>(null) }
     var editingDoc by remember { mutableStateOf<LibraryDoc?>(null) }
     var creatingTextDoc by remember { mutableStateOf(false) }
+    var creatingLink by remember { mutableStateOf(false) }
+    var editingPage by remember { mutableStateOf<LibraryPageItem?>(null) }
+    var creatingPage by remember { mutableStateOf(false) }
     var pendingDeleteFile by remember { mutableStateOf<LocalFileItem?>(null) }
     var pendingDeleteDoc by remember { mutableStateOf<LibraryDoc?>(null) }
+    var pendingDeleteLink by remember { mutableStateOf<LibraryLinkItem?>(null) }
+    var pendingDeletePage by remember { mutableStateOf<LibraryPageItem?>(null) }
 
     val gatewayUrl = remember(context) { Storage.getGatewayUrl(context).orEmpty() }
     val authToken = remember(context) { Storage.getToken(context).orEmpty() }
@@ -120,21 +152,39 @@ fun LibraryScreen(
                 val filesDef = async { repository.api.listLibraryFiles(agentId) }
                 val pinsDef = async { runCatching { repository.api.listLibraryPins(agentId) }.getOrDefault(emptyList()) }
                 val docsDef = async { runCatching { repository.api.listLibraryDocs(agentId) }.getOrDefault(emptyList()) }
+                val linksDef = async { runCatching { repository.api.listLibraryLinks(agentId) }.getOrDefault(emptyList()) }
+                val pagesDef = async { runCatching { repository.api.listLibraryPages(agentId) }.getOrDefault(emptyList()) }
+                val canvasesDef = async { runCatching { repository.api.listCanvases(agentId) }.getOrDefault(emptyList()) }
+                val unifiedDef = async {
+                    runCatching {
+                        repository.api.getUnifiedLibrary(
+                            agentId = agentId,
+                            kind = filter.kindKey,
+                            query = searchQuery,
+                            sort = sortMode.sortKey
+                        )
+                    }.getOrNull()
+                }
                 val filesRes = filesDef.await()
-                Triple(filesRes, pinsDef.await(), docsDef.await())
+                files = filesRes.files
+                canEditFiles = filesRes.canEdit
+                pins = pinsDef.await()
+                docs = docsDef.await()
+                links = linksDef.await()
+                pages = pagesDef.await()
+                canvases = canvasesDef.await()
+                unifiedDef.await()?.let { u ->
+                    unifiedItems = u.items
+                    kindCounts = u.counts
+                }
             }
-        }.onSuccess { (filesRes, pinList, docList) ->
-            files = filesRes.files
-            canEditFiles = filesRes.canEdit
-            pins = pinList
-            docs = docList
         }.onFailure { err ->
             errorMessage = err.message ?: (if (isZh) "加载资料库失败" else "Failed to load library")
         }
         loading = false
     }
 
-    LaunchedEffect(agentId) {
+    LaunchedEffect(agentId, filter, sortMode) {
         refreshAll()
     }
 
@@ -185,31 +235,92 @@ fun LibraryScreen(
         pins.map { "${it.targetKind}:${it.targetId}" }.toSet()
     }
 
-    val filteredFiles = remember(files, filter, q, pinnedTargetKeys) {
-        files.filter { item ->
-            val tabMatch = when (filter) {
-                LibraryFilterTab.ALL, LibraryFilterTab.FILES -> true
-                LibraryFilterTab.MEDIA -> isMediaFile(item)
-                LibraryFilterTab.DOCS -> false
-                LibraryFilterTab.PINNED -> pinnedTargetKeys.contains("file:${item.name}") || pinnedTargetKeys.contains("file:${item.path}")
-            }
-            val queryMatch = q.isEmpty() || item.name.lowercase(Locale.US).contains(q)
-            tabMatch && queryMatch
+    fun <T> sortLibraryList(list: List<T>, titleOf: (T) -> String, updatedOf: (T) -> Long, isPinnedOf: (T) -> Boolean): List<T> {
+        return when (sortMode) {
+            LibrarySortMode.TITLE -> list.sortedBy { titleOf(it).lowercase(Locale.US) }
+            LibrarySortMode.PINNED -> list.sortedWith(
+                compareByDescending<T> { isPinnedOf(it) }.thenByDescending { updatedOf(it) }
+            )
+            LibrarySortMode.RECENT -> list.sortedByDescending { updatedOf(it) }
         }
     }
 
-    val filteredDocs = remember(docs, filter, q, pinnedTargetKeys) {
-        docs.filter { doc ->
-            val tabMatch = when (filter) {
-                LibraryFilterTab.ALL, LibraryFilterTab.DOCS -> true
-                LibraryFilterTab.FILES, LibraryFilterTab.MEDIA -> false
-                LibraryFilterTab.PINNED -> pinnedTargetKeys.contains("doc:${doc.id}")
-            }
+    val filteredFiles = remember(files, filter, sortMode, q, pinnedTargetKeys) {
+        val base = files.filter { item ->
+            val tabMatch = filter == LibraryFilterTab.ALL || filter == LibraryFilterTab.FILE
+            val queryMatch = q.isEmpty() || item.name.lowercase(Locale.US).contains(q)
+            tabMatch && queryMatch
+        }
+        sortLibraryList(
+            base,
+            titleOf = { it.name },
+            updatedOf = { it.updatedAtMs },
+            isPinnedOf = { pinnedTargetKeys.contains("file:${it.name}") || pinnedTargetKeys.contains("file:${it.path}") }
+        )
+    }
+
+    val filteredDocs = remember(docs, filter, sortMode, q, pinnedTargetKeys) {
+        val base = docs.filter { doc ->
+            val tabMatch = filter == LibraryFilterTab.ALL || filter == LibraryFilterTab.DOC
             val queryMatch = q.isEmpty() ||
                 doc.title.lowercase(Locale.US).contains(q) ||
                 doc.content.lowercase(Locale.US).contains(q)
             tabMatch && queryMatch
         }
+        sortLibraryList(
+            base,
+            titleOf = { it.title },
+            updatedOf = { it.updatedAtMs },
+            isPinnedOf = { pinnedTargetKeys.contains("doc:${it.id}") }
+        )
+    }
+
+    val filteredCanvases = remember(canvases, filter, sortMode, q, pinnedTargetKeys) {
+        val base = canvases.filter { c ->
+            val tabMatch = filter == LibraryFilterTab.ALL || filter == LibraryFilterTab.CANVAS
+            val queryMatch = q.isEmpty() || c.title.lowercase(Locale.US).contains(q)
+            tabMatch && queryMatch
+        }
+        sortLibraryList(
+            base,
+            titleOf = { it.title },
+            updatedOf = { it.updatedAtMs },
+            isPinnedOf = { pinnedTargetKeys.contains("canvas:${it.id}") }
+        )
+    }
+
+    val filteredLinks = remember(links, filter, sortMode, q, pinnedTargetKeys) {
+        val base = links.filter { l ->
+            val tabMatch = filter == LibraryFilterTab.ALL || filter == LibraryFilterTab.LINK
+            val queryMatch = q.isEmpty() ||
+                l.title.lowercase(Locale.US).contains(q) ||
+                l.url.lowercase(Locale.US).contains(q) ||
+                l.hostname.lowercase(Locale.US).contains(q)
+            tabMatch && queryMatch
+        }
+        sortLibraryList(
+            base,
+            titleOf = { it.title.ifBlank { it.url } },
+            updatedOf = { it.createdAtMs },
+            isPinnedOf = { pinnedTargetKeys.contains("link:${it.id}") }
+        )
+    }
+
+    val filteredPages = remember(pages, filter, sortMode, q) {
+        val base = pages.filter { p ->
+            val tabMatch = filter == LibraryFilterTab.ALL || filter == LibraryFilterTab.PAGE
+            val queryMatch = q.isEmpty() ||
+                p.title.lowercase(Locale.US).contains(q) ||
+                p.slug.lowercase(Locale.US).contains(q) ||
+                p.content.lowercase(Locale.US).contains(q)
+            tabMatch && queryMatch
+        }
+        sortLibraryList(
+            base,
+            titleOf = { it.title },
+            updatedOf = { it.updatedAtMs },
+            isPinnedOf = { false }
+        )
     }
 
     val pageBg = if (colors.isDark) colors.bgPaper else colors.bgSidebar
@@ -249,6 +360,24 @@ fun LibraryScreen(
                         )
                     }
                 }
+                CircleIconButton(
+                    icon = Icons.Rounded.AddLink,
+                    contentDescription = tr("添加链接", "Add link"),
+                    onClick = {
+                        haptics.tick()
+                        creatingLink = true
+                    }
+                )
+                Spacer(Modifier.width(6.dp))
+                CircleIconButton(
+                    icon = Icons.Rounded.Web,
+                    contentDescription = tr("新建页面", "New page"),
+                    onClick = {
+                        haptics.tick()
+                        creatingPage = true
+                    }
+                )
+                Spacer(Modifier.width(6.dp))
                 CircleIconButton(
                     icon = Icons.Rounded.NoteAdd,
                     contentDescription = tr("新建文档", "New note"),
@@ -293,30 +422,70 @@ fun LibraryScreen(
                     modifier = Modifier.fillMaxWidth()
                 )
 
-                val tabs = listOf(
-                    LibraryFilterTab.ALL,
-                    LibraryFilterTab.FILES,
-                    LibraryFilterTab.MEDIA,
-                    LibraryFilterTab.DOCS,
-                    LibraryFilterTab.PINNED
-                )
-                RokBotSegmentedTabs(
-                    items = tabs,
-                    selectedIndex = tabs.indexOf(filter).coerceAtLeast(0),
-                    onSelect = { idx ->
-                        haptics.tick()
-                        filter = tabs[idx]
-                    },
-                    labelProvider = { tab ->
-                        when (tab) {
-                            LibraryFilterTab.ALL -> if (isZh) "全部" else "All"
-                            LibraryFilterTab.FILES -> if (isZh) "文件" else "Files"
-                            LibraryFilterTab.MEDIA -> if (isZh) "媒体" else "Media"
-                            LibraryFilterTab.DOCS -> if (isZh) "文档" else "Docs"
-                            LibraryFilterTab.PINNED -> if (isZh) "置顶" else "Pinned"
+                val tabs = LibraryFilterTab.entries
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    tabs.forEach { tab ->
+                        val selected = filter == tab
+                        val count = kindCounts[tab.kindKey]
+                        val label = when (tab) {
+                            LibraryFilterTab.ALL -> tr("全部", "All")
+                            LibraryFilterTab.FILE -> tr("文件", "Files")
+                            LibraryFilterTab.DOC -> tr("文档", "Docs")
+                            LibraryFilterTab.CANVAS -> tr("画布", "Canvas")
+                            LibraryFilterTab.LINK -> tr("链接", "Links")
+                            LibraryFilterTab.PAGE -> tr("页面", "Pages")
+                        }
+                        FilterChip(
+                            selected = selected,
+                            onClick = {
+                                haptics.tick()
+                                filter = tab
+                            },
+                            label = {
+                                Text(
+                                    text = if (count != null) "$label ($count)" else label,
+                                    fontSize = 12.sp
+                                )
+                            }
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(tr("排序：", "Sort:"), color = colors.textMuted, fontSize = 12.sp)
+                    LibrarySortMode.entries.forEach { mode ->
+                        val selected = sortMode == mode
+                        Surface(
+                            onClick = {
+                                haptics.tick()
+                                sortMode = mode
+                            },
+                            shape = RoundedCornerShape(RokBotRadius.pill),
+                            color = if (selected) colors.accent else colors.bgSurface2
+                        ) {
+                            Text(
+                                text = when (mode) {
+                                    LibrarySortMode.RECENT -> tr("最新", "Recent")
+                                    LibrarySortMode.TITLE -> tr("名称", "Title")
+                                    LibrarySortMode.PINNED -> tr("置顶", "Pinned")
+                                },
+                                color = if (selected) colors.accentText else colors.textPrimary,
+                                fontSize = 11.5.sp,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
                         }
                     }
-                )
+                }
             }
 
             if (uploading) {
@@ -366,7 +535,13 @@ fun LibraryScreen(
                             }
                         }
                     }
-                } else if (filteredFiles.isEmpty() && filteredDocs.isEmpty()) {
+                } else if (
+                    filteredFiles.isEmpty() &&
+                    filteredDocs.isEmpty() &&
+                    filteredCanvases.isEmpty() &&
+                    filteredLinks.isEmpty() &&
+                    filteredPages.isEmpty()
+                ) {
                     item {
                         Surface(
                             shape = RoundedCornerShape(RokBotRadius.card),
@@ -395,6 +570,210 @@ fun LibraryScreen(
                         }
                     }
                 } else {
+                    if (filteredCanvases.isNotEmpty()) {
+                        item {
+                            Text(
+                                text = tr("画布 (${filteredCanvases.size})", "Canvases (${filteredCanvases.size})"),
+                                color = colors.textMuted,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 4.dp)
+                            )
+                        }
+                        item {
+                            InsetGroup {
+                                filteredCanvases.forEachIndexed { idx, c ->
+                                    val isPinned = pinnedTargetKeys.contains("canvas:${c.id}")
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable {
+                                                haptics.tick()
+                                                onOpenCanvas(c.id)
+                                            }
+                                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.Dashboard,
+                                            contentDescription = null,
+                                            tint = colors.blueAccent,
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                        Spacer(Modifier.width(12.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = c.title.ifBlank { c.id },
+                                                color = colors.textPrimary,
+                                                fontSize = 15.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = if (c.visibility == "public") tr("公开画布", "Public canvas") else tr("私密画布", "Private canvas"),
+                                                color = colors.textMuted,
+                                                fontSize = 12.sp
+                                            )
+                                        }
+                                        IconButton(onClick = {
+                                            scope.launch {
+                                                runCatching {
+                                                    val res = repository.api.setLibraryPin(
+                                                        agentId = agentId,
+                                                        targetKind = "canvas",
+                                                        targetId = c.id,
+                                                        pinned = !isPinned,
+                                                        title = c.title
+                                                    )
+                                                    pins = res.pins
+                                                    haptics.tick()
+                                                }
+                                            }
+                                        }) {
+                                            Icon(
+                                                imageVector = if (isPinned) Icons.Rounded.PushPin else Icons.Rounded.BookmarkBorder,
+                                                contentDescription = tr("置顶", "Pin"),
+                                                tint = if (isPinned) colors.accent else colors.textMuted,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                        Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = colors.textMuted)
+                                    }
+                                    if (idx < filteredCanvases.lastIndex) InsetDivider()
+                                }
+                            }
+                        }
+                    }
+
+                    if (filteredLinks.isNotEmpty()) {
+                        item {
+                            Text(
+                                text = tr("链接 (${filteredLinks.size})", "Links (${filteredLinks.size})"),
+                                color = colors.textMuted,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 4.dp)
+                            )
+                        }
+                        item {
+                            InsetGroup {
+                                filteredLinks.forEachIndexed { idx, link ->
+                                    val isPinned = pinnedTargetKeys.contains("link:${link.id}")
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable {
+                                                runCatching {
+                                                    context.startActivity(
+                                                        Intent(Intent.ACTION_VIEW, Uri.parse(link.url))
+                                                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                    )
+                                                }
+                                            }
+                                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(Icons.Rounded.Link, contentDescription = null, tint = colors.blueAccent, modifier = Modifier.size(21.dp))
+                                        Spacer(Modifier.width(12.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = link.title.ifBlank { link.url },
+                                                color = colors.textPrimary,
+                                                fontSize = 14.5.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = link.hostname.ifBlank { link.url },
+                                                color = colors.textMuted,
+                                                fontSize = 12.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        IconButton(onClick = {
+                                            scope.launch {
+                                                runCatching {
+                                                    val res = repository.api.setLibraryPin(
+                                                        agentId = agentId,
+                                                        targetKind = "link",
+                                                        targetId = link.id,
+                                                        pinned = !isPinned,
+                                                        title = link.title
+                                                    )
+                                                    pins = res.pins
+                                                    haptics.tick()
+                                                }
+                                            }
+                                        }) {
+                                            Icon(
+                                                imageVector = if (isPinned) Icons.Rounded.PushPin else Icons.Rounded.BookmarkBorder,
+                                                contentDescription = tr("置顶", "Pin"),
+                                                tint = if (isPinned) colors.accent else colors.textMuted,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                        IconButton(onClick = { pendingDeleteLink = link }) {
+                                            Icon(Icons.Rounded.DeleteOutline, contentDescription = tr("删除", "Delete"), tint = colors.danger, modifier = Modifier.size(18.dp))
+                                        }
+                                    }
+                                    if (idx < filteredLinks.lastIndex) InsetDivider()
+                                }
+                            }
+                        }
+                    }
+
+                    if (filteredPages.isNotEmpty()) {
+                        item {
+                            Text(
+                                text = tr("页面 (${filteredPages.size})", "Pages (${filteredPages.size})"),
+                                color = colors.textMuted,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 4.dp)
+                            )
+                        }
+                        item {
+                            InsetGroup {
+                                filteredPages.forEachIndexed { idx, page ->
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable { editingPage = page }
+                                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(Icons.Rounded.Article, contentDescription = null, tint = colors.accent, modifier = Modifier.size(21.dp))
+                                        Spacer(Modifier.width(12.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = page.title,
+                                                color = colors.textPrimary,
+                                                fontSize = 14.5.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = "/${page.slug}",
+                                                color = colors.textMuted,
+                                                fontSize = 12.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        IconButton(onClick = { pendingDeletePage = page }) {
+                                            Icon(Icons.Rounded.DeleteOutline, contentDescription = tr("删除", "Delete"), tint = colors.danger, modifier = Modifier.size(18.dp))
+                                        }
+                                    }
+                                    if (idx < filteredPages.lastIndex) InsetDivider()
+                                }
+                            }
+                        }
+                    }
+
                     if (filteredDocs.isNotEmpty()) {
                         item {
                             Text(
@@ -780,6 +1159,160 @@ fun LibraryScreen(
                     Text(tr("取消", "Cancel"))
                 }
             }
+        )
+    }
+
+    if (creatingLink) {
+        var linkUrl by remember { mutableStateOf("") }
+        var linkTitle by remember { mutableStateOf("") }
+        var savingLink by remember { mutableStateOf(false) }
+        AlertDialog(
+            onDismissRequest = { if (!savingLink) creatingLink = false },
+            title = { Text(tr("保存链接", "Save Link")) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = linkUrl,
+                        onValueChange = { linkUrl = it },
+                        label = { Text("URL * (https://...)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = linkTitle,
+                        onValueChange = { linkTitle = it },
+                        label = { Text(tr("标题（可选）", "Title (optional)")) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = !savingLink && linkUrl.isNotBlank(),
+                    onClick = {
+                        savingLink = true
+                        scope.launch {
+                            runCatching {
+                                repository.api.createLibraryLink(agentId, linkUrl.trim(), linkTitle.trim())
+                            }.onSuccess {
+                                haptics.confirm()
+                                creatingLink = false
+                                refreshAll()
+                            }.onFailure { err ->
+                                Toast.makeText(context, err.message ?: "Failed", Toast.LENGTH_SHORT).show()
+                            }
+                            savingLink = false
+                        }
+                    }
+                ) { Text(if (savingLink) tr("保存中…", "Saving…") else tr("保存", "Save")) }
+            },
+            dismissButton = {
+                TextButton(enabled = !savingLink, onClick = { creatingLink = false }) { Text(tr("取消", "Cancel")) }
+            }
+        )
+    }
+
+    if (creatingPage || editingPage != null) {
+        val current = editingPage
+        var pageTitle by remember(current) { mutableStateOf(current?.title.orEmpty()) }
+        var pageContent by remember(current) { mutableStateOf(current?.content.orEmpty()) }
+        var pagePublic by remember(current) { mutableStateOf(current?.public ?: false) }
+        var savingPage by remember { mutableStateOf(false) }
+        AlertDialog(
+            onDismissRequest = { if (!savingPage) { creatingPage = false; editingPage = null } },
+            title = { Text(if (current == null) tr("新建页面", "New Page") else tr("编辑页面", "Edit Page")) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = pageTitle,
+                        onValueChange = { pageTitle = it },
+                        label = { Text(tr("标题 *", "Title *")) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = pageContent,
+                        onValueChange = { pageContent = it },
+                        label = { Text(tr("内容 (HTML / Markdown)", "Content")) },
+                        minLines = 4,
+                        maxLines = 8,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (current == null) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(checked = pagePublic, onCheckedChange = { pagePublic = it })
+                            Text(tr("公开链接", "Public URL"), fontSize = 13.sp)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = !savingPage && pageTitle.isNotBlank(),
+                    onClick = {
+                        savingPage = true
+                        scope.launch {
+                            runCatching {
+                                if (current == null) {
+                                    repository.api.createLibraryPage(agentId, pageTitle.trim(), pageContent, pagePublic)
+                                } else {
+                                    repository.api.updateLibraryPage(current.id, pageTitle.trim(), pageContent)
+                                }
+                            }.onSuccess {
+                                haptics.confirm()
+                                creatingPage = false
+                                editingPage = null
+                                refreshAll()
+                            }.onFailure { err ->
+                                Toast.makeText(context, err.message ?: "Failed", Toast.LENGTH_SHORT).show()
+                            }
+                            savingPage = false
+                        }
+                    }
+                ) { Text(if (savingPage) tr("保存中…", "Saving…") else tr("保存", "Save")) }
+            },
+            dismissButton = {
+                TextButton(enabled = !savingPage, onClick = { creatingPage = false; editingPage = null }) {
+                    Text(tr("取消", "Cancel"))
+                }
+            }
+        )
+    }
+
+    pendingDeleteLink?.let { target ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteLink = null },
+            title = { Text(tr("删除链接", "Delete link")) },
+            text = { Text(tr("确认删除「${target.title.ifBlank { target.url }}」？", "Delete \"${target.title.ifBlank { target.url }}\"?")) },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingDeleteLink = null
+                    scope.launch {
+                        runCatching { repository.api.deleteLibraryLink(target.id) }
+                            .onSuccess { haptics.destructiveConfirm(); refreshAll() }
+                    }
+                }) { Text(tr("删除", "Delete"), color = colors.danger) }
+            },
+            dismissButton = { TextButton(onClick = { pendingDeleteLink = null }) { Text(tr("取消", "Cancel")) } }
+        )
+    }
+
+    pendingDeletePage?.let { target ->
+        AlertDialog(
+            onDismissRequest = { pendingDeletePage = null },
+            title = { Text(tr("删除页面", "Delete page")) },
+            text = { Text(tr("确认删除「${target.title}」？", "Delete \"${target.title}\"?")) },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingDeletePage = null
+                    scope.launch {
+                        runCatching { repository.api.deleteLibraryPage(target.id) }
+                            .onSuccess { haptics.destructiveConfirm(); refreshAll() }
+                    }
+                }) { Text(tr("删除", "Delete"), color = colors.danger) }
+            },
+            dismissButton = { TextButton(onClick = { pendingDeletePage = null }) { Text(tr("取消", "Cancel")) } }
         )
     }
 }

@@ -76,15 +76,15 @@ describe('CredentialStore', () => {
     expect(remaining?.id).toBe(a1.id);
   });
 
-  it('rejects saving when encryption is unavailable and fallback is disabled', async () => {
+  it('fails closed by default when encryption is unavailable and refuses unencrypted disk records', async () => {
     const dir = await makeTempDir();
-    const store = new CredentialStore({
-      filePath: path.join(dir, 'accounts.json'),
+    const filePath = path.join(dir, 'accounts.json');
+    const storeDefault = new CredentialStore({
+      filePath,
       cipher: makeFakeCipher(false),
-      allowUnencryptedFallback: false,
     });
     await expect(
-      store.upsertAccount({
+      storeDefault.upsertAccount({
         gatewayUrl: 'http://127.0.0.1:18990',
         deviceId: 'dev-1',
         clientDeviceId: 'cli-1',
@@ -92,5 +92,33 @@ describe('CredentialStore', () => {
         label: 'Local',
       }),
     ).rejects.toThrow(/unavailable/i);
+
+    // Even if an unencrypted record exists on disk, a fail-closed store refuses to decrypt it.
+    await fs.writeFile(
+      filePath,
+      JSON.stringify({
+        version: 1,
+        activeId: 'acct-1',
+        accounts: [
+          {
+            id: 'acct-1',
+            gatewayUrl: 'http://127.0.0.1:18990',
+            deviceId: 'dev-1',
+            clientDeviceId: 'cli-1',
+            label: 'Injected',
+            active: true,
+            pairedAt: 1000,
+            tokenEncB64: Buffer.from('plaintext-secret', 'utf8').toString('base64'),
+            encrypted: false,
+          },
+        ],
+      }),
+      'utf8',
+    );
+    const reloadedFailClosed = new CredentialStore({
+      filePath,
+      cipher: makeFakeCipher(false),
+    });
+    await expect(reloadedFailClosed.getCredentials()).rejects.toThrow(/unencrypted/i);
   });
 });

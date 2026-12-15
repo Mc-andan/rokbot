@@ -22,6 +22,7 @@ import { useRosterStore } from '@/stores/roster-store';
 import { useSessionStore } from '@/stores/session-store';
 import { useUiStore } from '@/stores/ui-store';
 import { api, type SearchMediaItem } from '@/transport';
+import { openHostAdminUrl } from '@/transport/desktop-bridge';
 import { RokBotLivingAvatar } from '@/components/common/LivingAvatar';
 
 type SearchTab = 'all' | 'bots' | 'groups' | 'messages' | 'files' | 'routines';
@@ -111,6 +112,15 @@ export const SearchDialog: React.FC = () => {
   const open = useUiStore((s) => s.searchOpen);
   const setOpen = useUiStore((s) => s.setSearchOpen);
   const openLightbox = useUiStore((s) => s.openLightbox);
+  const toggleSidebarCollapsed = useUiStore((s) => s.toggleSidebarCollapsed);
+  const toggleRightPanel = useUiStore((s) => s.toggleRightPanel);
+  const openSettings = useUiStore((s) => s.openSettings);
+  const setNewBotOpen = useUiStore((s) => s.setNewBotOpen);
+  const setShortcutsOpen = useUiStore((s) => s.setShortcutsOpen);
+  const setTraysOpen = useUiStore((s) => s.setTraysOpen);
+  const setTasksHubOpen = useUiStore((s) => s.setTasksHubOpen);
+  const setTemplatesOpen = useUiStore((s) => s.setTemplatesOpen);
+  const activeAccount = useSessionStore((s) => s.activeAccount);
   const lang = useSessionStore((s) => s.lang);
   const agents = useRosterStore((s) => s.agents);
   const selectAgent = useRosterStore((s) => s.selectAgent);
@@ -891,6 +901,107 @@ export const SearchDialog: React.FC = () => {
         )}
 
         <div className="p-2 overflow-y-auto flex-1 space-y-1">
+          {/* Quick Command Palette Actions */}
+          {tab === 'all' && (
+            (() => {
+              const qLower = query.trim().toLowerCase();
+              const actions = [
+                {
+                  id: 'toggle-rail',
+                  label: bi('切换 88px 侧边图标栏 (⌘B)', 'Toggle 88px Sidebar Rail (⌘B)', lang),
+                  run: () => {
+                    toggleSidebarCollapsed();
+                    setOpen(false);
+                  },
+                },
+                {
+                  id: 'toggle-stage',
+                  label: bi('切换右侧舞台面板 (⌘\\)', 'Toggle Right Stage Pane (⌘\\)', lang),
+                  run: () => {
+                    toggleRightPanel();
+                    setOpen(false);
+                  },
+                },
+                {
+                  id: 'new-bot',
+                  label: bi('新建 Bot (⌘N)', 'New Bot (⌘N)', lang),
+                  run: () => {
+                    setOpen(false);
+                    setNewBotOpen(true);
+                  },
+                },
+                {
+                  id: 'tasks-hub',
+                  label: bi('任务与线程中心', 'Tasks & Threads Hub', lang),
+                  run: () => {
+                    setOpen(false);
+                    setTasksHubOpen(true);
+                  },
+                },
+                {
+                  id: 'trays',
+                  label: bi('异常与托盘通知中心', 'Failures & Trays Center', lang),
+                  run: () => {
+                    setOpen(false);
+                    setTraysOpen(true);
+                  },
+                },
+                {
+                  id: 'templates',
+                  label: bi('Bot 模板导入 / 导出', 'Bot Templates', lang),
+                  run: () => {
+                    setOpen(false);
+                    setTemplatesOpen(true);
+                  },
+                },
+                {
+                  id: 'shortcuts',
+                  label: bi('键盘快捷键 (⌘/)', 'Keyboard Shortcuts (⌘/)', lang),
+                  run: () => {
+                    setOpen(false);
+                    setShortcutsOpen(true);
+                  },
+                },
+                {
+                  id: 'host-admin',
+                  label: bi('打开 Host Admin 管理后台 (/admin/)', 'Open Host Admin (/admin/)', lang),
+                  run: () => {
+                    setOpen(false);
+                    void openHostAdminUrl(activeAccount?.gatewayUrl);
+                  },
+                },
+                {
+                  id: 'settings',
+                  label: bi('打开设置', 'Open Settings', lang),
+                  run: () => {
+                    setOpen(false);
+                    openSettings('account');
+                  },
+                },
+              ].filter((a) => !qLower || a.label.toLowerCase().includes(qLower) || a.id.includes(qLower));
+              if (actions.length === 0) return null;
+              return (
+                <div data-testid="search-command-actions" className="pb-1">
+                  <div className="px-2.5 pt-1 pb-0.5 text-[11px] font-medium text-[#8e8e93]">
+                    {bi('快捷指令', 'Commands', lang)}
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1 px-1">
+                    {actions.slice(0, qLower ? 6 : 4).map((act) => (
+                      <button
+                        key={act.id}
+                        type="button"
+                        data-testid={`command-action-${act.id}`}
+                        onClick={act.run}
+                        className="px-2.5 py-1.5 rounded-[9px] text-left text-[12.5px] bg-[var(--rok-bg-surface-2)]/70 hover:bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-primary)] truncate cursor-pointer"
+                      >
+                        {act.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              );
+            })()
+          )}
           {/* Instant local Bots & Groups quick-jump section (top of All tab) */}
           {tab === 'all' && matchingBotsAll.length > 0 && (
             <div data-testid="search-bots-section" className="space-y-0.5">

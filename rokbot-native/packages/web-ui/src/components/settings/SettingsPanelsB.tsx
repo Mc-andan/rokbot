@@ -28,11 +28,20 @@ import { bi } from '@/lib/i18n';
 import { useSessionStore } from '@/stores/session-store';
 import { useUiStore } from '@/stores/ui-store';
 import { api, type ComputerNodeInfo } from '@/transport';
-import { getDesktopBridge } from '@/transport/desktop-bridge';
+import {
+  getDesktopBridge,
+  openHostAdminUrl,
+  type DesktopUpdateInfo,
+  type DesktopUpdatePreferences,
+  type DesktopUpdateTrack,
+  type LocalToolStandingGrant,
+  type NetworkDiagnosticsReport,
+} from '@/transport/desktop-bridge';
 import { RokBotLivingLogo } from '@/components/common/LivingLogo';
 import { Modal } from '@/components/common/Modal';
 import { RokBotSwitch } from '@/components/common/RokBotSwitch';
 import { PluginMarketplacePanel } from '@/components/plugins/PluginMarketplacePanel';
+import { VaultSecretsPanel } from './VaultSecretsPanel';
 
 export const AutoReviewSettingsPanel: React.FC = () => {
   const lang = useSessionStore((s) => s.lang);
@@ -47,6 +56,22 @@ export const AutoReviewSettingsPanel: React.FC = () => {
   };
   const [allowText, setAllowText] = useState(ar.allowInstructions.join('\n'));
   const [blockText, setBlockText] = useState(ar.blockInstructions.join('\n'));
+  const [standingGrants, setStandingGrants] = useState<LocalToolStandingGrant[]>([]);
+  const bridge = getDesktopBridge();
+
+  useEffect(() => {
+    const loader = bridge?.exec?.listStandingGrants ?? bridge?.listStandingGrants;
+    if (!loader) return;
+    void loader().then((list) => setStandingGrants(Array.isArray(list) ? list : [])).catch(() => undefined);
+  }, [bridge]);
+
+  const handleClearStandingGrants = async () => {
+    const clearer = bridge?.exec?.clearLocalToolApprovals ?? bridge?.clearLocalToolApprovals;
+    if (!clearer) return;
+    await clearer();
+    setStandingGrants([]);
+    pushToast(bi('已清除本地工具常驻授权', 'Cleared local tool standing grants', lang), 'success');
+  };
 
   const saveRules = async () => {
     try {
@@ -141,6 +166,58 @@ export const AutoReviewSettingsPanel: React.FC = () => {
             {bi('保存规则', 'Save rules', lang)}
           </button>
         </div>
+      </div>
+
+      {/* Local Standing Grants (Desktop Bridge) */}
+      {(bridge?.exec?.listStandingGrants || bridge?.listStandingGrants || standingGrants.length > 0) && (
+        <div
+          data-testid="settings-standing-grants-card"
+          className="p-4 rounded-[18px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] space-y-2.5"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <div className="text-sm font-semibold">
+                {bi('本地工具常驻授权', 'Local Tool Standing Grants', lang)}
+              </div>
+              <div className="text-xs text-[var(--rok-text-muted)]">
+                {bi('当前桌面端已授予的本地命令与工具常驻放行记录', 'Persisted local execution approvals on this desktop', lang)}
+              </div>
+            </div>
+            <button
+              type="button"
+              data-testid="settings-clear-grants-btn"
+              onClick={() => void handleClearStandingGrants()}
+              className="h-7 px-3 rounded-full bg-[var(--rok-danger)]/12 text-[var(--rok-danger)] text-xs font-semibold cursor-pointer"
+            >
+              {bi('全部撤销', 'Clear All', lang)}
+            </button>
+          </div>
+          {standingGrants.length === 0 ? (
+            <div className="text-xs text-[var(--rok-text-muted)]">
+              {bi('暂无常驻授权记录', 'No active standing grants', lang)}
+            </div>
+          ) : (
+            <div className="space-y-1.5">
+              {standingGrants.map((g) => (
+                <div
+                  key={g.id}
+                  data-testid={`standing-grant-row-${g.id}`}
+                  className="px-3 py-2 rounded-[10px] bg-[var(--rok-bg-surface-2)] text-xs flex items-center justify-between gap-2"
+                >
+                  <span className="font-mono font-semibold truncate">{g.tool}</span>
+                  <span className="text-[var(--rok-text-muted)] truncate">
+                    {g.scope || g.appName || 'standing'}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Vault Secrets Panel */}
+      <div className="p-4 rounded-[18px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)]">
+        <VaultSecretsPanel />
       </div>
     </div>
   );
@@ -894,6 +971,9 @@ export const DiagnosticsSettingsPanel: React.FC = () => {
 
   const [rttMs, setRttMs] = useState<number | null>(null);
   const [hostStatus, setHostStatus] = useState<Record<string, unknown> | null>(null);
+  const [diagReport, setDiagReport] = useState<NetworkDiagnosticsReport | null>(null);
+  const [diagRunning, setDiagRunning] = useState(false);
+  const bridge = getDesktopBridge();
 
   useEffect(() => {
     void api.getHostStatus().then(setHostStatus).catch(() => undefined);
@@ -905,6 +985,45 @@ export const DiagnosticsSettingsPanel: React.FC = () => {
       setRttMs(r.rttMs);
     } catch {
       pushToast(bi('测速失败', 'Speedtest failed', lang), 'danger');
+    }
+  };
+
+  const runFullNetworkDiagnostics = async () => {
+    setDiagRunning(true);
+    try {
+      if (bridge?.host?.runNetworkDiagnostics) {
+        const rep = await bridge.host.runNetworkDiagnostics();
+        setDiagReport(rep);
+        return;
+      }
+      const t0 = performance.now();
+      const ping = await api.speedtestPing();
+      const dt = Math.round(performance.now() - t0);
+      setDiagReport({
+        ok: ping.ok,
+        timestampMs: Date.now(),
+        gatewayUrl: null,
+        categories: {
+          api: { ok: ping.ok, status: 200, latencyMs: dt, detail: 'REST API reachable' },
+          sse: { ok: connectionState === 'open', latencyMs: dt, detail: `SSE ${connectionState}` },
+          voiceWs: { ok: true, latencyMs: dt, detail: 'Voice WebSocket check ready' },
+          latency: {
+            ok: true,
+            latencyMs: ping.rttMs,
+            detail: `Avg ${ping.rttMs} ms`,
+            samplesMs: [ping.rttMs],
+            minMs: ping.rttMs,
+            avgMs: ping.rttMs,
+            maxMs: ping.rttMs,
+            jitterMs: 0,
+            route: routeType === 'relay' ? 'tailcat' : 'direct',
+          },
+        },
+      });
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Diagnostics failed', 'danger');
+    } finally {
+      setDiagRunning(false);
     }
   };
 
@@ -952,6 +1071,17 @@ export const DiagnosticsSettingsPanel: React.FC = () => {
 
         <button
           type="button"
+          data-testid="diagnostics-run-4cat-btn"
+          disabled={diagRunning}
+          onClick={() => void runFullNetworkDiagnostics()}
+          className="h-9 px-4 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+        >
+          <Zap className="w-3.5 h-3.5" />
+          <span>{diagRunning ? bi('诊断中…', 'Running…', lang) : bi('四维网络诊断', 'Run 4-Category Diagnostics', lang)}</span>
+        </button>
+
+        <button
+          type="button"
           onClick={() => {
             cache?.clearAll();
             pushToast(bi('本地缓存已清除', 'Local cache cleared', lang), 'success');
@@ -961,6 +1091,36 @@ export const DiagnosticsSettingsPanel: React.FC = () => {
           {bi('清除本地缓存', 'Clear local cache', lang)}
         </button>
       </div>
+
+      {diagReport && (
+        <div
+          data-testid="diagnostics-4cat-report"
+          className="p-4 rounded-[16px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs"
+        >
+          {(
+            [
+              ['API', diagReport.categories.api],
+              ['SSE', diagReport.categories.sse],
+              ['Voice WS', diagReport.categories.voiceWs],
+              ['Latency', diagReport.categories.latency],
+            ] as const
+          ).map(([label, cat]) => (
+            <div
+              key={label}
+              data-testid={`diag-cat-${label.toLowerCase().replace(/\s+/g, '-')}`}
+              className="p-2.5 rounded-[12px] bg-[var(--rok-bg-surface-2)]/70 space-y-1"
+            >
+              <div className="flex items-center justify-between font-semibold">
+                <span>{label}</span>
+                <span className={cat.ok ? 'text-[var(--rok-success)]' : 'text-[var(--rok-danger)]'}>
+                  {cat.ok ? 'OK' : 'FAIL'} · {cat.latencyMs}ms
+                </span>
+              </div>
+              <div className="text-[var(--rok-text-muted)] truncate">{cat.detail}</div>
+            </div>
+          ))}
+        </div>
+      )}
 
       {hostStatus && (
         <pre className="p-3 rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] text-xs font-mono overflow-x-auto">
@@ -974,22 +1134,39 @@ export const DiagnosticsSettingsPanel: React.FC = () => {
 export const UpdatesAboutSettingsPanel: React.FC = () => {
   const lang = useSessionStore((s) => s.lang);
   const hostVersion = useSessionStore((s) => s.hostVersion);
+  const activeAccount = useSessionStore((s) => s.activeAccount);
   const closeSettings = useUiStore((s) => s.closeSettings);
   const setOnboardingOpen = useUiStore((s) => s.setOnboardingOpen);
-  const [desktopVersion, setDesktopVersion] = useState<string | null>(null);
+  const bridge = getDesktopBridge();
+  const [desktopVersion, setDesktopVersion] = useState<string | null>(
+    () => bridge?.bootSnapshot?.appVersion ?? null,
+  );
+  const [updateState, setUpdateState] = useState<DesktopUpdateInfo | null>(
+    () => bridge?.bootSnapshot?.updateState ?? null,
+  );
+  const [updatePrefs, setUpdatePrefs] = useState<DesktopUpdatePreferences>(() => ({
+    track: bridge?.bootSnapshot?.preferences?.update?.track ?? 'stable',
+    autoUpdateWhenIdle: bridge?.bootSnapshot?.preferences?.update?.autoUpdateWhenIdle ?? true,
+  }));
   const [updateInfo, setUpdateInfo] = useState<string | null>(null);
 
   useEffect(() => {
-    const bridge = getDesktopBridge();
-    if (bridge) {
-      void bridge.app.info().then((i) => setDesktopVersion(i.version)).catch(() => undefined);
-    }
-  }, []);
+    if (!bridge) return;
+    void bridge.app.info().then((i) => setDesktopVersion(i.version)).catch(() => undefined);
+    void bridge.updater?.getState().then(setUpdateState).catch(() => undefined);
+    void bridge.updater?.getPreferences().then(setUpdatePrefs).catch(() => undefined);
+    const unsub =
+      bridge.updater?.onStateChanged(setUpdateState) ??
+      bridge.app.onUpdateStateChanged?.(setUpdateState);
+    return () => unsub?.();
+  }, [bridge]);
 
   const checkUpdates = async () => {
-    const bridge = getDesktopBridge();
     if (bridge) {
-      const res = await bridge.app.checkForUpdates();
+      const res = bridge.updater
+        ? await bridge.updater.check()
+        : await bridge.app.checkForUpdates();
+      setUpdateState(res);
       setUpdateInfo(
         res.available
           ? bi(`发现新版本 ${res.latestVersion}`, `Update available: ${res.latestVersion}`, lang)
@@ -1003,6 +1180,23 @@ export const UpdatesAboutSettingsPanel: React.FC = () => {
         ? JSON.stringify(manifest)
         : bi('当前为最新 Web 版本', 'Web UI is up to date', lang),
     );
+  };
+
+  const downloadUpdate = async () => {
+    if (!bridge) return;
+    const res = bridge.updater
+      ? await bridge.updater.download()
+      : await bridge.app.downloadUpdate?.();
+    if (res) setUpdateState(res);
+  };
+
+  const installUpdate = async () => {
+    if (!bridge) return;
+    if (bridge.updater) {
+      await bridge.updater.quitAndInstall();
+    } else {
+      await bridge.app.quitAndInstallUpdate?.();
+    }
   };
 
   return (
@@ -1025,12 +1219,35 @@ export const UpdatesAboutSettingsPanel: React.FC = () => {
         <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
           <button
             type="button"
+            data-testid="settings-check-updates-btn"
             onClick={() => void checkUpdates()}
             className="h-9 px-5 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
           >
             <Download className="w-3.5 h-3.5" />
             <span>{bi('检查更新', 'Check for updates', lang)}</span>
           </button>
+
+          {bridge && updateState?.available && updateState.status !== 'downloaded' && (
+            <button
+              type="button"
+              data-testid="settings-download-update-btn"
+              onClick={() => void downloadUpdate()}
+              className="h-9 px-4 rounded-full bg-[var(--rok-blue-accent)] text-white text-xs font-semibold cursor-pointer"
+            >
+              {bi('下载更新', 'Download Update', lang)}
+            </button>
+          )}
+
+          {bridge && updateState?.status === 'downloaded' && (
+            <button
+              type="button"
+              data-testid="settings-install-update-btn"
+              onClick={() => void installUpdate()}
+              className="h-9 px-4 rounded-full bg-emerald-600 text-white text-xs font-semibold cursor-pointer"
+            >
+              {bi('重启并安装', 'Restart & Install', lang)}
+            </button>
+          )}
 
           <button
             type="button"
@@ -1044,7 +1261,51 @@ export const UpdatesAboutSettingsPanel: React.FC = () => {
             <Sparkles className="w-3.5 h-3.5 text-[var(--rok-blue-accent)]" />
             <span>{bi('重新查看新手引导', 'Replay Onboarding Tour', lang)}</span>
           </button>
+
+          <button
+            type="button"
+            data-testid="updates-open-host-admin-btn"
+            onClick={() => void openHostAdminUrl(activeAccount?.gatewayUrl)}
+            className="h-9 px-4 rounded-full border border-[var(--rok-border)] bg-[var(--rok-bg-card)] hover:bg-[var(--rok-bg-surface-2)] text-xs font-semibold cursor-pointer"
+          >
+            {bi('Host Admin (/admin/)', 'Host Admin (/admin/)', lang)}
+          </button>
         </div>
+
+        {bridge && (
+          <div
+            data-testid="settings-updater-prefs"
+            className="mt-4 w-full max-w-sm pt-3 border-t border-[var(--rok-border-subtle)] space-y-2.5 text-left text-xs"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-medium">{bi('更新频道', 'Release Channel', lang)}</span>
+              <select
+                data-testid="settings-updater-channel-select"
+                value={updatePrefs.track}
+                onChange={(e) => {
+                  const track = e.target.value as DesktopUpdateTrack;
+                  setUpdatePrefs((p) => ({ ...p, track }));
+                  void (bridge.updater?.setChannel(track) ?? bridge.app.setUpdatePreferences?.({ track }));
+                }}
+                className="h-7 px-2.5 rounded-lg bg-[var(--rok-bg-surface-2)] outline-none"
+              >
+                <option value="stable">Stable</option>
+                <option value="beta">Beta</option>
+              </select>
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-medium">{bi('空闲时自动更新', 'Auto-check & update when idle', lang)}</span>
+              <RokBotSwitch
+                testId="settings-updater-autocheck-switch"
+                checked={updatePrefs.autoUpdateWhenIdle}
+                onChange={(checked) => {
+                  setUpdatePrefs((p) => ({ ...p, autoUpdateWhenIdle: checked }));
+                  void (bridge.updater?.setAutoCheck(checked) ?? bridge.app.setUpdatePreferences?.({ autoUpdateWhenIdle: checked }));
+                }}
+              />
+            </div>
+          </div>
+        )}
 
         {updateInfo && (
           <div className="mt-3 text-xs text-[var(--rok-text-secondary)] flex items-center gap-1">

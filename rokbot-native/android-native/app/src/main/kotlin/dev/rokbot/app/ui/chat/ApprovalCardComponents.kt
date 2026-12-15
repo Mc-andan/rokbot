@@ -56,6 +56,8 @@ import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
 import dev.rokbot.app.data.repo.NormalizedChatItem
 import dev.rokbot.app.ui.components.LocalBotTint
+import dev.rokbot.app.ui.components.SquircleShape
+import dev.rokbot.app.ui.components.SquircleSheetShape
 import dev.rokbot.app.ui.components.rokBotSoftShadow
 import dev.rokbot.app.ui.components.rememberRokBotHaptics
 import dev.rokbot.app.ui.theme.LocalIsChinese
@@ -65,6 +67,8 @@ import dev.rokbot.app.ui.theme.TimeFormatter
 import dev.rokbot.app.ui.theme.tr
 import dev.rokbot.design.tokens.RokBotRadius
 import dev.rokbot.design.tokens.RokBotSize
+import dev.rokbot.design.tokens.glassStroke
+import dev.rokbot.design.tokens.glassSurface
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
@@ -217,7 +221,7 @@ fun ApprovalStackCard(
         val firstCard = items.first()
         val firstMeta = resolveApprovalSourceMeta(firstCard.approvalType, firstCard.connectorName)
         Surface(
-            shape = RoundedCornerShape(RokBotRadius.card),
+            shape = SquircleShape(RokBotRadius.card),
             color = colors.bgCard,
             border = BorderStroke(RokBotSize.border, colors.border),
             modifier = modifier.fillMaxWidth()
@@ -393,7 +397,7 @@ fun ApprovalCardView(
     }
 
     Surface(
-        shape = RoundedCornerShape(RokBotRadius.card),
+        shape = SquircleShape(RokBotRadius.card),
         color = colors.bgCard,
         border = BorderStroke(RokBotSize.border, if (isCaution && effectiveStatus == "pending") APPROVAL_CAUTION_AMBER.copy(alpha = 0.45f) else colors.border),
         shadowElevation = if (colors.isDark) 0.dp else 3.dp,
@@ -1200,7 +1204,7 @@ fun ApprovalDetailSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         containerColor = colors.bgHeader,
-        shape = RoundedCornerShape(topStart = RokBotRadius.sheet, topEnd = RokBotRadius.sheet)
+        shape = SquircleSheetShape()
     ) {
         Column(
             modifier = Modifier

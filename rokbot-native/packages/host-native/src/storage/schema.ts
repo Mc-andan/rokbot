@@ -536,6 +536,105 @@ CREATE TABLE IF NOT EXISTS user_memory (
   content TEXT NOT NULL,
   updated_at_ms INTEGER NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS vault_secrets (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  scope TEXT NOT NULL DEFAULT 'global',
+  agent_id TEXT REFERENCES agents(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  env_var_name TEXT,
+  description TEXT NOT NULL DEFAULT '',
+  cipher_text TEXT NOT NULL,
+  iv TEXT NOT NULL,
+  auth_tag TEXT NOT NULL,
+  key_version INTEGER NOT NULL DEFAULT 1,
+  created_at_ms INTEGER NOT NULL,
+  updated_at_ms INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_vault_secrets_user ON vault_secrets(user_id, scope, agent_id);
+
+CREATE TABLE IF NOT EXISTS skill_reviews (
+  id TEXT PRIMARY KEY,
+  skill_id TEXT REFERENCES skills(id) ON DELETE SET NULL,
+  agent_id TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+  skill_name TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  proposed_content TEXT NOT NULL,
+  previous_content TEXT NOT NULL DEFAULT '',
+  reason TEXT NOT NULL DEFAULT '',
+  author_type TEXT NOT NULL DEFAULT 'agent',
+  turn_id TEXT,
+  status TEXT NOT NULL DEFAULT 'pending',
+  created_at_ms INTEGER NOT NULL,
+  resolved_at_ms INTEGER
+);
+
+CREATE INDEX IF NOT EXISTS idx_skill_reviews_agent ON skill_reviews(agent_id, status, created_at_ms DESC);
+
+CREATE TABLE IF NOT EXISTS automation_runs (
+  id TEXT PRIMARY KEY,
+  automation_id TEXT NOT NULL REFERENCES automations(id) ON DELETE CASCADE,
+  agent_id TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+  trigger TEXT NOT NULL DEFAULT 'cron',
+  status TEXT NOT NULL DEFAULT 'running',
+  started_at_ms INTEGER NOT NULL,
+  finished_at_ms INTEGER,
+  duration_ms INTEGER,
+  error TEXT,
+  output_preview TEXT NOT NULL DEFAULT '',
+  entry_id TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_automation_runs_auto ON automation_runs(automation_id, started_at_ms DESC);
+
+CREATE TABLE IF NOT EXISTS library_links (
+  id TEXT PRIMARY KEY,
+  agent_id TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+  user_id TEXT NOT NULL,
+  url TEXT NOT NULL,
+  title TEXT NOT NULL DEFAULT '',
+  description TEXT NOT NULL DEFAULT '',
+  hostname TEXT NOT NULL DEFAULT '',
+  site_name TEXT NOT NULL DEFAULT '',
+  favicon_data_url TEXT,
+  image_data_url TEXT,
+  source_entry_id TEXT,
+  created_at_ms INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_library_links_agent ON library_links(agent_id, created_at_ms DESC);
+
+CREATE TABLE IF NOT EXISTS library_pages (
+  id TEXT PRIMARY KEY,
+  agent_id TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+  user_id TEXT NOT NULL,
+  slug TEXT NOT NULL,
+  title TEXT NOT NULL,
+  content TEXT NOT NULL DEFAULT '',
+  is_public INTEGER NOT NULL DEFAULT 0,
+  public_token TEXT,
+  created_at_ms INTEGER NOT NULL,
+  updated_at_ms INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_library_pages_agent ON library_pages(agent_id, updated_at_ms DESC);
+
+CREATE TABLE IF NOT EXISTS bot_templates (
+  id TEXT PRIMARY KEY,
+  share_id TEXT UNIQUE,
+  user_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  title TEXT NOT NULL DEFAULT '',
+  description TEXT NOT NULL DEFAULT '',
+  payload_json TEXT NOT NULL,
+  is_public INTEGER NOT NULL DEFAULT 0,
+  created_at_ms INTEGER NOT NULL,
+  updated_at_ms INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_bot_templates_user ON bot_templates(user_id, updated_at_ms DESC);
 `;
 
 function ensureColumn(db: Database.Database, table: string, column: string, ddl: string): void {
@@ -570,5 +669,24 @@ export function openSqlite(dbPath: string): Database.Database {
   ensureColumn(db, 'proactive_configs', 'quiet_hours_mode', "TEXT NOT NULL DEFAULT 'inherit'");
   ensureColumn(db, 'automations', 'trigger_type', "TEXT NOT NULL DEFAULT 'cron'");
   ensureColumn(db, 'automations', 'last_status', 'TEXT');
+  ensureColumn(db, 'automations', 'time_zone', 'TEXT');
+  ensureColumn(db, 'automations', 'schedule_meta_json', 'TEXT');
+  ensureColumn(db, 'automations', 'trigger_presentation', 'TEXT');
+  ensureColumn(db, 'automations', 'trigger_description', 'TEXT');
+  ensureColumn(db, 'automations', 'event_trigger_json', 'TEXT');
+  ensureColumn(db, 'automations', 'delivery_target', 'TEXT');
+  ensureColumn(db, 'skills', 'description', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'skills', 'version', 'INTEGER NOT NULL DEFAULT 1');
+  ensureColumn(db, 'skills', 'author_type', "TEXT NOT NULL DEFAULT 'user'");
+  ensureColumn(db, 'skills', 'turn_id', 'TEXT');
+  ensureColumn(db, 'trays', 'category', "TEXT NOT NULL DEFAULT 'system'");
+  ensureColumn(db, 'trays', 'severity', "TEXT NOT NULL DEFAULT 'warning'");
+  ensureColumn(db, 'trays', 'resource_id', 'TEXT');
+  ensureColumn(db, 'trays', 'action_label', 'TEXT');
+  ensureColumn(db, 'trays', 'deep_link', 'TEXT');
+  ensureColumn(db, 'trays', 'dismissed', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn(db, 'voice_calls', 'transferred_from_agent_id', 'TEXT');
+  ensureColumn(db, 'voice_calls', 'transferred_to_agent_id', 'TEXT');
+  ensureColumn(db, 'voice_calls', 'updated_at_ms', 'INTEGER');
   return db;
 }

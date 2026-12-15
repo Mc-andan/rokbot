@@ -33,6 +33,7 @@ import { useSessionStore } from '@/stores/session-store';
 import { useUiStore } from '@/stores/ui-store';
 import type { AgentDraft } from '@/storage/local-cache';
 import { api } from '@/transport';
+import { getDroppedFilePath } from '@/transport/desktop-bridge';
 import { RokBotLivingAvatar } from '@/components/common/LivingAvatar';
 import { Modal } from '@/components/common/Modal';
 import { PluginSlotRenderer, usePluginRuntime } from '@/components/plugins/PluginSlotRenderer';
@@ -346,9 +347,18 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
   const voiceCallAgentId = useUiStore((s) => s.voiceCallAgentId);
   const setVoiceCallAgentId = useUiStore((s) => s.setVoiceCallAgentId);
   const setVoiceCallMeta = useUiStore((s) => s.setVoiceCallMeta);
+  const pendingComposerQuote = useUiStore((s) => s.pendingComposerQuote);
+  const setPendingComposerQuote = useUiStore((s) => s.setPendingComposerQuote);
   const pushToast = useUiStore((s) => s.pushToast);
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => {
+    if (!pendingComposerQuote) return;
+    const merged = draft.text ? `${draft.text}\n${pendingComposerQuote}` : pendingComposerQuote;
+    setDraftText(agent.id, merged);
+    setPendingComposerQuote(null);
+    textareaRef.current?.focus();
+  }, [pendingComposerQuote, agent.id, draft.text, setDraftText, setPendingComposerQuote]);
   const mirrorOverlayRef = useRef<HTMLDivElement>(null);
   const lastTextareaHeightRef = useRef<number | null>(null);
   const attachContainerRef = useRef<HTMLDivElement>(null);
@@ -991,12 +1001,14 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
         }
       }
 
+      const resolvedLocalPath = getDroppedFilePath(file);
       attachmentFilesRef.current.set(attId, file);
       addDraftAttachment(agent.id, {
         id: attId,
         name: file.name,
         size: file.size,
         mimeType: file.type || 'application/octet-stream',
+        ...(resolvedLocalPath ? { committedPath: resolvedLocalPath } : {}),
         previewDataUrl,
         uploadProgress: 0,
         status: 'uploading',

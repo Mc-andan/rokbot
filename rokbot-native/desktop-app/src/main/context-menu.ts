@@ -1,0 +1,227 @@
+import { BrowserWindow, Menu, type ContextMenuParams, type MenuItemConstructorOptions, type WebContents } from 'electron';
+import type { DesktopContextMenuRequest } from '../shared/desktop-bridge.js';
+
+export interface ContextMenuBuilderOptions {
+  isEditable?: boolean;
+  selectionText?: string;
+  x?: number;
+  y?: number;
+  editFlags?: Partial<ContextMenuParams['editFlags']>;
+  misspelledWord?: string;
+  dictionarySuggestions?: string[];
+  agentId?: string | null;
+  includePopout?: boolean;
+  includeInspect?: boolean;
+}
+
+export interface ContextMenuDescriptorItem {
+  id?: string;
+  label?: string;
+  role?: MenuItemConstructorOptions['role'];
+  type?: 'normal' | 'separator';
+  enabled?: boolean;
+}
+
+export function buildContextMenuDescriptors(
+  opts: ContextMenuBuilderOptions,
+): ContextMenuDescriptorItem[] {
+  const items: ContextMenuDescriptorItem[] = [];
+  const hasSelection = typeof opts.selectionText === 'string' && opts.selectionText.trim().length > 0;
+  const flags = opts.editFlags ?? {};
+
+  if (opts.isEditable) {
+    if (opts.misspelledWord && Array.isArray(opts.dictionarySuggestions) && opts.dictionarySuggestions.length > 0) {
+      for (const suggestion of opts.dictionarySuggestions.slice(0, 5)) {
+        items.push({ id: `spell:${suggestion}`, label: suggestion, type: 'normal', enabled: true });
+      }
+      items.push({ type: 'separator' });
+    }
+    items.push(
+      { id: 'undo', label: 'Undo', role: 'undo', enabled: flags.canUndo ?? true },
+      { id: 'redo', label: 'Redo', role: 'redo', enabled: flags.canRedo ?? true },
+      { type: 'separator' },
+      { id: 'cut', label: 'Cut', role: 'cut', enabled: flags.canCut ?? hasSelection },
+      { id: 'copy', label: 'Copy', role: 'copy', enabled: flags.canCopy ?? hasSelection },
+      { id: 'paste', label: 'Paste', role: 'paste', enabled: flags.canPaste ?? true },
+      { id: 'selectAll', label: 'Select All', role: 'selectAll', enabled: flags.canSelectAll ?? true },
+    );
+  } else if (hasSelection) {
+    items.push(
+      { id: 'copy', label: 'Copy', role: 'copy', enabled: flags.canCopy ?? true },
+      { id: 'selectAll', label: 'Select All', role: 'selectAll', enabled: flags.canSelectAll ?? true },
+    );
+  }
+
+  const extraActions: ContextMenuDescriptorItem[] = [];
+  if (opts.includePopout && opts.agentId) {
+    extraActions.push({ id: 'open-popout', label: 'Open Chat Popout', type: 'normal', enabled: true });
+  }
+  if (opts.includeInspect !== false) {
+    extraActions.push({ id: 'inspect', label: 'Inspect Element', type: 'normal', enabled: true });
+  }
+
+  if (extraActions.length > 0) {
+    if (items.length > 0) {
+      items.push({ type: 'separator' });
+    }
+    items.push(...extraActions);
+  }
+
+  return items;
+}
+
+export interface ContextMenuCallbacks {
+  getActiveAgentId?: (contents: WebContents) => string | null;
+  onOpenPopout?: (agentId: string) => void;
+  allowInspect?: boolean;
+}
+
+export function attachWebContentsContextMenu(
+  contents: WebContents,
+  callbacks: ContextMenuCallbacks = {},
+): void {
+  contents.on('context-menu', (_event, params) => {
+    const url = contents.getURL();
+    if (url.startsWith('rokbot-canvas://')) {
+      return;
+    }
+
+    const agentId = callbacks.getActiveAgentId?.(contents) ?? null;
+    const descriptors = buildContextMenuDescriptors({
+      isEditable: params.isEditable,
+      selectionText: params.selectionText,
+      x: params.x,
+      y: params.y,
+      editFlags: params.editFlags,
+      misspelledWord: params.misspelledWord,
+      dictionarySuggestions: params.dictionarySuggestions,
+      agentId,
+      includePopout: Boolean(agentId),
+      includeInspect: callbacks.allowInspect ?? true,
+    });
+
+    if (descriptors.length === 0) return;
+
+    const template: MenuItemConstructorOptions[] = descriptors.map((d) => {
+      if (d.type === 'separator') {
+        return { type: 'separator' };
+      }
+      if (d.id?.startsWith('spell:')) {
+        const word = d.id.slice('spell:'.length);
+        return {
+          label: d.label,
+          click: () => contents.replaceMisspelling(word),
+        };
+      }
+      if (d.id === 'open-popout' && agentId) {
+        return {
+          label: d.label,
+          click: () => callbacks.onOpenPopout?.(agentId),
+        };
+      }
+      if (d.id === 'inspect') {
+        return {
+          label: d.label,
+          click: () => contents.inspectElement(params.x, params.y),
+        };
+      }
+      return {
+        label: d.label,
+        role: d.role,
+        enabled: d.enabled,
+      };
+    });
+
+    const win = BrowserWindow.fromWebContents(contents) ?? undefined;
+    const menu = Menu.buildFromTemplate(template);
+    menu.popup({ window: win, x: params.x, y: params.y });
+  });
+}
+
+export function showProgrammaticContextMenu(
+  contents: WebContents,
+  req: DesktopContextMenuRequest | undefined,
+  callbacks: ContextMenuCallbacks = {},
+): Promise<string | null> {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (id: string | null) => {
+      if (settled) return;
+      settled = true;
+      resolve(id);
+    };
+
+    const customItems = req?.items;
+    const template: MenuItemConstructorOptions[] = [];
+
+    if (Array.isArray(customItems) && customItems.length > 0) {
+      for (const item of customItems) {
+        if (item.type === 'separator') {
+          template.push({ type: 'separator' });
+        } else {
+          template.push({
+            label: item.label,
+            enabled: item.enabled ?? true,
+            click: () => finish(item.id),
+          });
+        }
+      }
+    } else {
+      const agentId = req?.agentId ?? callbacks.getActiveAgentId?.(contents) ?? null;
+      const descriptors = buildContextMenuDescriptors({
+        isEditable: req?.isEditable,
+        selectionText: req?.selectedText,
+        x: req?.x,
+        y: req?.y,
+        agentId,
+        includePopout: Boolean(agentId),
+        includeInspect: callbacks.allowInspect ?? true,
+      });
+      for (const d of descriptors) {
+        if (d.type === 'separator') {
+          template.push({ type: 'separator' });
+        } else if (d.id === 'open-popout' && agentId) {
+          template.push({
+            label: d.label,
+            click: () => {
+              callbacks.onOpenPopout?.(agentId);
+              finish('open-popout');
+            },
+          });
+        } else if (d.id === 'inspect') {
+          template.push({
+            label: d.label,
+            click: () => {
+              if (typeof req?.x === 'number' && typeof req?.y === 'number') {
+                contents.inspectElement(req.x, req.y);
+              }
+              finish('inspect');
+            },
+          });
+        } else {
+          template.push({
+            label: d.label,
+            role: d.role,
+            enabled: d.enabled,
+            click: () => finish(d.id ?? null),
+          });
+        }
+      }
+    }
+
+    if (template.length === 0) {
+      finish(null);
+      return;
+    }
+
+    const win = BrowserWindow.fromWebContents(contents) ?? undefined;
+    const menu = Menu.buildFromTemplate(template);
+    menu.popup({
+      window: win,
+      ...(typeof req?.x === 'number' && typeof req?.y === 'number'
+        ? { x: Math.round(req.x), y: Math.round(req.y) }
+        : {}),
+      callback: () => finish(null),
+    });
+  });
+}

@@ -16,10 +16,12 @@ import dev.rokbot.nativeapp.Storage
  * Layered tactile haptics for RokBot.
  *
  * Every preset respects the user's `haptics_enabled` preference (Settings -> 触感反馈) and degrades
- * gracefully:
- *  - API 29+: crisp predefined hardware effects via [Vibrator] + [VibrationEffect.createPredefined].
+ * gracefully across API levels:
+ *  - API 29+: crisp predefined hardware effects via [Vibrator] + [VibrationEffect.createPredefined]
+ *    prioritized over generic `performHapticFeedback` fallbacks.
  *  - API 30+: semantic `CONFIRM` / `REJECT` view constants.
- *  - Older devices / missing vibrator / SecurityException: [View.performHapticFeedback] fallbacks.
+ *  - API 27+: `TEXT_HANDLE_MOVE` for subtle selection ticks & arrivals.
+ *  - API 23+: `CONTEXT_CLICK` detent for pressables.
  */
 object RokBotHaptics {
 
@@ -46,39 +48,71 @@ object RokBotHaptics {
         play(view, predefined = EFFECT_CLICK, fallback = HapticFeedbackConstants.CONTEXT_CLICK)
 
     /** Light tick for thresholds (swipe-to-quote), switch toggles and the bell. */
-    fun tick(view: View) =
-        play(view, predefined = EFFECT_TICK, fallback = HapticFeedbackConstants.CLOCK_TICK)
+    fun tick(view: View) {
+        val textHandleFallback = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            HapticFeedbackConstants.TEXT_HANDLE_MOVE
+        } else {
+            HapticFeedbackConstants.CLOCK_TICK
+        }
+        play(view, predefined = EFFECT_TICK, fallback = textHandleFallback)
+    }
 
     fun selection(view: View) = tick(view)
-    fun detent(view: View) = tick(view)
+
+    /** Detent for pressables using `HapticFeedbackConstants.CONTEXT_CLICK`. */
+    fun detent(view: View) =
+        play(view, predefined = EFFECT_TICK, fallback = HapticFeedbackConstants.CONTEXT_CLICK)
+
     fun lightTap(view: View) = lightClick(view)
     fun swipeThreshold(view: View) = tick(view)
     fun switchToggle(view: View) = tick(view)
     fun bellToggle(view: View) = tick(view)
 
-    /** Success confirmation (API 30+ CONFIRM, else a click). */
-    fun confirm(view: View) {
-        if (!isEnabled(view.context)) return
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            if (view.performHapticFeedback(HapticFeedbackConstants.CONFIRM)) return
+    /** Subtle tactile arrival pulse when a new message lands while visible. */
+    fun arrival(view: View, hapticFeedbackEnabled: Boolean = true) {
+        if (!hapticFeedbackEnabled) return
+        val ctx = view.context ?: return
+        if (!isEnabled(ctx)) return
+        val arrivalFallback = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            HapticFeedbackConstants.TEXT_HANDLE_MOVE
+        } else {
+            HapticFeedbackConstants.CLOCK_TICK
         }
-        play(view, predefined = EFFECT_CLICK, fallback = HapticFeedbackConstants.VIRTUAL_KEY)
+        play(view, predefined = EFFECT_TICK, fallback = arrivalFallback)
     }
 
-    /** Failure / destructive rejection (API 30+ REJECT, else a double click). */
-    fun reject(view: View) {
-        if (!isEnabled(view.context)) return
+    /** Success confirmation (API 30+ CONFIRM, else predefined click / CONTEXT_CLICK). */
+    fun confirm(view: View) {
+        val ctx = view.context ?: return
+        if (!isEnabled(ctx)) return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            if (view.performHapticFeedback(HapticFeedbackConstants.REJECT)) return
+            if (runCatching { view.performHapticFeedback(HapticFeedbackConstants.CONFIRM) }.getOrDefault(false)) {
+                return
+            }
+        }
+        play(view, predefined = EFFECT_CLICK, fallback = HapticFeedbackConstants.CONTEXT_CLICK)
+    }
+
+    /** Failure / destructive rejection (API 30+ REJECT, else predefined double click / LONG_PRESS). */
+    fun reject(view: View) {
+        val ctx = view.context ?: return
+        if (!isEnabled(ctx)) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            if (runCatching { view.performHapticFeedback(HapticFeedbackConstants.REJECT) }.getOrDefault(false)) {
+                return
+            }
         }
         play(view, predefined = EFFECT_DOUBLE_CLICK, fallback = HapticFeedbackConstants.LONG_PRESS)
     }
 
     /** Destructive confirmation pulse (Sign Out / Remove / Delete). */
     fun destructiveConfirm(view: View) {
-        if (!isEnabled(view.context)) return
+        val ctx = view.context ?: return
+        if (!isEnabled(ctx)) return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            if (view.performHapticFeedback(HapticFeedbackConstants.REJECT)) return
+            if (runCatching { view.performHapticFeedback(HapticFeedbackConstants.REJECT) }.getOrDefault(false)) {
+                return
+            }
         }
         heavyClick(view)
     }
@@ -92,17 +126,19 @@ object RokBotHaptics {
     private fun play(view: View, predefined: Int, fallback: Int) {
         val ctx = view.context ?: return
         if (!isEnabled(ctx)) return
-        if (runCatching { view.performHapticFeedback(fallback) }.getOrDefault(false)) {
-            return
-        }
+        // API 29+: prioritize hardware predefined effects over View.performHapticFeedback
+        // because performHapticFeedback returns true even when swallowing crisp effects.
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val vib = vibrator(ctx)
-            if (vib != null && vib.hasVibrator()) {
-                runCatching {
+            if (vib != null && runCatching { vib.hasVibrator() }.getOrDefault(false)) {
+                val vibrated = runCatching {
                     vib.vibrate(VibrationEffect.createPredefined(predefined))
-                }
+                    true
+                }.getOrDefault(false)
+                if (vibrated) return
             }
         }
+        runCatching { view.performHapticFeedback(fallback) }
     }
 
     @Suppress("DEPRECATION")
@@ -125,6 +161,7 @@ class BoundRokBotHaptics internal constructor(private val view: View) {
     fun tick() = RokBotHaptics.tick(view)
     fun selection() = RokBotHaptics.selection(view)
     fun detent() = RokBotHaptics.detent(view)
+    fun arrival(hapticFeedbackEnabled: Boolean = true) = RokBotHaptics.arrival(view, hapticFeedbackEnabled)
     fun lightTap() = RokBotHaptics.lightTap(view)
     fun switchToggle() = RokBotHaptics.switchToggle(view)
     fun confirm() = RokBotHaptics.confirm(view)

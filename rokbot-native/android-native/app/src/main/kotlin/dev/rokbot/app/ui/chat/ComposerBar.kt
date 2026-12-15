@@ -2,6 +2,7 @@ package dev.rokbot.app.ui.chat
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
@@ -12,6 +13,7 @@ import android.media.AudioRecord
 import android.media.MediaMetadataRetriever
 import android.media.MediaRecorder
 import android.net.Uri
+import android.os.Build
 import android.provider.MediaStore
 import android.provider.Settings
 import android.widget.Toast
@@ -106,6 +108,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -123,17 +126,21 @@ import dev.rokbot.app.data.repo.ChatRepository
 import dev.rokbot.app.ui.components.AgentAvatar
 import dev.rokbot.app.ui.components.LocalBotTint
 import dev.rokbot.app.ui.components.ShimmerBox
+import dev.rokbot.app.ui.components.SquircleShape
 import dev.rokbot.app.ui.components.holdBackSwipeWhileDragging
 import dev.rokbot.app.ui.components.rememberRokBotHaptics
 import dev.rokbot.app.ui.components.rokBotPressScale
 import dev.rokbot.app.ui.components.rokBotSoftShadow
 import dev.rokbot.app.ui.theme.LocalIsChinese
 import dev.rokbot.app.ui.theme.RokBotPalette
+import dev.rokbot.app.ui.theme.RokBotSandTokens
 import dev.rokbot.app.ui.theme.tr
 import dev.rokbot.design.tokens.RokBotMotion
 import dev.rokbot.design.tokens.RokBotRadius
 import dev.rokbot.design.tokens.RokBotSize
 import dev.rokbot.design.tokens.RokBotType
+import dev.rokbot.design.tokens.glassStroke
+import dev.rokbot.design.tokens.glassSurface
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -215,7 +222,7 @@ internal data class ComposerChipRange(
     val isMention: Boolean
 )
 
-/** Caret-aware `@` / `/` trigger scanner anchored at [cursorEnd] instead of end-of-string. */
+/** Caret-aware `@` / `/` / `:` trigger scanner anchored at [cursorEnd] instead of end-of-string. */
 internal fun detectComposerTrigger(text: String, cursorEnd: Int): ComposerTriggerMatch? {
     if (text.isEmpty()) return null
     val end = cursorEnd.coerceIn(0, text.length)
@@ -237,7 +244,20 @@ internal fun detectComposerTrigger(text: String, cursorEnd: Int): ComposerTrigge
         )
     }
 
-    // 2. Check '@' trigger (supports multi-word bot names; email-safe preceding boundary)
+    // 2. Check ':' emoji trigger (continuous token starting with ':' at start of line or after whitespace)
+    if (wordStartInSlice < slice.length && slice[wordStartInSlice] == ':') {
+        val emojiQuery = slice.substring(wordStartInSlice + 1)
+        if (!emojiQuery.contains(':')) {
+            return ComposerTriggerMatch(
+                prefix = ':',
+                query = emojiQuery,
+                tokenStart = lineStart + wordStartInSlice,
+                tokenEnd = end
+            )
+        }
+    }
+
+    // 3. Check '@' trigger (supports multi-word bot names; email-safe preceding boundary)
     val lastAtInSlice = slice.lastIndexOf('@')
     if (lastAtInSlice >= 0) {
         val globalAt = lineStart + lastAtInSlice
@@ -655,6 +675,7 @@ fun ComposerBar(
     onRetryAttachment: (String) -> Unit = {},
     onPreviewImage: (String) -> Unit = {},
     onPreviewAttachment: ((ComposerAttachmentItem) -> Unit)? = null,
+    onMarkupAttachment: ((ComposerAttachmentItem) -> Unit)? = null,
     suggestions: SuggestionsResponse?,
     suggestionSettings: SuggestionSettings = SuggestionSettings(),
     recentSentTexts: Set<String> = emptySet(),
@@ -1099,32 +1120,47 @@ fun ComposerBar(
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 if (activeTrigger != null && triggerMatch != null) {
-                    MentionSuggestionMenu(
-                        prefix = activeTrigger.first,
-                        query = activeTrigger.second,
-                        isGroupChat = agent.isGroup,
-                        agents = orderedMentionAgents,
-                        allAgents = allAgents,
-                        gatewayUrl = gatewayUrl,
-                        groupMemberIds = groupMemberIds,
-                        skills = agentSkills,
-                        onPick = { replacement ->
-                            val start = triggerMatch.tokenStart.coerceIn(0, textValue.text.length)
-                            val end = triggerMatch.tokenEnd.coerceIn(start, textValue.text.length)
-                            val before = textValue.text.substring(0, start)
-                            val after = textValue.text.substring(end)
-                            if (replacement == "/call" && !agent.isGroup) {
-                                val updated = (before + after).trimEnd()
-                                onTextChange(TextFieldValue(updated, TextRange(before.length.coerceAtMost(updated.length))))
-                                onOpenVoiceCall()
-                            } else {
-                                val suffix = if (after.startsWith(" ") || after.startsWith("\n")) "" else " "
-                                val updated = "$before$replacement$suffix$after"
-                                val newCaret = (before.length + replacement.length + suffix.length).coerceAtMost(updated.length)
+                    if (activeTrigger.first == ":") {
+                        EmojiAutocompletePopupCard(
+                            query = activeTrigger.second,
+                            onPickEmoji = { entry ->
+                                val start = triggerMatch.tokenStart.coerceIn(0, textValue.text.length)
+                                val end = triggerMatch.tokenEnd.coerceIn(start, textValue.text.length)
+                                val before = textValue.text.substring(0, start)
+                                val after = textValue.text.substring(end)
+                                val updated = "$before${entry.emoji}$after"
+                                val newCaret = (before.length + entry.emoji.length).coerceAtMost(updated.length)
                                 onTextChange(TextFieldValue(updated, TextRange(newCaret)))
                             }
-                        }
-                    )
+                        )
+                    } else {
+                        MentionSuggestionMenu(
+                            prefix = activeTrigger.first,
+                            query = activeTrigger.second,
+                            isGroupChat = agent.isGroup,
+                            agents = orderedMentionAgents,
+                            allAgents = allAgents,
+                            gatewayUrl = gatewayUrl,
+                            groupMemberIds = groupMemberIds,
+                            skills = agentSkills,
+                            onPick = { replacement ->
+                                val start = triggerMatch.tokenStart.coerceIn(0, textValue.text.length)
+                                val end = triggerMatch.tokenEnd.coerceIn(start, textValue.text.length)
+                                val before = textValue.text.substring(0, start)
+                                val after = textValue.text.substring(end)
+                                if (replacement == "/call" && !agent.isGroup) {
+                                    val updated = (before + after).trimEnd()
+                                    onTextChange(TextFieldValue(updated, TextRange(before.length.coerceAtMost(updated.length))))
+                                    onOpenVoiceCall()
+                                } else {
+                                    val suffix = if (after.startsWith(" ") || after.startsWith("\n")) "" else " "
+                                    val updated = "$before$replacement$suffix$after"
+                                    val newCaret = (before.length + replacement.length + suffix.length).coerceAtMost(updated.length)
+                                    onTextChange(TextFieldValue(updated, TextRange(newCaret)))
+                                }
+                            }
+                        )
+                    }
                 }
 
                 if (showAcceptChip) {
@@ -1285,14 +1321,18 @@ fun ComposerBar(
             .windowInsetsPadding(bottomInsets)
             .padding(horizontal = 12.dp, vertical = 8.dp)
     ) {
-        if (floatingOverlayState == null && hasFloatingOverlay) {
+        if (floatingOverlayState == null && (hasFloatingOverlay || (suggestionSettings.enabled && emptyModeChips.isNotEmpty() && !suggestionsDismissed))) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .defaultMinSize(minHeight = 36.dp)
                     .padding(bottom = 2.dp)
-                    .zIndex(4f)
+                    .zIndex(4f),
+                contentAlignment = Alignment.BottomStart
             ) {
-                overlayComposable()
+                if (hasFloatingOverlay) {
+                    overlayComposable()
+                }
             }
         }
 
@@ -1451,16 +1491,19 @@ fun ComposerBar(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 attachments.forEach { att ->
+                    val isImage = att.mimeType?.startsWith("image/", ignoreCase = true) == true ||
+                        Regex("\\.(png|jpe?g|webp|gif|heic|bmp)$", RegexOption.IGNORE_CASE).containsMatchIn(att.name)
                     StagedAttachmentCard(
                         att = att,
                         onRemove = { onRemoveAttachment(att.id) },
                         onRetry = { onRetryAttachment(att.id) },
+                        onMarkup = if (isImage && !att.isVideo && att.localUri.isNotBlank() && onMarkupAttachment != null) {
+                            { onMarkupAttachment(att) }
+                        } else null,
                         onPreview = {
                             if (onPreviewAttachment != null) {
                                 onPreviewAttachment(att)
                             } else {
-                                val isImage = att.mimeType?.startsWith("image/", ignoreCase = true) == true ||
-                                    Regex("\\.(png|jpe?g|webp|gif|heic|bmp)$", RegexOption.IGNORE_CASE).containsMatchIn(att.name)
                                 if (isImage && att.localUri.isNotBlank()) {
                                     onPreviewImage(att.localUri)
                                 }
@@ -1481,7 +1524,7 @@ fun ComposerBar(
         }
         val showSendButton = editingState != null || hasContent
         var textLayoutResult by remember { mutableStateOf<TextLayoutResult?>(null) }
-        val lineHeightPx = with(density) { 22.sp.toPx() }
+        val lineHeightPx = with(density) { 24.sp.toPx() }
         val wrapHysteresisPx = with(density) { 12.dp.toPx() }
         val minGhostSpacePx = with(density) { 20.dp.toPx() }
         val showExpandEditorButton = (textLayoutResult?.lineCount ?: 1) >= 4
@@ -1592,6 +1635,10 @@ fun ComposerBar(
                                             )
                                         ) {
                                             AttachPopoverCard(
+                                                onPickRecentPhoto = { uri ->
+                                                    showAttachSheet = false
+                                                    onAddAttachment(uri)
+                                                },
                                                 onPickPhotos = {
                                                     showAttachSheet = false
                                                     photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
@@ -1628,14 +1675,16 @@ fun ComposerBar(
                         val inputTextStyle = remember(colors.textPrimary) {
                             TextStyle(
                                 color = colors.textPrimary,
-                                fontSize = RokBotType.inputSize,
-                                lineHeight = 22.sp,
+                                fontSize = 17.sp,
+                                lineHeight = 24.sp,
+                                letterSpacing = 0.01.em,
                                 platformStyle = PlatformTextStyle(includeFontPadding = false)
                             )
                         }
                         Box(
                             modifier = Modifier
                                 .weight(1f)
+                                .heightIn(max = 240.dp)
                                 .pointerInput(Unit) {
                                     awaitEachGesture {
                                         awaitFirstDown(pass = PointerEventPass.Initial)
@@ -1671,7 +1720,7 @@ fun ComposerBar(
                                 textStyle = inputTextStyle,
                                 visualTransformation = syntaxVisualTransformation,
                                 cursorBrush = SolidColor(cursorColor),
-                                maxLines = 6,
+                                maxLines = 12,
                                 onTextLayout = { textLayoutResult = it },
                                 decorationBox = { innerTextField ->
                                     Box(
@@ -2078,22 +2127,32 @@ fun ComposerBar(
 
 @Composable
 private fun AttachPopoverCard(
+    onPickRecentPhoto: (Uri) -> Unit,
     onPickPhotos: () -> Unit,
     onTakePhoto: () -> Unit,
     onChooseFile: () -> Unit
 ) {
     val colors = RokBotPalette
+    val sand = RokBotSandTokens
     Surface(
-        shape = RoundedCornerShape(22.dp),
-        color = colors.glassSurface,
-        border = BorderStroke(1.dp, colors.glassStroke),
+        shape = SquircleShape(22.dp),
+        color = sand.surfaceElevated,
+        border = BorderStroke(1.dp, sand.hairlineRing),
         shadowElevation = 0.dp,
         tonalElevation = 0.dp,
         modifier = Modifier
-            .widthIn(min = 204.dp, max = 236.dp)
+            .widthIn(min = 232.dp, max = 276.dp)
             .rokBotSoftShadow(shapeRadiusDp = 22.dp)
     ) {
-        Column(modifier = Modifier.padding(vertical = 5.dp)) {
+        Column(modifier = Modifier.padding(vertical = 8.dp)) {
+            RecentPhotosFan(
+                onSelectPhoto = onPickRecentPhoto,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+            )
+            HorizontalDivider(
+                color = colors.border,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp)
+            )
             AttachPopoverRow(
                 icon = Icons.Outlined.PhotoLibrary,
                 label = tr("照片或视频", "Photo or video"),
@@ -2109,6 +2168,163 @@ private fun AttachPopoverCard(
                 label = tr("选择文件", "Choose file"),
                 onClick = onChooseFile
             )
+        }
+    }
+}
+
+private fun requiredRecentPhotoPermissions(): Array<String> {
+    return when {
+        Build.VERSION.SDK_INT >= 34 -> arrayOf(
+            Manifest.permission.READ_MEDIA_IMAGES,
+            Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED
+        )
+        Build.VERSION.SDK_INT >= 33 -> arrayOf(Manifest.permission.READ_MEDIA_IMAGES)
+        else -> arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+    }
+}
+
+private fun hasRecentPhotoAccess(context: Context): Boolean {
+    val fullGranted = if (Build.VERSION.SDK_INT >= 33) {
+        ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_IMAGES) == PackageManager.PERMISSION_GRANTED
+    } else {
+        ContextCompat.checkSelfPermission(context, Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+    }
+    if (fullGranted) return true
+    if (Build.VERSION.SDK_INT >= 34) {
+        return ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED
+        ) == PackageManager.PERMISSION_GRANTED
+    }
+    return false
+}
+
+private suspend fun queryRecentPhotoUris(context: Context, limit: Int = 8): List<Uri> =
+    withContext(Dispatchers.IO) {
+        runCatching {
+            val uris = ArrayList<Uri>(limit)
+            val projection = arrayOf(MediaStore.Images.Media._ID)
+            val sortOrder = "${MediaStore.Images.Media.DATE_ADDED} DESC"
+            context.contentResolver.query(
+                MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                projection,
+                null,
+                null,
+                sortOrder
+            )?.use { cursor ->
+                val idCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media._ID)
+                while (cursor.moveToNext() && uris.size < limit) {
+                    val id = cursor.getLong(idCol)
+                    uris.add(ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id))
+                }
+            }
+            uris
+        }.getOrDefault(emptyList())
+    }
+
+/**
+ * Fanned quick-access strip of recent MediaStore photos inside the `+` attachment popover.
+ */
+@Composable
+private fun RecentPhotosFan(
+    onSelectPhoto: (Uri) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val colors = RokBotPalette
+    val haptics = rememberRokBotHaptics()
+    var hasAccess by remember { mutableStateOf(hasRecentPhotoAccess(context)) }
+    var recentUris by remember { mutableStateOf<List<Uri>>(emptyList()) }
+
+    val permissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        hasAccess = hasRecentPhotoAccess(context)
+    }
+
+    LaunchedEffect(hasAccess) {
+        recentUris = if (hasAccess) queryRecentPhotoUris(context, limit = 8) else emptyList()
+    }
+
+    if (!hasAccess) {
+        Surface(
+            onClick = {
+                haptics.detent()
+                permissionLauncher.launch(requiredRecentPhotoPermissions())
+            },
+            shape = SquircleShape(12.dp),
+            color = colors.bgSurface2,
+            modifier = modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Collections,
+                    contentDescription = null,
+                    tint = colors.textSecondary,
+                    modifier = Modifier.size(18.dp)
+                )
+                Text(
+                    text = tr("授权显示最近照片", "Show recent photos"),
+                    color = colors.textPrimary,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        return
+    }
+
+    if (recentUris.isEmpty()) return
+
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Text(
+            text = tr("最近照片", "Recent photos"),
+            color = colors.textMuted,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy((-10).dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            recentUris.forEachIndexed { idx, uri ->
+                val fanAngle = when (idx) {
+                    0 -> -4.5f
+                    1 -> -1.5f
+                    2 -> 2.0f
+                    else -> 4.5f
+                }
+                Box(
+                    modifier = Modifier
+                        .size(54.dp)
+                        .graphicsLayer { rotationZ = fanAngle }
+                        .clip(SquircleShape(12.dp))
+                        .background(colors.bgSurface2)
+                        .clickable {
+                            haptics.detent()
+                            onSelectPhoto(uri)
+                        }
+                ) {
+                    AsyncImage(
+                        model = uri,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+            }
         }
     }
 }
@@ -2354,6 +2570,7 @@ private fun StagedAttachmentCard(
     att: ComposerAttachmentItem,
     onRemove: () -> Unit,
     onRetry: () -> Unit,
+    onMarkup: (() -> Unit)? = null,
     onPreview: () -> Unit
 ) {
     val colors = RokBotPalette
@@ -2378,7 +2595,7 @@ private fun StagedAttachmentCard(
         Box(
             modifier = Modifier
                 .size(88.dp)
-                .clip(RoundedCornerShape(14.dp))
+                .clip(SquircleShape(14.dp))
                 .background(colors.bgSurface2)
                 .clickable { if (hasError) onRetry() else onPreview() }
         ) {
@@ -2463,6 +2680,26 @@ private fun StagedAttachmentCard(
                 }
             }
             RemoveAttachmentBadge(onClick = onRemove, modifier = Modifier.align(Alignment.TopEnd))
+            if (onMarkup != null && !hasError) {
+                Surface(
+                    onClick = onMarkup,
+                    shape = CircleShape,
+                    color = Color.Black.copy(alpha = 0.56f),
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(5.dp)
+                        .size(24.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.Edit,
+                            contentDescription = tr("涂鸦裁剪", "Markup"),
+                            tint = Color.White,
+                            modifier = Modifier.size(13.dp)
+                        )
+                    }
+                }
+            }
         }
     } else {
         // Non-media file card (`88.dp` height, `FileKindIcon`, tap to preview)
@@ -2473,7 +2710,7 @@ private fun StagedAttachmentCard(
         ) {
             Surface(
                 onClick = { if (hasError) onRetry() else onPreview() },
-                shape = RoundedCornerShape(14.dp),
+                shape = SquircleShape(14.dp),
                 color = if (hasError) colors.danger.copy(alpha = 0.12f) else colors.bgCard,
                 border = BorderStroke(RokBotSize.border, if (hasError) colors.danger else colors.border),
                 modifier = Modifier.fillMaxSize()

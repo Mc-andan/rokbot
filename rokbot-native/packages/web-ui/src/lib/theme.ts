@@ -70,7 +70,9 @@ export function applyAppearance(mode: AppearanceMode): void {
     root.style.backgroundColor = effective === 'dark' ? '#141414' : '#FCFCFC';
   }
   const bridge = getDesktopBridge();
+  const effective = resolveEffectiveTheme(mode);
   bridge?.window.setThemeSource?.(mode === 'auto' ? 'system' : mode);
+  bridge?.window.setTitleBarOverlayTone?.(effective);
 }
 
 export function readStoredLocale(): LocaleMode {

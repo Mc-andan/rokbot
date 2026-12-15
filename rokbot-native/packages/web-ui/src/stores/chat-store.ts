@@ -84,7 +84,8 @@ export function isEntryRenderable(entry: TolerantTranscriptEntry): boolean {
     k === 'context-compaction' ||
     k === 'turn-ended' ||
     k === 'voice-call' ||
-    k === 'voice-call-receipt'
+    k === 'voice-call-receipt' ||
+    k === 'render-card'
   );
 }
 

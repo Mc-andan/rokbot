@@ -32,6 +32,7 @@ import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import dev.rokbot.app.data.model.LinkPreviewData
 import dev.rokbot.app.data.repo.ChatRepository
+import dev.rokbot.app.ui.components.SquircleShape
 import dev.rokbot.app.ui.components.rememberRokBotHaptics
 import dev.rokbot.app.ui.theme.LocalIsChinese
 import dev.rokbot.app.ui.theme.RokBotPalette
@@ -293,13 +294,13 @@ private fun RichLinkCardFace(
     val pressed by interactionSource.collectIsPressedAsState()
 
     Surface(
-        shape = RoundedCornerShape(14.dp),
+        shape = SquircleShape(14.dp),
         color = colors.bgCard,
         border = BorderStroke(RokBotSize.border, colors.border),
         modifier = Modifier
             .fillMaxWidth()
             .alpha(if (pressed) 0.70f else 1f)
-            .clip(RoundedCornerShape(14.dp))
+            .clip(SquircleShape(14.dp))
             .combinedClickable(
                 interactionSource = interactionSource,
                 indication = LocalIndication.current,
@@ -399,13 +400,13 @@ private fun LinkCardFace(
     val pressed by interactionSource.collectIsPressedAsState()
 
     Surface(
-        shape = RoundedCornerShape(14.dp),
+        shape = SquircleShape(14.dp),
         color = colors.bgCard,
         border = BorderStroke(RokBotSize.border, colors.border),
         modifier = Modifier
             .fillMaxWidth()
             .alpha(if (pressed) 0.70f else 1f)
-            .clip(RoundedCornerShape(14.dp))
+            .clip(SquircleShape(14.dp))
             .combinedClickable(
                 interactionSource = interactionSource,
                 indication = LocalIndication.current,
@@ -491,13 +492,13 @@ private fun LinkLoadPromptFace(
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
     Surface(
-        shape = RoundedCornerShape(12.dp),
+        shape = SquircleShape(12.dp),
         color = colors.bgCard,
         border = BorderStroke(RokBotSize.border, colors.border),
         modifier = Modifier
             .fillMaxWidth()
             .alpha(if (pressed) 0.70f else 1f)
-            .clip(RoundedCornerShape(12.dp))
+            .clip(SquircleShape(12.dp))
             .combinedClickable(
                 interactionSource = interactionSource,
                 indication = LocalIndication.current,

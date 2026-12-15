@@ -39,6 +39,22 @@ export interface RokBotColorPalette {
   switchThumbOn: string;
   switchTrackOff: string;
   switchThumbOff: string;
+  surfaceSidebar: string;
+  surfaceChrome: string;
+  surfacePane: string;
+  surfaceElevated: string;
+  hairlineRing: string;
+  hairlineStrong: string;
+  specularSheen: string;
+  specularRim: string;
+  bgCardOpaque: string;
+  linkText: string;
+  liftDim: string;
+  semanticRed: string;
+  semanticGreen: string;
+  semanticBlue: string;
+  semanticAmber: string;
+  semanticPurple: string;
 }
 
 export type BotAvatarStyleId = 'orb' | 'chassis' | 'antenna' | 'visor' | 'pixel';
@@ -84,7 +100,19 @@ export interface RokBotDesignTokens {
     androidIconBackground: string;
     tileGradientAngleDeg: number;
   };
-  radius: { card: number; input: number; pill: number; bubble: number; sheet: number };
+  radius: {
+    card: number;
+    input: number;
+    pill: number;
+    bubble: number;
+    sheet: number;
+    xs: number;
+    sm: number;
+    md: number;
+    lg: number;
+    xl: number;
+    xxl: number;
+  };
   size: {
     circleButton: number;
     rowMin: number;

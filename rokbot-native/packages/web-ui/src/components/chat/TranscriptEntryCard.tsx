@@ -48,6 +48,7 @@ import { useSessionStore } from '@/stores/session-store';
 import { useUiStore, type LightboxImageItem, type RightPanelTab } from '@/stores/ui-store';
 import { api } from '@/transport';
 import { RokBotLivingAvatar } from '@/components/common/LivingAvatar';
+import { RichDomainCard } from './cards/RichDomainCard';
 import { Modal } from '@/components/common/Modal';
 import { ApprovalCard, ApprovalStackCard } from './ApprovalCard';
 import {
@@ -1398,6 +1399,32 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
     );
   }
 
+  if ((entry.kind as string) === 'render-card') {
+    const rawCard = entry as {
+      cardType?: string;
+      title?: string;
+      subtitle?: string;
+      summary?: string;
+      data?: Record<string, unknown>;
+      payload?: Record<string, unknown>;
+    };
+    return (
+      <div
+        data-entry-id={entry.id}
+        data-testid={`render-card-entry-${entry.id ?? 'card'}`}
+        className="my-2 flex justify-start"
+      >
+        <RichDomainCard
+          cardType={rawCard.cardType || 'generic'}
+          title={rawCard.title}
+          subtitle={rawCard.subtitle}
+          summary={rawCard.summary}
+          data={rawCard.data ?? rawCard.payload ?? {}}
+        />
+      </div>
+    );
+  }
+
   // Tool silence: never render inline tool-call pills or RawBoxExecCard JSON in stream;
   // only surface generated screenshots as clean media.
   if (entry.kind === 'tool-result' || entry.kind === 'tool-call') {
@@ -2014,22 +2041,22 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
   const interBotPeerName =
     interBotPeerAgent?.name ?? interBotAttr?.peer.name ?? interBotAttr?.peer.id ?? '';
 
-  // 5-min asymmetric sender-edge bubble corners (20px outer / 8px tucked inner)
+  // Sand gO bubble corners (18px outer / 6px tucked inner)
   const bubbleCornersClass = isUser
     ? groupedWithPrev && groupedWithNext
-      ? 'rounded-[20px] rounded-tr-[8px] rounded-br-[8px]'
+      ? 'rounded-[18px] rounded-tr-[6px] rounded-br-[6px]'
       : !groupedWithPrev && groupedWithNext
-        ? 'rounded-[20px] rounded-br-[8px]'
+        ? 'rounded-[18px] rounded-br-[6px]'
         : groupedWithPrev && !groupedWithNext
-          ? 'rounded-[20px] rounded-tr-[8px]'
-          : 'rounded-[20px]'
+          ? 'rounded-[18px] rounded-tr-[6px]'
+          : 'rounded-[18px]'
     : groupedWithPrev && groupedWithNext
-      ? 'rounded-[20px] rounded-tl-[8px] rounded-bl-[8px]'
+      ? 'rounded-[18px] rounded-tl-[6px] rounded-bl-[6px]'
       : !groupedWithPrev && groupedWithNext
-        ? 'rounded-[20px] rounded-bl-[8px]'
+        ? 'rounded-[18px] rounded-bl-[6px]'
         : groupedWithPrev && !groupedWithNext
-          ? 'rounded-[20px] rounded-tl-[8px]'
-          : 'rounded-[20px]';
+          ? 'rounded-[18px] rounded-tl-[6px]'
+          : 'rounded-[18px]';
 
   // Enable live streaming table segmentation so tables render directly without popping at end of stream.
   const markdownSegments =
@@ -2440,9 +2467,12 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
           isUser ? 'justify-end' : 'justify-start'
         }`}
       >
-        {/* Desktop hover toolbar (left of user bubble): borderless [⋯] [↩] [😊] */}
+        {/* Desktop hover toolbar (left of user bubble, 82px trailing clearance) */}
         {isUser && !multiSelectMode && (
-          <div className="hidden sm:flex shrink-0 items-center gap-1 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
+          <div
+            data-testid="msg-hover-clearance-user"
+            className="hidden sm:flex min-w-[82px] justify-end shrink-0 items-center gap-1 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity"
+          >
             <button
               type="button"
               onClick={(e) => openMenuFromButton(e, false)}
@@ -2543,7 +2573,7 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
             <>
               {hasUserTextBubble && !loneLinkMsg && (
                 <div
-                  className={`max-w-full min-w-0 ${bubbleCornersClass} px-3.5 py-2 bg-[var(--rok-user-bubble)] text-[var(--rok-user-bubble-text)]`}
+                  className={`rok-go-bubble max-w-full min-w-0 ${bubbleCornersClass} px-3.5 py-2 bg-[var(--rok-user-bubble)] text-[var(--rok-user-bubble-text)]`}
                 >
                   {editing ? (
                     <div data-testid={`edit-message-form-${entry.id}`} className="space-y-2 min-w-[240px]">
@@ -2678,12 +2708,13 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
                         data-bot-color={effectiveBotColorInChat ? botColorHex : undefined}
                         style={
                           effectiveBotColorInChat && botColorHex
-                            ? {
-                                backgroundColor: `color-mix(in srgb, ${botColorHex} 9%, var(--sand-transcript-bubble-agent-fill, var(--rok-assistant-bubble)))`,
-                              }
+                            ? ({
+                                '--rok-bot-accent': botColorHex,
+                                backgroundColor: `color-mix(in srgb, ${botColorHex} 11%, var(--sand-transcript-bubble-agent-fill, var(--rok-assistant-bubble)))`,
+                              } as React.CSSProperties)
                             : undefined
                         }
-                        className={`max-w-full min-w-0 ${bubbleCornersClass} px-3.5 py-2 bg-[var(--sand-transcript-bubble-agent-fill,var(--rok-assistant-bubble))] text-[var(--rok-assistant-bubble-text)]`}
+                        className={`rok-go-bubble max-w-full min-w-0 ${bubbleCornersClass} ${effectiveBotColorInChat && botColorHex ? 'rok-bot-tint border' : ''} px-3.5 py-2 bg-[var(--sand-transcript-bubble-agent-fill,var(--rok-assistant-bubble))] text-[var(--rok-assistant-bubble-text)]`}
                       >
                         <MarkdownContent
                           content={seg.content}
@@ -2707,12 +2738,13 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
                     data-bot-color={effectiveBotColorInChat ? botColorHex : undefined}
                     style={
                       effectiveBotColorInChat && botColorHex
-                        ? {
-                            backgroundColor: `color-mix(in srgb, ${botColorHex} 9%, var(--sand-transcript-bubble-agent-fill, var(--rok-assistant-bubble)))`,
-                          }
+                        ? ({
+                            '--rok-bot-accent': botColorHex,
+                            backgroundColor: `color-mix(in srgb, ${botColorHex} 11%, var(--sand-transcript-bubble-agent-fill, var(--rok-assistant-bubble)))`,
+                          } as React.CSSProperties)
                         : undefined
                     }
-                    className={`max-w-full min-w-0 ${bubbleCornersClass} px-3.5 py-2 bg-[var(--sand-transcript-bubble-agent-fill,var(--rok-assistant-bubble))] text-[var(--rok-assistant-bubble-text)]`}
+                    className={`rok-go-bubble max-w-full min-w-0 ${bubbleCornersClass} ${effectiveBotColorInChat && botColorHex ? 'rok-bot-tint border' : ''} px-3.5 py-2 bg-[var(--sand-transcript-bubble-agent-fill,var(--rok-assistant-bubble))] text-[var(--rok-assistant-bubble-text)]`}
                   >
                     <MarkdownContent
                       content={textContent}
@@ -2752,9 +2784,12 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
           />
         </div>
 
-        {/* Desktop hover toolbar (right of assistant bubble): borderless [😊] [↩] [⋯] */}
+        {/* Desktop hover toolbar (right of assistant bubble, 82px trailing clearance) */}
         {!isUser && !multiSelectMode && (
-          <div className="hidden sm:flex shrink-0 items-center gap-1 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
+          <div
+            data-testid="msg-hover-clearance-assistant"
+            className="hidden sm:flex min-w-[82px] shrink-0 items-center gap-1 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity"
+          >
             {canReact && (
               <button
                 type="button"

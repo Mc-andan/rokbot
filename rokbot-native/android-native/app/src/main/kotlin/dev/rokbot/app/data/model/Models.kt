@@ -151,7 +151,8 @@ data class AgentSummary(
     val activeProgress: ActiveProgress? = null,
     val voiceId: String? = null,
     val voiceSpeed: Float? = null,
-    val voice: VoicePreference? = null
+    val voice: VoicePreference? = null,
+    val isMain: Boolean = false
 ) {
     val sortTimestamp: Long
         get() = lastMessageAt ?: maxOf(lastActivityAt, updatedAt, updatedAtMs, createdAt, createdAtMs)
@@ -311,6 +312,10 @@ data class TranscriptEntry(
     val editedAtMs: Long? = null,
     val regeneratedFromEntryId: String? = null,
     val replyCount: Int = 0,
+    // render-card fields (kind == "render-card" or send-message card)
+    val cardType: String? = null,
+    val data: JsonObject? = null,
+    val card: JsonObject? = null,
     // local-only optimistic state
     val localStatus: String? = null, // "sending" | "queued" | "failed" | null
     val localError: String? = null
@@ -456,7 +461,8 @@ data class HostSettings(
     val botColorInChatEnabled: Boolean = false,
     val notificationSound: String = "ping-1-open-blip",
     @Serializable(with = LenientBooleanSerializer::class)
-    val playNotificationSound: Boolean = true
+    val playNotificationSound: Boolean = true,
+    val mainAgentId: String? = null
 )
 
 @Serializable
@@ -767,7 +773,10 @@ data class AutomationItem(
     val lastRunAt: Long? = null,
     val nextRunAt: Long? = null,
     val lastStatus: String? = null,
-    val agentId: String? = null
+    val agentId: String? = null,
+    val timeZone: String? = null,
+    val triggerDescription: String? = null,
+    val deliveryTarget: String? = null
 )
 
 @Serializable
@@ -1165,16 +1174,21 @@ data class CuaDriverStatus(
 @Serializable
 data class SkillItem(
     val id: String = "",
+    val agentId: String? = null,
     val name: String = "",
     val description: String? = null,
     val content: String = "",
     val publishedByCurrentUser: Boolean = false,
+    val version: Int = 1,
+    val authorType: String? = null,
+    val pendingReviewCount: Int = 0,
     val updatedAtMs: Long = 0L
 )
 
 @Serializable
 data class SkillRevision(
     val id: String = "",
+    val version: Int = 1,
     val summary: String = "",
     val content: String = "",
     val createdAtMs: Long = 0L
@@ -1219,13 +1233,19 @@ data class ChangePasswordResponse(
 data class DeviceInfo(
     val id: String = "",
     val name: String = "",
+    val deviceName: String = "",
     val platform: String = "",
+    val clientKind: String = "",
     val lastSeenAt: Long = 0L,
     val lastSeenAtMs: Long = 0L,
     val createdAt: Long = 0L,
     val createdAtMs: Long = 0L,
+    val revokedAtMs: Long? = null,
     val isCurrent: Boolean = false
 ) {
+    val effectiveName: String
+        get() = deviceName.ifBlank { name }.ifBlank { platform }.ifBlank { id }
+
     val effectiveLastSeenMs: Long
         get() = if (lastSeenAtMs > 0L) lastSeenAtMs else lastSeenAt
 }
@@ -1617,4 +1637,262 @@ data class WebhookDeliveryLog(
 data class WebhookLogsResponse(
     val ok: Boolean = true,
     val logs: List<WebhookDeliveryLog> = emptyList()
+)
+
+// ---- Wave 5 Deep Parity DTOs ----
+
+@Serializable
+data class AutomationRunsPage(
+    val ok: Boolean = true,
+    val runs: List<RoutineRunRecord> = emptyList(),
+    val nextCursor: String? = null
+)
+
+@Serializable
+data class UnifiedLibraryItem(
+    val id: String = "",
+    val kind: String = "file", // all | file | doc | canvas | link | page
+    val agentId: String = "",
+    val title: String = "",
+    val subtitle: String? = null,
+    val pinned: Boolean = false,
+    val mimeType: String? = null,
+    val sizeBytes: Long? = null,
+    val url: String? = null,
+    val createdAtMs: Long = 0L,
+    val updatedAtMs: Long = 0L
+)
+
+@Serializable
+data class UnifiedLibraryResponse(
+    val ok: Boolean = true,
+    val items: List<UnifiedLibraryItem> = emptyList(),
+    val counts: Map<String, Int> = emptyMap(),
+    val nextCursor: String? = null
+)
+
+@Serializable
+data class LibraryLinkItem(
+    val id: String = "",
+    val agentId: String = "",
+    val url: String = "",
+    val title: String = "",
+    val description: String = "",
+    val hostname: String = "",
+    val siteName: String = "",
+    val faviconDataUrl: String? = null,
+    val imageDataUrl: String? = null,
+    val sourceEntryId: String? = null,
+    val createdAtMs: Long = 0L
+)
+
+@Serializable
+data class LibraryLinksResponse(
+    val ok: Boolean = true,
+    val links: List<LibraryLinkItem> = emptyList(),
+    val nextCursor: String? = null
+)
+
+@Serializable
+data class LibraryPageItem(
+    val id: String = "",
+    val agentId: String = "",
+    val slug: String = "",
+    val title: String = "",
+    val content: String = "",
+    val public: Boolean = false,
+    val publicUrl: String? = null,
+    val createdAtMs: Long = 0L,
+    val updatedAtMs: Long = 0L
+)
+
+@Serializable
+data class LibraryPagesResponse(
+    val ok: Boolean = true,
+    val pages: List<LibraryPageItem> = emptyList(),
+    val nextCursor: String? = null
+)
+
+@Serializable
+data class CanvasItem(
+    val id: String = "",
+    val agentId: String = "",
+    val title: String = "",
+    val html: String = "",
+    val visibility: String = "private", // private | public
+    val appUrl: String? = null,
+    val publicUrl: String? = null,
+    val createdAtMs: Long = 0L,
+    val updatedAtMs: Long = 0L
+)
+
+@Serializable
+data class CanvasEnvelope(
+    val ok: Boolean = true,
+    val canvas: CanvasItem? = null
+)
+
+@Serializable
+data class CanvasesListResponse(
+    val canvases: List<CanvasItem> = emptyList(),
+    val total: Int = 0,
+    val nextCursor: String? = null
+)
+
+@Serializable
+data class SkillDiffResponse(
+    val ok: Boolean = true,
+    val skillId: String = "",
+    val fromVersion: Int = 0,
+    val toVersion: Int = 1,
+    val fromContent: String = "",
+    val toContent: String = "",
+    val diffUnified: String = ""
+)
+
+@Serializable
+data class SkillReviewItem(
+    val id: String = "",
+    val skillId: String? = null,
+    val agentId: String = "",
+    val skillName: String = "",
+    val description: String = "",
+    val proposedContent: String = "",
+    val previousContent: String = "",
+    val reason: String = "",
+    val authorType: String = "agent",
+    val turnId: String? = null,
+    val status: String = "pending",
+    val createdAtMs: Long = 0L,
+    val resolvedAtMs: Long? = null
+)
+
+@Serializable
+data class SkillReviewsResponse(
+    val ok: Boolean = true,
+    val reviews: List<SkillReviewItem> = emptyList()
+)
+
+@Serializable
+data class TemplateSkillSpec(
+    val name: String = "",
+    val description: String = "",
+    val content: String = ""
+)
+
+@Serializable
+data class TemplateAutomationSpec(
+    val name: String = "",
+    val prompt: String = "",
+    val triggerType: String = "cron",
+    val cron: String? = null,
+    val timeZone: String? = null
+)
+
+@Serializable
+data class BotTemplateItem(
+    val id: String = "",
+    val shareId: String? = null,
+    val name: String = "",
+    val title: String = "",
+    val description: String = "",
+    val avatarStyle: String? = null,
+    val avatarShape: String? = null,
+    val avatarColor: String? = null,
+    val instructions: String = "",
+    val skills: List<TemplateSkillSpec> = emptyList(),
+    val connectors: List<String> = emptyList(),
+    val automations: List<TemplateAutomationSpec> = emptyList(),
+    val public: Boolean = false,
+    val shareUrl: String? = null,
+    val createdAtMs: Long = 0L,
+    val updatedAtMs: Long = 0L
+)
+
+@Serializable
+data class BotTemplatesResponse(
+    val ok: Boolean = true,
+    val templates: List<BotTemplateItem> = emptyList()
+)
+
+@Serializable
+data class BotTemplateExportResponse(
+    val ok: Boolean = true,
+    val template: BotTemplateItem? = null,
+    val shareUrl: String? = null
+)
+
+@Serializable
+data class TrayItem(
+    val id: String = "",
+    val agentId: String? = null,
+    val category: String = "system",
+    val severity: String = "warning", // info | warning | error
+    val kind: String = "system",
+    val title: String = "",
+    val body: String = "",
+    val resourceId: String? = null,
+    val actionLabel: String? = null,
+    val deepLink: String? = null,
+    val dismissed: Boolean = false,
+    val createdAtMs: Long = 0L
+)
+
+@Serializable
+data class TraysResponse(
+    val ok: Boolean = true,
+    val trays: List<TrayItem> = emptyList()
+)
+
+@Serializable
+data class ThreadSummaryItem(
+    val rootEntryId: String = "",
+    val agentId: String = "",
+    val agentName: String = "",
+    val rootPreview: String = "",
+    val replyCount: Int = 0,
+    val unreadCount: Int = 0,
+    val lastReplyAtMs: Long = 0L
+)
+
+@Serializable
+data class ThreadsResponse(
+    val ok: Boolean = true,
+    val threads: List<ThreadSummaryItem> = emptyList()
+)
+
+@Serializable
+data class VaultSecretItem(
+    val id: String = "",
+    val name: String = "",
+    val scope: String = "global", // global | agent
+    val agentId: String? = null,
+    val envVarName: String? = null,
+    val description: String = "",
+    val hasValue: Boolean = true,
+    val createdAtMs: Long = 0L,
+    val updatedAtMs: Long = 0L
+)
+
+@Serializable
+data class VaultSecretsResponse(
+    val ok: Boolean = true,
+    val secrets: List<VaultSecretItem> = emptyList()
+)
+
+@Serializable
+data class VaultSecretRevealResponse(
+    val ok: Boolean = true,
+    val secret: VaultSecretItem? = null,
+    val value: String = ""
+)
+
+@Serializable
+data class VoiceTransferResponse(
+    val ok: Boolean = true,
+    val callId: String = "",
+    val fromAgentId: String = "",
+    val toAgentId: String = "",
+    val toAgentName: String = "",
+    val handoffGreeting: String? = null
 )

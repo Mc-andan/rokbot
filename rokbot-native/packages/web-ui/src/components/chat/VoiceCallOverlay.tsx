@@ -1,6 +1,7 @@
 import React, { createContext, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowLeftRight,
   ChevronDown,
   Maximize2,
   MessageSquareText,
@@ -500,6 +501,31 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
   const [prefFeedback, setPrefFeedback] = useState<'none' | 'applied' | 'saved'>('none');
   const [gearOpen, setGearOpen] = useState(false);
   const [captionsOpen, setCaptionsOpen] = useState(false);
+  const [transferOpen, setTransferOpen] = useState(false);
+  const [transferring, setTransferring] = useState(false);
+
+  const handleTransferCall = async (toAgentId: string) => {
+    if (!agentId || !toAgentId || transferring) return;
+    setTransferring(true);
+    try {
+      const res = await api.transferVoiceCall({
+        callId: callIdRef.current || `vcall-${Date.now()}`,
+        fromAgentId: agentId,
+        toAgentId,
+      });
+      setTransferOpen(false);
+      setVoiceCallAgentId(res.toAgentId || toAgentId);
+      setPhase('live');
+      pushToast(
+        res.handoffGreeting || bi('已转接至目标 Bot', 'Call transferred', lang),
+        'success',
+      );
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Transfer failed', 'danger');
+    } finally {
+      setTransferring(false);
+    }
+  };
 
   const wsRef = useRef<WebSocket | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
@@ -1801,6 +1827,27 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
             </div>
 
             <div className="flex items-center gap-1.5 shrink-0">
+              {agents.filter((a) => !a.isGroup && a.id !== agent.id).length > 0 && (
+                <button
+                  type="button"
+                  data-testid="voice-transfer-btn"
+                  aria-pressed={transferOpen}
+                  onClick={() => {
+                    setTransferOpen((v) => !v);
+                    setGearOpen(false);
+                    setCaptionsOpen(false);
+                  }}
+                  aria-label={bi('转接通话', 'Transfer call', lang)}
+                  title={bi('转接通话 (transfer_the_call)', 'Transfer call', lang)}
+                  className={`w-8 h-8 rounded-full flex items-center justify-center transition cursor-pointer ${
+                    transferOpen
+                      ? 'bg-[var(--rok-text-primary)] text-[var(--rok-bg-card)]'
+                      : 'bg-[var(--rok-bg-surface-2)]/90 border border-[var(--rok-border-subtle)]/70 text-[var(--rok-text-secondary)] hover:text-[var(--rok-text-primary)]'
+                  }`}
+                >
+                  <ArrowLeftRight className="w-3.5 h-3.5" />
+                </button>
+              )}
               <button
                 type="button"
                 data-testid="voice-call-settings-btn"
@@ -1880,6 +1927,33 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
           </div>
 
           {renderMicPermissionBanner()}
+
+          {transferOpen && (
+            <div
+              data-testid="voice-transfer-popover"
+              className="mx-3 mb-2.5 p-2.5 rounded-[14px] border border-[var(--rok-border)] bg-[var(--rok-bg-card)] space-y-1.5"
+            >
+              <div className="text-[11.5px] font-semibold text-[var(--rok-text-muted)]">
+                {bi('转接语音通话至另一位 Bot', 'Transfer call to another Bot', lang)}
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {agents
+                  .filter((a) => !a.isGroup && a.id !== agent.id)
+                  .map((target) => (
+                    <button
+                      key={target.id}
+                      type="button"
+                      data-testid={`voice-transfer-target-${target.id}`}
+                      disabled={transferring}
+                      onClick={() => void handleTransferCall(target.id)}
+                      className="h-7 px-2.5 rounded-full bg-[var(--rok-bg-surface-2)] hover:bg-[var(--rok-border)] text-[11.5px] font-medium cursor-pointer"
+                    >
+                      {target.name}
+                    </button>
+                  ))}
+              </div>
+            </div>
+          )}
 
           {phase === 'failed' && (
             <div className="px-4 py-2 border-t border-[var(--rok-border-subtle)] flex items-center justify-between text-[12px]">
@@ -2002,6 +2076,33 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
           </div>
 
           {renderMicPermissionBanner()}
+
+          {transferOpen && (
+            <div
+              data-testid="voice-transfer-popover"
+              className="mx-3 mb-2.5 p-2.5 rounded-[14px] border border-[var(--rok-border)] bg-[var(--rok-bg-card)] space-y-1.5"
+            >
+              <div className="text-[11.5px] font-semibold text-[var(--rok-text-muted)]">
+                {bi('转接语音通话至另一位 Bot', 'Transfer call to another Bot', lang)}
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {agents
+                  .filter((a) => !a.isGroup && a.id !== agent.id)
+                  .map((target) => (
+                    <button
+                      key={target.id}
+                      type="button"
+                      data-testid={`voice-transfer-target-${target.id}`}
+                      disabled={transferring}
+                      onClick={() => void handleTransferCall(target.id)}
+                      className="h-7 px-2.5 rounded-full bg-[var(--rok-bg-surface-2)] hover:bg-[var(--rok-border)] text-[11.5px] font-medium cursor-pointer"
+                    >
+                      {target.name}
+                    </button>
+                  ))}
+              </div>
+            </div>
+          )}
 
           {phase === 'failed' && (
             <div className="mx-4 mb-2.5 px-3.5 py-2 rounded-[14px] bg-[var(--rok-danger)]/10 border border-[var(--rok-danger)]/25 flex items-center justify-between text-[12px]">

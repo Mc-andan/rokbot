@@ -130,6 +130,8 @@ import dev.rokbot.app.ui.theme.tr
 import dev.rokbot.design.tokens.RokBotMotion
 import dev.rokbot.design.tokens.RokBotRadius
 import dev.rokbot.design.tokens.RokBotSize
+import dev.rokbot.design.tokens.glassStroke
+import dev.rokbot.design.tokens.glassSurface
 import dev.rokbot.nativeapp.AppContextHolder
 import dev.rokbot.nativeapp.HostApiClient
 import dev.rokbot.nativeapp.Localize
@@ -870,11 +872,13 @@ fun ChatScreen(
     val maxPeekPx = with(density) { 88.dp.toPx() }
     val edgeExclusionPx = with(density) { PaneEdgeSwipe.toPx() }
     var stagedPreviewRef by remember { mutableStateOf<AttachmentRef?>(null) }
+    var markupTargetItem by remember { mutableStateOf<ComposerAttachmentItem?>(null) }
     val listState = rememberLazyListState()
     var scrollMode by remember(agentId) { mutableStateOf(ChatScrollMode.PINNED_BOTTOM) }
     val unviewedArrivalIds = remember(agentId) { mutableStateListOf<String>() }
     val knownEntryIds = remember(agentId) { mutableSetOf<String>() }
     var seededKnownEntries by remember(agentId) { mutableStateOf(false) }
+    var restoredScrollPosition by remember(agentId) { mutableStateOf(false) }
 
     // Open chat & restore draft (preserving mimeType!)
     LaunchedEffect(agentId, isBackSwipePreview) {
@@ -918,6 +922,15 @@ fun ChatScreen(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_STOP) {
                 flushDraftNowAsync()
+                val firstIdx = listState.firstVisibleItemIndex
+                val firstOffset = listState.firstVisibleItemScrollOffset
+                val lastRead = chatState.normalizedItems.lastOrNull()?.entryId
+                repository.savePersistedChatPosition(
+                    agentId = agentId,
+                    lastReadEntryId = lastRead,
+                    scrollItemIndex = firstIdx,
+                    scrollItemOffset = firstOffset
+                )
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -930,6 +943,15 @@ fun ChatScreen(
     DisposableEffect(agentId, isBackSwipePreview) {
         if (isBackSwipePreview) return@DisposableEffect onDispose {}
         onDispose {
+            val firstIdx = listState.firstVisibleItemIndex
+            val firstOffset = listState.firstVisibleItemScrollOffset
+            val lastRead = chatState.normalizedItems.lastOrNull()?.entryId
+            repository.savePersistedChatPosition(
+                agentId = agentId,
+                lastReadEntryId = lastRead,
+                scrollItemIndex = firstIdx,
+                scrollItemOffset = firstOffset
+            )
             uploadJobs.values.forEach { it.cancel() }
             uploadJobs.clear()
             ttsPlayer?.release()
@@ -2145,7 +2167,46 @@ fun ChatScreen(
 
     val animatedArrivalIds = remember(agentId) { mutableStateMapOf<String, Boolean>() }
 
-    // Track unviewed new arrivals while scrolled up in FREE mode
+    // Restore persisted per-agent scroll position once initial transcript is painted
+    LaunchedEffect(agentId, chatState.agentId, chatState.isLoadingInitial, displayRowsReversed.size, isBackSwipePreview) {
+        if (isBackSwipePreview || restoredScrollPosition || chatState.agentId != agentId || chatState.isLoadingInitial) {
+            return@LaunchedEffect
+        }
+        if (displayRowsReversed.isEmpty()) return@LaunchedEffect
+        restoredScrollPosition = true
+        if (!initialJumpEntryId.isNullOrBlank()) return@LaunchedEffect
+        val persisted = repository.getPersistedChatPosition(agentId)
+        val targetIndex = if (persisted.scrollItemIndex > 0) {
+            persisted.scrollItemIndex.coerceAtMost(displayRowsReversed.lastIndex)
+        } else {
+            -1
+        }
+        if (targetIndex > 0) {
+            scrollMode = ChatScrollMode.FREE
+            listState.scrollToItem(targetIndex, persisted.scrollItemOffset.coerceAtLeast(0))
+        }
+    }
+
+    // Persist scroll position when user scroll settles
+    LaunchedEffect(agentId, isBackSwipePreview) {
+        if (isBackSwipePreview) return@LaunchedEffect
+        snapshotFlow { listState.isScrollInProgress to (listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset) }
+            .collect { (inProgress, pos) ->
+                if (!inProgress && restoredScrollPosition) {
+                    val idx = pos.first
+                    val offset = pos.second
+                    val lastRead = chatState.normalizedItems.lastOrNull()?.entryId
+                    repository.savePersistedChatPosition(
+                        agentId = agentId,
+                        lastReadEntryId = lastRead,
+                        scrollItemIndex = idx,
+                        scrollItemOffset = offset
+                    )
+                }
+            }
+    }
+
+    // Track unviewed new arrivals while scrolled up in FREE mode + play arrival haptic
     LaunchedEffect(agentId, chatState.agentId, chatState.isLoadingInitial, chatState.normalizedItems.size) {
         if (chatState.agentId != agentId || chatState.isLoadingInitial) return@LaunchedEffect
         val items = chatState.normalizedItems
@@ -2159,6 +2220,14 @@ fun ChatScreen(
             newlyArrived.forEach {
                 knownEntryIds.add(it.entryId)
                 animatedArrivalIds[it.entryId] = true
+            }
+            val hasAssistantOrPeerArrival = newlyArrived.any { arrival ->
+                arrival is NormalizedChatItem.MessageBubble &&
+                    !arrival.isUser &&
+                    !arrival.entryId.startsWith("local-")
+            }
+            if (hasAssistantOrPeerArrival && !isBackSwipePreview) {
+                RokBotHaptics.arrival(hostView, homeState.hapticsEnabled)
             }
             if (scrollMode == ChatScrollMode.FREE) {
                 newlyArrived.forEach { arrival ->
@@ -2332,9 +2401,9 @@ fun ChatScreen(
                 ) {
                     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
                     val isTopBarFloating = !isMultiSelect
-                    val floatingTopInset = (if (isTopBarFloating) statusBarTop + 64.dp else 0.dp) +
+                    val floatingTopInset = (if (isTopBarFloating) statusBarTop + 58.dp else 0.dp) +
                         (if (isTopBarFloating && showFindBar) 56.dp else 0.dp) +
-                        (if (isTopBarFloating && voiceCallController != null && voiceCallController.hasActiveCall && !voiceCallController.isSheetVisible) 44.dp else 0.dp) +
+                        (if (isTopBarFloating && voiceCallController != null && voiceCallController.hasActiveCall && !voiceCallController.isSheetVisible) 84.dp else 0.dp) +
                         (if (isTopBarFloating && ttsState != null) 42.dp else 0.dp)
 
                     @Composable
@@ -2596,6 +2665,7 @@ fun ChatScreen(
                                                 is NormalizedChatItem.TurnErrorChip -> "turn_error"
                                                 is NormalizedChatItem.VoiceCallReceipt -> "voice_call_receipt"
                                                 is NormalizedChatItem.RoutineSuggestionCard -> "routine_suggestion"
+                                                is NormalizedChatItem.RichCard -> "rich_card"
                                                 else -> "entry_other"
                                             }
                                         }
@@ -2715,8 +2785,12 @@ fun ChatScreen(
                                                     .fillMaxWidth()
                                                     .padding(top = if (row.isSameRunAsPrev) 8.dp else 12.dp)
                                                     .graphicsLayer {
-                                                        alpha = entranceProgress.value
-                                                        translationY = (1f - entranceProgress.value) * entranceOffsetPx
+                                                        val p = entranceProgress.value
+                                                        val scale = 1f - (1f - p) * 0.011f
+                                                        alpha = p
+                                                        translationY = (1f - p) * entranceOffsetPx
+                                                        scaleX = scale
+                                                        scaleY = scale
                                                     }
                                             ) {
                                                 TranscriptEntryRowWrapper(
@@ -2941,66 +3015,28 @@ fun ChatScreen(
                             )
                         }
 
-                        // Jump-to-bottom + "N 条新消息" New Arrivals pill
-                        androidx.compose.animation.AnimatedVisibility(
+                        // Jump-to-bottom + "N 条新消息" BackUnreadButton (180ms/160ms scale 0.9f <-> 1.0f)
+                        BackUnreadButton(
                             visible = showJumpToBottom && !isMultiSelect,
+                            arrivalCount = unviewedArrivalIds.size,
+                            unreadCount = agent.unreadCount,
+                            isZh = isZh,
+                            onJumpToFirstArrival = {
+                                val firstArrivalId = unviewedArrivalIds.firstOrNull()
+                                unviewedArrivalIds.clear()
+                                if (firstArrivalId != null) {
+                                    scope.launch { jumpToEntry(firstArrivalId, pulseHighlight = true) }
+                                }
+                            },
+                            onJumpToBottom = {
+                                scrollMode = ChatScrollMode.PINNED_BOTTOM
+                                unviewedArrivalIds.clear()
+                                scope.launch { listState.animateScrollToItem(0) }
+                            },
                             modifier = Modifier
                                 .align(Alignment.BottomEnd)
                                 .padding(16.dp)
-                        ) {
-                            val arrivalCount = unviewedArrivalIds.size
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                if (arrivalCount > 0) {
-                                    Surface(
-                                        onClick = {
-                                            val firstArrivalId = unviewedArrivalIds.firstOrNull()
-                                            unviewedArrivalIds.clear()
-                                            if (firstArrivalId != null) {
-                                                scope.launch { jumpToEntry(firstArrivalId, pulseHighlight = true) }
-                                            }
-                                        },
-                                        shape = CircleShape,
-                                        color = colors.blueAccent,
-                                        shadowElevation = 0.dp,
-                                        tonalElevation = 0.dp,
-                                        modifier = Modifier.rokBotSoftShadow(shapeRadiusDp = 22.dp)
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.ArrowDownward,
-                                                contentDescription = null,
-                                                tint = Color.White,
-                                                modifier = Modifier.size(15.dp)
-                                            )
-                                            Text(
-                                                text = if (isZh) "$arrivalCount 条新消息" else "$arrivalCount new",
-                                                color = Color.White,
-                                                fontSize = 13.sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                                style = TextStyle(fontFeatureSettings = "tnum")
-                                            )
-                                        }
-                                    }
-                                }
-                                CircleIconButton(
-                                    icon = Icons.Rounded.ArrowDownward,
-                                    contentDescription = tr("回到底部", "Jump to bottom"),
-                                    badgeCount = if (arrivalCount == 0) agent.unreadCount else 0,
-                                    onClick = {
-                                        scrollMode = ChatScrollMode.PINNED_BOTTOM
-                                        unviewedArrivalIds.clear()
-                                        scope.launch { listState.animateScrollToItem(0) }
-                                    }
-                                )
-                            }
-                        }
+                        )
 
                         // Floating Task Progress Popover anchored beneath ChatTopBar
                         if (showTaskProgressPopover) {
@@ -3048,27 +3084,37 @@ fun ChatScreen(
                                 },
                                 modifier = Modifier
                                     .align(Alignment.TopEnd)
-                                    .padding(top = statusBarTop + 64.dp, start = 36.dp, end = 14.dp)
+                                    .padding(top = statusBarTop + 58.dp, start = 36.dp, end = 14.dp)
                             )
                         }
 
-                        // Smooth 28.dp top vertical scroll fade below floating header + TopHeaderContent
+                        // PaperFade: 100% opaque bgPaper header plate (58.dp) + 28.dp vertical alpha ramp (zero RenderEffect blur)
                         if (isTopBarFloating) {
-                            Box(
+                            Column(
                                 modifier = Modifier
                                     .align(Alignment.TopCenter)
                                     .fillMaxWidth()
-                                    .height(statusBarTop + 64.dp + 28.dp)
-                                    .background(
-                                        Brush.verticalGradient(
-                                            colorStops = arrayOf(
-                                                0f to colors.bgPaper.copy(alpha = 0.96f),
-                                                0.68f to colors.bgPaper.copy(alpha = 0.80f),
-                                                1f to Color.Transparent
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(statusBarTop + 58.dp)
+                                        .background(colors.bgPaper)
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(28.dp)
+                                        .background(
+                                            Brush.verticalGradient(
+                                                colorStops = arrayOf(
+                                                    0f to colors.bgPaper,
+                                                    1f to Color.Transparent
+                                                )
                                             )
                                         )
-                                    )
-                            )
+                                )
+                            }
 
                             Column(
                                 modifier = Modifier
@@ -3193,6 +3239,9 @@ fun ChatScreen(
                                 }
                             },
                             onPreviewImage = { src -> openGalleryAtSource(src) },
+                            onMarkupAttachment = { att ->
+                                markupTargetItem = att
+                            },
                             onPreviewAttachment = { att ->
                                 if (att.isImageOrVideo) {
                                     openGalleryFromItems(
@@ -3929,6 +3978,106 @@ fun ChatScreen(
             onDismiss = { activePluginSlashSheet = null }
         )
     }
+
+    markupTargetItem?.let { targetAtt ->
+        val srcUri = runCatching { Uri.parse(targetAtt.localUri) }.getOrNull()
+        if (srcUri != null) {
+            ImageMarkupSheet(
+                sourceUri = srcUri,
+                onDismiss = { markupTargetItem = null },
+                onApply = { editedUri ->
+                    val idx = composerAttachments.indexOfFirst { it.id == targetAtt.id }
+                    if (idx >= 0) {
+                        uploadJobs.remove(targetAtt.id)?.cancel()
+                        composerAttachments[idx] = targetAtt.copy(
+                            localUri = editedUri.toString(),
+                            mimeType = "image/png",
+                            committedPath = null,
+                            progress = 0f,
+                            error = null
+                        )
+                        startAttachmentUpload(targetAtt.id, editedUri)
+                        triggerDraftSave()
+                    }
+                    markupTargetItem = null
+                }
+            )
+        }
+    }
+}
+
+@Composable
+private fun BackUnreadButton(
+    visible: Boolean,
+    arrivalCount: Int,
+    unreadCount: Int,
+    isZh: Boolean,
+    onJumpToFirstArrival: () -> Unit,
+    onJumpToBottom: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = RokBotPalette
+    val haptics = rememberRokBotHaptics()
+    androidx.compose.animation.AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn(tween(180)) + scaleIn(
+            initialScale = 0.9f,
+            animationSpec = tween(180, easing = CubicBezierEasing(0f, 0f, 0.2f, 1f))
+        ),
+        exit = fadeOut(tween(160)) + scaleOut(
+            targetScale = 0.9f,
+            animationSpec = tween(160)
+        ),
+        modifier = modifier
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            if (arrivalCount > 0) {
+                Surface(
+                    onClick = {
+                        haptics.detent()
+                        onJumpToFirstArrival()
+                    },
+                    shape = CircleShape,
+                    color = colors.blueAccent,
+                    shadowElevation = 0.dp,
+                    tonalElevation = 0.dp,
+                    modifier = Modifier.rokBotSoftShadow(shapeRadiusDp = 22.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ArrowDownward,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Text(
+                            text = if (isZh) "$arrivalCount 条新消息" else "$arrivalCount new",
+                            color = Color.White,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            style = TextStyle(fontFeatureSettings = "tnum")
+                        )
+                    }
+                }
+            }
+            CircleIconButton(
+                icon = Icons.Rounded.ArrowDownward,
+                contentDescription = tr("回到底部", "Jump to bottom"),
+                badgeCount = if (arrivalCount == 0) unreadCount else 0,
+                onClick = {
+                    haptics.detent()
+                    onJumpToBottom()
+                }
+            )
+        }
+    }
 }
 
 @Composable
@@ -3977,7 +4126,8 @@ private fun ChatTopBar(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 10.dp),
+            .height(58.dp)
+            .padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         // Left floating frosted Back pill with optional black unread counter badge (matching ref-05 & ref-07!)
@@ -4054,7 +4204,7 @@ private fun ChatTopBar(
         Row(
             modifier = Modifier.weight(1f),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)
         ) {
             val detailInteraction = remember { MutableInteractionSource() }
             Surface(
@@ -5902,6 +6052,7 @@ private fun TranscriptItemBody(
             agentId = agentId,
             repository = repository
         )
+        is NormalizedChatItem.RichCard -> RichCardBubbleView(item = item)
         is NormalizedChatItem.SubagentRow -> SubagentRowView(item, allAgents = allAgents, gatewayUrl = gatewayUrl)
         is NormalizedChatItem.CompactionDivider -> CompactionDividerView()
         is NormalizedChatItem.TurnErrorChip -> TurnErrorChipView(item, onRetry = onRetryTurn)
@@ -6102,6 +6253,7 @@ private fun extractItemCopyText(item: NormalizedChatItem): String {
         is NormalizedChatItem.VoiceCallReceipt -> item.summary?.takeIf { it.isNotBlank() }
             ?: item.turns.joinToString("\n") { "${it.speaker}: ${it.text}" }
         is NormalizedChatItem.RoutineSuggestionCard -> listOfNotNull(item.title, item.description).filter { it.isNotBlank() }.joinToString("\n")
+        is NormalizedChatItem.RichCard -> listOfNotNull(item.title, item.subtitle, item.summary).filter { it.isNotBlank() }.joinToString("\n")
         else -> ""
     }
 }

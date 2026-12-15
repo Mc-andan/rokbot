@@ -84,6 +84,26 @@ function buildCss() {
     L.push(`    --rok-logo-anim-${kebab(state)}-ms: 0ms;`);
   }
   L.push('  }', '}', '');
+  L.push(
+    ':root {',
+    '  --rok-hairline-width: 1px;',
+    '  --rok-shadow-floating: 0 1px 2px rgba(0, 0, 0, 0.04), 0 8px 24px rgba(0, 0, 0, 0.08), 0 0 0 1px var(--rok-hairline-ring);',
+    '  --rok-shadow-card: 0 1px 2px rgba(0, 0, 0, 0.03), 0 2px 8px rgba(0, 0, 0, 0.04), 0 0 0 1px var(--rok-hairline-ring);',
+    '  --rok-shadow-composer: 0 2px 6px rgba(0, 0, 0, 0.04), 0 10px 28px rgba(0, 0, 0, 0.07), 0 0 0 1px var(--rok-hairline-ring);',
+    '  --rok-shadow-popover: 0 4px 12px rgba(0, 0, 0, 0.08), 0 16px 40px rgba(0, 0, 0, 0.14), 0 0 0 1px var(--rok-hairline-ring);',
+    '  --rok-sheen-top: linear-gradient(180deg, var(--rok-specular-sheen) 0%, transparent 18px);',
+    '}',
+    '@media (-webkit-min-device-pixel-ratio: 2), (min-resolution: 192dpi) {',
+    '  :root {',
+    '    --rok-hairline-width: 0.5px;',
+    '    --rok-shadow-floating: 0 1px 2px rgba(0, 0, 0, 0.04), 0 8px 24px rgba(0, 0, 0, 0.08), 0 0 0 0.5px var(--rok-hairline-ring);',
+    '    --rok-shadow-card: 0 1px 2px rgba(0, 0, 0, 0.03), 0 2px 8px rgba(0, 0, 0, 0.04), 0 0 0 0.5px var(--rok-hairline-ring);',
+    '    --rok-shadow-composer: 0 2px 6px rgba(0, 0, 0, 0.04), 0 10px 28px rgba(0, 0, 0, 0.07), 0 0 0 0.5px var(--rok-hairline-ring);',
+    '    --rok-shadow-popover: 0 4px 12px rgba(0, 0, 0, 0.08), 0 16px 40px rgba(0, 0, 0, 0.14), 0 0 0 0.5px var(--rok-hairline-ring);',
+    '  }',
+    '}',
+    '',
+  );
   return L.join('\n');
 }
 

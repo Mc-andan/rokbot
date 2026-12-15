@@ -6,7 +6,9 @@ import type { ConnectorsManager } from '../connectors/manager.js';
 import { getPluginEngine } from '../plugins/engine.js';
 import { generateMediaImage, runWebFetch, runWebSearch } from '../server/external-services.js';
 import type { HostDatabase } from '../storage/db.js';
+import { getDecryptedEnvForAgent } from '../server/r24-routes.js';
 import { sha256Hex, uuid } from '../util/ids.js';
+import { scrubSecrets } from '../util/vault-crypto.js';
 import { generateArtisticAvatarPng, makeDemoPng } from '../util/png.js';
 import type { CuaRelay } from './cua-relay.js';
 import type { PromptRole } from './prompt-assembler.js';
@@ -525,6 +527,38 @@ export const KERNEL_TOOL_SPECS: ToolSpec[] = [
       required: ['prompt'],
     },
   },
+  {
+    name: 'render_card',
+    description:
+      'Render a structured interactive domain card (weather, calendar-event, finance-quote, finance-holdings, x-post, order-receipt, shipment, event-ticket, reservation, places, flights, hotels, draft-message, mcp-app) without pasting raw JSON in chat.',
+    parameters: {
+      type: 'object',
+      properties: {
+        cardType: { type: 'string' },
+        title: { type: 'string' },
+        subtitle: { type: 'string' },
+        summary: { type: 'string' },
+        data: { type: 'object' },
+      },
+      required: ['cardType', 'data'],
+    },
+  },
+  {
+    name: 'ProposeSkillUpdate',
+    description:
+      'Propose a skill creation or edit into the user review queue so the user can inspect the diff and approve before applying.',
+    parameters: {
+      type: 'object',
+      properties: {
+        skillName: { type: 'string' },
+        skillId: { type: 'string' },
+        description: { type: 'string' },
+        content: { type: 'string' },
+        reason: { type: 'string' },
+      },
+      required: ['skillName', 'content'],
+    },
+  },
 ];
 
 export const CUA_TOOL_PREFIX = 'plg_cua_driver_';
@@ -609,6 +643,13 @@ export interface ToolExecutionResult {
     vncUrl: string;
     reason: string;
   };
+  renderedCard?: {
+    cardType: string;
+    title?: string;
+    subtitle?: string;
+    summary?: string;
+    data: Record<string, unknown>;
+  };
 }
 
 export type AgentMessageDispatchFn = (params: {
@@ -650,6 +691,7 @@ export interface ToolRunnerHooks {
   sendToUserFn?: SendToUserFn;
   runSubagentFn?: RunSubagentFn;
   onTasksChanged?: (agentId: string) => void;
+  onSkillReview?: (agentId: string, reviewId: string) => void;
   fetchImpl?: FetchLike;
 }
 
@@ -1543,6 +1585,61 @@ export class ToolRunner {
       return { output: res, isError: !res.ok };
     }
 
+    if (toolName === 'render_card') {
+      const cardType = String(args.cardType ?? 'mcp-app').trim() || 'mcp-app';
+      const data =
+        args.data && typeof args.data === 'object' && !Array.isArray(args.data)
+          ? (args.data as Record<string, unknown>)
+          : {};
+      const title = typeof args.title === 'string' && args.title.trim() ? args.title.trim() : undefined;
+      const subtitle = typeof args.subtitle === 'string' && args.subtitle.trim() ? args.subtitle.trim() : undefined;
+      const summary = typeof args.summary === 'string' && args.summary.trim() ? args.summary.trim() : undefined;
+      return {
+        output: { ok: true, rendered: true, cardType },
+        renderedCard: {
+          cardType,
+          ...(title ? { title } : {}),
+          ...(subtitle ? { subtitle } : {}),
+          ...(summary ? { summary } : {}),
+          data,
+        },
+      };
+    }
+
+    if (toolName === 'ProposeSkillUpdate') {
+      const skillName = String(args.skillName ?? '').trim();
+      const proposedContent = String(args.content ?? args.proposedContent ?? '');
+      if (!skillName) {
+        return { output: { error: 'skillName is required' }, isError: true };
+      }
+      const explicitSkillId = typeof args.skillId === 'string' && args.skillId.trim() ? args.skillId.trim() : null;
+      const existing = explicitSkillId
+        ? (this.db.db.prepare('SELECT id, description, content FROM skills WHERE id = ?').get(explicitSkillId) as Record<string, unknown> | undefined)
+        : (this.db.db.prepare('SELECT id, description, content FROM skills WHERE agent_id = ? AND name = ?').get(convId, skillName) as Record<string, unknown> | undefined);
+      const reviewId = `srev-${uuid().slice(0, 12)}`;
+      const now = Date.now();
+      this.db.db
+        .prepare(
+          `INSERT INTO skill_reviews (id, skill_id, agent_id, skill_name, description, proposed_content, previous_content, reason, author_type, turn_id, status, created_at_ms, resolved_at_ms)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'agent', NULL, 'pending', ?, NULL)`,
+        )
+        .run(
+          reviewId,
+          existing ? String(existing.id) : null,
+          convId,
+          skillName,
+          typeof args.description === 'string' ? args.description : existing ? String(existing.description ?? '') : '',
+          proposedContent,
+          existing ? String(existing.content ?? '') : '',
+          typeof args.reason === 'string' ? args.reason : '',
+          now,
+        );
+      this.hooks.onSkillReview?.(convId, reviewId);
+      return {
+        output: { ok: true, queued: true, reviewId, skillName, status: 'pending' },
+      };
+    }
+
     if (toolName === 'library_list') {
       const rows = this.db.db
         .prepare('SELECT name, size_bytes, content_type, updated_at_ms FROM library_files WHERE agent_id = ? ORDER BY name ASC')
@@ -1576,17 +1673,22 @@ export class ToolRunner {
       if (!client) {
         return { output: { error: 'Cloud computer box is unavailable' }, isError: true };
       }
+      const { env, plaintexts } = getDecryptedEnvForAgent(this.db, userId, convId);
       try {
         const res = await client.exec({
           cmd,
           cwd: typeof args.cwd === 'string' ? args.cwd : undefined,
           timeoutMs: typeof args.timeoutMs === 'number' ? args.timeoutMs : undefined,
+          ...(Object.keys(env).length > 0 ? { env } : {}),
         });
-        const stdout = res.stdoutBase64 ? Buffer.from(res.stdout, 'base64').toString('utf8') : res.stdout;
-        const stderr = res.stderrBase64 ? Buffer.from(res.stderr, 'base64').toString('utf8') : res.stderr;
+        const rawStdout = res.stdoutBase64 ? Buffer.from(res.stdout, 'base64').toString('utf8') : res.stdout;
+        const rawStderr = res.stderrBase64 ? Buffer.from(res.stderr, 'base64').toString('utf8') : res.stderr;
+        const stdout = scrubSecrets(rawStdout, plaintexts);
+        const stderr = scrubSecrets(rawStderr, plaintexts);
         return { output: { ...res, stdout, stderr }, isError: res.exitCode !== 0 };
       } catch (err) {
-        return { output: { error: err instanceof Error ? err.message : String(err) }, isError: true };
+        const msg = scrubSecrets(err instanceof Error ? err.message : String(err), plaintexts);
+        return { output: { error: msg }, isError: true };
       }
     }
 

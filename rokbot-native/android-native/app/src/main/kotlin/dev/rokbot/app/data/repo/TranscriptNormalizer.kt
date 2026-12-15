@@ -304,6 +304,20 @@ interface NormalizedChatItem {
     ) : NormalizedChatItem {
         override val key: String get() = "rsug:$entryId"
     }
+
+    data class RichCard(
+        override val entryId: String,
+        override val seq: Long,
+        override val timestampMs: Long,
+        val cardType: String,
+        val title: String? = null,
+        val subtitle: String? = null,
+        val summary: String? = null,
+        val data: JsonObject = JsonObject(emptyMap()),
+        override val isDeletable: Boolean = false
+    ) : NormalizedChatItem {
+        override val key: String get() = "rcard:$entryId"
+    }
 }
 
 object TranscriptNormalizer {
@@ -360,7 +374,8 @@ object TranscriptNormalizer {
         if (entry.kind == "send-message") {
             val msgType = entry.message?.get("type")?.str.orEmpty()
             if (msgType in APPROVAL_TYPES || msgType == "widget" || msgType == "user-form" ||
-                msgType == "voice-call-receipt" || msgType == "voice-call"
+                msgType == "voice-call-receipt" || msgType == "voice-call" ||
+                msgType == "render-card" || entry.message?.get("card") is JsonObject
             ) {
                 return false
             }
@@ -793,6 +808,9 @@ object TranscriptNormalizer {
                         msgType == "routine-suggestion" -> {
                             out.add(normalizeRoutineSuggestion(entry, msg))
                         }
+                        msgType == "render-card" || msg?.get("card") is JsonObject -> {
+                            out.add(normalizeRichCard(entry, msg))
+                        }
                         else -> {
                             val rawTxt = msg?.get("content")?.str
                                 ?: msg?.get("text")?.str
@@ -981,6 +999,9 @@ object TranscriptNormalizer {
                 "routine-suggestion" -> {
                     out.add(normalizeRoutineSuggestion(entry, entry.message))
                 }
+                "render-card" -> {
+                    out.add(normalizeRichCard(entry, entry.message))
+                }
                 "handoff" -> {
                     val reqId = entry.requestId?.takeIf { it.isNotBlank() }
                         ?: entry.message?.get("handoffRequestId")?.str?.takeIf { it.isNotBlank() }
@@ -1107,6 +1128,40 @@ object TranscriptNormalizer {
             ending = ending,
             summary = summary,
             turns = turns
+        )
+    }
+
+    internal fun normalizeRichCard(
+        entry: TranscriptEntry,
+        msg: JsonObject?
+    ): NormalizedChatItem.RichCard {
+        val cardObj = entry.card ?: (msg?.get("card") as? JsonObject) ?: msg
+        val cardType = entry.cardType?.takeIf { it.isNotBlank() }
+            ?: cardObj?.get("cardType")?.str?.takeIf { it.isNotBlank() }
+            ?: msg?.get("cardType")?.str?.takeIf { it.isNotBlank() }
+            ?: "mcp-app"
+        val title = entry.title?.takeIf { it.isNotBlank() }
+            ?: cardObj?.get("title")?.str?.takeIf { it.isNotBlank() }
+            ?: msg?.get("title")?.str?.takeIf { it.isNotBlank() }
+        val subtitle = entry.subtitle?.takeIf { it.isNotBlank() }
+            ?: cardObj?.get("subtitle")?.str?.takeIf { it.isNotBlank() }
+            ?: msg?.get("subtitle")?.str?.takeIf { it.isNotBlank() }
+        val summary = entry.summary?.takeIf { it.isNotBlank() }
+            ?: cardObj?.get("summary")?.str?.takeIf { it.isNotBlank() }
+            ?: msg?.get("summary")?.str?.takeIf { it.isNotBlank() }
+        val data = entry.data
+            ?: (cardObj?.get("data") as? JsonObject)
+            ?: (msg?.get("data") as? JsonObject)
+            ?: JsonObject(emptyMap())
+        return NormalizedChatItem.RichCard(
+            entryId = entry.id,
+            seq = entry.seq,
+            timestampMs = entry.effectiveTimestampMs,
+            cardType = cardType,
+            title = title,
+            subtitle = subtitle,
+            summary = summary,
+            data = data
         )
     }
 

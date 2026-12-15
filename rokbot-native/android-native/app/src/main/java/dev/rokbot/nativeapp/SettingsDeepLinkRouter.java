@@ -120,6 +120,9 @@ final class SettingsDeepLinkRouter {
             case "connectors":
             case "input-suggestions":
             case "suggestions":
+            case "notifications":
+            case "push":
+            case "push-settings":
                 return null;
             case "computer":
             case "computers":
@@ -139,8 +142,6 @@ final class SettingsDeepLinkRouter {
                 return PluginsActivity.class;
             case "coding-workbench":
                 return PluginWorkbenchActivity.class;
-            case "notifications":
-                return PushSettingsActivity.class;
             case "context":
                 return BotContextActivity.class;
             case "connection":

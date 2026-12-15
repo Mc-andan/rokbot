@@ -28,6 +28,7 @@ import {
 } from 'lucide-react';
 import type { ToolCallTranscriptEntry, ToolResultTranscriptEntry } from '@rokbot/protocol';
 import { bi } from '@/lib/i18n';
+import { applyChatFindHighlights, clearChatFindHighlights } from '@/lib/css-highlight';
 import { useTtsStore } from '@/lib/tts-player';
 import { generateNonce, useChatStore } from '@/stores/chat-store';
 import { useOutboxStore } from '@/stores/outbox-store';
@@ -112,6 +113,7 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
   const [findLoading, setFindLoading] = useState(false);
   const [findError, setFindError] = useState<string | null>(null);
   const findInputRef = useRef<HTMLInputElement>(null);
+  const chatPaneRootRef = useRef<HTMLElement>(null);
   const [drawerTool, setDrawerTool] = useState<{
     call: ToolCallTranscriptEntry;
     result?: ToolResultTranscriptEntry;
@@ -260,6 +262,17 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
       clearTimeout(timer);
     };
   }, [findOpen, findQuery, agent, entries, lang, setPendingJumpEntryId]);
+
+  useEffect(() => {
+    if (!findOpen || !findQuery.trim()) {
+      clearChatFindHighlights();
+      return;
+    }
+    applyChatFindHighlights(chatPaneRootRef.current, findQuery, findIndex);
+    return () => {
+      clearChatFindHighlights();
+    };
+  }, [findOpen, findQuery, findIndex, entries.length]);
 
   const stepFind = useCallback(
     (delta: number) => {
@@ -434,6 +447,7 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
 
   return (
     <section
+      ref={chatPaneRootRef}
       data-testid="chat-pane"
       onDragEnter={(e) => {
         if (e.dataTransfer?.types?.includes('Files')) {

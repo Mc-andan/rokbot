@@ -29,7 +29,7 @@ import { bi } from '@/lib/i18n';
 import { useRosterStore } from '@/stores/roster-store';
 import { useSessionStore } from '@/stores/session-store';
 import { useUiStore } from '@/stores/ui-store';
-import { api } from '@/transport';
+import { api, type ComputerNodeInfo } from '@/transport';
 import { RokBotLivingAvatar } from '@/components/common/LivingAvatar';
 import {
   clampVncZoom,
@@ -189,6 +189,21 @@ export const CloudComputerModal: React.FC = () => {
   const [helpOpen, setHelpOpen] = useState(false);
   const [clipboardText, setClipboardText] = useState('');
   const [remoteClipboard, setRemoteClipboard] = useState('');
+  const [computerNodes, setComputerNodes] = useState<ComputerNodeInfo[]>([]);
+  const [selectedNodeId, setSelectedNodeId] = useState('default');
+  const [awayPaused, setAwayPaused] = useState(false);
+
+  useEffect(() => {
+    if (!computerModal) return;
+    void api
+      .getComputers()
+      .then((r) => {
+        const list = Array.isArray(r?.computers) ? r.computers : [];
+        setComputerNodes(list);
+        if (list[0]?.id) setSelectedNodeId(list[0].id);
+      })
+      .catch(() => setComputerNodes([]));
+  }, [computerModal]);
   const [zoom, setZoom] = useState(1.0);
   const [pointerMode, setPointerMode] = useState<VncPointerMode>(() => readLocalPointerMode());
   const [stickyModifiers, setStickyModifiers] = useState<{
@@ -764,6 +779,22 @@ export const CloudComputerModal: React.FC = () => {
         </div>
       </div>
 
+      {awayPaused && (
+        <div
+          data-testid="cloud-away-pause-banner"
+          className="mx-4 mt-1 px-3.5 py-2 rounded-[12px] bg-amber-500/20 border border-amber-400/40 text-amber-100 text-[12px] flex items-center justify-between gap-2 shrink-0"
+        >
+          <span>{bi('已启用离开暂停：Bot 后台自动操控已暂停', 'Away-Pause enabled: autonomous computer actions paused', lang)}</span>
+          <button
+            type="button"
+            onClick={() => setAwayPaused(false)}
+            className="h-6 px-2.5 rounded-full bg-amber-400 text-black text-[11px] font-semibold cursor-pointer"
+          >
+            {bi('恢复', 'Resume', lang)}
+          </button>
+        </div>
+      )}
+
       {/* Stage Body */}
       <div
         className="flex-1 min-h-0 p-2 flex flex-col items-center justify-center"
@@ -1100,6 +1131,38 @@ export const CloudComputerModal: React.FC = () => {
                       data-testid="computer-more-menu"
                       className="absolute bottom-11 right-0 w-56 p-1.5 rounded-[14px] bg-[#1f1f23] border border-white/12 text-[#fcfcfc] shadow-2xl space-y-0.5"
                     >
+                      <button
+                        type="button"
+                        data-testid="cloud-away-pause-btn"
+                        onClick={() => {
+                          setAwayPaused((v) => !v);
+                          setMoreOpen(false);
+                        }}
+                        className="w-full px-2.5 py-2 rounded-lg text-left text-[12.5px] hover:bg-white/10 flex items-center justify-between gap-2 cursor-pointer transition"
+                      >
+                        <span>{bi('离开暂停', 'Away-Pause', lang)}</span>
+                        <span className="text-[11px] text-white/60">
+                          {awayPaused ? bi('已开启', 'On', lang) : bi('关闭', 'Off', lang)}
+                        </span>
+                      </button>
+
+                      {computerNodes.length > 0 && (
+                        <div className="px-2.5 py-1.5 border-t border-white/10">
+                          <select
+                            data-testid="cloud-node-switcher"
+                            value={selectedNodeId}
+                            onChange={(e) => setSelectedNodeId(e.target.value)}
+                            className="w-full h-7 px-2 rounded-md bg-white/10 text-white text-[11.5px] outline-none"
+                          >
+                            {computerNodes.map((node) => (
+                              <option key={node.id} value={node.id} className="text-black">
+                                {node.label || node.hostname || node.id}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      )}
+
                       <button
                         type="button"
                         data-testid="computer-clipboard-btn"

@@ -2,7 +2,11 @@ package dev.rokbot.app.ui.theme
 
 import android.app.Activity
 import android.graphics.drawable.ColorDrawable
+import android.os.Build
 import android.provider.Settings
+import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
@@ -20,11 +24,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
@@ -105,6 +111,13 @@ internal fun applyPluginThemeTokens(
     )
 }
 
+const val MAX_ROKBOT_FONT_SCALE: Float = 1.353f
+
+fun clampRokBotDensity(density: Density): Density {
+    val capped = minOf(density.fontScale, MAX_ROKBOT_FONT_SCALE)
+    return if (capped == density.fontScale) density else Density(density = density.density, fontScale = capped)
+}
+
 @Immutable
 data class SandPaletteTokens(
     val isDark: Boolean,
@@ -115,31 +128,79 @@ data class SandPaletteTokens(
     val strokeSoft: Color,
     val textTertiary: Color,
     val userBubbleMonochrome: Color,
-    val blueAccent: Color
+    val blueAccent: Color,
+    val surfaceSidebar: Color = LightRokBotColors.surfaceSidebar,
+    val surfaceChrome: Color = LightRokBotColors.surfaceChrome,
+    val surfacePane: Color = LightRokBotColors.surfacePane,
+    val surfaceElevated: Color = LightRokBotColors.surfaceElevated,
+    val hairlineRing: Color = LightRokBotColors.hairlineRing,
+    val hairlineStrong: Color = LightRokBotColors.hairlineStrong,
+    val specularSheen: Color = LightRokBotColors.specularSheen,
+    val specularRim: Color = LightRokBotColors.specularRim,
+    val bgCardOpaque: Color = LightRokBotColors.bgCardOpaque,
+    val linkText: Color = LightRokBotColors.linkText,
+    val liftDim: Color = LightRokBotColors.liftDim,
+    val semanticRed: Color = LightRokBotColors.semanticRed,
+    val semanticGreen: Color = LightRokBotColors.semanticGreen,
+    val semanticBlue: Color = LightRokBotColors.semanticBlue,
+    val semanticAmber: Color = LightRokBotColors.semanticAmber,
+    val semanticPurple: Color = LightRokBotColors.semanticPurple
 )
 
 val LightSandPaletteTokens = SandPaletteTokens(
     isDark = false,
-    paper = Color(0xFFFCFCFC),
+    paper = LightRokBotColors.bgPaper,
     chrome = Color(0xFFF7F7F7),
     bgCard = Color(0x0B101000), // #1010000B (CSS RRGGBBAA)
     quaternaryFill = Color(0x14747480), // #74748014
-    strokeSoft = Color(0x14000000),
+    strokeSoft = LightRokBotColors.hairlineRing,
     textTertiary = Color(0x73141414),
     userBubbleMonochrome = Color(0xFF0B0B0B),
-    blueAccent = Color(0xFF006CEB)
+    blueAccent = LightRokBotColors.linkText,
+    surfaceSidebar = LightRokBotColors.surfaceSidebar,
+    surfaceChrome = LightRokBotColors.surfaceChrome,
+    surfacePane = LightRokBotColors.surfacePane,
+    surfaceElevated = LightRokBotColors.surfaceElevated,
+    hairlineRing = LightRokBotColors.hairlineRing,
+    hairlineStrong = LightRokBotColors.hairlineStrong,
+    specularSheen = LightRokBotColors.specularSheen,
+    specularRim = LightRokBotColors.specularRim,
+    bgCardOpaque = LightRokBotColors.bgCardOpaque,
+    linkText = LightRokBotColors.linkText,
+    liftDim = LightRokBotColors.liftDim,
+    semanticRed = LightRokBotColors.semanticRed,
+    semanticGreen = LightRokBotColors.semanticGreen,
+    semanticBlue = LightRokBotColors.semanticBlue,
+    semanticAmber = LightRokBotColors.semanticAmber,
+    semanticPurple = LightRokBotColors.semanticPurple
 )
 
 val DarkSandPaletteTokens = SandPaletteTokens(
     isDark = true,
-    paper = Color(0xFF141414),
+    paper = DarkRokBotColors.bgPaper,
     chrome = Color(0xFF1E1E1E),
     bgCard = Color(0x0EF7EAEA), // #F7EAEA0E (CSS RRGGBBAA)
     quaternaryFill = Color(0x2E767680), // #7676802E
     strokeSoft = Color(0x1AFFFFFF),
     textTertiary = Color(0x73F5F5F7),
     userBubbleMonochrome = Color(0xFF5C5C5C),
-    blueAccent = Color(0xFF006CEB)
+    blueAccent = Color(0xFF006CEB),
+    surfaceSidebar = DarkRokBotColors.surfaceSidebar,
+    surfaceChrome = DarkRokBotColors.surfaceChrome,
+    surfacePane = DarkRokBotColors.surfacePane,
+    surfaceElevated = DarkRokBotColors.surfaceElevated,
+    hairlineRing = DarkRokBotColors.hairlineRing,
+    hairlineStrong = DarkRokBotColors.hairlineStrong,
+    specularSheen = DarkRokBotColors.specularSheen,
+    specularRim = DarkRokBotColors.specularRim,
+    bgCardOpaque = DarkRokBotColors.bgCardOpaque,
+    linkText = DarkRokBotColors.linkText,
+    liftDim = DarkRokBotColors.liftDim,
+    semanticRed = DarkRokBotColors.semanticRed,
+    semanticGreen = DarkRokBotColors.semanticGreen,
+    semanticBlue = DarkRokBotColors.semanticBlue,
+    semanticAmber = DarkRokBotColors.semanticAmber,
+    semanticPurple = DarkRokBotColors.semanticPurple
 )
 
 val SandLightColors: RokBotColors = LightRokBotColors.copy(
@@ -162,23 +223,84 @@ val SandDarkColors: RokBotColors = DarkRokBotColors.copy(
     assistantBubble = Color(0xFF212020)
 )
 
+object SandTypeScale {
+    @Suppress("DEPRECATION")
+    private val noFontPad = PlatformTextStyle(includeFontPadding = false)
+
+    val titleLarge: TextStyle = TextStyle(
+        fontSize = RokBotType.headerTitleSize,
+        lineHeight = 25.sp,
+        fontWeight = RokBotType.headerTitleWeight,
+        letterSpacing = 0.01.em,
+        platformStyle = noFontPad
+    )
+
+    val titleMedium: TextStyle = TextStyle(
+        fontSize = RokBotType.listTitleSize,
+        lineHeight = 22.sp,
+        fontWeight = RokBotType.listTitleWeight,
+        letterSpacing = 0.01.em,
+        platformStyle = noFontPad
+    )
+
+    val bodyLarge: TextStyle = TextStyle(
+        fontSize = 17.sp,
+        lineHeight = 24.sp,
+        fontWeight = FontWeight.Normal,
+        letterSpacing = 0.01.em,
+        platformStyle = noFontPad
+    )
+
+    val bodyMedium: TextStyle = TextStyle(
+        fontSize = RokBotType.listPreviewSize,
+        lineHeight = 20.sp,
+        fontWeight = RokBotType.listPreviewWeight,
+        letterSpacing = 0.01.em,
+        platformStyle = noFontPad
+    )
+
+    val chip: TextStyle = TextStyle(
+        fontSize = 13.sp,
+        lineHeight = 18.sp,
+        fontWeight = FontWeight.Medium,
+        letterSpacing = 0.01.em,
+        platformStyle = noFontPad
+    )
+
+    val labelMedium: TextStyle = TextStyle(
+        fontSize = RokBotType.sectionLabelSize,
+        lineHeight = 16.sp,
+        fontWeight = RokBotType.sectionLabelWeight,
+        letterSpacing = 0.01.em,
+        platformStyle = noFontPad
+    )
+
+    val labelSmall: TextStyle = TextStyle(
+        fontSize = RokBotType.timestampSize,
+        lineHeight = 16.sp,
+        fontWeight = RokBotType.timestampWeight,
+        letterSpacing = 0.01.em,
+        platformStyle = noFontPad
+    )
+
+    fun body(color: Color): TextStyle = bodyLarge.copy(color = color)
+    fun title(color: Color): TextStyle = titleMedium.copy(color = color)
+    fun headerTitle(color: Color): TextStyle = titleLarge.copy(color = color)
+    fun chip(color: Color): TextStyle = chip.copy(color = color)
+}
+
 object SandChatType {
     @Suppress("DEPRECATION")
     private val noFontPad = PlatformTextStyle(includeFontPadding = false)
 
-    fun body(color: Color): TextStyle = TextStyle(
-        color = color,
-        fontSize = 17.sp,
-        lineHeight = 24.sp,
-        letterSpacing = 0.01.em,
-        platformStyle = noFontPad
-    )
+    fun body(color: Color): TextStyle = SandTypeScale.body(color)
 
     fun h1ToH3(color: Color): TextStyle = TextStyle(
         color = color,
         fontSize = 20.sp,
         lineHeight = 25.sp,
         fontWeight = FontWeight.SemiBold,
+        letterSpacing = 0.01.em,
         platformStyle = noFontPad
     )
 
@@ -187,6 +309,7 @@ object SandChatType {
         fontSize = 17.sp,
         lineHeight = 24.sp,
         fontWeight = FontWeight.SemiBold,
+        letterSpacing = 0.01.em,
         platformStyle = noFontPad
     )
 
@@ -195,6 +318,7 @@ object SandChatType {
         fontSize = 15.sp,
         lineHeight = 24.sp,
         fontWeight = FontWeight.SemiBold,
+        letterSpacing = 0.01.em,
         platformStyle = noFontPad
     )
 
@@ -283,40 +407,28 @@ fun RokBotTheme(
         )
     }
 
-    val m3Typography = Typography(
-        titleLarge = TextStyle(
-            fontSize = RokBotType.headerTitleSize,
-            fontWeight = RokBotType.headerTitleWeight
-        ),
-        titleMedium = TextStyle(
-            fontSize = RokBotType.listTitleSize,
-            fontWeight = RokBotType.listTitleWeight
-        ),
-        bodyLarge = TextStyle(
-            fontSize = RokBotType.navRowSize,
-            fontWeight = RokBotType.navRowWeight
-        ),
-        bodyMedium = TextStyle(
-            fontSize = RokBotType.listPreviewSize,
-            fontWeight = RokBotType.listPreviewWeight
-        ),
-        labelMedium = TextStyle(
-            fontSize = RokBotType.sectionLabelSize,
-            fontWeight = RokBotType.sectionLabelWeight
-        ),
-        labelSmall = TextStyle(
-            fontSize = RokBotType.timestampSize,
-            fontWeight = RokBotType.timestampWeight,
-            lineHeight = 16.sp
-        )
-    )
+    val m3Typography = remember { buildRokBotMaterialTypography() }
 
     val view = LocalView.current
     if (!view.isInEditMode) {
         val paperColor = colors.bgPaper.toArgb()
         LaunchedEffect(isDark, paperColor) {
-            val window = (view.context as? Activity)?.window ?: return@LaunchedEffect
+            val activity = view.context as? Activity ?: return@LaunchedEffect
+            val window = activity.window ?: return@LaunchedEffect
             window.setBackgroundDrawable(ColorDrawable(paperColor))
+            window.decorView.setBackgroundColor(paperColor)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                window.isStatusBarContrastEnforced = false
+                window.isNavigationBarContrastEnforced = false
+            }
+            if (activity is ComponentActivity) {
+                val barStyle = if (isDark) {
+                    SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+                } else {
+                    SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT)
+                }
+                activity.enableEdgeToEdge(statusBarStyle = barStyle, navigationBarStyle = barStyle)
+            }
             val insetsController = WindowCompat.getInsetsController(window, view)
             insetsController.isAppearanceLightStatusBars = !isDark
             insetsController.isAppearanceLightNavigationBars = !isDark
@@ -334,7 +446,11 @@ fun RokBotTheme(
         )
     }
 
+    val currentDensity = LocalDensity.current
+    val clampedDensity = remember(currentDensity) { clampRokBotDensity(currentDensity) }
+
     CompositionLocalProvider(
+        LocalDensity provides clampedDensity,
         LocalRokBotColors provides colors,
         LocalSandTokens provides sandTokens,
         LocalReducedMotion provides reducedMotion,
@@ -348,3 +464,22 @@ fun RokBotTheme(
         )
     }
 }
+
+/**
+ * Material3 Typography with `.sp` letterSpacing across all slots so Material3 components
+ * (e.g. OutlinedTextField floating-label `lerp(bodyLarge, bodySmall)`) never throw Em/Sp mismatch.
+ */
+internal fun buildRokBotMaterialTypography(): Typography = Typography(
+    titleLarge = SandTypeScale.titleLarge.copy(letterSpacing = 0.19.sp),
+    titleMedium = SandTypeScale.titleMedium.copy(letterSpacing = 0.16.sp),
+    bodyLarge = SandTypeScale.bodyLarge.copy(
+        fontSize = RokBotType.navRowSize,
+        fontWeight = RokBotType.navRowWeight,
+        letterSpacing = 0.16.sp
+    ),
+    bodyMedium = SandTypeScale.bodyMedium.copy(letterSpacing = 0.14.sp),
+    bodySmall = SandTypeScale.labelSmall.copy(letterSpacing = 0.12.sp),
+    labelLarge = SandTypeScale.bodyMedium.copy(letterSpacing = 0.14.sp),
+    labelMedium = SandTypeScale.labelMedium.copy(letterSpacing = 0.13.sp),
+    labelSmall = SandTypeScale.labelSmall.copy(letterSpacing = 0.12.sp)
+)

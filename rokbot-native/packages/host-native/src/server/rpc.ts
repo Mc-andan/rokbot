@@ -25,6 +25,7 @@ import {
 } from '../util/http.js';
 import { AGENT_ID_RE, uuid } from '../util/ids.js';
 import type { AttachmentService } from './attachments.js';
+import { stripTemplateSecrets, upsertVaultSecret } from './r24-routes.js';
 import type { VoiceGateway } from './voice.js';
 
 const ORGANIC_SHAPES = ['blob', 'cloud', 'hex', 'heart', 'star', 'tile'] as const;
@@ -219,9 +220,45 @@ export class RpcRouter {
       }
 
       case 'createAgentFromTemplate': {
-        const tplId = optStr(args, 'agentId', method) ?? optStr(args, 'templateId', method) ?? 'template';
-        const name = optStr(args, 'name', method) ?? `Bot (${tplId})`;
-        return this.dispatch('createAgent', { name, title: 'From template' }, auth, req);
+        const tplId = optStr(args, 'templateId', method) ?? optStr(args, 'agentId', method) ?? 'template';
+        const tplRow = this.deps.db.db
+          .prepare('SELECT * FROM bot_templates WHERE (id = ? OR share_id = ?) AND (user_id = ? OR is_public = 1)')
+          .get(tplId, tplId, auth.user.id) as Record<string, unknown> | undefined;
+        let payload: Record<string, unknown> | null = null;
+        if (tplRow) {
+          try {
+            payload = stripTemplateSecrets(JSON.parse(String(tplRow.payload_json ?? '{}')) as Record<string, unknown>);
+          } catch {
+            payload = null;
+          }
+        }
+        const name = optStr(args, 'name', method) ?? (payload?.name ? String(payload.name) : `Bot (${tplId})`);
+        const created = (await this.dispatch(
+          'createAgent',
+          {
+            name,
+            title: payload?.title ? String(payload.title) : 'From template',
+            description: payload?.description ? String(payload.description) : '',
+            instructions: payload?.instructions ? String(payload.instructions) : '',
+            ...(payload?.avatarShape ? { avatarShape: String(payload.avatarShape) } : {}),
+            ...(payload?.avatarColor ? { avatarColor: String(payload.avatarColor) } : {}),
+            ...(payload?.avatarStyle ? { avatarStyle: String(payload.avatarStyle) } : {}),
+          },
+          auth,
+          req,
+        )) as { agent: { id: string } };
+        if (payload && Array.isArray(payload.skills)) {
+          const now = Date.now();
+          for (const sk of payload.skills) {
+            if (!sk || typeof sk !== 'object') continue;
+            const srec = sk as Record<string, unknown>;
+            const skId = uuid();
+            this.deps.db.db
+              .prepare('INSERT INTO skills (id, agent_id, name, description, content, published_by_user_id, published, version, author_type, created_at_ms, updated_at_ms) VALUES (?, ?, ?, ?, ?, ?, 0, 1, \'template\', ?, ?)')
+              .run(skId, created.agent.id, String(srec.name ?? 'Skill'), String(srec.description ?? ''), String(srec.content ?? ''), auth.user.id, now, now);
+          }
+        }
+        return created;
       }
 
       case 'duplicateAgent': {
@@ -1075,17 +1112,28 @@ export class RpcRouter {
 
       case 'submitSecret':
       case 'storeSecret': {
-        const agentId = str(args, 'agentId', method, { min: 1 });
-        this.deps.auth.assertAgentAccess(auth, agentId);
-        const entryId = str(args, 'entryId', method, { min: 1 });
+        const agentId = optStr(args, 'agentId', method);
+        if (agentId) this.deps.auth.assertAgentAccess(auth, agentId);
+        const entryId = optStr(args, 'entryId', method);
         const value = str(args, 'value', method);
-        const entry = this.deps.db.getTranscriptEntry(agentId, entryId);
-        if (!entry || entry.kind !== 'send-message') throw notFound(`entry not found: ${entryId}`);
-        const updated = this.deps.db.updateTranscriptEntry(agentId, {
-          ...entry,
-          credentialResolution: { status: 'submitted', hasValue: value.length > 0, submittedAtMs: Date.now() },
+        const secretName = optStr(args, 'name', method) ?? (entryId ? `credential-${entryId.slice(0, 8)}` : 'credential');
+        upsertVaultSecret(this.deps.db, {
+          userId: auth.user.id,
+          name: secretName,
+          value,
+          scope: agentId ? 'agent' : 'global',
+          agentId: agentId ?? null,
+          envVarName: optStr(args, 'envVarName', method) ?? null,
         });
-        this.deps.bus.publish('transcript', { type: 'updated', agentId, entry: updated }, { ownerUserId: auth.user.id, agentId });
+        if (agentId && entryId) {
+          const entry = this.deps.db.getTranscriptEntry(agentId, entryId);
+          if (!entry || entry.kind !== 'send-message') throw notFound(`entry not found: ${entryId}`);
+          const updated = this.deps.db.updateTranscriptEntry(agentId, {
+            ...entry,
+            credentialResolution: { status: 'submitted', hasValue: value.length > 0, submittedAtMs: Date.now() },
+          });
+          this.deps.bus.publish('transcript', { type: 'updated', agentId, entry: updated }, { ownerUserId: auth.user.id, agentId });
+        }
         return null;
       }
 
@@ -1175,29 +1223,19 @@ export class RpcRouter {
       }
 
       case 'getTrays': {
-        const rows = this.deps.db.db
-          .prepare('SELECT id, agent_id, title, body, kind, created_at_ms FROM trays WHERE user_id = ? ORDER BY created_at_ms DESC')
-          .all(auth.user.id) as Record<string, unknown>[];
-        return rows.map((r) => ({
-          id: String(r.id),
-          agentId: r.agent_id ? String(r.agent_id) : null,
-          title: String(r.title),
-          body: String(r.body),
-          kind: String(r.kind),
-          createdAtMs: Number(r.created_at_ms),
-        }));
+        return this.deps.db.listTrays(auth.user.id);
       }
 
       case 'dismissTray': {
-        const id = str(args, 'id', method, { min: 1 });
-        this.deps.db.db.prepare('DELETE FROM trays WHERE id = ? AND user_id = ?').run(id, auth.user.id);
-        this.deps.bus.publish('tray', {}, { ownerUserId: auth.user.id });
+        const id = optStr(args, 'id', method) ?? str(args, 'trayId', method, { min: 1 });
+        this.deps.db.dismissTray(auth.user.id, id);
+        this.deps.bus.publish('tray', { trays: this.deps.db.listTrays(auth.user.id) }, { ownerUserId: auth.user.id });
         return null;
       }
 
       case 'clearTrays': {
-        this.deps.db.db.prepare('DELETE FROM trays WHERE user_id = ?').run(auth.user.id);
-        this.deps.bus.publish('tray', {}, { ownerUserId: auth.user.id });
+        this.deps.db.clearTrays(auth.user.id);
+        this.deps.bus.publish('tray', { trays: [] }, { ownerUserId: auth.user.id });
         return null;
       }
 
@@ -1257,13 +1295,14 @@ export class RpcRouter {
         const rawTrigger =
           optStr(auto, 'triggerType', scope) ??
           (rawSchedule ? optStr(rawSchedule, 'kind', `${scope}.schedule`) : undefined);
-        if (rawTrigger !== undefined && rawTrigger !== 'cron' && rawTrigger !== 'webhook') {
-          throw badRequest(`${scope}.triggerType: must be cron|webhook`);
+        if (rawTrigger !== undefined && rawTrigger !== 'cron' && rawTrigger !== 'webhook' && rawTrigger !== 'event' && rawTrigger !== 'manual') {
+          throw badRequest(`${scope}.triggerType: must be cron|webhook|event|manual`);
         }
-        const triggerType = rawTrigger === 'webhook' ? 'webhook' : 'cron';
+        const triggerType = (rawTrigger ?? 'cron') as 'cron' | 'webhook' | 'event' | 'manual';
         const name = str(auto, 'name', scope, { min: 1 });
+        const timeZone = optStr(auto, 'timeZone', scope) ?? (rawSchedule ? optStr(rawSchedule, 'timeZone', `${scope}.schedule`) : undefined);
         const cron =
-          triggerType === 'webhook'
+          triggerType !== 'cron'
             ? ''
             : (optStr(auto, 'cron', scope) ??
                 (rawSchedule ? optStr(rawSchedule, 'cron', `${scope}.schedule`) : undefined) ??
@@ -1273,7 +1312,17 @@ export class RpcRouter {
         }
         const prompt = str(auto, 'prompt', scope, { min: 1 });
         const enabled = optBool(auto, 'enabled', scope);
-        return this.deps.scheduler.createAutomation(id, { name, triggerType, cron, prompt, enabled });
+        return this.deps.scheduler.createAutomation(id, {
+          name,
+          triggerType,
+          cron,
+          timeZone,
+          triggerPresentation: optStr(auto, 'triggerPresentation', scope),
+          triggerDescription: optStr(auto, 'triggerDescription', scope),
+          deliveryTarget: optStr(auto, 'deliveryTarget', scope),
+          prompt,
+          enabled,
+        });
       }
 
       case 'updateAgentAutomation': {
@@ -1292,20 +1341,25 @@ export class RpcRouter {
         const rawTrigger =
           optStr(auto, 'triggerType', scope) ??
           (rawSchedule ? optStr(rawSchedule, 'kind', `${scope}.schedule`) : undefined);
-        if (rawTrigger !== undefined && rawTrigger !== 'cron' && rawTrigger !== 'webhook') {
-          throw badRequest(`${scope}.triggerType: must be cron|webhook`);
+        if (rawTrigger !== undefined && rawTrigger !== 'cron' && rawTrigger !== 'webhook' && rawTrigger !== 'event' && rawTrigger !== 'manual') {
+          throw badRequest(`${scope}.triggerType: must be cron|webhook|event|manual`);
         }
-        const triggerType = rawTrigger as 'cron' | 'webhook' | undefined;
+        const triggerType = rawTrigger as 'cron' | 'webhook' | 'event' | 'manual' | undefined;
+        const timeZone = optStr(auto, 'timeZone', scope) ?? (rawSchedule ? optStr(rawSchedule, 'timeZone', `${scope}.schedule`) : undefined);
         const cron =
           optStr(auto, 'cron', scope) ??
           (rawSchedule ? optStr(rawSchedule, 'cron', `${scope}.schedule`) : undefined);
-        if (triggerType !== 'webhook' && cron !== undefined && cron.trim().length > 0 && !isValidCron(cron)) {
+        if ((triggerType === undefined || triggerType === 'cron') && cron !== undefined && cron.trim().length > 0 && !isValidCron(cron)) {
           throw badRequest(`${method}: invalid cron expression`);
         }
         const updated = this.deps.scheduler.updateAutomation(id, automationId, {
           name: optStr(auto, 'name', scope),
           triggerType,
           cron,
+          timeZone,
+          triggerPresentation: optStr(auto, 'triggerPresentation', scope),
+          triggerDescription: optStr(auto, 'triggerDescription', scope),
+          deliveryTarget: optStr(auto, 'deliveryTarget', scope),
           prompt: optStr(auto, 'prompt', scope),
           enabled: optBool(auto, 'enabled', scope),
         });
@@ -1742,7 +1796,21 @@ export class RpcRouter {
           return this.deps.connectors.toggleToolDisabled(serverId, toolName, disabled);
         }
         if (method === 'listBotTemplates') {
-          return { templates: [] };
+          const rows = this.deps.db.db
+            .prepare('SELECT id, share_id, name, title, description, payload_json, is_public, created_at_ms, updated_at_ms FROM bot_templates WHERE user_id = ? OR is_public = 1 ORDER BY updated_at_ms DESC')
+            .all(auth.user.id) as Record<string, unknown>[];
+          return {
+            templates: rows.map((r) => ({
+              id: String(r.id),
+              ...(r.share_id ? { shareId: String(r.share_id) } : {}),
+              name: String(r.name),
+              title: String(r.title ?? ''),
+              description: String(r.description ?? ''),
+              public: Boolean(r.is_public),
+              createdAtMs: Number(r.created_at_ms),
+              updatedAtMs: Number(r.updated_at_ms),
+            })),
+          };
         }
         if (method === 'getAgentAvatar' || method === 'getAgentNotificationAvatar') {
           const id = str(args, 'id', method, { min: 1 });

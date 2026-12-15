@@ -4,10 +4,12 @@ import { useRosterStore } from '@/stores/roster-store';
 import { resetWorkspaceForAccountSwitch, useSessionStore } from '@/stores/session-store';
 import { useUiStore } from '@/stores/ui-store';
 import { computeHostId, HostLocalCache } from '@/storage/local-cache';
-import { getDesktopBridge } from '@/transport/desktop-bridge';
+import { getBootSnapshot, getDesktopBridge } from '@/transport/desktop-bridge';
 import { ToastHost } from '@/components/common/ToastHost';
 import { RokBotLivingLogo } from '@/components/common/LivingLogo';
 import { LoginPage, parseConnectDeepLink } from '@/components/login/LoginPage';
+import { PopoutChatShell } from '@/components/workspace/PopoutChatShell';
+import { SpotlightShell } from '@/components/workspace/SpotlightShell';
 import { WorkspacePage } from '@/components/workspace/WorkspacePage';
 
 export const App: React.FC = () => {
@@ -154,6 +156,14 @@ export const App: React.FC = () => {
     };
   }, [setRoute]);
 
+  React.useEffect(() => {
+    const p = typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('theme') : null;
+    if (p === 'dark' || p === 'light') {
+      document.documentElement.dataset.theme = p;
+      document.documentElement.classList.toggle('dark', p === 'dark');
+    }
+  }, []);
+
   if (!initialized) {
     return (
       <div className="h-full w-full flex flex-col items-center justify-center gap-3 bg-[var(--rok-bg-paper)] text-[var(--rok-text-muted)]">
@@ -163,9 +173,27 @@ export const App: React.FC = () => {
     );
   }
 
+  const searchParams =
+    typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
+  const boot = getBootSnapshot();
+  const isSpotlightShell =
+    searchParams?.get('spotlight') === '1' || boot?.windowRole === 'spotlight';
+  const isPopoutShell =
+    searchParams?.get('popout') === '1' || boot?.windowRole === 'popout';
+  const popoutAgentId =
+    searchParams?.get('agentId') || boot?.popoutAgentId || '';
+
   return (
     <>
-      {route === 'login' || !authenticated ? <LoginPage /> : <WorkspacePage />}
+      {route === 'login' || !authenticated ? (
+        <LoginPage />
+      ) : isSpotlightShell ? (
+        <SpotlightShell />
+      ) : isPopoutShell && popoutAgentId ? (
+        <PopoutChatShell agentId={popoutAgentId} />
+      ) : (
+        <WorkspacePage />
+      )}
       <ToastHost />
     </>
   );

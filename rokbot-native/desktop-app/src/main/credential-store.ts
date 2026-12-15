@@ -36,7 +36,10 @@ interface StoreFileShape {
 export interface CredentialStoreOptions {
   filePath: string;
   cipher: SafeCipher;
-  /** Allow obfuscated/plaintext fallback in headless environments where OS keyring is unavailable (e.g. CI). */
+  /**
+   * Explicit test-only hook allowing plaintext fallback when safeStorage is unavailable
+   * in headless Vitest CI environments. Ignored outside Vitest/test environments.
+   */
   allowUnencryptedFallback?: boolean;
 }
 
@@ -55,6 +58,9 @@ export function deriveAccountId(gatewayUrl: string, discriminator: string): stri
   return crypto.createHash('sha256').update(`${canonical}|${discriminator}`).digest('hex').slice(0, 16);
 }
 
+function isTestEnvironment(): boolean {
+  return process.env.VITEST === 'true' || process.env.NODE_ENV === 'test';
+}
 /** Generates an isolated per-account clientDeviceId (`desktop-acct-<24hex>`). */
 export function generateAccountClientDeviceId(): string {
   return `desktop-acct-${crypto.randomBytes(12).toString('hex')}`;
@@ -75,7 +81,7 @@ export class CredentialStore {
   constructor(options: CredentialStoreOptions) {
     this.filePath = options.filePath;
     this.cipher = options.cipher;
-    this.allowUnencryptedFallback = options.allowUnencryptedFallback ?? true;
+    this.allowUnencryptedFallback = Boolean(options.allowUnencryptedFallback && isTestEnvironment());
   }
 
   async load(): Promise<void> {
@@ -135,7 +141,13 @@ export class CredentialStore {
   private decryptToken(record: StoredSecretRecord): string {
     const buf = Buffer.from(record.tokenEncB64, 'base64');
     if (record.encrypted) {
+      if (!this.cipher.isEncryptionAvailable()) {
+        throw new Error('OS safeStorage decryption is unavailable');
+      }
       return this.cipher.decryptString(buf);
+    }
+    if (!this.allowUnencryptedFallback) {
+      throw new Error('Refusing to load unencrypted credential record without OS safeStorage');
     }
     return buf.toString('utf8');
   }

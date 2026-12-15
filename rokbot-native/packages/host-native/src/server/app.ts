@@ -480,6 +480,37 @@ export class HostServer {
         return;
       }
 
+      /* ---------------------- 4c. Public Bot Template Share (/templates/:shareId) ---------------------- */
+      const publicTemplateMatch = /^\/templates\/([^/]+)$/.exec(pathname);
+      if (publicTemplateMatch && method === 'GET') {
+        const shareId = decodeURIComponent(publicTemplateMatch[1]!);
+        const row = this.db.db
+          .prepare('SELECT id, share_id, name, title, description, payload_json, is_public, created_at_ms, updated_at_ms FROM bot_templates WHERE share_id = ? AND is_public = 1')
+          .get(shareId) as Record<string, unknown> | undefined;
+        if (!row) throw notFound('template not found');
+        let payload: Record<string, unknown> = {};
+        try {
+          payload = JSON.parse(String(row.payload_json ?? '{}')) as Record<string, unknown>;
+        } catch {
+          payload = {};
+        }
+        sendJson(res, 200, {
+          ok: true,
+          template: {
+            ...payload,
+            id: String(row.id),
+            shareId: String(row.share_id),
+            name: String(row.name),
+            title: String(row.title ?? ''),
+            description: String(row.description ?? ''),
+            public: true,
+            createdAtMs: Number(row.created_at_ms),
+            updatedAtMs: Number(row.updated_at_ms),
+          },
+        });
+        return;
+      }
+
       /* ---------------------- 5. Inbound HMAC / Bearer Webhooks ---------------------- */
       const hookMatch = /^\/webhooks\/trigger\/([^/]+)$/.exec(pathname);
       if (hookMatch && method === 'POST') {

@@ -30,6 +30,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -37,6 +38,7 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -79,8 +81,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.platform.LocalDensity
 import androidx.core.content.ContextCompat
 import dev.rokbot.app.data.model.AgentSummary
 import dev.rokbot.app.data.model.VoiceCallTurn
@@ -91,6 +95,8 @@ import dev.rokbot.app.ui.components.AgentAvatar
 import dev.rokbot.app.ui.components.BotLivingState
 import dev.rokbot.app.ui.components.LocalBackSwipeLock
 import dev.rokbot.app.ui.components.LocalBotTint
+import dev.rokbot.app.ui.components.SquircleShape
+import dev.rokbot.app.ui.components.SquircleSheetShape
 import dev.rokbot.app.ui.components.dampedFloatSpring
 import dev.rokbot.app.ui.components.rememberRokBotHaptics
 import dev.rokbot.app.ui.theme.LocalIsChinese
@@ -127,6 +133,22 @@ const val VOICE_SHEET_EXIT_MS = 260
 const val VOICE_SAMPLE_RATE_HZ = 24_000
 const val VOICE_VAD_SILENCE_MS = 900L
 const val VOICE_MIC_WATCHDOG_MS = 3_000L
+val VOICE_ISLAND_HEIGHT_DP = 76.dp
+const val VOICE_RUBBER_BAND_STIFFNESS = 300f
+const val VOICE_RUBBER_BAND_DAMPING = 30f
+
+internal val VoiceRubberBandSpring = spring<Float>(
+    dampingRatio = VOICE_RUBBER_BAND_DAMPING / (2f * sqrt(VOICE_RUBBER_BAND_STIFFNESS)),
+    stiffness = VOICE_RUBBER_BAND_STIFFNESS
+)
+
+internal fun applyVoiceRubberBandOffset(rawDragPx: Float, maxExtentPx: Float = 240f): Float {
+    if (rawDragPx == 0f) return 0f
+    val sign = if (rawDragPx >= 0f) 1f else -1f
+    val mag = abs(rawDragPx)
+    val damped = maxExtentPx * (1f - kotlin.math.exp((-mag / maxExtentPx).toDouble()).toFloat())
+    return sign * damped
+}
 
 enum class VoiceCallPhase {
     CONNECTING,
@@ -441,12 +463,17 @@ class VoiceCallSessionController {
 
     private var turnSender: ((String) -> Boolean)? = null
     private var hangupTrigger: (() -> Unit)? = null
+    private var muteToggleTrigger: (() -> Unit)? = null
 
     val hasActiveCall: Boolean
         get() = activeAgent != null
 
     fun isCallActiveFor(agentId: String): Boolean =
         activeAgent?.id == agentId && phase != VoiceCallPhase.ENDING
+
+    fun updateTransferredAgent(target: AgentSummary) {
+        activeAgent = target
+    }
 
     fun startOrExpandCall(
         agent: AgentSummary,
@@ -487,6 +514,14 @@ class VoiceCallSessionController {
         hangupTrigger = trigger
     }
 
+    fun registerMuteToggleTrigger(trigger: (() -> Unit)?) {
+        muteToggleTrigger = trigger
+    }
+
+    fun toggleMute() {
+        muteToggleTrigger?.invoke() ?: run { isMuted = !isMuted }
+    }
+
     fun sendTextTurn(text: String): Boolean = turnSender?.invoke(text) == true
 
     fun hangup() {
@@ -498,6 +533,7 @@ class VoiceCallSessionController {
         isSheetVisible = false
         turnSender = null
         hangupTrigger = null
+        muteToggleTrigger = null
         phase = VoiceCallPhase.CONNECTING
         activity = VoiceCallActivity.QUIET
         elapsedSec = 0
@@ -508,9 +544,204 @@ class VoiceCallSessionController {
 val LocalVoiceCallController = staticCompositionLocalOf<VoiceCallSessionController?> { null }
 
 /**
- * Compact green pulsing duration pill (`mm:ss`) shown across Home/Settings/Chat when a live
- * voice call is minimized, tapping re-expands the call sheet.
+ * Interactive 76.dp floating Voice Call Island (`SquircleShape`) with tap-to-mute button,
+ * tap-body-to-expand, live status/timer, and 300f/30f rubber-band pull-down expansion gesture.
  */
+@Composable
+fun VoiceCallIsland(
+    agent: AgentSummary,
+    allAgents: List<AgentSummary>,
+    gatewayUrl: String?,
+    elapsedSec: Int,
+    phase: VoiceCallPhase,
+    activity: VoiceCallActivity,
+    isMuted: Boolean,
+    onToggleMute: () -> Unit,
+    onExpand: () -> Unit,
+    onHangup: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = RokBotPalette
+    val isZh = LocalIsChinese.current
+    val haptics = rememberRokBotHaptics()
+    val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
+    val dragOffsetPx = remember { Animatable(0f) }
+    val expandThresholdPx = with(density) { 46.dp.toPx() }
+    val maxExtentPx = with(density) { 120.dp.toPx() }
+
+    val pulseTransition = rememberInfiniteTransition(label = "voice_island_pulse")
+    val dotScale by pulseTransition.animateFloat(
+        initialValue = 0.85f,
+        targetValue = 1.25f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 900, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "voice_island_dot"
+    )
+    val statusColor = when {
+        phase == VoiceCallPhase.FAILED -> Color(0xFFEF4444)
+        phase == VoiceCallPhase.RECONNECTING -> Color(0xFFF59E0B)
+        isMuted -> Color(0xFFF87171)
+        activity == VoiceCallActivity.AGENT_SPEAKING -> Color(0xFF86EFAC)
+        activity == VoiceCallActivity.CALLER_SPEAKING -> Color(0xFF34D399)
+        else -> Color(0xFF4ADE80)
+    }
+    val statusText = when {
+        phase == VoiceCallPhase.CONNECTING -> tr("正在接通…", "Connecting…")
+        phase == VoiceCallPhase.RECONNECTING -> tr("重连中…", "Reconnecting…")
+        phase == VoiceCallPhase.FAILED -> tr("已断开", "Disconnected")
+        isMuted -> tr("已静音 · 点击可取消", "Muted · Tap mic")
+        activity == VoiceCallActivity.AGENT_SPEAKING -> tr("正在说话", "Speaking")
+        activity == VoiceCallActivity.AGENT_THINKING -> tr("思考中", "Thinking")
+        activity == VoiceCallActivity.CALLER_SPEAKING -> tr("聆听中", "Listening")
+        else -> tr("通话中 · 下拉展开", "On call · Pull to expand")
+    }
+    val islandBg = if (colors.isDark) Color(0xF0181C24) else Color(0xF212161E)
+
+    Surface(
+        onClick = {
+            haptics.tick()
+            onExpand()
+        },
+        shape = SquircleShape(RokBotRadius.card),
+        color = islandBg,
+        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f)),
+        shadowElevation = 8.dp,
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp)
+            .height(VOICE_ISLAND_HEIGHT_DP)
+            .offset { IntOffset(0, dragOffsetPx.value.roundToInt()) }
+            .pointerInput(Unit) {
+                var rawDrag = 0f
+                detectVerticalDragGestures(
+                    onDragStart = { rawDrag = 0f },
+                    onDragEnd = {
+                        val reached = rawDrag >= expandThresholdPx
+                        scope.launch {
+                            dragOffsetPx.animateTo(0f, VoiceRubberBandSpring)
+                        }
+                        if (reached) {
+                            haptics.confirm()
+                            onExpand()
+                        }
+                    },
+                    onDragCancel = {
+                        scope.launch { dragOffsetPx.animateTo(0f, VoiceRubberBandSpring) }
+                    },
+                    onVerticalDrag = { _, dragAmount ->
+                        rawDrag += dragAmount
+                        val rubber = applyVoiceRubberBandOffset(rawDrag, maxExtentPx)
+                        scope.launch { dragOffsetPx.snapTo(rubber) }
+                    }
+                )
+            }
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Box(contentAlignment = Alignment.BottomEnd) {
+                AgentAvatar(
+                    agent = agent,
+                    allAgents = allAgents,
+                    gatewayUrl = gatewayUrl,
+                    size = 44.dp,
+                    livingState = resolveVoiceCallLivingState(phase, activity)
+                )
+                Box(
+                    modifier = Modifier
+                        .size(10.dp)
+                        .scale(dotScale)
+                        .clip(CircleShape)
+                        .background(statusColor)
+                )
+            }
+
+            Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = agent.name.ifBlank { agent.id },
+                        color = Color.White,
+                        fontSize = 14.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(RokBotRadius.pill),
+                        color = Color.White.copy(alpha = 0.12f)
+                    ) {
+                        Text(
+                            text = "%02d:%02d".format(elapsedSec / 60, elapsedSec % 60),
+                            color = Color.White,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            style = TextStyle(fontFeatureSettings = "tnum"),
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = if (isZh) statusText else statusText,
+                    color = Color.White.copy(alpha = 0.74f),
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            Surface(
+                onClick = {
+                    haptics.switchToggle()
+                    onToggleMute()
+                },
+                shape = CircleShape,
+                color = if (isMuted) Color(0x38EF4444) else Color.White.copy(alpha = 0.14f),
+                modifier = Modifier.size(38.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = if (isMuted) Icons.Rounded.MicOff else Icons.Rounded.Mic,
+                        contentDescription = if (isMuted) tr("取消静音", "Unmute") else tr("静音", "Mute"),
+                        tint = if (isMuted) Color(0xFFF87171) else Color.White,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+
+            Surface(
+                onClick = {
+                    haptics.confirm()
+                    onHangup()
+                },
+                shape = CircleShape,
+                color = Color(0xFFEF4444),
+                modifier = Modifier.size(38.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Rounded.CallEnd,
+                        contentDescription = tr("挂断", "Hang up"),
+                        tint = Color.White,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
 @Composable
 fun HiddenCallButton(
     elapsedSec: Int,
@@ -520,72 +751,19 @@ fun HiddenCallButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val haptics = rememberRokBotHaptics()
-    val pulseTransition = rememberInfiniteTransition(label = "hidden_call_pulse")
-    val dotScale by pulseTransition.animateFloat(
-        initialValue = 0.85f,
-        targetValue = 1.25f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 900, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "hidden_call_dot_scale"
-    )
-    val pillBg = if (isMuted) Color(0xFF1F2937) else Color(0xFF15803D)
-    val dotColor = when {
-        isMuted -> Color(0xFFF87171)
-        activity == VoiceCallActivity.AGENT_SPEAKING -> Color(0xFF86EFAC)
-        else -> Color(0xFF4ADE80)
-    }
-
-    Surface(
-        onClick = {
-            haptics.tick()
-            onClick()
-        },
-        shape = RoundedCornerShape(RokBotRadius.pill),
-        color = pillBg,
-        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
-        shadowElevation = 6.dp,
+    VoiceCallIsland(
+        agent = AgentSummary(id = agentName ?: "bot", name = agentName ?: "Bot"),
+        allAgents = emptyList(),
+        gatewayUrl = null,
+        elapsedSec = elapsedSec,
+        phase = VoiceCallPhase.LIVE,
+        activity = activity,
+        isMuted = isMuted,
+        onToggleMute = onClick,
+        onExpand = onClick,
+        onHangup = onClick,
         modifier = modifier
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(8.dp)
-                    .scale(dotScale)
-                    .clip(CircleShape)
-                    .background(dotColor)
-            )
-            Icon(
-                imageVector = if (isMuted) Icons.Rounded.MicOff else Icons.Rounded.Call,
-                contentDescription = tr("返回语音通话", "Return to voice call"),
-                tint = Color.White,
-                modifier = Modifier.size(14.dp)
-            )
-            Text(
-                text = "%02d:%02d".format(elapsedSec / 60, elapsedSec % 60),
-                color = Color.White,
-                fontSize = 12.5.sp,
-                fontWeight = FontWeight.SemiBold,
-                style = TextStyle(fontFeatureSettings = "tnum")
-            )
-            if (!agentName.isNullOrBlank()) {
-                Text(
-                    text = "· $agentName",
-                    color = Color.White.copy(alpha = 0.88f),
-                    fontSize = 11.5.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.widthIn(max = 88.dp)
-                )
-            }
-        }
-    }
+    )
 }
 
 /** Shown while user speech is being transcribed and the Bot is thinking. */
@@ -633,7 +811,7 @@ fun VoiceCallPendingBar(
 
 /**
  * Root-level Voice Call host mounted in [MainActivity] above [RokBotNavHost] so calls survive
- * route changes and display [HiddenCallButton] when minimized.
+ * route changes and display [VoiceCallIsland] when minimized.
  */
 @Composable
 fun VoiceCallSessionHost(
@@ -660,12 +838,17 @@ fun VoiceCallSessionHost(
 
         if (!controller.isSheetVisible && controller.phase != VoiceCallPhase.ENDING) {
             val topOffset = if (isOnChatOrDetailRoute) 58.dp else 10.dp
-            HiddenCallButton(
+            VoiceCallIsland(
+                agent = agent,
+                allAgents = controller.allAgents,
+                gatewayUrl = controller.gatewayUrl,
                 elapsedSec = controller.elapsedSec,
-                agentName = agent.name.ifBlank { agent.id },
-                isMuted = controller.isMuted,
+                phase = controller.phase,
                 activity = controller.activity,
-                onClick = { controller.expandSheet() },
+                isMuted = controller.isMuted,
+                onToggleMute = { controller.toggleMute() },
+                onExpand = { controller.expandSheet() },
+                onHangup = { controller.hangup() },
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .statusBarsPadding()
@@ -772,8 +955,11 @@ private fun VoiceCallSessionContent(
         mutableFloatStateOf((savedPref?.speed ?: 1.0f).coerceIn(0.5f, 2.0f))
     }
 
-    val callId = remember(agent.id, controller.sessionKey) { UUID.randomUUID().toString() }
-    val callStartedAtMs = remember(agent.id, controller.sessionKey) { System.currentTimeMillis() }
+    val callId = remember(controller.sessionKey) { UUID.randomUUID().toString() }
+    val callStartedAtMs = remember(controller.sessionKey) { System.currentTimeMillis() }
+    var currentAgent by remember(controller.sessionKey) { mutableStateOf(agent) }
+    var showTransferSheet by remember { mutableStateOf(false) }
+    var transferringCall by remember { mutableStateOf(false) }
 
     var phase by remember { mutableStateOf(VoiceCallPhase.CONNECTING) }
     var activity by remember { mutableStateOf(VoiceCallActivity.QUIET) }
@@ -1129,16 +1315,96 @@ private fun VoiceCallSessionContent(
         }
     }
 
-    // Expose live voice turn sender & hangup trigger to ChatScreen / Controller
-    DisposableEffect(agent.id, controller) {
+    // Expose live voice turn sender, mute toggle & hangup trigger to ChatScreen / Controller
+    DisposableEffect(currentAgent.id, controller) {
         val sender: (String) -> Boolean = { text -> sendVoiceTextTurn(text) }
         controller.registerTurnSender(sender)
         controller.registerHangupTrigger { triggerHangup() }
+        controller.registerMuteToggleTrigger {
+            val nextMuted = !isMuted
+            isMuted = nextMuted
+            audioFocusState = audioFocusState.copy(isMuted = nextMuted, pausedByFocusLoss = false)
+        }
         onRegisterVoiceTurnSender(sender)
         onDispose {
             controller.registerTurnSender(null)
             controller.registerHangupTrigger(null)
+            controller.registerMuteToggleTrigger(null)
             onRegisterVoiceTurnSender(null)
+        }
+    }
+
+    fun handleTransferredEvent(toAgentId: String, toAgentName: String, greeting: String?) {
+        val target = allAgents.find { it.id == toAgentId }
+            ?: currentAgent.copy(id = toAgentId, name = toAgentName.ifBlank { toAgentId })
+        currentAgent = target
+        controller.updateTransferredAgent(target)
+        val notice = if (isZh) "已转接至 ${target.name}" else "Transferred to ${target.name}"
+        if (liveTurns.lastOrNull()?.text != notice) {
+            liveTurns.add(
+                LiveVoiceTurn(
+                    id = "xfer-${System.currentTimeMillis()}-${liveTurns.size}",
+                    role = "assistant",
+                    text = notice,
+                    timestampMs = System.currentTimeMillis()
+                )
+            )
+        }
+        if (!greeting.isNullOrBlank() && liveTurns.lastOrNull()?.text != greeting) {
+            liveTurns.add(
+                LiveVoiceTurn(
+                    id = "xgreet-${System.currentTimeMillis()}-${liveTurns.size}",
+                    role = "assistant",
+                    text = greeting,
+                    timestampMs = System.currentTimeMillis()
+                )
+            )
+        }
+    }
+
+    fun transferCallTo(target: AgentSummary, reason: String?) {
+        if (transferringCall || target.id == currentAgent.id) return
+        transferringCall = true
+        val snapshotTurns = liveTurns.map { t ->
+            VoiceCallTurn(
+                id = t.id,
+                speaker = t.role,
+                text = t.text,
+                atMs = t.timestampMs,
+                timestampMs = t.timestampMs
+            )
+        }
+        scope.launch {
+            runCatching {
+                repository.api.transferVoiceCall(
+                    callId = callId,
+                    fromAgentId = currentAgent.id,
+                    toAgentId = target.id,
+                    reason = reason,
+                    turns = snapshotTurns
+                )
+            }.onSuccess { res ->
+                haptics.confirm()
+                showTransferSheet = false
+                handleTransferredEvent(
+                    toAgentId = res.toAgentId.ifBlank { target.id },
+                    toAgentName = res.toAgentName.ifBlank { target.name },
+                    greeting = res.handoffGreeting
+                )
+                Toast.makeText(
+                    context,
+                    if (isZh) "已转接至 ${target.name}" else "Transferred to ${target.name}",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }.onFailure { err ->
+                haptics.reject()
+                Toast.makeText(
+                    context,
+                    err.message ?: if (isZh) "转接失败" else "Transfer failed",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+            transferringCall = false
         }
     }
 
@@ -1181,8 +1447,51 @@ private fun VoiceCallSessionContent(
                 delay(1000L)
                 if (phase == VoiceCallPhase.LIVE) {
                     elapsedSec++
+                    if (elapsedSec % 5 == 0) {
+                        val turnsSnapshot = liveTurns.map { t ->
+                            VoiceCallTurn(
+                                id = t.id,
+                                speaker = t.role,
+                                text = t.text,
+                                atMs = t.timestampMs,
+                                timestampMs = t.timestampMs
+                            )
+                        }
+                        repository.checkpointActiveVoiceCall(
+                            agentId = agent.id,
+                            agentName = agent.name.ifBlank { agent.id },
+                            callId = callId,
+                            startedAtMs = callStartedAtMs,
+                            turns = turnsSnapshot
+                        )
+                    }
                 }
             }
+        }
+    }
+
+    LaunchedEffect(liveTurns.size, phase) {
+        if ((phase == VoiceCallPhase.LIVE || phase == VoiceCallPhase.RECONNECTING) &&
+            !userEndedCall &&
+            !receiptRecorded &&
+            liveTurns.isNotEmpty()
+        ) {
+            val turnsSnapshot = liveTurns.map { t ->
+                VoiceCallTurn(
+                    id = t.id,
+                    speaker = t.role,
+                    text = t.text,
+                    atMs = t.timestampMs,
+                    timestampMs = t.timestampMs
+                )
+            }
+            repository.checkpointActiveVoiceCall(
+                agentId = agent.id,
+                agentName = agent.name.ifBlank { agent.id },
+                callId = callId,
+                startedAtMs = callStartedAtMs,
+                turns = turnsSnapshot
+            )
         }
     }
 
@@ -1463,6 +1772,14 @@ private fun VoiceCallSessionContent(
                                         errorLine = obj["error"]?.jsonObject?.get("message")?.jsonPrimitive?.contentOrNull
                                             ?: if (isZh) "语音服务异常，请重试" else "Voice service error"
                                     }
+                                    "voice.transferred" -> {
+                                        val toId = obj["toAgentId"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                                        if (toId.isNotBlank()) {
+                                            val toName = obj["toAgentName"]?.jsonPrimitive?.contentOrNull ?: toId
+                                            val greeting = obj["handoffGreeting"]?.jsonPrimitive?.contentOrNull
+                                            handleTransferredEvent(toId, toName, greeting)
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -1631,7 +1948,7 @@ private fun VoiceCallSessionContent(
         modifier = modifier.fillMaxSize()
     ) {
         VoiceCallExpandedPage(
-            agent = agent,
+            agent = currentAgent,
             allAgents = allAgents,
             gatewayUrl = gatewayUrl,
             phase = phase,
@@ -1648,6 +1965,8 @@ private fun VoiceCallSessionContent(
             liveTurns = liveTurns,
             streamingBotLine = if (activity == VoiceCallActivity.AGENT_SPEAKING) transcriptLine else "",
             liveInputText = liveInputText,
+            canTransfer = allAgents.any { !it.isGroup && it.id != currentAgent.id },
+            onOpenTransfer = { showTransferSheet = true },
             onLiveInputChange = { liveInputText = it },
             onSendTextTurn = {
                 val txt = liveInputText.trim()
@@ -1727,6 +2046,17 @@ private fun VoiceCallSessionContent(
             },
             accentColor = accentColor,
             onAccentColor = onAccentColor
+        )
+    }
+
+    if (showTransferSheet) {
+        VoiceTransferBotSheet(
+            currentAgent = currentAgent,
+            candidates = allAgents.filter { !it.isGroup && it.id != currentAgent.id },
+            gatewayUrl = gatewayUrl,
+            transferring = transferringCall,
+            onDismiss = { if (!transferringCall) showTransferSheet = false },
+            onSelectTarget = { target, reason -> transferCallTo(target, reason) }
         )
     }
 
@@ -2124,8 +2454,8 @@ private fun VoiceTranscriptListBox(
     val colors = RokBotPalette
     val listState = rememberLazyListState()
     LaunchedEffect(turns.size, streamingBotLine) {
-        if (turns.isNotEmpty()) {
-            runCatching { listState.animateScrollToItem(turns.size - 1) }
+        if (turns.isNotEmpty() || streamingBotLine.isNotBlank()) {
+            runCatching { listState.animateScrollToItem(0) }
         }
     }
 
@@ -2143,14 +2473,36 @@ private fun VoiceTranscriptListBox(
             )
         }
     } else {
+        // Inverted live transcript feed: newest turns sit at bottom and grow upward.
+        val reversedTurns = remember(turns.size, turns.lastOrNull()?.id) { turns.asReversed() }
         LazyColumn(
             state = listState,
+            reverseLayout = true,
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(max = maxHeightDp.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            items(turns, key = { it.id }) { t ->
+            if (streamingBotLine.isNotBlank()) {
+                item(key = "streaming_bot") {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Start) {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = colors.bgSurface2,
+                            modifier = Modifier.widthIn(max = 260.dp)
+                        ) {
+                            Text(
+                                text = "$agentName: $streamingBotLine",
+                                color = colors.textPrimary,
+                                fontSize = 12.5.sp,
+                                lineHeight = 17.sp,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+                }
+            }
+            items(reversedTurns, key = { it.id }) { t ->
                 val isUser = t.role == "user"
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -2168,25 +2520,6 @@ private fun VoiceTranscriptListBox(
                             lineHeight = 17.sp,
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                         )
-                    }
-                }
-            }
-            if (streamingBotLine.isNotBlank()) {
-                item(key = "streaming_bot") {
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Start) {
-                        Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = colors.bgSurface2,
-                            modifier = Modifier.widthIn(max = 260.dp)
-                        ) {
-                            Text(
-                                text = "$agentName: $streamingBotLine",
-                                color = colors.textPrimary,
-                                fontSize = 12.5.sp,
-                                lineHeight = 17.sp,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                            )
-                        }
                     }
                 }
             }
@@ -2320,6 +2653,8 @@ private fun VoiceCallExpandedPage(
     liveTurns: List<LiveVoiceTurn>,
     streamingBotLine: String,
     liveInputText: String,
+    canTransfer: Boolean,
+    onOpenTransfer: () -> Unit,
     onLiveInputChange: (String) -> Unit,
     onSendTextTurn: () -> Unit,
     onManualDoneCommit: () -> Unit,
@@ -2514,6 +2849,26 @@ private fun VoiceCallExpandedPage(
                     }
 
                     Spacer(Modifier.weight(1f))
+
+                    if (canTransfer) {
+                        Surface(
+                            onClick = onOpenTransfer,
+                            shape = CircleShape,
+                            color = Color(0x1FFFFFFF),
+                            border = BorderStroke(RokBotSize.border, Color(0x2EFFFFFF)),
+                            modifier = Modifier.size(42.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Rounded.SwapHoriz,
+                                    contentDescription = tr("转接通话", "Transfer call"),
+                                    tint = Color.White,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+                        Spacer(Modifier.width(8.dp))
+                    }
 
                     Surface(
                         onClick = { showInlineSettings = !showInlineSettings },
@@ -3230,5 +3585,123 @@ private suspend fun streamMicPcmWithEffects(
         }
     } finally {
         session.release()
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun VoiceTransferBotSheet(
+    currentAgent: AgentSummary,
+    candidates: List<AgentSummary>,
+    gatewayUrl: String?,
+    transferring: Boolean,
+    onDismiss: () -> Unit,
+    onSelectTarget: (AgentSummary, String?) -> Unit
+) {
+    val colors = RokBotPalette
+    var reason by remember { mutableStateOf("") }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = colors.bgHeader,
+        shape = SquircleSheetShape(RokBotRadius.sheet)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = tr("转接通话给其他 Bot", "Transfer Call to Another Bot"),
+                color = colors.textPrimary,
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Bold
+            )
+            Text(
+                text = tr(
+                    "当前通话（${currentAgent.name}）及实时转录上下文将无缝交接。",
+                    "Active call with ${currentAgent.name} and live context will be handed off."
+                ),
+                color = colors.textSecondary,
+                fontSize = 13.sp
+            )
+            OutlinedTextField(
+                value = reason,
+                onValueChange = { reason = it.take(120) },
+                label = { Text(tr("转接备注（可选）", "Handoff note (optional)")) },
+                singleLine = true,
+                enabled = !transferring,
+                modifier = Modifier.fillMaxWidth()
+            )
+            if (transferring) {
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            }
+            if (candidates.isEmpty()) {
+                Text(
+                    text = tr("暂无其他可转接的 Bot", "No other Bots available to transfer"),
+                    color = colors.textMuted,
+                    fontSize = 13.sp,
+                    modifier = Modifier.padding(vertical = 16.dp)
+                )
+            } else {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 320.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    items(candidates, key = { it.id }) { target ->
+                        Surface(
+                            onClick = { if (!transferring) onSelectTarget(target, reason.trim().takeIf { it.isNotEmpty() }) },
+                            shape = SquircleShape(RokBotRadius.card),
+                            color = colors.bgCard,
+                            border = BorderStroke(RokBotSize.border, colors.border)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                AgentAvatar(
+                                    agent = target,
+                                    allAgents = candidates,
+                                    gatewayUrl = gatewayUrl,
+                                    size = 38.dp
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = target.name.ifBlank { target.id },
+                                        color = colors.textPrimary,
+                                        fontSize = 14.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    if (target.title.isNotBlank()) {
+                                        Text(
+                                            text = target.title,
+                                            color = colors.textSecondary,
+                                            fontSize = 12.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                                Icon(
+                                    imageVector = Icons.Rounded.SwapHoriz,
+                                    contentDescription = null,
+                                    tint = colors.blueAccent
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(16.dp))
+        }
     }
 }

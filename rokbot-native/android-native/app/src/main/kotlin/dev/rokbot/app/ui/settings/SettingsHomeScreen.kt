@@ -62,6 +62,9 @@ fun SettingsHomeScreen(
     onOpenUsage: () -> Unit = {},
     onOpenComputers: () -> Unit = {},
     onOpenPushSettings: () -> Unit = {},
+    onOpenVault: () -> Unit = {},
+    onOpenDeviceTools: () -> Unit = {},
+    onOpenManageDevices: () -> Unit = {},
     onSignedOut: () -> Unit
 ) {
     val state by repository.homeState.collectAsState()
@@ -283,6 +286,20 @@ fun SettingsHomeScreen(
                     title = tr("编程工作台", "Coding workbench"),
                     leadingIcon = Icons.Rounded.Code,
                     onClick = { NativeActivityLauncher.launchPluginWorkbench(context) }
+                )
+                InsetDivider()
+                InsetNavRow(
+                    title = tr("密钥保险库", "Vault Secrets"),
+                    subtitle = tr("加密环境变量与全局 / Bot 密钥", "Encrypted env vars & global/Bot secrets"),
+                    leadingIcon = Icons.Rounded.Key,
+                    onClick = onOpenVault
+                )
+                InsetDivider()
+                InsetNavRow(
+                    title = tr("设备工具与权限", "Device Tools"),
+                    subtitle = tr("日历、通讯录、定位、闹钟与通知权限", "Calendar, contacts, location, alarms & notifications"),
+                    leadingIcon = Icons.Rounded.PermDeviceInformation,
+                    onClick = onOpenDeviceTools
                 )
             }
 
@@ -566,6 +583,13 @@ fun SettingsHomeScreen(
                     subtitle = listOfNotNull(activeGatewayUrl, state.routeLabel).joinToString(" · "),
                     leadingIcon = Icons.Rounded.Link,
                     onClick = onOpenPairing
+                )
+                InsetDivider()
+                InsetNavRow(
+                    title = tr("管理已登录设备", "Manage Devices"),
+                    subtitle = tr("查看并撤销账号下的其他设备会话", "Inspect & revoke signed-in devices"),
+                    leadingIcon = Icons.Rounded.Devices,
+                    onClick = onOpenManageDevices
                 )
                 InsetDivider()
                 InsetNavRow(

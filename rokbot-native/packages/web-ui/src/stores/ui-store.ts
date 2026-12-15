@@ -16,7 +16,39 @@ export type RightPanelTab =
   | 'computer'
   | 'canvas'
   | 'library'
-  | 'context';
+  | 'context'
+  | 'stage';
+
+export type StageViewerKind =
+  | 'diff'
+  | 'docx'
+  | 'xlsx'
+  | 'pdf'
+  | 'markdown'
+  | 'canvas'
+  | 'mermaid'
+  | 'svg'
+  | 'code'
+  | 'link'
+  | 'page'
+  | 'file';
+
+export interface StageItem {
+  id: string;
+  kind: StageViewerKind;
+  title: string;
+  subtitle?: string;
+  agentId?: string;
+  content?: string;
+  url?: string;
+  path?: string;
+  base64?: string;
+  fileName?: string;
+  mimeType?: string;
+  language?: string;
+  diffOld?: string;
+  diffNew?: string;
+}
 
 export type ConnectorsTab = 'catalog' | 'cua' | 'accounts' | 'permissions';
 
@@ -77,7 +109,18 @@ interface UiState {
   mobileView: MobileView;
   rightPanelOpen: boolean;
   rightPanelTab: RightPanelTab;
+  rightPanelWidth: number;
   sidebarWidth: number;
+  sidebarCollapsed: boolean;
+  stageItem: StageItem | null;
+  pendingComposerQuote: string | null;
+  shortcutsOpen: boolean;
+  traysOpen: boolean;
+  tasksHubOpen: boolean;
+  templatesOpen: boolean;
+  hiddenDrawerOpen: boolean;
+  skillsReviewRevision: number;
+  taskProgressRevision: number;
   settingsOpen: boolean;
   settingsSection: SettingsAnchor;
   connectorsOpen: boolean;
@@ -118,7 +161,20 @@ interface UiState {
   setRightPanelOpen: (open: boolean) => void;
   toggleRightPanel: () => void;
   setRightPanelTab: (tab: RightPanelTab) => void;
+  setRightPanelWidth: (width: number) => void;
   setSidebarWidth: (width: number) => void;
+  setSidebarCollapsed: (collapsed: boolean) => void;
+  toggleSidebarCollapsed: () => void;
+  openStageItem: (item: StageItem) => void;
+  closeStageItem: () => void;
+  setPendingComposerQuote: (quote: string | null) => void;
+  setShortcutsOpen: (open: boolean) => void;
+  setTraysOpen: (open: boolean) => void;
+  setTasksHubOpen: (open: boolean) => void;
+  setTemplatesOpen: (open: boolean) => void;
+  setHiddenDrawerOpen: (open: boolean) => void;
+  bumpSkillsReviewRevision: () => void;
+  bumpTaskProgressRevision: () => void;
   openSettings: (section?: SettingsAnchor) => void;
   closeSettings: () => void;
   openConnectors: (tab?: ConnectorsTab) => void;
@@ -167,12 +223,31 @@ function readStoredBotColorInChat(): boolean {
   }
 }
 
+function readStoredSidebarCollapsed(): boolean {
+  try {
+    return localStorage.getItem('rokbot.sidebarCollapsed') === '1';
+  } catch {
+    return false;
+  }
+}
+
 export const useUiStore = create<UiState>((set) => ({
   route: 'login',
   mobileView: 'list',
   rightPanelOpen: true,
   rightPanelTab: 'detail',
+  rightPanelWidth: 380,
   sidebarWidth: 264,
+  sidebarCollapsed: readStoredSidebarCollapsed(),
+  stageItem: null,
+  pendingComposerQuote: null,
+  shortcutsOpen: false,
+  traysOpen: false,
+  tasksHubOpen: false,
+  templatesOpen: false,
+  hiddenDrawerOpen: false,
+  skillsReviewRevision: 0,
+  taskProgressRevision: 0,
   settingsOpen: false,
   settingsSection: 'account',
   connectorsOpen: false,
@@ -206,7 +281,42 @@ export const useUiStore = create<UiState>((set) => ({
   setRightPanelOpen: (rightPanelOpen) => set({ rightPanelOpen }),
   toggleRightPanel: () => set((s) => ({ rightPanelOpen: !s.rightPanelOpen })),
   setRightPanelTab: (rightPanelTab) => set({ rightPanelTab, rightPanelOpen: true }),
+  setRightPanelWidth: (width) => set({ rightPanelWidth: Math.min(680, Math.max(300, width)) }),
   setSidebarWidth: (width) => set({ sidebarWidth: Math.min(340, Math.max(240, width)) }),
+  setSidebarCollapsed: (sidebarCollapsed) => {
+    try {
+      localStorage.setItem('rokbot.sidebarCollapsed', sidebarCollapsed ? '1' : '0');
+    } catch {
+      // ignore
+    }
+    set({ sidebarCollapsed });
+  },
+  toggleSidebarCollapsed: () =>
+    set((s) => {
+      const next = !s.sidebarCollapsed;
+      try {
+        localStorage.setItem('rokbot.sidebarCollapsed', next ? '1' : '0');
+      } catch {
+        // ignore
+      }
+      return { sidebarCollapsed: next };
+    }),
+  openStageItem: (stageItem) => set({ stageItem, rightPanelTab: 'stage', rightPanelOpen: true }),
+  closeStageItem: () =>
+    set((s) => ({
+      stageItem: null,
+      rightPanelTab: s.rightPanelTab === 'stage' ? 'detail' : s.rightPanelTab,
+    })),
+  setPendingComposerQuote: (pendingComposerQuote) => set({ pendingComposerQuote }),
+  setShortcutsOpen: (shortcutsOpen) => set({ shortcutsOpen }),
+  setTraysOpen: (traysOpen) => set({ traysOpen }),
+  setTasksHubOpen: (tasksHubOpen) => set({ tasksHubOpen }),
+  setTemplatesOpen: (templatesOpen) => set({ templatesOpen }),
+  setHiddenDrawerOpen: (hiddenDrawerOpen) => set({ hiddenDrawerOpen }),
+  bumpSkillsReviewRevision: () =>
+    set((s) => ({ skillsReviewRevision: s.skillsReviewRevision + 1 })),
+  bumpTaskProgressRevision: () =>
+    set((s) => ({ taskProgressRevision: s.taskProgressRevision + 1 })),
   openSettings: (section = 'account') => set({ settingsOpen: true, settingsSection: section }),
   closeSettings: () => set({ settingsOpen: false }),
   openConnectors: (tab = 'catalog') => set({ connectorsOpen: true, connectorsTab: tab }),

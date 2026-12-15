@@ -113,7 +113,11 @@ describe('canvas protocol & update manifest', () => {
       encryptString: (s) => Buffer.from(s, 'utf8'),
       decryptString: (b) => b.toString('utf8'),
     };
-    const store = new CredentialStore({ filePath: path.join(dir, 'accounts.json'), cipher });
+    const store = new CredentialStore({
+      filePath: path.join(dir, 'accounts.json'),
+      cipher,
+      allowUnencryptedFallback: true,
+    });
     const hostBridge = new HostBridge({ store, platform: 'darwin', clientDeviceId: 'c1' });
 
     const res = await handleCanvasProtocolRequest('rokbot-canvas://main/dash_1/index.html', {
@@ -133,6 +137,7 @@ describe('canvas protocol & update manifest', () => {
     const store = new CredentialStore({
       filePath: path.join(dir, 'accounts.json'),
       cipher: { isEncryptionAvailable: () => false, encryptString: (s) => Buffer.from(s), decryptString: (b) => b.toString() },
+      allowUnencryptedFallback: true,
     });
     const hostBridge = new HostBridge({ store, platform: 'win32', clientDeviceId: 'c1' });
 

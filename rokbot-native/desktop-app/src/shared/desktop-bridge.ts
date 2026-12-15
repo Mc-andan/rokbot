@@ -184,9 +184,52 @@ export interface LocalToolStandingGrant {
   expiresAtMs: number;
 }
 
+export type DesktopSwipeDirection = 'left' | 'right' | 'up' | 'down';
+export type DesktopAppCommand = 'browser-backward' | 'browser-forward';
+
+export interface WindowStateSnapshot {
+  isMaximized: boolean;
+  isFullscreen: boolean;
+  isFocused: boolean;
+  platform: DesktopPlatform;
+}
+
+export interface DesktopBootSnapshot {
+  windowState: WindowStateSnapshot;
+  appVersion: string;
+  platform: DesktopPlatform;
+  updateState: DesktopUpdateInfo;
+  preferences: {
+    runtime: DesktopRuntimePreferences;
+    notifications: DesktopNotificationPreferences;
+    update: DesktopUpdatePreferences;
+    openAtLogin: boolean;
+  };
+  activeAccountId?: string | null;
+  windowRole?: 'main' | 'popout' | 'spotlight';
+  popoutAgentId?: string | null;
+}
+
+export interface DesktopContextMenuItem {
+  id: string;
+  label: string;
+  enabled?: boolean;
+  type?: 'normal' | 'separator';
+}
+
+export interface DesktopContextMenuRequest {
+  x?: number;
+  y?: number;
+  selectedText?: string;
+  isEditable?: boolean;
+  agentId?: string | null;
+  items?: DesktopContextMenuItem[];
+}
+
 export interface DesktopRuntimePreferences {
   spellCheckEnabled: boolean;
   hardwareAccelerationEnabled: boolean;
+  openAtLogin?: boolean;
   restartRequired?: boolean;
 }
 
@@ -278,13 +321,32 @@ export interface DesktopCuaBridge {
   onStatusChanged(cb: (status: CuaDriverSnapshot) => void): Unsub;
 }
 
+export interface DesktopUpdaterBridge {
+  check(): Promise<DesktopUpdateInfo>;
+  download(): Promise<DesktopUpdateInfo>;
+  install(): Promise<void>;
+  getState(): Promise<DesktopUpdateInfo>;
+  getPreferences(): Promise<DesktopUpdatePreferences>;
+  setPreferences(patch: Partial<DesktopUpdatePreferences>): Promise<DesktopUpdatePreferences>;
+  setChannel(channel: DesktopUpdateTrack): Promise<DesktopUpdatePreferences>;
+  setAutoCheck(enabled: boolean): Promise<DesktopUpdatePreferences>;
+  dismissRestart(): Promise<void>;
+  quitAndInstall(): Promise<void>;
+  onStateChanged(cb: (state: DesktopUpdateInfo) => void): Unsub;
+}
+
 export interface RokBotDesktopBridge {
   readonly version: typeof DESKTOP_BRIDGE_VERSION;
   readonly platform: DesktopPlatform;
+  /** Synchronous initial boot snapshot populated during preload initialization. */
+  readonly bootSnapshot?: DesktopBootSnapshot;
 
   app: {
     info(): Promise<{ version: string; platform: string; arch: string; locale: string }>;
     checkForUpdates(): Promise<DesktopUpdateInfo>;
+    downloadUpdate?(): Promise<DesktopUpdateInfo>;
+    getUpdateState?(): Promise<DesktopUpdateInfo>;
+    onUpdateStateChanged?(cb: (state: DesktopUpdateInfo) => void): Unsub;
     /** Optional: download + restart into the new version. */
     installUpdate?(): Promise<void>;
     getUpdatePreferences?(): Promise<DesktopUpdatePreferences>;
@@ -294,10 +356,14 @@ export interface RokBotDesktopBridge {
     getRuntimePreferences?(): Promise<DesktopRuntimePreferences>;
     setSpellCheckEnabled?(enabled: boolean): Promise<DesktopRuntimePreferences>;
     setHardwareAccelerationEnabled?(enabled: boolean): Promise<DesktopRuntimePreferences>;
+    getOpenAtLogin?(): Promise<boolean>;
+    setOpenAtLogin?(enabled: boolean): Promise<boolean>;
     relaunchDesktop?(): Promise<void>;
     openHostAdmin?(): Promise<boolean>;
     openExternal(url: string): Promise<void>;
   };
+
+  updater?: DesktopUpdaterBridge;
 
   accounts: {
     list(): Promise<DesktopAccount[]>;
@@ -340,6 +406,7 @@ export interface RokBotDesktopBridge {
     setBadge(count: number): Promise<void>;
     getPreferences?(): Promise<DesktopNotificationPreferences>;
     setPreferences?(patch: Partial<DesktopNotificationPreferences>): Promise<DesktopNotificationPreferences>;
+    onPreferencesChanged?(cb: (prefs: DesktopNotificationPreferences) => void): Unsub;
     getPermission?(): Promise<'granted' | 'denied' | 'default'>;
     requestPermission?(): Promise<'granted' | 'denied' | 'default'>;
     openSettings?(): Promise<boolean>;
@@ -349,6 +416,12 @@ export interface RokBotDesktopBridge {
     minimize(): void;
     toggleMaximize(): void;
     close(): void;
+    show?(): void;
+    hide?(): void;
+    focus?(): void;
+    setFullscreen?(fullscreen: boolean): void;
+    getState?(): Promise<WindowStateSnapshot>;
+    onWindowStateChanged?(cb: (state: WindowStateSnapshot) => void): Unsub;
     onFocus(cb: (focused: boolean) => void): Unsub;
     /** Sync the native title bar / vibrancy with the in-app appearance. */
     setThemeSource?(source: 'light' | 'dark' | 'system'): void;
@@ -356,18 +429,40 @@ export interface RokBotDesktopBridge {
     setTitleBarOverlayTone?(tone: 'light' | 'dark'): void;
     /** Notify main process which agent is actively viewed in the focused window (for NotificationDecider). */
     setViewingAgent?(agentId: string | null): void;
+    openPopout?(agentId: string): Promise<boolean>;
+    toggleSpotlight?(): Promise<boolean>;
+    hideSpotlight?(): Promise<boolean>;
+    showContextMenu?(req?: DesktopContextMenuRequest): Promise<string | null>;
   };
 
   navigation: {
     onDeepLink(cb: (l: DesktopDeepLink) => void): Unsub;
     consumePendingDeepLink?(): Promise<DesktopDeepLink | null>;
     onMenuCommand(cb: (c: DesktopMenuCommand) => void): Unsub;
+    onSwipe?(cb: (direction: DesktopSwipeDirection) => void): Unsub;
+    onAppCommand?(cb: (command: DesktopAppCommand) => void): Unsub;
+    goBack?(): Promise<boolean>;
+    goForward?(): Promise<boolean>;
+  };
+
+  power?: {
+    onResume(cb: () => void): Unsub;
   };
 
   files: {
     /** Native save dialog for generated content (ZIP of images, exports). Resolves to the saved path or null. */
     save(req: { defaultName: string; dataBase64: string; filters?: { name: string; extensions: string[] }[] }): Promise<string | null>;
+    /** Safely resolve local OS path for a dropped File object via Electron webUtils.getPathForFile. */
+    getPathForFile?(file: File): string;
   };
+
+  /** Convenience top-level aliases for Wave 3 desktop-bridge parity. */
+  getPathForFile?(file: File): string;
+  openHostAdmin?(): Promise<boolean>;
+  openPopout?(agentId: string): Promise<boolean>;
+  toggleSpotlight?(): Promise<boolean>;
+  hideSpotlight?(): Promise<boolean>;
+  showContextMenu?(req?: DesktopContextMenuRequest): Promise<string | null>;
 
   exec: {
     run(r: { command: string; args?: string[]; cwd?: string; timeoutMs?: number; approvalId?: string }): Promise<{
@@ -428,13 +523,14 @@ export interface RokBotDesktopBridge {
 declare global {
   interface Window {
     rokbot?: RokBotDesktopBridge;
+    rokbotDesktop?: RokBotDesktopBridge;
   }
 }
 
 /** The desktop bridge when running inside the Electron shell with a compatible version, else null. */
 export function getDesktopBridge(): RokBotDesktopBridge | null {
   if (typeof window === 'undefined') return null;
-  const b = window.rokbot;
+  const b = window.rokbotDesktop ?? window.rokbot;
   if (!b || typeof b !== 'object' || b.version !== DESKTOP_BRIDGE_VERSION) return null;
   return b;
 }

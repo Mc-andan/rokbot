@@ -146,11 +146,12 @@ struct Wave1ParityTests {
         #expect(form?.steps.last?.options.first?.value == "Deep")
     }
 
-    @Test("SandPalette tokens match dark monochrome #5C5C5C and AgentSummary.isMain detects system/main bots")
+    @Test("SandPalette tokens match canonical @rokbot/design-tokens and AgentSummary.isMain detects system/main bots")
     func paletteAndMainAgentDetection() throws {
-        #expect(RokBotPalette.dark.userBubble == Color(rokHex: "#5C5C5C"))
-        #expect(RokBotPalette.light.userBubble == Color(rokHex: "#0B0B0B"))
-        #expect(RokBotPalette.light.blueAccent == Color(rokHex: "#006CEB"))
+        #expect(RokBotPalette.dark.userBubble == Color(rokHex: "#2563EB"))
+        #expect(RokBotPalette.light.userBubble == Color(rokHex: "#141414"))
+        #expect(RokBotPalette.light.blueAccent == Color(rokHex: "#2563EB"))
+        #expect(RokBotPalette.light.semanticBlue == Color(rokHex: "#006CEB"))
 
         let sysBot = try #require(AgentSummary(json: .object([
             "id": "assistant-1", "name": "Main", "origin": "system",
@@ -171,15 +172,17 @@ struct Wave1ParityTests {
         #expect(mainIdBot.isMain == true)
     }
 
-    @Test("V10 tokens match card=16, circleButton=44, shimmerPeriod=2.2, glassStroke & soft shadowAmbient")
+    @Test("Sand design tokens align with canonical @rokbot/design-tokens")
     func v10VisualTokens() {
-        #expect(RokBotRadius.card == 16)
-        #expect(RokBotSize.circleButton == 44)
-        #expect(RokBotMotion.shimmerPeriod == 2.2)
+        #expect(RokBotRadius.card == 18)
+        #expect(RokBotSize.circleButton == 40)
+        #expect(RokBotMotion.shimmerPeriod == 1.25)
         #expect(RokBotPalette.light.glassStroke == Color(rokHex: "#14141416"))
         #expect(RokBotPalette.dark.glassStroke == Color(rokHex: "#FCFCFC26"))
-        #expect(RokBotPalette.light.shadowAmbient == Color.black.opacity(0.04))
-        #expect(RokBotPalette.dark.shadowAmbient == Color.black.opacity(0.06))
+        #expect(RokBotPalette.light.shadowAmbient == Color(rokHex: "#00000014"))
+        #expect(RokBotPalette.dark.shadowAmbient == Color(rokHex: "#00000055"))
+        #expect(RokBotPalette.light.surfaceSidebar == Color(rokHex: "#F5F5F5"))
+        #expect(RokBotPalette.dark.surfaceSidebar == Color(rokHex: "#0E0E0E"))
     }
 
     @Test("TranscriptNormaliser preserves voiceMemo and attachment transcript/durationMs/peaks")

@@ -96,10 +96,16 @@ export const ConnectorsModal: React.FC = () => {
   const [computers, setComputers] = useState<ComputerNodeInfo[]>([]);
 
   const [customOpen, setCustomOpen] = useState(false);
+  const [customEditorMode, setCustomEditorMode] = useState<'form' | 'json'>('form');
   const [customName, setCustomName] = useState('');
   const [customKind, setCustomKind] = useState<'mcp-http' | 'mcp-stdio'>('mcp-http');
   const [customUrl, setCustomUrl] = useState('');
   const [customCmd, setCustomCmd] = useState('');
+  const [customArgs, setCustomArgs] = useState('');
+  const [customEnvJson, setCustomEnvJson] = useState('{}');
+  const [customJsonText, setCustomJsonText] = useState(
+    '{\n  "name": "",\n  "kind": "mcp-http",\n  "url": "https://mcp.example.com/sse"\n}',
+  );
 
   const [importOpen, setImportOpen] = useState(false);
   const [importJson, setImportJson] = useState('');
@@ -378,20 +384,82 @@ export const ConnectorsModal: React.FC = () => {
     }
   };
 
-  const handleCreateCustom = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!customName.trim()) return;
-    try {
-      await api.installConnector({
+  const switchCustomEditorMode = (nextMode: 'form' | 'json') => {
+    if (nextMode === 'json' && customEditorMode === 'form') {
+      let envObj: Record<string, string> | undefined;
+      try {
+        const parsed = JSON.parse(customEnvJson || '{}');
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) envObj = parsed;
+      } catch {
+        // ignore invalid env
+      }
+      const doc = {
         name: customName.trim(),
         kind: customKind,
         category: 'custom',
-        ...(customKind === 'mcp-http' ? { url: customUrl.trim() } : { command: customCmd.trim() }),
+        ...(customKind === 'mcp-http'
+          ? { url: customUrl.trim() }
+          : {
+              command: customCmd.trim(),
+              ...(customArgs.trim() ? { args: customArgs.trim().split(/\s+/) } : {}),
+            }),
+        ...(envObj && Object.keys(envObj).length > 0 ? { env: envObj } : {}),
         enabled: true,
-      });
+      };
+      setCustomJsonText(JSON.stringify(doc, null, 2));
+    } else if (nextMode === 'form' && customEditorMode === 'json') {
+      try {
+        const parsed = JSON.parse(customJsonText) as Record<string, unknown>;
+        if (typeof parsed.name === 'string') setCustomName(parsed.name);
+        if (parsed.kind === 'mcp-stdio' || parsed.kind === 'mcp-http') setCustomKind(parsed.kind);
+        if (typeof parsed.url === 'string') setCustomUrl(parsed.url);
+        if (typeof parsed.command === 'string') setCustomCmd(parsed.command);
+        if (Array.isArray(parsed.args)) setCustomArgs(parsed.args.map(String).join(' '));
+        if (parsed.env && typeof parsed.env === 'object') setCustomEnvJson(JSON.stringify(parsed.env, null, 2));
+      } catch {
+        pushToast(bi('JSON 格式无效，已保留表单内容', 'Invalid JSON; keeping form fields', lang), 'warning');
+      }
+    }
+    setCustomEditorMode(nextMode);
+  };
+
+  const handleCreateCustom = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      if (customEditorMode === 'json') {
+        const parsed = JSON.parse(customJsonText) as Record<string, unknown>;
+        if (!parsed.name || typeof parsed.name !== 'string') {
+          pushToast(bi('JSON 必须包含 name 字段', 'JSON must include name', lang), 'warning');
+          return;
+        }
+        await api.installConnector({
+          name: parsed.name,
+          kind: (parsed.kind as 'mcp-http' | 'mcp-stdio') || 'mcp-http',
+          category: 'custom',
+          ...(typeof parsed.url === 'string' ? { url: parsed.url } : {}),
+          ...(typeof parsed.command === 'string' ? { command: parsed.command } : {}),
+          ...(parsed.env ? { config: { env: parsed.env, args: parsed.args } } : {}),
+          enabled: true,
+        });
+      } else {
+        if (!customName.trim()) return;
+        await api.installConnector({
+          name: customName.trim(),
+          kind: customKind,
+          category: 'custom',
+          ...(customKind === 'mcp-http'
+            ? { url: customUrl.trim() }
+            : {
+                command: customCmd.trim(),
+                ...(customArgs.trim() ? { config: { args: customArgs.trim().split(/\s+/) } } : {}),
+              }),
+          enabled: true,
+        });
+      }
       setCustomName('');
       setCustomUrl('');
       setCustomCmd('');
+      setCustomArgs('');
       setCustomOpen(false);
       await loadAll();
       pushToast(bi('已添加自定义 MCP', 'Custom MCP added', lang), 'success');
@@ -564,51 +632,103 @@ export const ConnectorsModal: React.FC = () => {
             </form>
           )}
 
-          {/* Custom MCP drawer */}
+          {/* Custom MCP drawer (Form | JSON editor) */}
           {customOpen && (
             <form
+              data-testid="custom-mcp-editor"
               onSubmit={handleCreateCustom}
               className="p-4 rounded-[16px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] space-y-3"
             >
-              <div className="text-xs font-bold uppercase text-[var(--rok-text-secondary)]">
-                {bi('添加自定义 MCP 服务', 'Add Custom MCP Server', lang)}
+              <div className="flex items-center justify-between gap-2">
+                <div className="text-xs font-bold uppercase text-[var(--rok-text-secondary)]">
+                  {bi('添加自定义 MCP 服务', 'Add Custom MCP Server', lang)}
+                </div>
+                <div className="flex items-center gap-1 p-0.5 rounded-full bg-[var(--rok-bg-surface-2)] text-[11.5px]">
+                  <button
+                    type="button"
+                    data-testid="custom-mcp-mode-form"
+                    onClick={() => switchCustomEditorMode('form')}
+                    className={`h-6 px-2.5 rounded-full font-medium cursor-pointer ${
+                      customEditorMode === 'form' ? 'bg-[var(--rok-bg-card)] shadow-xs' : 'text-[var(--rok-text-muted)]'
+                    }`}
+                  >
+                    Form
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="custom-mcp-mode-json"
+                    onClick={() => switchCustomEditorMode('json')}
+                    className={`h-6 px-2.5 rounded-full font-medium cursor-pointer ${
+                      customEditorMode === 'json' ? 'bg-[var(--rok-bg-card)] shadow-xs' : 'text-[var(--rok-text-muted)]'
+                    }`}
+                  >
+                    JSON
+                  </button>
+                </div>
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                <input
-                  type="text"
-                  required
-                  value={customName}
-                  onChange={(e) => setCustomName(e.target.value)}
-                  placeholder={bi('名称，如 Internal Docs', 'Name', lang)}
-                  className="h-9 px-3 rounded-[10px] bg-[var(--rok-bg-surface-2)] text-sm outline-none"
-                />
-                <select
-                  value={customKind}
-                  onChange={(e) => setCustomKind(e.target.value as 'mcp-http' | 'mcp-stdio')}
-                  className="h-9 px-3 rounded-[10px] bg-[var(--rok-bg-surface-2)] text-sm outline-none"
-                >
-                  <option value="mcp-http">HTTP / SSE MCP</option>
-                  <option value="mcp-stdio">Local Stdio MCP</option>
-                </select>
-              </div>
-              {customKind === 'mcp-http' ? (
-                <input
-                  type="url"
-                  required
-                  value={customUrl}
-                  onChange={(e) => setCustomUrl(e.target.value)}
-                  placeholder="https://mcp.example.com/sse"
-                  className="w-full h-9 px-3 rounded-[10px] bg-[var(--rok-bg-surface-2)] text-sm outline-none"
+
+              {customEditorMode === 'json' ? (
+                <textarea
+                  rows={6}
+                  data-testid="custom-mcp-json-input"
+                  value={customJsonText}
+                  onChange={(e) => setCustomJsonText(e.target.value)}
+                  className="w-full p-3 rounded-[10px] bg-[var(--rok-bg-surface-2)] text-xs font-mono outline-none"
                 />
               ) : (
-                <input
-                  type="text"
-                  required
-                  value={customCmd}
-                  onChange={(e) => setCustomCmd(e.target.value)}
-                  placeholder="npx -y @modelcontextprotocol/server-everything"
-                  className="w-full h-9 px-3 rounded-[10px] bg-[var(--rok-bg-surface-2)] text-sm font-mono outline-none"
-                />
+                <>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <input
+                      type="text"
+                      required
+                      data-testid="custom-mcp-name-input"
+                      value={customName}
+                      onChange={(e) => setCustomName(e.target.value)}
+                      placeholder={bi('名称，如 Internal Docs', 'Name', lang)}
+                      className="h-9 px-3 rounded-[10px] bg-[var(--rok-bg-surface-2)] text-sm outline-none"
+                    />
+                    <select
+                      data-testid="custom-mcp-kind-select"
+                      value={customKind}
+                      onChange={(e) => setCustomKind(e.target.value as 'mcp-http' | 'mcp-stdio')}
+                      className="h-9 px-3 rounded-[10px] bg-[var(--rok-bg-surface-2)] text-sm outline-none"
+                    >
+                      <option value="mcp-http">HTTP / SSE MCP</option>
+                      <option value="mcp-stdio">Local Stdio MCP</option>
+                    </select>
+                  </div>
+                  {customKind === 'mcp-http' ? (
+                    <input
+                      type="url"
+                      required
+                      data-testid="custom-mcp-url-input"
+                      value={customUrl}
+                      onChange={(e) => setCustomUrl(e.target.value)}
+                      placeholder="https://mcp.example.com/sse"
+                      className="w-full h-9 px-3 rounded-[10px] bg-[var(--rok-bg-surface-2)] text-sm outline-none"
+                    />
+                  ) : (
+                    <div className="space-y-2">
+                      <input
+                        type="text"
+                        required
+                        data-testid="custom-mcp-cmd-input"
+                        value={customCmd}
+                        onChange={(e) => setCustomCmd(e.target.value)}
+                        placeholder="npx -y @modelcontextprotocol/server-everything"
+                        className="w-full h-9 px-3 rounded-[10px] bg-[var(--rok-bg-surface-2)] text-sm font-mono outline-none"
+                      />
+                      <input
+                        type="text"
+                        data-testid="custom-mcp-args-input"
+                        value={customArgs}
+                        onChange={(e) => setCustomArgs(e.target.value)}
+                        placeholder={bi('命令行参数（空格分隔，可选）', 'Args (space-separated, optional)', lang)}
+                        className="w-full h-9 px-3 rounded-[10px] bg-[var(--rok-bg-surface-2)] text-xs font-mono outline-none"
+                      />
+                    </div>
+                  )}
+                </>
               )}
               <div className="flex justify-end gap-2">
                 <button type="button" onClick={() => setCustomOpen(false)} className="h-8 px-3 rounded-full text-xs">
@@ -616,6 +736,7 @@ export const ConnectorsModal: React.FC = () => {
                 </button>
                 <button
                   type="submit"
+                  data-testid="custom-mcp-submit-btn"
                   className="h-8 px-4 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-xs font-semibold cursor-pointer"
                 >
                   {bi('保存连接器', 'Save Connector', lang)}

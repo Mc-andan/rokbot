@@ -124,6 +124,8 @@ import dev.rokbot.app.ui.components.LocalAuthorTint
 import dev.rokbot.app.ui.components.LocalBotTint
 import dev.rokbot.app.ui.components.RokBotHaptics
 import dev.rokbot.app.ui.components.ShimmerBox
+import dev.rokbot.app.ui.components.SquircleShape
+import dev.rokbot.app.ui.components.SquircleSheetShape
 import dev.rokbot.app.ui.components.rememberRokBotHaptics
 import dev.rokbot.app.ui.components.RokBotLivingAvatar
 import dev.rokbot.app.ui.theme.LocalIsChinese
@@ -547,17 +549,16 @@ fun MessageBubbleView(
                                         if (displayContent.isNotBlank()) {
                                             val findQuery = findHighlights.query.trim()
                                             val isActiveFind = findHighlights.activeEntryId == item.entryId
-                                            SandRichInlineText(
-                                                raw = displayContent,
-                                                style = SandChatType.body(textColor),
+                                            CollapsibleUserMessage(
+                                                entryId = item.entryId,
+                                                displayContent = displayContent,
                                                 textColor = textColor,
                                                 allAgents = allAgents,
                                                 gatewayUrl = gatewayUrl,
                                                 findQuery = findQuery,
                                                 isActiveFindEntry = isActiveFind,
                                                 activeOccurrenceIndex = findHighlights.activeOccurrenceIndex,
-                                                onClickBotChip = onClickBotChip,
-                                                isUserBubble = true
+                                                onClickBotChip = onClickBotChip
                                             )
                                         }
                                         if (hasEditedBadge) {
@@ -2682,7 +2683,7 @@ fun HandoffBannerView(
     }
 
     Surface(
-        shape = RoundedCornerShape(RokBotRadius.card),
+        shape = SquircleShape(RokBotRadius.card),
         color = colors.bgCard,
         border = BorderStroke(
             RokBotSize.border,
@@ -2901,6 +2902,14 @@ fun HandoffBannerView(
 }
 
 @Composable
+fun RichCardBubbleView(
+    item: NormalizedChatItem.RichCard,
+    modifier: Modifier = Modifier
+) {
+    dev.rokbot.app.ui.chat.cards.RichCardView(item = item, modifier = modifier)
+}
+
+@Composable
 fun RoutineSuggestionCardView(
     item: NormalizedChatItem.RoutineSuggestionCard,
     agentId: String,
@@ -2923,7 +2932,7 @@ fun RoutineSuggestionCardView(
     var errorMsg by remember { mutableStateOf<String?>(null) }
 
     Surface(
-        shape = RoundedCornerShape(RokBotRadius.card),
+        shape = SquircleShape(RokBotRadius.card),
         color = colors.bgCard,
         border = BorderStroke(RokBotSize.border, colors.border),
         modifier = Modifier
@@ -3178,7 +3187,7 @@ fun AgentCommChip(
         ModalBottomSheet(
             onDismissRequest = { showExchangeSheet = false },
             containerColor = colors.bgHeader,
-            shape = RoundedCornerShape(topStart = RokBotRadius.sheet, topEnd = RokBotRadius.sheet)
+            shape = SquircleSheetShape()
         ) {
             Column(
                 modifier = Modifier
@@ -3451,4 +3460,81 @@ suspend fun saveMediaBytesToDevice(
         context.contentResolver.openOutputStream(uri)?.use { it.write(bytes) } ?: return@runCatching false
         true
     }.getOrDefault(false)
+}
+
+internal const val USER_MESSAGE_COLLAPSE_MAX_LINES = 10
+
+internal fun shouldCollapseUserMessage(
+    text: String,
+    maxLines: Int = USER_MESSAGE_COLLAPSE_MAX_LINES
+): Boolean {
+    if (text.isBlank()) return false
+    val lines = text.lines()
+    if (lines.size > maxLines) return true
+    val estimatedWrappedLines = lines.sumOf { line ->
+        maxOf(1, (line.length + 39) / 40)
+    }
+    return estimatedWrappedLines > maxLines
+}
+
+internal fun collapseUserMessagePreview(
+    text: String,
+    maxLines: Int = USER_MESSAGE_COLLAPSE_MAX_LINES
+): String {
+    val lines = text.lines()
+    if (lines.size > maxLines) {
+        return lines.take(maxLines).joinToString("\n").trimEnd() + "…"
+    }
+    val maxChars = maxLines * 40
+    return if (text.length > maxChars) text.take(maxChars).trimEnd() + "…" else text
+}
+
+@Composable
+internal fun CollapsibleUserMessage(
+    entryId: String,
+    displayContent: String,
+    textColor: Color,
+    allAgents: List<AgentSummary>,
+    gatewayUrl: String?,
+    findQuery: String,
+    isActiveFindEntry: Boolean,
+    activeOccurrenceIndex: Int,
+    onClickBotChip: ((AgentSummary) -> Unit)? = null
+) {
+    val haptics = rememberRokBotHaptics()
+    val collapsible = remember(displayContent) { shouldCollapseUserMessage(displayContent) }
+    var expanded by remember(entryId) { mutableStateOf(false) }
+    val renderedText = remember(displayContent, collapsible, expanded, findQuery) {
+        if (!collapsible || expanded || findQuery.isNotBlank()) displayContent
+        else collapseUserMessagePreview(displayContent)
+    }
+    Column(modifier = Modifier.animateContentSize(animationSpec = tween(220))) {
+        SandRichInlineText(
+            raw = renderedText,
+            style = SandChatType.body(textColor),
+            textColor = textColor,
+            allAgents = allAgents,
+            gatewayUrl = gatewayUrl,
+            findQuery = findQuery,
+            isActiveFindEntry = isActiveFindEntry,
+            activeOccurrenceIndex = activeOccurrenceIndex,
+            onClickBotChip = onClickBotChip,
+            isUserBubble = true
+        )
+        if (collapsible && findQuery.isBlank()) {
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = if (expanded) tr("收起", "Show less") else tr("展开全部", "Show more"),
+                color = textColor.copy(alpha = 0.78f),
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier
+                    .clickable {
+                        haptics.detent()
+                        expanded = !expanded
+                    }
+                    .padding(vertical = 2.dp)
+            )
+        }
+    }
 }

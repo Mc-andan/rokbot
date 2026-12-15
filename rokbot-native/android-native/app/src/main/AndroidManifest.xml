@@ -14,6 +14,11 @@
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+    <uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED" />
+    <uses-permission
+        android:name="android.permission.READ_EXTERNAL_STORAGE"
+        android:maxSdkVersion="32" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <uses-feature android:name="android.hardware.camera" android:required="false" />
@@ -135,10 +140,6 @@
             android:exported="false" />
 
         <activity
-            android:name="dev.rokbot.nativeapp.PushSettingsActivity"
-            android:exported="false" />
-
-        <activity
             android:name="dev.rokbot.nativeapp.SuggestionsSettingsActivity"
             android:exported="false"
             android:windowSoftInputMode="adjustResize" />
@@ -165,7 +166,7 @@
             android:windowSoftInputMode="adjustResize" />
 
         <activity
-            android:name="dev.rokbot.nativeapp.ShareTargetActivity"
+            android:name="dev.rokbot.app.ShareTargetActivity"
             android:exported="true"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
@@ -213,6 +214,18 @@
                 <action android:name="org.unifiedpush.android.connector.UNREGISTERED" />
                 <action android:name="org.unifiedpush.android.connector.REGISTRATION_FAILED" />
             </intent-filter>
+        </receiver>
+
+        <receiver
+            android:name="dev.rokbot.app.RokBotStatusWidgetProvider"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="dev.rokbot.app.ACTION_REFRESH_STATUS_WIDGET" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/rokbot_status_widget_info" />
         </receiver>
 
         <provider

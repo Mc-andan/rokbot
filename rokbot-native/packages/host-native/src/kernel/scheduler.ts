@@ -47,7 +47,50 @@ export function isValidCron(expr: string): boolean {
   );
 }
 
-export function computeNextCronRunMs(expr: string, fromMs = Date.now()): number | null {
+const DOW_MAP: Record<string, number> = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
+
+function getDatePartsInTimeZone(
+  tsMs: number,
+  timeZone?: string | null,
+): { minute: number; hour: number; day: number; month: number; dow: number } {
+  const tz = typeof timeZone === 'string' && timeZone.trim() ? timeZone.trim() : '';
+  if (tz && tz.toUpperCase() !== 'UTC') {
+    try {
+      const fmt = new Intl.DateTimeFormat('en-US', {
+        timeZone: tz,
+        hourCycle: 'h23',
+        month: 'numeric',
+        day: 'numeric',
+        hour: 'numeric',
+        minute: 'numeric',
+        weekday: 'short',
+      });
+      const parts = fmt.formatToParts(new Date(tsMs));
+      const map: Record<string, string> = {};
+      for (const p of parts) map[p.type] = p.value;
+      const rawHour = Number(map.hour ?? 0);
+      return {
+        minute: Number(map.minute ?? 0),
+        hour: rawHour === 24 ? 0 : rawHour,
+        day: Number(map.day ?? 1),
+        month: Number(map.month ?? 1),
+        dow: DOW_MAP[map.weekday ?? ''] ?? 0,
+      };
+    } catch {
+      // fallback to UTC below when an invalid IANA zone is provided
+    }
+  }
+  const d = new Date(tsMs);
+  return {
+    minute: d.getUTCMinutes(),
+    hour: d.getUTCHours(),
+    day: d.getUTCDate(),
+    month: d.getUTCMonth() + 1,
+    dow: d.getUTCDay(),
+  };
+}
+
+export function computeNextCronRunMs(expr: string, fromMs = Date.now(), timeZone?: string | null): number | null {
   const fields = expr.trim().split(/\s+/);
   if (fields.length !== 5) return null;
   const mins = parseCronField(fields[0]!, 0, 59);
@@ -57,18 +100,12 @@ export function computeNextCronRunMs(expr: string, fromMs = Date.now()): number 
   const dow = parseCronField(fields[4]!, 0, 6);
   if (!mins || !hours || !dom || !months || !dow) return null;
 
-  // Scan minute by minute up to 32 days ahead
+  // Scan minute by minute up to 32 days ahead in the configured timeZone
   let t = Math.floor(fromMs / 60_000) * 60_000 + 60_000;
   const limit = t + 32 * 24 * 60 * 60_000;
   while (t <= limit) {
-    const d = new Date(t);
-    if (
-      mins.has(d.getUTCMinutes()) &&
-      hours.has(d.getUTCHours()) &&
-      dom.has(d.getUTCDate()) &&
-      months.has(d.getUTCMonth() + 1) &&
-      dow.has(d.getUTCDay())
-    ) {
+    const p = getDatePartsInTimeZone(t, timeZone);
+    if (mins.has(p.minute) && hours.has(p.hour) && dom.has(p.day) && months.has(p.month) && dow.has(p.dow)) {
       return t;
     }
     t += 60_000;
@@ -99,7 +136,7 @@ export function verifyWebhookBearer(secret: string, authHeader: string | undefin
   return a.length === b.length && timingSafeEqual(a, b);
 }
 
-export type AutomationTriggerType = 'cron' | 'webhook';
+export type AutomationTriggerType = 'cron' | 'webhook' | 'event' | 'manual';
 
 export interface AutomationTriggerPayloadContext {
   rawBody?: string;
@@ -113,8 +150,14 @@ export type AutomationSummaryRecord = {
   agentId: string;
   name: string;
   triggerType: AutomationTriggerType;
-  schedule: { kind: AutomationTriggerType; cron?: string };
+  schedule: { kind: AutomationTriggerType; cron?: string; timeZone?: string };
   cron: string;
+  timeZone?: string;
+  scheduleMeta?: Record<string, unknown>;
+  triggerPresentation?: string;
+  triggerDescription?: string;
+  eventTrigger?: Record<string, unknown>;
+  deliveryTarget?: string;
   enabled: boolean;
   prompt: string;
   lastRunAt?: number;
@@ -198,6 +241,80 @@ export class AutomationScheduler {
     }
   }
 
+  private insertRun(automationId: string, agentId: string, trigger: string, status: string, startedAtMs: number): string {
+    const runId = `run-${uuid().slice(0, 12)}`;
+    if (this.db.db.open) {
+      try {
+        this.db.db
+          .prepare(
+            `INSERT INTO automation_runs (id, automation_id, agent_id, trigger, status, started_at_ms, finished_at_ms, duration_ms, error, output_preview)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, '')`,
+          )
+          .run(runId, automationId, agentId, trigger, status, startedAtMs, status === 'running' ? null : startedAtMs, status === 'running' ? null : 0);
+      } catch {
+        // ignore concurrent close
+      }
+    }
+    return runId;
+  }
+
+  private finishRun(runId: string, automationId: string, agentId: string, automationName: string, startedAtMs: number, status: 'succeeded' | 'failed', errMsg?: string): void {
+    if (!this.db.db.open) return;
+    const finishedAtMs = Date.now();
+    const durationMs = Math.max(0, finishedAtMs - startedAtMs);
+    try {
+      this.db.db
+        .prepare('UPDATE automation_runs SET status = ?, finished_at_ms = ?, duration_ms = ?, error = ? WHERE id = ?')
+        .run(status, finishedAtMs, durationMs, errMsg ?? null, runId);
+      if (status === 'failed') {
+        const ag = this.db.getAgentRecord(agentId);
+        if (ag) {
+          this.db.addTray({
+            userId: ag.ownerUserId,
+            agentId,
+            category: 'automation_failure',
+            severity: 'error',
+            title: `Routine failed: ${automationName}`,
+            body: errMsg || 'Execution failed',
+            resourceId: automationId,
+            actionLabel: 'Inspect',
+            deepLink: `/agents/${agentId}/automations/${automationId}`,
+          });
+          this.bus.publish('tray', { trays: this.db.listTrays(ag.ownerUserId) }, { ownerUserId: ag.ownerUserId });
+        }
+      }
+    } catch {
+      // ignore concurrent DB cleanup
+    }
+  }
+
+  listRuns(automationId: string, query: { cursor?: string; limit?: number } = {}) {
+    const limit = Math.min(200, Math.max(1, Number(query.limit ?? 30) || 30));
+    const cursor = Number(query.cursor ?? 0) || 0;
+    const totalRow = this.db.db
+      .prepare('SELECT COUNT(*) AS c FROM automation_runs WHERE automation_id = ?')
+      .get(automationId) as { c: number } | undefined;
+    const total = Number(totalRow?.c ?? 0);
+    const rows = this.db.db
+      .prepare('SELECT * FROM automation_runs WHERE automation_id = ? ORDER BY started_at_ms DESC LIMIT ? OFFSET ?')
+      .all(automationId, limit, cursor) as Record<string, unknown>[];
+    const runs = rows.map((r) => ({
+      id: String(r.id),
+      automationId: String(r.automation_id),
+      agentId: String(r.agent_id),
+      trigger: String(r.trigger ?? 'cron'),
+      status: String(r.status ?? 'succeeded'),
+      startedAtMs: Number(r.started_at_ms),
+      finishedAtMs: r.finished_at_ms !== null && r.finished_at_ms !== undefined ? Number(r.finished_at_ms) : null,
+      durationMs: r.duration_ms !== null && r.duration_ms !== undefined ? Number(r.duration_ms) : null,
+      error: r.error ? String(r.error) : null,
+      outputPreview: String(r.output_preview ?? ''),
+      entryId: r.entry_id ? String(r.entry_id) : null,
+    }));
+    const nextCursor = cursor + runs.length < total ? String(cursor + runs.length) : null;
+    return { ok: true, runs, nextCursor, total };
+  }
+
   async tick(now = Date.now()): Promise<number> {
     const due = this.db.db
       .prepare(
@@ -213,12 +330,15 @@ export class AutomationScheduler {
     for (const row of due) {
       const id = String(row.id);
       const agentId = String(row.agent_id);
+      const name = String(row.name ?? 'Routine');
       const cron = String(row.cron);
+      const timeZone = row.time_zone ? String(row.time_zone) : null;
       const prompt = String(row.prompt);
-      const nextRunAtMs = computeNextCronRunMs(cron, now);
+      const nextRunAtMs = computeNextCronRunMs(cron, now, timeZone);
       this.db.db
         .prepare('UPDATE automations SET last_run_at_ms = ?, next_run_at_ms = ?, last_status = ?, updated_at_ms = ? WHERE id = ?')
         .run(now, nextRunAtMs, this.triggerFn ? 'running' : 'ok', now, id);
+      const runId = this.insertRun(id, agentId, 'cron', this.triggerFn ? 'running' : 'succeeded', now);
       this.bus.publish(
         'automations',
         { agentId, automationId: id, lastRunAt: now, nextRunAt: nextRunAtMs, lastStatus: this.triggerFn ? 'running' : 'ok' },
@@ -229,9 +349,11 @@ export class AutomationScheduler {
         void this.triggerFn(agentId, prompt, id).then(
           () => {
             this.updateLastStatus(id, 'ok');
+            this.finishRun(runId, id, agentId, name, now, 'succeeded');
           },
-          () => {
+          (err) => {
             this.updateLastStatus(id, 'error');
+            this.finishRun(runId, id, agentId, name, now, 'failed', err instanceof Error ? err.message : String(err));
           },
         );
       }
@@ -296,8 +418,14 @@ export class AutomationScheduler {
     input: {
       name: string;
       triggerType?: AutomationTriggerType;
-      schedule?: { kind?: string; cron?: string };
+      schedule?: { kind?: string; cron?: string; timeZone?: string };
       cron?: string;
+      timeZone?: string;
+      scheduleMeta?: Record<string, unknown>;
+      triggerPresentation?: string;
+      triggerDescription?: string;
+      eventTrigger?: Record<string, unknown>;
+      deliveryTarget?: string;
       prompt: string;
       enabled?: boolean;
     },
@@ -306,14 +434,16 @@ export class AutomationScheduler {
     const id = uuid();
     const webhookId = uuid();
     const secret = randomBytes(32).toString('hex');
+    const rawKind = input.triggerType ?? input.schedule?.kind;
     const triggerType: AutomationTriggerType =
-      input.triggerType === 'webhook' || input.schedule?.kind === 'webhook' ? 'webhook' : 'cron';
-    const cron = triggerType === 'webhook' ? '' : String(input.cron ?? input.schedule?.cron ?? '').trim();
+      rawKind === 'webhook' || rawKind === 'event' || rawKind === 'manual' ? rawKind : 'cron';
+    const cron = triggerType === 'cron' ? String(input.cron ?? input.schedule?.cron ?? '').trim() : '';
+    const timeZone = input.timeZone ?? input.schedule?.timeZone ?? null;
     if (triggerType === 'cron' && (!cron || !isValidCron(cron))) {
       throw badRequest('invalid cron expression');
     }
     const enabled = input.enabled !== false;
-    const nextRunAtMs = triggerType === 'cron' && enabled ? computeNextCronRunMs(cron, now) : null;
+    const nextRunAtMs = triggerType === 'cron' && enabled ? computeNextCronRunMs(cron, now, timeZone) : null;
 
     const tx = this.db.db.transaction(() => {
       this.db.db
@@ -324,10 +454,31 @@ export class AutomationScheduler {
         .run(webhookId, agentId, id, `${input.name} webhook`, secret, now);
       this.db.db
         .prepare(
-          `INSERT INTO automations (id, agent_id, name, trigger_type, cron, enabled, prompt, last_run_at_ms, next_run_at_ms, last_status, webhook_id, created_at_ms, updated_at_ms)
-           VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, NULL, ?, ?, ?)`,
+          `INSERT INTO automations (
+             id, agent_id, name, trigger_type, cron, time_zone, schedule_meta_json,
+             trigger_presentation, trigger_description, event_trigger_json, delivery_target,
+             enabled, prompt, last_run_at_ms, next_run_at_ms, last_status, webhook_id, created_at_ms, updated_at_ms
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, NULL, ?, ?, ?)`,
         )
-        .run(id, agentId, input.name, triggerType, cron, enabled ? 1 : 0, input.prompt, nextRunAtMs, webhookId, now, now);
+        .run(
+          id,
+          agentId,
+          input.name,
+          triggerType,
+          cron,
+          timeZone,
+          input.scheduleMeta ? JSON.stringify(input.scheduleMeta) : null,
+          input.triggerPresentation ?? null,
+          input.triggerDescription ?? null,
+          input.eventTrigger ? JSON.stringify(input.eventTrigger) : null,
+          input.deliveryTarget ?? null,
+          enabled ? 1 : 0,
+          input.prompt,
+          nextRunAtMs,
+          webhookId,
+          now,
+          now,
+        );
     });
     tx();
 
@@ -342,8 +493,14 @@ export class AutomationScheduler {
     patch: {
       name?: string;
       triggerType?: AutomationTriggerType;
-      schedule?: { kind?: string; cron?: string };
+      schedule?: { kind?: string; cron?: string; timeZone?: string };
       cron?: string;
+      timeZone?: string;
+      scheduleMeta?: Record<string, unknown>;
+      triggerPresentation?: string;
+      triggerDescription?: string;
+      eventTrigger?: Record<string, unknown>;
+      deliveryTarget?: string;
       prompt?: string;
       enabled?: boolean;
     },
@@ -351,19 +508,21 @@ export class AutomationScheduler {
     const cur = this.getAutomation(agentId, automationId);
     if (!cur) return null;
     const now = Date.now();
+    const rawKind = patch.triggerType ?? patch.schedule?.kind;
     const nextTriggerType: AutomationTriggerType =
-      patch.triggerType === 'webhook' || patch.schedule?.kind === 'webhook'
-        ? 'webhook'
-        : patch.triggerType === 'cron' || patch.schedule?.kind === 'cron'
-          ? 'cron'
-          : cur.triggerType;
+      rawKind === 'webhook' || rawKind === 'event' || rawKind === 'manual' || rawKind === 'cron'
+        ? rawKind
+        : cur.triggerType;
+    const nextTimeZone = patch.timeZone ?? patch.schedule?.timeZone ?? cur.timeZone ?? null;
     const nextEnabled = patch.enabled !== undefined ? patch.enabled : cur.enabled;
     let nextCron = '';
     let nextRunAtMs: number | null = null;
-    if (nextTriggerType === 'webhook') {
+    if (nextTriggerType !== 'cron') {
       nextCron = '';
       nextRunAtMs = null;
-      this.ensureInboundWebhookRow(agentId, automationId, patch.name ?? cur.name);
+      if (nextTriggerType === 'webhook') {
+        this.ensureInboundWebhookRow(agentId, automationId, patch.name ?? cur.name);
+      }
     } else {
       const candidateCron = patch.cron !== undefined ? patch.cron : patch.schedule?.cron !== undefined ? patch.schedule.cron : cur.cron;
       nextCron = candidateCron.trim();
@@ -375,25 +534,39 @@ export class AutomationScheduler {
       } else if (
         patch.cron !== undefined ||
         patch.schedule?.cron !== undefined ||
+        patch.timeZone !== undefined ||
         cur.triggerType !== 'cron' ||
         !cur.enabled ||
         cur.nextRunAtMs === null
       ) {
-        nextRunAtMs = computeNextCronRunMs(nextCron, now);
+        nextRunAtMs = computeNextCronRunMs(nextCron, now, nextTimeZone);
       } else {
-        nextRunAtMs = cur.nextRunAtMs ?? computeNextCronRunMs(nextCron, now);
+        nextRunAtMs = cur.nextRunAtMs ?? computeNextCronRunMs(nextCron, now, nextTimeZone);
       }
     }
 
     this.db.db
       .prepare(
-        `UPDATE automations SET name = ?, trigger_type = ?, cron = ?, prompt = ?, enabled = ?, next_run_at_ms = ?, updated_at_ms = ?
+        `UPDATE automations
+         SET name = ?, trigger_type = ?, cron = ?, time_zone = ?,
+             schedule_meta_json = COALESCE(?, schedule_meta_json),
+             trigger_presentation = COALESCE(?, trigger_presentation),
+             trigger_description = COALESCE(?, trigger_description),
+             event_trigger_json = COALESCE(?, event_trigger_json),
+             delivery_target = COALESCE(?, delivery_target),
+             prompt = ?, enabled = ?, next_run_at_ms = ?, updated_at_ms = ?
          WHERE id = ? AND agent_id = ?`,
       )
       .run(
         patch.name ?? cur.name,
         nextTriggerType,
         nextCron,
+        nextTimeZone,
+        patch.scheduleMeta !== undefined ? JSON.stringify(patch.scheduleMeta) : null,
+        patch.triggerPresentation ?? null,
+        patch.triggerDescription ?? null,
+        patch.eventTrigger !== undefined ? JSON.stringify(patch.eventTrigger) : null,
+        patch.deliveryTarget ?? null,
         patch.prompt ?? cur.prompt,
         nextEnabled ? 1 : 0,
         nextRunAtMs,
@@ -469,6 +642,7 @@ export class AutomationScheduler {
     agentId: string,
     automationId: string,
     payloadContext?: AutomationTriggerPayloadContext | string,
+    triggerLabel?: string,
   ): Promise<boolean> {
     const auto = this.getAutomation(agentId, automationId);
     if (!auto) return false;
@@ -479,6 +653,8 @@ export class AutomationScheduler {
       : auto.prompt;
 
     const initialStatus = this.triggerFn ? 'running' : 'ok';
+    const trig = triggerLabel ?? (payloadSummary ? 'webhook' : 'manual');
+    const runId = this.insertRun(automationId, agentId, trig, this.triggerFn ? 'running' : 'succeeded', now);
     this.db.db
       .prepare('UPDATE automations SET last_run_at_ms = ?, last_status = ?, updated_at_ms = ? WHERE id = ?')
       .run(now, initialStatus, now, automationId);
@@ -488,9 +664,11 @@ export class AutomationScheduler {
       try {
         await this.triggerFn(agentId, effectivePrompt, automationId);
         this.updateLastStatus(automationId, 'ok');
+        this.finishRun(runId, automationId, agentId, auto.name, now, 'succeeded');
         this.bus.publish('automations', { agentId, automationId, lastRunAt: now, lastStatus: 'ok' }, { agentId });
       } catch (err) {
         this.updateLastStatus(automationId, 'error');
+        this.finishRun(runId, automationId, agentId, auto.name, now, 'failed', err instanceof Error ? err.message : String(err));
         this.bus.publish('automations', { agentId, automationId, lastRunAt: now, lastStatus: 'error' }, { agentId });
         throw err;
       }
@@ -527,8 +705,27 @@ export class AutomationScheduler {
   }
 
   private mapAutomation(r: Record<string, unknown>): AutomationSummaryRecord {
-    const triggerType: AutomationTriggerType = r.trigger_type === 'webhook' ? 'webhook' : 'cron';
+    const rawType = String(r.trigger_type ?? 'cron');
+    const triggerType: AutomationTriggerType =
+      rawType === 'webhook' || rawType === 'event' || rawType === 'manual' ? rawType : 'cron';
     const cron = String(r.cron ?? '');
+    const timeZone = r.time_zone ? String(r.time_zone) : undefined;
+    let scheduleMeta: Record<string, unknown> | undefined;
+    let eventTrigger: Record<string, unknown> | undefined;
+    try {
+      if (typeof r.schedule_meta_json === 'string' && r.schedule_meta_json) {
+        scheduleMeta = JSON.parse(r.schedule_meta_json) as Record<string, unknown>;
+      }
+    } catch {
+      scheduleMeta = undefined;
+    }
+    try {
+      if (typeof r.event_trigger_json === 'string' && r.event_trigger_json) {
+        eventTrigger = JSON.parse(r.event_trigger_json) as Record<string, unknown>;
+      }
+    } catch {
+      eventTrigger = undefined;
+    }
     const lastStatus =
       r.last_status === 'ok' || r.last_status === 'error' || r.last_status === 'running'
         ? (r.last_status as 'ok' | 'error' | 'running')
@@ -538,8 +735,14 @@ export class AutomationScheduler {
       agentId: String(r.agent_id),
       name: String(r.name),
       triggerType,
-      schedule: { kind: triggerType, ...(cron ? { cron } : {}) },
+      schedule: { kind: triggerType, ...(cron ? { cron } : {}), ...(timeZone ? { timeZone } : {}) },
       cron,
+      ...(timeZone ? { timeZone } : {}),
+      ...(scheduleMeta ? { scheduleMeta } : {}),
+      ...(r.trigger_presentation ? { triggerPresentation: String(r.trigger_presentation) } : {}),
+      ...(r.trigger_description ? { triggerDescription: String(r.trigger_description) } : {}),
+      ...(eventTrigger ? { eventTrigger } : {}),
+      ...(r.delivery_target ? { deliveryTarget: String(r.delivery_target) } : {}),
       enabled: Boolean(r.enabled),
       prompt: String(r.prompt),
       ...(r.last_run_at_ms !== null && r.last_run_at_ms !== undefined

@@ -8,6 +8,7 @@ import { useSessionStore } from './session-store';
 import { useUiStore } from './ui-store';
 
 let activeUnsub: Unsub | null = null;
+let resumeUnsub: Unsub | null = null;
 let storeUnsubRoster: (() => void) | null = null;
 let storeUnsubSession: (() => void) | null = null;
 
@@ -202,7 +203,30 @@ export function startRealtimeSync(): Unsub {
           }
           break;
         }
+        case 'skills-review': {
+          useUiStore.getState().bumpSkillsReviewRevision();
+          break;
+        }
+        case 'voice-transfer': {
+          const toAgentId = env.payload?.toAgentId;
+          const greeting = env.payload?.handoffGreeting;
+          const ui = useUiStore.getState();
+          if (typeof toAgentId === 'string' && toAgentId && ui.voiceCallAgentId) {
+            ui.setVoiceCallAgentId(toAgentId);
+            ui.setVoiceCallMeta({ voiceCallPhase: 'live' });
+            ui.pushToast(
+              typeof greeting === 'string' && greeting
+                ? greeting
+                : `已转接通话 / Call transferred`,
+              'info',
+            );
+          }
+          break;
+        }
         default:
+          if ((env as { channel?: string }).channel === 'task-progress') {
+            useUiStore.getState().bumpTaskProgressRevision();
+          }
           break;
       }
     },
@@ -220,11 +244,27 @@ export function startRealtimeSync(): Unsub {
   });
   syncUnreadBadge();
 
+  const bridge = getDesktopBridge();
+  if (bridge?.power?.onResume) {
+    resumeUnsub = bridge.power.onResume(() => {
+      void useRosterStore.getState().loadAgents();
+      const selected = useRosterStore.getState().selectedAgentId;
+      if (selected) {
+        void useChatStore.getState().refreshTail(selected);
+      }
+      void useOutboxStore.getState().retryAllOnReconnect();
+    });
+  }
+
   activeUnsub = unsub;
   return unsub;
 }
 
 export function stopRealtimeSync(): void {
+  if (resumeUnsub) {
+    resumeUnsub();
+    resumeUnsub = null;
+  }
   if (storeUnsubRoster) {
     storeUnsubRoster();
     storeUnsubRoster = null;

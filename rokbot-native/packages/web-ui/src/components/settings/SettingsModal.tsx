@@ -193,6 +193,18 @@ export const SettingsModal: React.FC = () => {
   const closeSettings = useUiStore((s) => s.closeSettings);
   const lang = useSessionStore((s) => s.lang);
 
+  React.useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        closeSettings();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, closeSettings]);
+
   if (!open) return null;
 
   const currentItem = resolveNavItem(active);

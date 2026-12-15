@@ -1060,3 +1060,114 @@ body,
     animation: none !important;
   }
 }
+
+/* ==========================================================================
+   Wave 3 Sand 4-Tier Visual Depth, Electron Frameless & gO Geometry
+   ========================================================================== */
+
+:root {
+  --rok-surface-sidebar: var(--rok-bg-chrome);
+  --rok-surface-chrome: var(--rok-bg-chrome);
+  --rok-surface-pane: var(--rok-bg-paper);
+  --rok-surface-elevated: #FFFFFF;
+  --rok-hairline-ring: rgba(0, 0, 0, 0.08);
+  --rok-hairline-strong: rgba(0, 0, 0, 0.14);
+  --rok-sheen-top: rgba(255, 255, 255, 0.65);
+  --rok-shadow-floating: 0 18px 46px rgba(0, 0, 0, 0.14), 0 2px 8px rgba(0, 0, 0, 0.06);
+  --rok-shadow-card: 0 2px 10px rgba(0, 0, 0, 0.05), 0 0 0 1px var(--rok-hairline-ring);
+  --rok-shadow-composer: 0 12px 32px rgba(0, 0, 0, 0.09), 0 1px 3px rgba(0, 0, 0, 0.04);
+  --rok-shadow-popover: 0 14px 36px rgba(0, 0, 0, 0.16), 0 0 0 1px var(--rok-hairline-ring);
+  --rok-radius-xs: 6px;
+  --rok-radius-sm: 10px;
+  --rok-radius-md: 14px;
+  --rok-radius-lg: 18px;
+  --rok-radius-xl: 22px;
+  --rok-radius-xxl: 28px;
+}
+
+[data-theme="dark"] {
+  --rok-surface-sidebar: #161618;
+  --rok-surface-chrome: #1E1E20;
+  --rok-surface-pane: #141416;
+  --rok-surface-elevated: #232327;
+  --rok-hairline-ring: rgba(255, 255, 255, 0.10);
+  --rok-hairline-strong: rgba(255, 255, 255, 0.16);
+  --rok-sheen-top: rgba(255, 255, 255, 0.08);
+  --rok-shadow-floating: 0 20px 50px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(255, 255, 255, 0.08);
+  --rok-shadow-card: 0 4px 14px rgba(0, 0, 0, 0.32), 0 0 0 1px var(--rok-hairline-ring);
+  --rok-shadow-composer: 0 14px 36px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(255, 255, 255, 0.08);
+  --rok-shadow-popover: 0 18px 44px rgba(0, 0, 0, 0.6), 0 0 0 1px rgba(255, 255, 255, 0.10);
+}
+
+/* Electron frameless titlebar drag & no-drag zones + macOS corner smoothing */
+.rok-titlebar-drag {
+  -webkit-app-region: drag;
+  user-select: none;
+}
+
+.rok-titlebar-no-drag,
+.rok-titlebar-drag button,
+.rok-titlebar-drag a,
+.rok-titlebar-drag input,
+.rok-titlebar-drag select,
+.rok-titlebar-drag textarea,
+.rok-titlebar-drag [role="button"] {
+  -webkit-app-region: no-drag;
+}
+
+.rok-desktop-frameless-pad {
+  padding-left: 78px;
+}
+
+.rok-squircle {
+  -electron-corner-smoothing: 60%;
+}
+
+/* Sand 4-tier depth surfaces */
+.rok-tier-sidebar {
+  background-color: var(--rok-surface-sidebar, var(--rok-bg-chrome));
+}
+
+.rok-tier-chrome {
+  background-color: var(--rok-surface-chrome, var(--rok-bg-chrome));
+  box-shadow: inset 0 1px 0 var(--rok-sheen-top);
+}
+
+.rok-tier-pane {
+  background-color: var(--rok-surface-pane, var(--rok-bg-paper));
+}
+
+.rok-tier-elevated {
+  background-color: var(--rok-surface-elevated, var(--rok-bg-card));
+  box-shadow: var(--rok-shadow-card);
+  border: 1px solid var(--rok-hairline-ring);
+  -electron-corner-smoothing: 60%;
+}
+
+/* gO message typography & Sand botTint variable surface */
+.rok-go-bubble {
+  font-size: 15px;
+  line-height: 22px;
+  -electron-corner-smoothing: 60%;
+}
+
+.rok-bot-tint {
+  background-color: color-mix(in srgb, var(--rok-bot-accent, #5E5CE6) 11%, var(--sand-transcript-bubble-agent-fill, #F2F2F7));
+  border-color: color-mix(in srgb, var(--rok-bot-accent, #5E5CE6) 24%, transparent);
+}
+
+[data-theme="dark"] .rok-bot-tint {
+  background-color: color-mix(in srgb, var(--rok-bot-accent, #5E5CE6) 16%, var(--sand-transcript-bubble-agent-fill, #1E1E24));
+  border-color: color-mix(in srgb, var(--rok-bot-accent, #5E5CE6) 30%, transparent);
+}
+
+/* CSS Custom Highlight API find matches */
+::highlight(rok-find-match) {
+  background-color: rgba(255, 214, 10, 0.35);
+  color: inherit;
+}
+
+::highlight(rok-find-active) {
+  background-color: rgba(255, 149, 0, 0.72);
+  color: #0B0B0B;
+}

@@ -47,7 +47,11 @@ afterEach(async () => {
 describe('R7 Desktop Native Parity — Multi-Account Isolation', () => {
   it('generates isolated desktop-acct-<24hex> deviceIds and keys same-Host admin + member accounts without collision', async () => {
     const dir = await makeTmp('rokbot-r7-acct-');
-    const store = new CredentialStore({ filePath: path.join(dir, 'accounts.json'), cipher: makePlainCipher() });
+    const store = new CredentialStore({
+      filePath: path.join(dir, 'accounts.json'),
+      cipher: makePlainCipher(),
+      allowUnencryptedFallback: true,
+    });
 
     const generated = generateAccountClientDeviceId();
     expect(generated).toMatch(/^desktop-acct-[0-9a-f]{24}$/);
@@ -336,7 +340,11 @@ describe('R7 Desktop Native Parity — Runtime Prefs, Updater, IPC Abort & 4-Cat
 
   it('supports updater tracks (stable | beta), autoUpdateWhenIdle, and staged lifecycle', async () => {
     const dir = await makeTmp('rokbot-r7-upd-');
-    const store = new CredentialStore({ filePath: path.join(dir, 'accounts.json'), cipher: makePlainCipher() });
+    const store = new CredentialStore({
+      filePath: path.join(dir, 'accounts.json'),
+      cipher: makePlainCipher(),
+      allowUnencryptedFallback: true,
+    });
     const hostBridge = new HostBridge({ store, platform: 'darwin', clientDeviceId: 'cli-1' });
 
     const seenUrls: string[] = [];
@@ -375,7 +383,11 @@ describe('R7 Desktop Native Parity — Runtime Prefs, Updater, IPC Abort & 4-Cat
 
   it('aborts in-flight requests by requestId and returns 4-category Network Diagnostics', async () => {
     const dir = await makeTmp('rokbot-r7-net-');
-    const store = new CredentialStore({ filePath: path.join(dir, 'accounts.json'), cipher: makePlainCipher() });
+    const store = new CredentialStore({
+      filePath: path.join(dir, 'accounts.json'),
+      cipher: makePlainCipher(),
+      allowUnencryptedFallback: true,
+    });
     await store.upsertAccount({
       gatewayUrl: 'http://127.0.0.1:18990',
       deviceId: 'dev-1',

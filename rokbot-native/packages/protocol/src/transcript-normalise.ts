@@ -6,6 +6,7 @@ import {
   type ApprovalType,
   type FormField,
   type FormTranscriptEntry,
+  type RenderCardTranscriptEntry,
   type SendMessageTranscriptEntry,
   type TolerantTranscriptEntry,
   type WidgetStep,
@@ -30,9 +31,10 @@ const NON_DELETABLE_KINDS = new Set([
   'form',
   'handoff',
   'subagent',
+  'render-card',
 ]);
 
-const CHAT_ENTRY_KINDS = new Set(['message', 'send-message', 'user-attachment', 'approval', 'form']);
+const CHAT_ENTRY_KINDS = new Set(['message', 'send-message', 'user-attachment', 'approval', 'form', 'render-card']);
 const QUESTION_SUPERSEDED_MS = 120_000;
 
 function readRecord(val: unknown): Record<string, unknown> | undefined {
@@ -226,6 +228,28 @@ export function normaliseTranscriptEntry(
       resolved,
       ...(send.respondedValue !== undefined ? { value: send.respondedValue } : {}),
       ...(send.formResolution !== undefined ? { resolution: send.formResolution } : {}),
+    };
+    return normalised;
+  }
+
+  if (msgType === 'render-card' || readRecord(send.message.card)) {
+    const card = readRecord(send.message.card) ?? readRecord(send.message);
+    const cardType = readString(card, 'cardType') ?? readString(send.message, 'cardType') ?? 'mcp-app';
+    const data = readRecord(card?.data) ?? {};
+    const normalised: RenderCardTranscriptEntry = {
+      id: send.id,
+      ...(send.seq !== undefined ? { seq: send.seq } : {}),
+      timestampMs: send.timestampMs,
+      ...(send.batchId !== undefined ? { batchId: send.batchId } : {}),
+      ...(send.clientNonce !== undefined ? { clientNonce: send.clientNonce } : {}),
+      kind: 'render-card',
+      cardType,
+      ...(readString(card, 'title') ?? readString(send.message, 'title')
+        ? { title: readString(card, 'title') ?? readString(send.message, 'title') }
+        : {}),
+      ...(readString(card, 'subtitle') ? { subtitle: readString(card, 'subtitle') } : {}),
+      ...(readString(card, 'summary') ? { summary: readString(card, 'summary') } : {}),
+      data,
     };
     return normalised;
   }

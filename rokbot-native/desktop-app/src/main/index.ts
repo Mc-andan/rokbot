@@ -9,29 +9,31 @@ import {
   nativeImage,
   nativeTheme,
   Notification,
+  powerMonitor,
   protocol,
   safeStorage,
   screen,
   shell,
   systemPreferences,
-  type Tray,
+  type WebContents,
 } from 'electron';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import type {
+  DesktopAppCommand,
+  DesktopBootSnapshot,
   DesktopDeepLink,
   DesktopMenuCommand,
   DesktopNotificationPreferences,
-  DesktopPairRequest,
   DesktopPlatform,
+  DesktopSwipeDirection,
   DesktopUpdatePreferences,
-  HostRequest,
-  LocalToolPermissionMode,
-  SoundName,
+  WindowStateSnapshot,
 } from '../shared/desktop-bridge.js';
 import { IPC } from '../shared/ipc-channels.js';
 import { handleCanvasProtocolRequest, mimeTypeForPath } from './canvas-protocol.js';
 import { probeCodexCli } from './codex-bridge.js';
+import { attachWebContentsContextMenu, showProgrammaticContextMenu } from './context-menu.js';
 import { CredentialStore } from './credential-store.js';
 import {
   CUA_PLUGIN_ID,
@@ -42,6 +44,7 @@ import {
 import { findDeepLinkInArgv, parseDeepLink } from './deep-link.js';
 import { DesktopRuntimeSettingsStore } from './desktop-settings.js';
 import { createClientDeviceId, HostBridge } from './host-bridge.js';
+import { createSecureIpcRegistrar, IPC_ARG_SCHEMAS, type SenderValidationOptions } from './ipc-security.js';
 import { executeLocalCommand } from './local-exec.js';
 import { LocalPermissionStore } from './local-permissions.js';
 import {
@@ -54,9 +57,22 @@ import {
 import { PluginHost } from './plugin-sdk.js';
 import { readSoundBase64 } from './sound-assets.js';
 import { TailcatManager } from './tailcat.js';
-import { createTrayController, installApplicationMenu, resolveIconAsset } from './tray-menu.js';
-import { UpdaterController } from './updater.js';
-import { WindowStateStore } from './window-state.js';
+import {
+  createTrayController,
+  installApplicationMenu,
+  resolveIconAsset,
+  type TrayController,
+} from './tray-menu.js';
+import { UPDATE_CHECK_INTERVAL_MS, UpdaterController } from './updater.js';
+import {
+  buildFramelessChromeOptions,
+  buildPopoutWindowOptions,
+  buildRendererAppUrl,
+  buildSpotlightWindowOptions,
+  getSurfaceBackgroundColor,
+  getTitleBarOverlayOptions,
+  WindowStateStore,
+} from './window-state.js';
 
 protocol.registerSchemesAsPrivileged([
   {
@@ -124,6 +140,49 @@ function isAllowedExternalUrl(raw: string): boolean {
   }
 }
 
+function getActiveDisplayWorkArea() {
+  try {
+    const pt = screen.getCursorScreenPoint();
+    return screen.getDisplayNearestPoint(pt).workArea;
+  } catch {
+    return screen.getPrimaryDisplay().workArea;
+  }
+}
+
+function navigateWebContentsHistory(contents: WebContents, direction: 'back' | 'forward'): boolean {
+  if (contents.isDestroyed()) return false;
+  const navHist = (contents as unknown as {
+    navigationHistory?: {
+      canGoBack?: () => boolean;
+      canGoForward?: () => boolean;
+      goBack?: () => void;
+      goForward?: () => void;
+    };
+  }).navigationHistory;
+
+  if (direction === 'back') {
+    if (navHist?.canGoBack?.()) {
+      navHist.goBack?.();
+      return true;
+    }
+    if (contents.canGoBack()) {
+      contents.goBack();
+      return true;
+    }
+    return false;
+  }
+
+  if (navHist?.canGoForward?.()) {
+    navHist.goForward?.();
+    return true;
+  }
+  if (contents.canGoForward()) {
+    contents.goForward();
+    return true;
+  }
+  return false;
+}
+
 async function main(): Promise<void> {
   if (process.env.ROKBOT_USER_DATA_DIR?.trim()) {
     app.setPath('userData', path.resolve(process.env.ROKBOT_USER_DATA_DIR.trim()));
@@ -147,14 +206,47 @@ async function main(): Promise<void> {
   app.setAsDefaultProtocolClient('rokbot-local');
 
   let mainWindow: BrowserWindow | null = null;
-  let tray: Tray | null = null;
+  let spotlightWindow: BrowserWindow | null = null;
+  const popoutWindows = new Map<string, BrowserWindow>();
+  let trayController: TrayController | null = null;
   let isQuitting = false;
   let pendingDeepLink: DesktopDeepLink | null = null;
+  let currentBadgeCount = 0;
+  let currentViewingAgentId: string | null = null;
+  let latestHostStreamOpen = true;
+  let blurIdleTimer: ReturnType<typeof setTimeout> | null = null;
 
   const initialArgLink = findDeepLinkInArgv(process.argv);
   if (initialArgLink) {
     pendingDeepLink = parseDeepLink(initialArgLink);
   }
+
+  const broadcastToAllRenderers = (channel: string, ...args: unknown[]) => {
+    for (const win of BrowserWindow.getAllWindows()) {
+      if (!win.isDestroyed()) {
+        win.webContents.send(channel, ...args);
+      }
+    }
+  };
+
+  const getWindowStateSnapshot = (win: BrowserWindow | null): WindowStateSnapshot => ({
+    isMaximized: win && !win.isDestroyed() ? win.isMaximized() : false,
+    isFullscreen: win && !win.isDestroyed() ? win.isFullScreen() : false,
+    isFocused: win && !win.isDestroyed() ? win.isFocused() : false,
+    platform: desktopPlatform(),
+  });
+
+  const pushWindowState = (win: BrowserWindow | null) => {
+    if (!win || win.isDestroyed()) return;
+    win.webContents.send(IPC.WINDOW_STATE_CHANGED, getWindowStateSnapshot(win));
+  };
+
+  const showAndFocusMainWindow = () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.show();
+    mainWindow.focus();
+  };
 
   app.on('open-url', (event, url) => {
     event.preventDefault();
@@ -189,10 +281,10 @@ async function main(): Promise<void> {
     ])) ?? resolveAssetsRoot();
 
   const soundsDir = path.join(assetsDir, 'sounds');
+  // Fail-closed safeStorage credential store (no plaintext fallback in production).
   const credentialStore = new CredentialStore({
     filePath: path.join(userDataDir, 'accounts.json'),
     cipher: safeStorage,
-    allowUnencryptedFallback: true,
   });
   await credentialStore.load();
 
@@ -246,20 +338,53 @@ async function main(): Promise<void> {
     }
   };
 
+  let cuaDriverRef: CuaDriver | null = null;
+  let updaterRef: UpdaterController | null = null;
+
+  const syncTrayStatus = () => {
+    if (!trayController) return;
+    const updState = updaterRef?.getState();
+    const cuaStopped = cuaDriverRef?.isEmergencyStopped() ?? false;
+    const isUpdating = updState?.status === 'checking' || updState?.status === 'downloading';
+    const needsAttention =
+      cuaStopped ||
+      currentBadgeCount > 0 ||
+      updState?.status === 'available' ||
+      updState?.status === 'downloaded' ||
+      updState?.status === 'error' ||
+      !latestHostStreamOpen;
+
+    const status = isUpdating ? 'updating' : needsAttention ? 'attention' : 'connected';
+    let detail: string | undefined;
+    if (updState?.status === 'downloading') detail = 'Downloading update';
+    else if (updState?.status === 'downloaded') detail = `Ready: v${updState.latestVersion ?? ''}`.trim();
+    else if (updState?.status === 'available') detail = `Update v${updState.latestVersion ?? ''}`.trim();
+    else if (cuaStopped) detail = 'CUA Halted';
+    else if (!latestHostStreamOpen) detail = 'Reconnecting';
+
+    trayController.updateState({
+      status,
+      detail,
+      updateAvailable: Boolean(updState?.available),
+      updateReadyToInstall: updState?.status === 'downloaded',
+      badgeCount: currentBadgeCount,
+    });
+  };
+
   const hostBridge = new HostBridge({
     store: credentialStore,
     platform: desktopPlatform(),
     clientDeviceId,
     clientVersion: app.getVersion(),
     onConnectionChange: (state) => {
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.webContents.send(IPC.HOST_CONNECTION_STATE, state);
+      if (state.stream === 'events') {
+        latestHostStreamOpen = state.state === 'open';
+        syncTrayStatus();
       }
+      broadcastToAllRenderers(IPC.HOST_CONNECTION_STATE, state);
     },
     onEvent: (stream, event) => {
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.webContents.send(IPC.HOST_STREAM_EVENT, { stream, event });
-      }
+      broadcastToAllRenderers(IPC.HOST_STREAM_EVENT, { stream, event });
       if (!isHeadlessSmoke) {
         const decisions = notificationDecider.evaluateHostEvent(stream, event);
         for (const decision of decisions) {
@@ -268,7 +393,8 @@ async function main(): Promise<void> {
       }
     },
     onAuthInvalid: () => {
-      // Renderer observes 401 via host.request / host.rpc or connection state; keep credentials intact until user removes.
+      latestHostStreamOpen = false;
+      syncTrayStatus();
     },
   });
 
@@ -290,7 +416,13 @@ async function main(): Promise<void> {
       }
     },
     onRelaunch: relaunchDesktop,
+    onStateChange: (info) => {
+      broadcastToAllRenderers(IPC.APP_UPDATE_STATE_CHANGED, info);
+      syncTrayStatus();
+    },
   });
+  updaterRef = updater;
+  await updater.getPreferences();
 
   const openHostAdminConsole = async (): Promise<boolean> => {
     const active = await credentialStore.getActiveAccount();
@@ -301,8 +433,31 @@ async function main(): Promise<void> {
     return true;
   };
 
+  const getOpenAtLogin = (): boolean => {
+    try {
+      const info = app.getLoginItemSettings();
+      if (typeof info?.openAtLogin === 'boolean') {
+        return info.openAtLogin;
+      }
+    } catch {
+      // fallback to stored pref
+    }
+    return runtimeSettingsStore.getOpenAtLogin();
+  };
+
+  const setOpenAtLogin = async (enabled: boolean): Promise<boolean> => {
+    const next = await runtimeSettingsStore.setOpenAtLogin(enabled);
+    try {
+      app.setLoginItemSettings({ openAtLogin: next });
+    } catch {
+      // ignore on unsupported platforms/headless environments
+    }
+    return next;
+  };
+
   const applyBadgeCount = (count: number) => {
     const safeCount = Number.isFinite(count) ? Math.max(0, Math.floor(count)) : 0;
+    currentBadgeCount = safeCount;
     if (process.platform === 'darwin') {
       app.setBadgeCount(safeCount);
       app.dock?.setBadge(safeCount > 0 ? (safeCount > 99 ? '99+' : String(safeCount)) : '');
@@ -313,30 +468,33 @@ async function main(): Promise<void> {
       const img = png ? nativeImage.createFromBuffer(png) : null;
       mainWindow.setOverlayIcon(img, safeCount > 0 ? String(safeCount) : '');
     }
+    syncTrayStatus();
   };
 
-  const applyTitleBarOverlayTone = (tone: 'light' | 'dark') => {
-    if (!mainWindow || mainWindow.isDestroyed()) return;
-    const bg = tone === 'dark' ? '#141414' : '#FCFCFC';
-    const fg = tone === 'dark' ? '#F5F5F7' : '#141414';
-    mainWindow.setBackgroundColor(bg);
-    const maybeOverlay = mainWindow as unknown as {
-      setTitleBarOverlay?: (opts: { color: string; symbolColor: string }) => void;
+  const applyTitleBarOverlayToneToWindow = (win: BrowserWindow | null, tone: 'light' | 'dark') => {
+    if (!win || win.isDestroyed()) return;
+    const overlay = getTitleBarOverlayOptions(tone === 'dark');
+    win.setBackgroundColor(overlay.color);
+    const maybeOverlay = win as unknown as {
+      setTitleBarOverlay?: (opts: { color: string; symbolColor: string; height: number }) => void;
     };
     if (typeof maybeOverlay.setTitleBarOverlay === 'function') {
       try {
-        maybeOverlay.setTitleBarOverlay({ color: bg, symbolColor: fg });
+        maybeOverlay.setTitleBarOverlay(overlay);
       } catch {
         // Ignore on platforms where titleBarOverlay is not enabled.
       }
     }
   };
 
-  const showAndFocusMainWindow = () => {
-    if (!mainWindow || mainWindow.isDestroyed()) return;
-    if (mainWindow.isMinimized()) mainWindow.restore();
-    mainWindow.show();
-    mainWindow.focus();
+  const applyTitleBarOverlayTone = (tone: 'light' | 'dark') => {
+    applyTitleBarOverlayToneToWindow(mainWindow, tone);
+    for (const popout of popoutWindows.values()) {
+      applyTitleBarOverlayToneToWindow(popout, tone);
+    }
+    if (spotlightWindow && !spotlightWindow.isDestroyed()) {
+      spotlightWindow.setBackgroundColor(getSurfaceBackgroundColor(tone === 'dark'));
+    }
   };
 
   await app.whenReady();
@@ -356,11 +514,11 @@ async function main(): Promise<void> {
       shell,
     }),
     onStatusChange: (snap) => {
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.webContents.send(IPC.CUA_STATUS_CHANGED, snap);
-      }
+      broadcastToAllRenderers(IPC.CUA_STATUS_CHANGED, snap);
+      syncTrayStatus();
     },
   });
+  cuaDriverRef = cuaDriver;
 
   const cuaRelay = new CuaHostRelay({
     driver: cuaDriver,
@@ -371,6 +529,18 @@ async function main(): Promise<void> {
   });
 
   const webDistDir = await resolveWebDistDir();
+
+  const resolveBaseAppUrl = (): string => {
+    const devUrl = process.env.ROKBOT_WEB_URL?.trim();
+    if (devUrl && isAllowedExternalUrl(devUrl)) {
+      return devUrl;
+    }
+    return 'rokbot-app://app/index.html';
+  };
+
+  const getSenderOptions = (): SenderValidationOptions => ({
+    devUrl: process.env.ROKBOT_WEB_URL?.trim() || null,
+  });
 
   // Register rokbot-app:// for packaged/local web UI dist assets.
   protocol.handle('rokbot-app', async (request) => {
@@ -392,7 +562,6 @@ async function main(): Promise<void> {
         headers: { 'Content-Type': mimeTypeForPath(target) },
       });
     } catch {
-      // SPA fallback to index.html for unknown routes without file extension.
       if (!path.extname(safeRel)) {
         try {
           target = path.join(webDistDir, 'index.html');
@@ -458,142 +627,403 @@ async function main(): Promise<void> {
     }),
   );
 
-  // Wire IPC handlers before creating the window.
-  ipcMain.handle(IPC.NAV_CONSUME_DEEP_LINK, () => {
+  const preloadPath = path.join(__dirname, '..', 'preload', 'index.cjs');
+  const windowIcon = nativeImage.createFromPath(resolveIconAsset(assetsDir, 'rokbot-icon-256.png'));
+
+  const attachWindowNavigationAndState = (win: BrowserWindow) => {
+    win.on('maximize', () => pushWindowState(win));
+    win.on('unmaximize', () => pushWindowState(win));
+    win.on('enter-full-screen', () => pushWindowState(win));
+    win.on('leave-full-screen', () => pushWindowState(win));
+    win.on('focus', () => pushWindowState(win));
+    win.on('blur', () => pushWindowState(win));
+
+    // macOS 3-finger horizontal trackpad swipe navigation
+    win.on('swipe', (_event, direction) => {
+      if (win.isDestroyed()) return;
+      const dir = direction as DesktopSwipeDirection;
+      win.webContents.send(IPC.NAV_SWIPE, dir);
+      if (dir === 'left') {
+        navigateWebContentsHistory(win.webContents, 'back');
+      } else if (dir === 'right') {
+        navigateWebContentsHistory(win.webContents, 'forward');
+      }
+    });
+
+    // Windows/Linux mouse back/forward buttons
+    win.on('app-command', (_event, cmd) => {
+      if (win.isDestroyed()) return;
+      if (cmd === 'browser-backward' || cmd === 'browser-forward') {
+        win.webContents.send(IPC.NAV_APP_COMMAND, cmd as DesktopAppCommand);
+        navigateWebContentsHistory(win.webContents, cmd === 'browser-backward' ? 'back' : 'forward');
+      }
+    });
+
+    win.webContents.setWindowOpenHandler(({ url }) => {
+      if (isAllowedExternalUrl(url)) {
+        void shell.openExternal(url);
+      }
+      return { action: 'deny' };
+    });
+  };
+
+  const openPopoutWindow = async (agentId: string): Promise<boolean> => {
+    const cleanId = agentId.trim();
+    if (!cleanId) return false;
+
+    const existing = popoutWindows.get(cleanId);
+    if (existing && !existing.isDestroyed()) {
+      if (existing.isMinimized()) existing.restore();
+      existing.show();
+      existing.focus();
+      return true;
+    }
+
+    const opts = buildPopoutWindowOptions(
+      desktopPlatform(),
+      nativeTheme.shouldUseDarkColors,
+      getActiveDisplayWorkArea(),
+    );
+
+    const popout = new BrowserWindow({
+      ...opts,
+      title: `RokBot — ${cleanId}`,
+      icon: windowIcon.isEmpty() ? undefined : windowIcon,
+      webPreferences: {
+        preload: preloadPath,
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+        spellcheck: runtimeSettingsStore.get().spellCheckEnabled,
+      },
+    });
+
+    popoutWindows.set(cleanId, popout);
+    popout.webContents.session.setSpellCheckerEnabled(runtimeSettingsStore.get().spellCheckEnabled);
+    attachWindowNavigationAndState(popout);
+
+    popout.once('ready-to-show', () => {
+      if (!popout.isDestroyed() && !isHeadlessSmoke) {
+        popout.show();
+        popout.focus();
+      }
+    });
+
+    popout.on('closed', () => {
+      popoutWindows.delete(cleanId);
+    });
+
+    const url = buildRendererAppUrl(resolveBaseAppUrl(), { popout: '1', agentId: cleanId });
+    await popout.loadURL(url);
+    return true;
+  };
+
+  const ensureSpotlightWindow = async (): Promise<BrowserWindow> => {
+    if (spotlightWindow && !spotlightWindow.isDestroyed()) {
+      return spotlightWindow;
+    }
+
+    const opts = buildSpotlightWindowOptions(nativeTheme.shouldUseDarkColors, getActiveDisplayWorkArea());
+    const win = new BrowserWindow({
+      ...opts,
+      title: 'RokBot Spotlight',
+      icon: windowIcon.isEmpty() ? undefined : windowIcon,
+      webPreferences: {
+        preload: preloadPath,
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+        spellcheck: runtimeSettingsStore.get().spellCheckEnabled,
+      },
+    });
+
+    spotlightWindow = win;
+    attachWindowNavigationAndState(win);
+
+    win.on('blur', () => {
+      if (!win.isDestroyed() && win.isVisible()) {
+        win.hide();
+      }
+    });
+
+    win.on('close', (event) => {
+      if (!isQuitting) {
+        event.preventDefault();
+        win.hide();
+      }
+    });
+
+    win.on('closed', () => {
+      if (spotlightWindow === win) {
+        spotlightWindow = null;
+      }
+    });
+
+    const url = buildRendererAppUrl(resolveBaseAppUrl(), { spotlight: '1' });
+    await win.loadURL(url);
+    return win;
+  };
+
+  const toggleSpotlight = async (): Promise<boolean> => {
+    if (spotlightWindow && !spotlightWindow.isDestroyed() && spotlightWindow.isVisible()) {
+      spotlightWindow.hide();
+      return false;
+    }
+    const win = await ensureSpotlightWindow();
+    const centered = buildSpotlightWindowOptions(nativeTheme.shouldUseDarkColors, getActiveDisplayWorkArea());
+    win.setBounds({ x: centered.x, y: centered.y, width: centered.width, height: centered.height });
+    win.show();
+    win.focus();
+    return true;
+  };
+
+  const hideSpotlight = (): boolean => {
+    if (spotlightWindow && !spotlightWindow.isDestroyed() && spotlightWindow.isVisible()) {
+      spotlightWindow.hide();
+      return true;
+    }
+    return false;
+  };
+
+  // Global native right-click context menu on all non-canvas webContents.
+  app.on('web-contents-created', (_event, contents) => {
+    attachWebContentsContextMenu(contents, {
+      getActiveAgentId: (wc) => {
+        for (const [aid, pw] of popoutWindows.entries()) {
+          if (!pw.isDestroyed() && pw.webContents === wc) return aid;
+        }
+        return currentViewingAgentId;
+      },
+      onOpenPopout: (agentId) => {
+        void openPopoutWindow(agentId).catch(() => undefined);
+      },
+      allowInspect: !app.isPackaged || process.env.ROKBOT_ENABLE_INSPECT === '1',
+    });
+  });
+
+  // Wire sender-validated + Zod-validated IPC handlers before creating windows.
+  const secureIpc = createSecureIpcRegistrar(ipcMain, getSenderOptions);
+
+  secureIpc.onSync(IPC.BOOT_SNAPSHOT_SYNC, (event): DesktopBootSnapshot => {
+    const senderWin = BrowserWindow.fromWebContents(event.sender);
+    let windowRole: 'main' | 'popout' | 'spotlight' = 'main';
+    let popoutAgentId: string | null = null;
+    if (senderWin && senderWin === spotlightWindow) {
+      windowRole = 'spotlight';
+    } else if (senderWin) {
+      for (const [aid, pw] of popoutWindows.entries()) {
+        if (!pw.isDestroyed() && pw === senderWin) {
+          windowRole = 'popout';
+          popoutAgentId = aid;
+          break;
+        }
+      }
+    }
+
+    return {
+      windowState: getWindowStateSnapshot(senderWin ?? mainWindow),
+      appVersion: app.getVersion(),
+      platform: desktopPlatform(),
+      updateState: updater.getState(),
+      preferences: {
+        runtime: runtimeSettingsStore.get(),
+        notifications: notificationDecider.getPreferences(),
+        update: updater.getPreferencesSync(),
+        openAtLogin: getOpenAtLogin(),
+      },
+      activeAccountId: credentialStore.getActiveAccountIdSync(),
+      windowRole,
+      popoutAgentId,
+    };
+  });
+
+  secureIpc.handle(IPC.NAV_CONSUME_DEEP_LINK, () => {
     const link = pendingDeepLink;
     pendingDeepLink = null;
     return link;
   });
+  secureIpc.handle(IPC.NAV_GO_BACK, (event) => navigateWebContentsHistory(event.sender, 'back'));
+  secureIpc.handle(IPC.NAV_GO_FORWARD, (event) => navigateWebContentsHistory(event.sender, 'forward'));
 
-  ipcMain.handle(IPC.APP_INFO, () => ({
+  secureIpc.handle(IPC.APP_INFO, () => ({
     version: app.getVersion(),
     platform: process.platform,
     arch: process.arch,
     locale: app.getLocale(),
   }));
 
-  ipcMain.handle(IPC.APP_CHECK_UPDATES, () => updater.checkForUpdates());
-  ipcMain.handle(IPC.APP_INSTALL_UPDATE, () => updater.installUpdate());
-  ipcMain.handle(IPC.APP_GET_UPDATE_PREFS, () => updater.getPreferences());
-  ipcMain.handle(IPC.APP_SET_UPDATE_PREFS, (_event, patch: Partial<DesktopUpdatePreferences>) =>
-    updater.setPreferences(patch ?? {}),
+  secureIpc.handle(IPC.APP_CHECK_UPDATES, () => updater.checkForUpdates());
+  secureIpc.handle(IPC.APP_DOWNLOAD_UPDATE, () => updater.downloadUpdate());
+  secureIpc.handle(IPC.APP_INSTALL_UPDATE, () => updater.installUpdate());
+  secureIpc.handle(IPC.APP_GET_UPDATE_STATE, () => updater.getState());
+  secureIpc.handle(IPC.APP_GET_UPDATE_PREFS, () => updater.getPreferences());
+  secureIpc.handleValidated(
+    IPC.APP_SET_UPDATE_PREFS,
+    IPC_ARG_SCHEMAS[IPC.APP_SET_UPDATE_PREFS],
+    (_event, patch: Partial<DesktopUpdatePreferences>) => updater.setPreferences(patch),
   );
-  ipcMain.handle(IPC.APP_DISMISS_UPDATE_RESTART, () => {
+  secureIpc.handle(IPC.APP_DISMISS_UPDATE_RESTART, () => {
     updater.dismissRestart();
   });
-  ipcMain.handle(IPC.APP_QUIT_AND_INSTALL_UPDATE, () => updater.quitAndInstall());
+  secureIpc.handle(IPC.APP_QUIT_AND_INSTALL_UPDATE, () => updater.quitAndInstall());
 
-  ipcMain.handle(IPC.APP_GET_RUNTIME_PREFS, () => runtimeSettingsStore.get());
-  ipcMain.handle(IPC.APP_SET_SPELLCHECK, async (_event, enabled: boolean) => {
-    const next = await runtimeSettingsStore.setSpellCheckEnabled(Boolean(enabled));
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.webContents.session.setSpellCheckerEnabled(next.spellCheckEnabled);
-    }
-    return next;
-  });
-  ipcMain.handle(IPC.APP_SET_HW_ACCEL, (_event, enabled: boolean) =>
-    runtimeSettingsStore.setHardwareAccelerationEnabled(Boolean(enabled)),
+  secureIpc.handle(IPC.APP_GET_RUNTIME_PREFS, () => runtimeSettingsStore.get());
+  secureIpc.handleValidated(
+    IPC.APP_SET_SPELLCHECK,
+    IPC_ARG_SCHEMAS[IPC.APP_SET_SPELLCHECK],
+    async (_event, enabled: boolean) => {
+      const next = await runtimeSettingsStore.setSpellCheckEnabled(enabled);
+      for (const win of BrowserWindow.getAllWindows()) {
+        if (!win.isDestroyed()) {
+          win.webContents.session.setSpellCheckerEnabled(next.spellCheckEnabled);
+        }
+      }
+      return next;
+    },
   );
-  ipcMain.handle(IPC.APP_RELAUNCH, () => {
+  secureIpc.handleValidated(
+    IPC.APP_SET_HW_ACCEL,
+    IPC_ARG_SCHEMAS[IPC.APP_SET_HW_ACCEL],
+    (_event, enabled: boolean) => runtimeSettingsStore.setHardwareAccelerationEnabled(enabled),
+  );
+  secureIpc.handle(IPC.APP_GET_OPEN_AT_LOGIN, () => getOpenAtLogin());
+  secureIpc.handleValidated(
+    IPC.APP_SET_OPEN_AT_LOGIN,
+    IPC_ARG_SCHEMAS[IPC.APP_SET_OPEN_AT_LOGIN],
+    (_event, enabled: boolean) => setOpenAtLogin(enabled),
+  );
+  secureIpc.handle(IPC.APP_RELAUNCH, () => {
     relaunchDesktop();
   });
-  ipcMain.handle(IPC.APP_OPEN_HOST_ADMIN, () => openHostAdminConsole());
-
-  ipcMain.handle(IPC.APP_OPEN_EXTERNAL, async (_event, rawUrl: string) => {
-    if (!isAllowedExternalUrl(rawUrl)) {
-      throw new Error('Only http(s) URLs may be opened externally');
-    }
-    await shell.openExternal(rawUrl);
-  });
-
-  ipcMain.on(IPC.ACCOUNTS_ACTIVE_ID_SYNC, (event) => {
-    event.returnValue = credentialStore.getActiveAccountIdSync();
-  });
-
-  ipcMain.handle(IPC.ACCOUNTS_LIST, () => credentialStore.listAccounts());
-  ipcMain.handle(IPC.ACCOUNTS_ACTIVE, () => credentialStore.getActiveAccount());
-
-  ipcMain.handle(IPC.ACCOUNTS_PAIR, async (_event, req: DesktopPairRequest) => {
-    const account = await hostBridge.pair(req);
-    notificationDecider.resetAccountState();
-    mainWindow?.webContents.send(IPC.ACCOUNTS_CHANGED, account);
-    if ((await localPermissions.getPermission()) !== 'never') {
-      void cuaRelay.registerNow().catch(() => undefined);
-      cuaRelay.start();
-    }
-    return account;
-  });
-
-  ipcMain.handle(IPC.ACCOUNTS_SWITCH, async (_event, id: string) => {
-    const account = await credentialStore.switchActive(id);
-    notificationDecider.resetAccountState();
-    applyBadgeCount(0);
-    hostBridge.restartStreams();
-    mainWindow?.webContents.send(IPC.ACCOUNTS_CHANGED, account);
-    if ((await localPermissions.getPermission()) !== 'never') {
-      void cuaRelay.registerNow().catch(() => undefined);
-      cuaRelay.start();
-    }
-    return account;
-  });
-
-  ipcMain.handle(IPC.ACCOUNTS_REMOVE, async (_event, id: string) => {
-    const nextActive = await credentialStore.removeAccount(id);
-    notificationDecider.resetAccountState();
-    applyBadgeCount(0);
-    hostBridge.restartStreams();
-    mainWindow?.webContents.send(IPC.ACCOUNTS_CHANGED, nextActive);
-    if (!nextActive) cuaRelay.stop();
-  });
-
-  ipcMain.handle(IPC.HOST_REQUEST, (_event, req: HostRequest) => hostBridge.request(req));
-  ipcMain.handle(IPC.HOST_ABORT, (_event, requestId: string) => hostBridge.abortRequest(requestId));
-  ipcMain.handle(IPC.HOST_RPC, (_event, method: string, args: unknown) => hostBridge.rpc(method, args));
-  ipcMain.handle(IPC.HOST_RESOLVE_VNC_URL, (_event, vncPath: string) => hostBridge.resolveVncUrl(vncPath));
-  ipcMain.handle(IPC.HOST_NETWORK_DIAGNOSTICS, () => hostBridge.runNetworkDiagnostics());
-
-  ipcMain.handle(IPC.HOST_STREAM_SUBSCRIBE, (_event, args: { stream: 'events' | 'notifications'; channels?: string[] }) => {
-    hostBridge.ensureStream(args.stream, args.channels);
-  });
-  ipcMain.handle(IPC.HOST_STREAM_UNSUBSCRIBE, (_event, args: { stream: 'events' | 'notifications' }) => {
-    hostBridge.stopStream(args.stream);
-  });
-
-  ipcMain.handle(
-    IPC.NOTIFY_SHOW,
-    async (_event, n: { title: string; body?: string; agentId?: string; sound?: SoundName | null; silent?: boolean }) => {
-      const decision = notificationDecider.decide({
-        kind: 'notification',
-        agentId: n.agentId,
-        title: n.title,
-        body: n.body,
-        soundOverride: n.sound,
-        forceSilent: n.silent === true,
-      });
-      if (!decision) return;
-      await dispatchNativeNotification(decision);
+  secureIpc.handle(IPC.APP_OPEN_HOST_ADMIN, () => openHostAdminConsole());
+  secureIpc.handleValidated(
+    IPC.APP_OPEN_EXTERNAL,
+    IPC_ARG_SCHEMAS[IPC.APP_OPEN_EXTERNAL],
+    async (_event, rawUrl: string) => {
+      if (!isAllowedExternalUrl(rawUrl)) {
+        throw new Error('Only http(s) URLs may be opened externally');
+      }
+      await shell.openExternal(rawUrl);
     },
   );
 
-  ipcMain.handle(IPC.NOTIFY_PLAY_SOUND, async (_event, name: SoundName) => {
+  secureIpc.onSync(IPC.ACCOUNTS_ACTIVE_ID_SYNC, () => credentialStore.getActiveAccountIdSync());
+  secureIpc.handle(IPC.ACCOUNTS_LIST, () => credentialStore.listAccounts());
+  secureIpc.handle(IPC.ACCOUNTS_ACTIVE, () => credentialStore.getActiveAccount());
+
+  secureIpc.handleValidated(
+    IPC.ACCOUNTS_PAIR,
+    IPC_ARG_SCHEMAS[IPC.ACCOUNTS_PAIR],
+    async (_event, req) => {
+      const account = await hostBridge.pair(req);
+      notificationDecider.resetAccountState();
+      broadcastToAllRenderers(IPC.ACCOUNTS_CHANGED, account);
+      if ((await localPermissions.getPermission()) !== 'never') {
+        void cuaRelay.registerNow().catch(() => undefined);
+        cuaRelay.start();
+      }
+      return account;
+    },
+  );
+
+  secureIpc.handleValidated(
+    IPC.ACCOUNTS_SWITCH,
+    IPC_ARG_SCHEMAS[IPC.ACCOUNTS_SWITCH],
+    async (_event, id) => {
+      const account = await credentialStore.switchActive(id);
+      notificationDecider.resetAccountState();
+      applyBadgeCount(0);
+      hostBridge.restartStreams();
+      broadcastToAllRenderers(IPC.ACCOUNTS_CHANGED, account);
+      if ((await localPermissions.getPermission()) !== 'never') {
+        void cuaRelay.registerNow().catch(() => undefined);
+        cuaRelay.start();
+      }
+      return account;
+    },
+  );
+
+  secureIpc.handleValidated(
+    IPC.ACCOUNTS_REMOVE,
+    IPC_ARG_SCHEMAS[IPC.ACCOUNTS_REMOVE],
+    async (_event, id) => {
+      const nextActive = await credentialStore.removeAccount(id);
+      notificationDecider.resetAccountState();
+      applyBadgeCount(0);
+      hostBridge.restartStreams();
+      broadcastToAllRenderers(IPC.ACCOUNTS_CHANGED, nextActive);
+      if (!nextActive) cuaRelay.stop();
+    },
+  );
+
+  secureIpc.handleValidated(IPC.HOST_REQUEST, IPC_ARG_SCHEMAS[IPC.HOST_REQUEST], (_event, req) =>
+    hostBridge.request(req),
+  );
+  secureIpc.handleValidated(IPC.HOST_ABORT, IPC_ARG_SCHEMAS[IPC.HOST_ABORT], (_event, requestId) =>
+    hostBridge.abortRequest(requestId),
+  );
+  secureIpc.handleValidatedTuple(IPC.HOST_RPC, IPC_ARG_SCHEMAS[IPC.HOST_RPC], (_event, method, args) =>
+    hostBridge.rpc(method, args),
+  );
+  secureIpc.handleValidated(
+    IPC.HOST_RESOLVE_VNC_URL,
+    IPC_ARG_SCHEMAS[IPC.HOST_RESOLVE_VNC_URL],
+    (_event, vncPath) => hostBridge.resolveVncUrl(vncPath),
+  );
+  secureIpc.handle(IPC.HOST_NETWORK_DIAGNOSTICS, () => hostBridge.runNetworkDiagnostics());
+
+  secureIpc.handleValidated(
+    IPC.HOST_STREAM_SUBSCRIBE,
+    IPC_ARG_SCHEMAS[IPC.HOST_STREAM_SUBSCRIBE],
+    (_event, args) => {
+      hostBridge.ensureStream(args.stream, args.channels);
+    },
+  );
+  secureIpc.handleValidated(
+    IPC.HOST_STREAM_UNSUBSCRIBE,
+    IPC_ARG_SCHEMAS[IPC.HOST_STREAM_UNSUBSCRIBE],
+    (_event, args) => {
+      hostBridge.stopStream(args.stream);
+    },
+  );
+
+  secureIpc.handleValidated(IPC.NOTIFY_SHOW, IPC_ARG_SCHEMAS[IPC.NOTIFY_SHOW], async (_event, n) => {
+    const decision = notificationDecider.decide({
+      kind: 'notification',
+      agentId: n.agentId,
+      title: n.title,
+      body: n.body,
+      soundOverride: n.sound,
+      forceSilent: n.silent === true,
+    });
+    if (!decision) return;
+    await dispatchNativeNotification(decision);
+  });
+
+  secureIpc.handleValidated(IPC.NOTIFY_PLAY_SOUND, IPC_ARG_SCHEMAS[IPC.NOTIFY_PLAY_SOUND], async (_event, name) => {
     const playedNative = await playSoundNative(soundsDir, name, desktopPlatform()).catch(() => false);
     if (playedNative) return '';
     return readSoundBase64(soundsDir, name);
   });
 
-  ipcMain.handle(IPC.NOTIFY_SET_BADGE, (_event, count: number) => {
+  secureIpc.handleValidated(IPC.NOTIFY_SET_BADGE, IPC_ARG_SCHEMAS[IPC.NOTIFY_SET_BADGE], (_event, count) => {
     applyBadgeCount(count);
   });
 
-  ipcMain.handle(IPC.NOTIFY_GET_PREFS, () => notificationPrefsStore.load());
-  ipcMain.handle(IPC.NOTIFY_SET_PREFS, async (_event, patch: Partial<DesktopNotificationPreferences>) => {
-    const next = await notificationPrefsStore.update(patch ?? {});
-    notificationDecider.setPreferences(next);
-    return next;
-  });
-  ipcMain.handle(IPC.NOTIFY_GET_PERMISSION, () => (Notification.isSupported() ? 'granted' : 'denied'));
-  ipcMain.handle(IPC.NOTIFY_REQUEST_PERMISSION, () => (Notification.isSupported() ? 'granted' : 'denied'));
-  ipcMain.handle(IPC.NOTIFY_OPEN_SETTINGS, async () => {
+  secureIpc.handle(IPC.NOTIFY_GET_PREFS, () => notificationPrefsStore.load());
+  secureIpc.handleValidated(
+    IPC.NOTIFY_SET_PREFS,
+    IPC_ARG_SCHEMAS[IPC.NOTIFY_SET_PREFS],
+    async (_event, patch: Partial<DesktopNotificationPreferences>) => {
+      const next = await notificationPrefsStore.update(patch);
+      notificationDecider.setPreferences(next);
+      broadcastToAllRenderers(IPC.NOTIFY_PREFS_CHANGED, next);
+      return next;
+    },
+  );
+  secureIpc.handle(IPC.NOTIFY_GET_PERMISSION, () => (Notification.isSupported() ? 'granted' : 'denied'));
+  secureIpc.handle(IPC.NOTIFY_REQUEST_PERMISSION, () => (Notification.isSupported() ? 'granted' : 'denied'));
+  secureIpc.handle(IPC.NOTIFY_OPEN_SETTINGS, async () => {
     if (process.platform === 'darwin') {
       await shell.openExternal('x-apple.systempreferences:com.apple.Notifications-Settings.extension');
       return true;
@@ -605,119 +1035,201 @@ async function main(): Promise<void> {
     return false;
   });
 
-  ipcMain.on(IPC.WINDOW_MINIMIZE, () => mainWindow?.minimize());
-  ipcMain.on(IPC.WINDOW_TOGGLE_MAXIMIZE, () => {
-    if (!mainWindow) return;
-    if (mainWindow.isMaximized()) mainWindow.unmaximize();
-    else mainWindow.maximize();
+  secureIpc.on(IPC.WINDOW_MINIMIZE, (event) => {
+    const win = BrowserWindow.fromWebContents(event.sender) ?? mainWindow;
+    win?.minimize();
   });
-  ipcMain.on(IPC.WINDOW_CLOSE, () => mainWindow?.close());
-  ipcMain.on(IPC.WINDOW_SET_THEME_SOURCE, (_event, source: 'light' | 'dark' | 'system') => {
-    if (source === 'light' || source === 'dark' || source === 'system') {
-      nativeTheme.themeSource = source;
-      applyTitleBarOverlayTone(nativeTheme.shouldUseDarkColors ? 'dark' : 'light');
-    }
+  secureIpc.on(IPC.WINDOW_TOGGLE_MAXIMIZE, (event) => {
+    const win = BrowserWindow.fromWebContents(event.sender) ?? mainWindow;
+    if (!win) return;
+    if (win.isMaximized()) win.unmaximize();
+    else win.maximize();
   });
-  ipcMain.on(IPC.WINDOW_SET_TITLEBAR_OVERLAY_TONE, (_event, tone: 'light' | 'dark') => {
-    if (tone === 'light' || tone === 'dark') {
-      applyTitleBarOverlayTone(tone);
-    }
+  secureIpc.on(IPC.WINDOW_CLOSE, (event) => {
+    const win = BrowserWindow.fromWebContents(event.sender) ?? mainWindow;
+    win?.close();
   });
-  ipcMain.on(IPC.WINDOW_SET_VIEWING_AGENT, (_event, agentId: string | null) => {
-    notificationDecider.setViewingAgent(typeof agentId === 'string' ? agentId : null);
+  secureIpc.on(IPC.WINDOW_SHOW, (event) => {
+    const win = BrowserWindow.fromWebContents(event.sender) ?? mainWindow;
+    if (!win || win.isDestroyed()) return;
+    if (win.isMinimized()) win.restore();
+    win.show();
   });
-
-  ipcMain.handle(
-    IPC.FILES_SAVE,
-    async (_event, req: { defaultName: string; dataBase64: string; filters?: { name: string; extensions: string[] }[] }) => {
-      if (!mainWindow || mainWindow.isDestroyed()) return null;
-      const result = await dialog.showSaveDialog(mainWindow, {
-        defaultPath: req.defaultName,
-        filters: req.filters,
-      });
-      if (result.canceled || !result.filePath) return null;
-      await fs.writeFile(result.filePath, Buffer.from(req.dataBase64, 'base64'));
-      return result.filePath;
+  secureIpc.on(IPC.WINDOW_HIDE, (event) => {
+    const win = BrowserWindow.fromWebContents(event.sender) ?? mainWindow;
+    if (!win || win.isDestroyed()) return;
+    win.hide();
+  });
+  secureIpc.on(IPC.WINDOW_FOCUS, (event) => {
+    const win = BrowserWindow.fromWebContents(event.sender) ?? mainWindow;
+    if (!win || win.isDestroyed()) return;
+    if (win.isMinimized()) win.restore();
+    win.show();
+    win.focus();
+  });
+  secureIpc.onValidated(
+    IPC.WINDOW_SET_FULLSCREEN,
+    IPC_ARG_SCHEMAS[IPC.WINDOW_SET_FULLSCREEN],
+    (event, fullscreen) => {
+      const win = BrowserWindow.fromWebContents(event.sender) ?? mainWindow;
+      if (!win || win.isDestroyed()) return;
+      win.setFullScreen(fullscreen);
     },
   );
+  secureIpc.handle(IPC.WINDOW_GET_STATE, (event) => {
+    const win = BrowserWindow.fromWebContents(event.sender) ?? mainWindow;
+    return getWindowStateSnapshot(win);
+  });
+  secureIpc.onValidated(
+    IPC.WINDOW_SET_THEME_SOURCE,
+    IPC_ARG_SCHEMAS[IPC.WINDOW_SET_THEME_SOURCE],
+    (_event, source) => {
+      nativeTheme.themeSource = source;
+      applyTitleBarOverlayTone(nativeTheme.shouldUseDarkColors ? 'dark' : 'light');
+    },
+  );
+  secureIpc.onValidated(
+    IPC.WINDOW_SET_TITLEBAR_OVERLAY_TONE,
+    IPC_ARG_SCHEMAS[IPC.WINDOW_SET_TITLEBAR_OVERLAY_TONE],
+    (_event, tone) => {
+      applyTitleBarOverlayTone(tone);
+    },
+  );
+  secureIpc.onValidated(
+    IPC.WINDOW_SET_VIEWING_AGENT,
+    IPC_ARG_SCHEMAS[IPC.WINDOW_SET_VIEWING_AGENT],
+    (_event, agentId) => {
+      currentViewingAgentId = agentId;
+      notificationDecider.setViewingAgent(agentId);
+    },
+  );
+  secureIpc.handleValidated(IPC.WINDOW_OPEN_POPOUT, IPC_ARG_SCHEMAS[IPC.WINDOW_OPEN_POPOUT], (_event, agentId) =>
+    openPopoutWindow(agentId),
+  );
+  secureIpc.handle(IPC.WINDOW_TOGGLE_SPOTLIGHT, () => toggleSpotlight());
+  secureIpc.handle(IPC.WINDOW_HIDE_SPOTLIGHT, () => hideSpotlight());
+  secureIpc.handleValidated(
+    IPC.WINDOW_SHOW_CONTEXT_MENU,
+    IPC_ARG_SCHEMAS[IPC.WINDOW_SHOW_CONTEXT_MENU],
+    (event, req) =>
+      showProgrammaticContextMenu(event.sender, req, {
+        getActiveAgentId: () => currentViewingAgentId,
+        onOpenPopout: (agentId) => {
+          void openPopoutWindow(agentId).catch(() => undefined);
+        },
+        allowInspect: !app.isPackaged || process.env.ROKBOT_ENABLE_INSPECT === '1',
+      }),
+  );
 
-  ipcMain.handle(IPC.EXEC_RUN, (_event, req) =>
+  secureIpc.handleValidated(IPC.FILES_SAVE, IPC_ARG_SCHEMAS[IPC.FILES_SAVE], async (event, req) => {
+    const win = BrowserWindow.fromWebContents(event.sender) ?? mainWindow;
+    if (!win || win.isDestroyed()) return null;
+    const result = await dialog.showSaveDialog(win, {
+      defaultPath: req.defaultName,
+      filters: req.filters,
+    });
+    if (result.canceled || !result.filePath) return null;
+    await fs.writeFile(result.filePath, Buffer.from(req.dataBase64, 'base64'));
+    return result.filePath;
+  });
+
+  secureIpc.handleValidated(IPC.EXEC_RUN, IPC_ARG_SCHEMAS[IPC.EXEC_RUN], (_event, req) =>
     executeLocalCommand(req, { userDataDir, permissionStore: localPermissions }),
   );
 
-  ipcMain.handle(IPC.LOCAL_TOOL_GET_PERMISSION, () => localPermissions.getPermission());
-  ipcMain.handle(IPC.LOCAL_TOOL_SET_PERMISSION, async (_event, mode: LocalToolPermissionMode) => {
-    const next = await localPermissions.setPermission(mode);
-    if (next === 'never') {
-      cuaRelay.stop();
-    } else if (await credentialStore.getActiveAccount()) {
-      void cuaRelay.registerNow().catch(() => undefined);
-      cuaRelay.start();
-    }
-    void hostBridge
-      .rpc('setHostSettings', { localToolPermission: next, localToolPermissionMachineId: clientDeviceId })
-      .catch(() => undefined);
-    return next;
-  });
-  ipcMain.handle(IPC.LOCAL_TOOL_RECORD_APPROVAL, (_event, input) => localPermissions.recordApproval(input));
-  ipcMain.handle(IPC.LOCAL_TOOL_CLEAR_APPROVALS, () => localPermissions.clearApprovals());
-  ipcMain.handle(IPC.LOCAL_TOOL_LIST_STANDING_GRANTS, () => localPermissions.listStandingGrants());
-
-  ipcMain.handle(IPC.PLUGINS_LIST, () => [
-    cuaDriver.listPluginDescriptor(),
-    ...pluginHost.listPublic(),
-  ]);
-  ipcMain.handle(IPC.PLUGINS_CALL_TOOL, (_event, pluginId: string, tool: string, input: unknown) => {
-    if (pluginId === CUA_PLUGIN_ID) {
-      return cuaDriver.executeCommand(tool, (input && typeof input === 'object' ? input : {}) as Record<string, unknown>);
-    }
-    return pluginHost.callTool(pluginId, tool, input);
-  });
-  ipcMain.handle(IPC.PLUGINS_RUN_ACTION, (_event, pluginId: string, actionId: string, payload?: unknown) => {
-    if (pluginId === CUA_PLUGIN_ID) {
-      if (actionId === 'emergency-stop') return cuaDriver.emergencyStop('plugin-action');
-      if (actionId === 'reset-emergency-stop') return cuaDriver.resetEmergencyStop();
-      if (actionId === 'toggle') {
-        const next = Boolean((payload as { enabled?: boolean } | undefined)?.enabled);
-        return cuaDriver.setEnabled(next);
+  secureIpc.handle(IPC.LOCAL_TOOL_GET_PERMISSION, () => localPermissions.getPermission());
+  secureIpc.handleValidated(
+    IPC.LOCAL_TOOL_SET_PERMISSION,
+    IPC_ARG_SCHEMAS[IPC.LOCAL_TOOL_SET_PERMISSION],
+    async (_event, mode) => {
+      const next = await localPermissions.setPermission(mode);
+      if (next === 'never') {
+        cuaRelay.stop();
+      } else if (await credentialStore.getActiveAccount()) {
+        void cuaRelay.registerNow().catch(() => undefined);
+        cuaRelay.start();
       }
-      return cuaDriver.getStatus();
-    }
-    return pluginHost.runAction(pluginId, actionId, payload);
-  });
+      void hostBridge
+        .rpc('setHostSettings', { localToolPermission: next, localToolPermissionMachineId: clientDeviceId })
+        .catch(() => undefined);
+      return next;
+    },
+  );
+  secureIpc.handleValidated(
+    IPC.LOCAL_TOOL_RECORD_APPROVAL,
+    IPC_ARG_SCHEMAS[IPC.LOCAL_TOOL_RECORD_APPROVAL],
+    (_event, input) => localPermissions.recordApproval(input),
+  );
+  secureIpc.handle(IPC.LOCAL_TOOL_CLEAR_APPROVALS, () => localPermissions.clearApprovals());
+  secureIpc.handle(IPC.LOCAL_TOOL_LIST_STANDING_GRANTS, () => localPermissions.listStandingGrants());
 
-  ipcMain.handle(IPC.CUA_STATUS, () => cuaDriver.getStatus());
-  ipcMain.handle(IPC.CUA_SET_ENABLED, async (_event, enabled: boolean) => {
+  secureIpc.handle(IPC.PLUGINS_LIST, () => [cuaDriver.listPluginDescriptor(), ...pluginHost.listPublic()]);
+  secureIpc.handleValidatedTuple(
+    IPC.PLUGINS_CALL_TOOL,
+    IPC_ARG_SCHEMAS[IPC.PLUGINS_CALL_TOOL],
+    (_event, pluginId, tool, input) => {
+      if (pluginId === CUA_PLUGIN_ID) {
+        return cuaDriver.executeCommand(tool, (input && typeof input === 'object' ? input : {}) as Record<string, unknown>);
+      }
+      return pluginHost.callTool(pluginId, tool, input);
+    },
+  );
+  secureIpc.handleValidatedTuple(
+    IPC.PLUGINS_RUN_ACTION,
+    IPC_ARG_SCHEMAS[IPC.PLUGINS_RUN_ACTION],
+    (_event, pluginId, actionId, payload) => {
+      if (pluginId === CUA_PLUGIN_ID) {
+        if (actionId === 'emergency-stop') return cuaDriver.emergencyStop('plugin-action');
+        if (actionId === 'reset-emergency-stop') return cuaDriver.resetEmergencyStop();
+        if (actionId === 'toggle') {
+          const next = Boolean((payload as { enabled?: boolean } | undefined)?.enabled);
+          return cuaDriver.setEnabled(next);
+        }
+        return cuaDriver.getStatus();
+      }
+      return pluginHost.runAction(pluginId, actionId, payload);
+    },
+  );
+
+  secureIpc.handle(IPC.CUA_STATUS, () => cuaDriver.getStatus());
+  secureIpc.handleValidated(IPC.CUA_SET_ENABLED, IPC_ARG_SCHEMAS[IPC.CUA_SET_ENABLED], async (_event, enabled) => {
     const snap = await cuaDriver.setEnabled(enabled);
     void cuaRelay.registerNow().catch(() => undefined);
     return snap;
   });
-  ipcMain.handle(IPC.CUA_DISPLAYS, () => cuaDriver.getDisplays());
-  ipcMain.handle(IPC.CUA_PERMISSIONS, () => cuaDriver.getPermissions());
-  ipcMain.handle(IPC.CUA_OPEN_PERMISSION_SETTINGS, (_event, kind: 'screenRecording' | 'accessibility') =>
-    cuaDriver.openPermissionSettings(kind),
+  secureIpc.handle(IPC.CUA_DISPLAYS, () => cuaDriver.getDisplays());
+  secureIpc.handle(IPC.CUA_PERMISSIONS, () => cuaDriver.getPermissions());
+  secureIpc.handleValidated(
+    IPC.CUA_OPEN_PERMISSION_SETTINGS,
+    IPC_ARG_SCHEMAS[IPC.CUA_OPEN_PERMISSION_SETTINGS],
+    (_event, kind) => cuaDriver.openPermissionSettings(kind),
   );
-  ipcMain.handle(IPC.CUA_EXECUTE, (_event, actionOrTool: string, args?: Record<string, unknown>) =>
-    cuaDriver.executeCommand(actionOrTool, args ?? {}),
+  secureIpc.handleValidatedTuple(
+    IPC.CUA_EXECUTE,
+    IPC_ARG_SCHEMAS[IPC.CUA_EXECUTE],
+    (_event, actionOrTool, args) => cuaDriver.executeCommand(actionOrTool, args ?? {}),
   );
-  ipcMain.handle(IPC.CUA_SCREENSHOT, (_event, opts?: Record<string, unknown>) =>
+  secureIpc.handleValidated(IPC.CUA_SCREENSHOT, IPC_ARG_SCHEMAS[IPC.CUA_SCREENSHOT], (_event, opts) =>
     cuaDriver.executeCommand('cua_screenshot', opts ?? {}),
   );
-  ipcMain.handle(IPC.CUA_UI_TREE, (_event, opts?: Record<string, unknown>) =>
+  secureIpc.handleValidated(IPC.CUA_UI_TREE, IPC_ARG_SCHEMAS[IPC.CUA_UI_TREE], (_event, opts) =>
     cuaDriver.executeCommand('cua_ui_tree', opts ?? {}),
   );
-  ipcMain.handle(IPC.CUA_ACTION_LOG, () => cuaDriver.getActionLog());
-  ipcMain.handle(IPC.CUA_EMERGENCY_STOP, (_event, reason?: string) => cuaDriver.emergencyStop(reason));
-  ipcMain.handle(IPC.CUA_RESET_EMERGENCY_STOP, () => cuaDriver.resetEmergencyStop());
+  secureIpc.handle(IPC.CUA_ACTION_LOG, () => cuaDriver.getActionLog());
+  secureIpc.handleValidated(IPC.CUA_EMERGENCY_STOP, IPC_ARG_SCHEMAS[IPC.CUA_EMERGENCY_STOP], (_event, reason) =>
+    cuaDriver.emergencyStop(reason),
+  );
+  secureIpc.handle(IPC.CUA_RESET_EMERGENCY_STOP, () => cuaDriver.resetEmergencyStop());
 
-  ipcMain.handle(IPC.CODEX_STATUS, () => probeCodexCli());
+  secureIpc.handle(IPC.CODEX_STATUS, () => probeCodexCli());
 
   await pluginHost.reload();
   await tailcat.start();
 
+  // Multi-display bounds clamping via screen.getAllDisplays() on restore.
   const displays = screen.getAllDisplays().map((d) => d.workArea);
   const bounds = await windowStateStore.load(displays);
-  const windowIcon = nativeImage.createFromPath(resolveIconAsset(assetsDir, 'rokbot-icon-256.png'));
+  const chromeOpts = buildFramelessChromeOptions(desktopPlatform(), nativeTheme.shouldUseDarkColors);
 
   mainWindow = new BrowserWindow({
     x: bounds.x,
@@ -727,11 +1239,11 @@ async function main(): Promise<void> {
     minWidth: 520,
     minHeight: 480,
     show: false,
-    backgroundColor: nativeTheme.shouldUseDarkColors ? '#141414' : '#FCFCFC',
     title: 'RokBot',
     icon: windowIcon.isEmpty() ? undefined : windowIcon,
+    ...chromeOpts,
     webPreferences: {
-      preload: path.join(__dirname, '..', 'preload', 'index.cjs'),
+      preload: preloadPath,
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
@@ -741,8 +1253,7 @@ async function main(): Promise<void> {
 
   mainWindow.webContents.session.setSpellCheckerEnabled(runtimeSettingsStore.get().spellCheckEnabled);
 
-  // Ensure reverse proxies in front of the active Host cannot block embedded /vnc/* noVNC iframes
-  // with X-Frame-Options while keeping framing protection intact for all other origins/paths.
+  // Strip X-Frame-Options ONLY for active Host /vnc/* subFrames.
   mainWindow.webContents.session.webRequest.onHeadersReceived((details, callback) => {
     const responseHeaders = details.responseHeaders;
     if (details.resourceType !== 'subFrame' || !responseHeaders) {
@@ -799,32 +1310,41 @@ async function main(): Promise<void> {
 
   mainWindow.on('resize', scheduleBoundsSave);
   mainWindow.on('move', scheduleBoundsSave);
+  attachWindowNavigationAndState(mainWindow);
+
   mainWindow.on('focus', () => {
+    if (blurIdleTimer) {
+      clearTimeout(blurIdleTimer);
+      blurIdleTimer = null;
+    }
     hostBridge.setForeground(true);
     notificationDecider.setWindowFocused(true);
     mainWindow?.webContents.send(IPC.WINDOW_FOCUS_CHANGED, true);
   });
+
   mainWindow.on('blur', () => {
     hostBridge.setForeground(false);
     notificationDecider.setWindowFocused(false);
     mainWindow?.webContents.send(IPC.WINDOW_FOCUS_CHANGED, false);
-    void updater.onAppIdle().catch(() => undefined);
+    // Debounced idle guard: do not trigger update relaunch when switching to Spotlight/Popout/dialogs.
+    if (blurIdleTimer) clearTimeout(blurIdleTimer);
+    blurIdleTimer = setTimeout(() => {
+      blurIdleTimer = null;
+      const anyFocused = BrowserWindow.getAllWindows().some((w) => !w.isDestroyed() && w.isFocused());
+      if (!anyFocused) {
+        void updater.onAppIdle().catch(() => undefined);
+      }
+    }, 1500);
+    blurIdleTimer.unref?.();
   });
 
   // Tray residency: closing the window hides to tray unless quitting (disabled in smoke mode).
   mainWindow.on('close', (event) => {
     persistBounds();
-    if (!isQuitting && !isHeadlessSmoke && tray) {
+    if (!isQuitting && !isHeadlessSmoke && trayController) {
       event.preventDefault();
       mainWindow?.hide();
     }
-  });
-
-  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    if (isAllowedExternalUrl(url)) {
-      void shell.openExternal(url);
-    }
-    return { action: 'deny' };
   });
 
   const emitMenuCommand = (cmd: DesktopMenuCommand) => {
@@ -844,10 +1364,25 @@ async function main(): Promise<void> {
     });
   };
 
+  const triggerCheckForUpdates = () => {
+    const state = updater.getState();
+    if (state.status === 'downloaded') {
+      void updater.quitAndInstall();
+    } else if (state.available && state.downloadUrl) {
+      void updater.downloadUpdate();
+    } else {
+      void updater.checkForUpdates();
+    }
+  };
+
   if (!isHeadlessSmoke) {
-    tray = createTrayController({
+    trayController = createTrayController({
       iconPath: resolveIconAsset(assetsDir, process.platform === 'darwin' ? 'rokbot-icon-32.png' : 'rokbot-icon-64.png'),
       onShowWindow: showAndFocusMainWindow,
+      onToggleSpotlight: () => {
+        void toggleSpotlight().catch(() => undefined);
+      },
+      onCheckForUpdates: triggerCheckForUpdates,
       onMenuCommand: emitMenuCommand,
       onOpenHostAdmin: () => {
         void openHostAdminConsole().catch(() => undefined);
@@ -855,23 +1390,60 @@ async function main(): Promise<void> {
       onCuaEmergencyStop: triggerCuaEmergencyStop,
       onQuit: quitApp,
     });
+    syncTrayStatus();
+
     try {
       globalShortcut.register('CmdOrCtrl+Shift+.', triggerCuaEmergencyStop);
     } catch {
       // ignore if shortcut already bound by OS
     }
+    try {
+      globalShortcut.register('Alt+Space', () => {
+        void toggleSpotlight().catch(() => undefined);
+      });
+    } catch {
+      // ignore if shortcut already bound by OS
+    }
+
+    // Start 3600s (1h) periodic update check interval.
+    updater.startPeriodicChecks(UPDATE_CHECK_INTERVAL_MS);
   }
 
-  installApplicationMenu(emitMenuCommand, quitApp, triggerCuaEmergencyStop, () => {
-    void openHostAdminConsole().catch(() => undefined);
-  });
+  installApplicationMenu(
+    emitMenuCommand,
+    quitApp,
+    triggerCuaEmergencyStop,
+    () => {
+      void openHostAdminConsole().catch(() => undefined);
+    },
+    () => {
+      void toggleSpotlight().catch(() => undefined);
+    },
+    triggerCheckForUpdates,
+  );
+
+  // Wake SSE/daemon connections immediately on system resume or screen unlock.
+  const handlePowerWake = () => {
+    broadcastToAllRenderers(IPC.POWER_RESUME);
+    hostBridge.restartStreams();
+    void credentialStore.getActiveAccount().then(async (acc) => {
+      if (acc && (await localPermissions.getPermission()) !== 'never') {
+        void cuaRelay.registerNow().catch(() => undefined);
+      }
+    });
+  };
+  try {
+    powerMonitor.on('resume', handlePowerWake);
+    powerMonitor.on('unlock-screen', handlePowerWake);
+  } catch {
+    // ignore in headless/non-supported test environments
+  }
 
   mainWindow.once('ready-to-show', () => {
     if (!isHeadlessSmoke) {
       mainWindow?.show();
     }
     if (isHeadlessSmoke) {
-      // Allow preload + window load to verify cleanly, then exit 0.
       setTimeout(() => {
         isQuitting = true;
         app.quit();
@@ -879,12 +1451,7 @@ async function main(): Promise<void> {
     }
   });
 
-  const devUrl = process.env.ROKBOT_WEB_URL?.trim();
-  if (devUrl && isAllowedExternalUrl(devUrl)) {
-    await mainWindow.loadURL(devUrl);
-  } else {
-    await mainWindow.loadURL('rokbot-app://app/index.html');
-  }
+  await mainWindow.loadURL(resolveBaseAppUrl());
 
   if (!isHeadlessSmoke) {
     void credentialStore.getActiveAccount().then((acc) => {
@@ -901,6 +1468,11 @@ async function main(): Promise<void> {
 
   app.on('before-quit', () => {
     isQuitting = true;
+    if (blurIdleTimer) {
+      clearTimeout(blurIdleTimer);
+      blurIdleTimer = null;
+    }
+    updater.stopPeriodicChecks();
     cuaRelay.stop();
     hostBridge.stopAllStreams();
     void pluginHost.closeAll();
@@ -912,7 +1484,7 @@ async function main(): Promise<void> {
   });
 
   app.on('window-all-closed', () => {
-    if (isHeadlessSmoke || process.platform !== 'darwin' || !tray) {
+    if (isHeadlessSmoke || process.platform !== 'darwin' || !trayController) {
       app.quit();
     }
   });

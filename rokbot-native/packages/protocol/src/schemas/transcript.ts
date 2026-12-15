@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { AgentAuthorSchema } from './agent.js';
+import { RenderCardPayloadSchema } from './cards.js';
 
 export const TranscriptEntryKindSchema = z.enum([
   'message',
@@ -364,6 +365,19 @@ export const TurnEndedTranscriptEntrySchema = z.object({
 }).passthrough();
 export type TurnEndedTranscriptEntry = z.infer<typeof TurnEndedTranscriptEntrySchema>;
 
+// 15. render-card (structured rich domain card)
+export const RenderCardTranscriptEntrySchema = z.object({
+  ...BaseTranscriptFields,
+  kind: z.literal('render-card'),
+  cardType: z.string().min(1),
+  title: z.string().optional(),
+  subtitle: z.string().optional(),
+  summary: z.string().optional(),
+  data: z.record(z.string(), z.unknown()).default({}),
+  card: RenderCardPayloadSchema.optional(),
+}).passthrough();
+export type RenderCardTranscriptEntry = z.infer<typeof RenderCardTranscriptEntrySchema>;
+
 export const TranscriptEntrySchema = z.discriminatedUnion('kind', [
   MessageTranscriptEntrySchema,
   SendMessageTranscriptEntrySchema,
@@ -395,6 +409,7 @@ export type UnknownWireTranscriptEntry = z.infer<typeof UnknownWireTranscriptEnt
 
 export const TolerantTranscriptEntrySchema = z.union([
   TranscriptEntrySchema,
+  RenderCardTranscriptEntrySchema,
   UnknownWireTranscriptEntrySchema,
 ]);
 export type TolerantTranscriptEntry = z.infer<typeof TolerantTranscriptEntrySchema>;
@@ -421,6 +436,7 @@ export const TranscriptWindowRequestSchema = z.object({
   id: z.string().min(1),
   beforeSeq: z.number().optional(),
   afterSeq: z.number().optional(),
+  threadRootId: z.string().min(1).optional(),
   limit: z.number().int().positive().max(5000).optional(),
 });
 export type TranscriptWindowRequest = z.infer<typeof TranscriptWindowRequestSchema>;
@@ -428,6 +444,9 @@ export type TranscriptWindowRequest = z.infer<typeof TranscriptWindowRequestSche
 export const TranscriptWindowResponseSchema = z.object({
   entries: z.array(TolerantTranscriptEntrySchema),
   nextBeforeSeq: z.number().nullable().optional(),
+  hasMoreBefore: z.boolean().optional(),
+  unreadCount: z.number().int().nonnegative().optional(),
+  lastReadEntryId: z.string().nullable().optional(),
   threadCounts: z.record(z.string(), z.number().int().nonnegative()).optional(),
   cloudAgentPeerIds: z.array(z.string()).optional(),
 }).passthrough();

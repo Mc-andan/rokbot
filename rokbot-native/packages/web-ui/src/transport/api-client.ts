@@ -1,8 +1,11 @@
 import type { BotAvatarStyleId } from '@rokbot/design-tokens';
 import type {
+  AgentProgressSnapshotResponse,
   AgentSummary,
   ApprovalType,
+  AutomationRunsPage,
   AutomationSummary,
+  BotTemplate,
   BotToolPermissions,
   CanvasDetailResponse,
   CanvasListResponse,
@@ -11,16 +14,27 @@ import type {
   ConnectorCatalogItem,
   ConnectorHealthResult,
   ConnectStatusResponse,
+  CreateLibraryDocRequest,
+  CreateLibraryLinkRequest,
+  CreateSecretRequest,
   EditMessageResponse,
+  ExportBotTemplateRequest,
   ForeverBoxStatusResponse,
   HealthResponse,
   HostSettings,
+  ImportBotTemplateRequest,
   InlineCompletionResponse,
   InstalledConnector,
+  LibraryDocsListResponse,
+  LibraryLinksResponse,
   LibraryListResponse,
+  LibraryPagesResponse,
+  LibraryUnifiedResponse,
   LinkPreviewResponse,
+  ListSecretsResponse,
   LocalModelResponse,
   LocalStatusResponse,
+  MainAgentResponse,
   ModelCatalogResponse,
   ModelRoutingConfig,
   ModelTestResponse,
@@ -28,22 +42,37 @@ import type {
   PluginListResponse,
   QuickPhrase,
   RegenerateMessageResponse,
+  RevealSecretResponse,
   RokBotAppPackage,
   SearchAgentsResponse,
+  SecretMutationResponse,
   SendPromptRequest,
   SendPromptResponse,
+  SkillDiffResponse,
+  SkillReviewsResponse,
+  SkillsListResponse,
   SuggestionsResponse,
   SuggestionsSettings,
+  TaskMutateRequest,
+  TaskProgressOverviewResponse,
+  TemplateDetailResponse,
+  TemplateListResponse,
+  ThreadsListResponse,
   TolerantTranscriptEntry,
   ToolPermissionLevel,
   TranscriptWindowRequest,
   TranscriptWindowResponse,
+  TraysListResponse,
+  UpdateLibraryDocRequest,
+  UpdateSecretRequest,
   UsageReportResponse,
   VoicePreference,
   VoiceReplayResponse,
   VoiceSessionResponse,
   VoiceStatusResponse,
   VoiceTranscriptionResponse,
+  VoiceTransferRequest,
+  VoiceTransferResponse,
   WorkflowSummary,
 } from '@rokbot/protocol';
 import { getDesktopBridge } from './desktop-bridge';
@@ -2126,6 +2155,371 @@ export class RokBotApi {
     } catch {
       return null;
     }
+  }
+
+  // Round 24 Wave 3 Parity APIs: Vault Secrets, Main Agent, Trays, Skills Diff/Review,
+  // Automations Runs/Rerun, Unified Library & Links/Pages, Templates, Voice Transfer, Tasks & Threads
+  async listSecrets(query: { scope?: string; agentId?: string } = {}): Promise<ListSecretsResponse> {
+    const qs = new URLSearchParams();
+    if (query.scope) qs.set('scope', query.scope);
+    if (query.agentId) qs.set('agentId', query.agentId);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    const r = await this.transport.request<ListSecretsResponse>({
+      method: 'GET',
+      path: `/local/secrets${suffix}`,
+    });
+    return r.data;
+  }
+
+  async createSecret(body: CreateSecretRequest): Promise<SecretMutationResponse> {
+    const r = await this.transport.request<SecretMutationResponse>({
+      method: 'POST',
+      path: '/local/secrets',
+      body,
+    });
+    return r.data;
+  }
+
+  async updateSecret(id: string, body: UpdateSecretRequest): Promise<SecretMutationResponse> {
+    const r = await this.transport.request<SecretMutationResponse>({
+      method: 'PATCH',
+      path: `/local/secrets/${encodeURIComponent(id)}`,
+      body,
+    });
+    return r.data;
+  }
+
+  async revealSecret(id: string): Promise<RevealSecretResponse> {
+    const r = await this.transport.request<RevealSecretResponse>({
+      method: 'POST',
+      path: `/local/secrets/${encodeURIComponent(id)}/reveal`,
+      body: {},
+    });
+    return r.data;
+  }
+
+  async deleteSecret(id: string): Promise<{ ok: boolean; id: string }> {
+    const r = await this.transport.request<{ ok: boolean; id: string }>({
+      method: 'DELETE',
+      path: `/local/secrets/${encodeURIComponent(id)}`,
+    });
+    return r.data;
+  }
+
+  async getMainAgent(): Promise<MainAgentResponse> {
+    const r = await this.transport.request<MainAgentResponse>({
+      method: 'GET',
+      path: '/local/main-agent',
+    });
+    return r.data;
+  }
+
+  async setMainAgent(agentId: string | null): Promise<MainAgentResponse> {
+    const r = await this.transport.request<MainAgentResponse>({
+      method: 'PUT',
+      path: '/local/main-agent',
+      body: { agentId },
+    });
+    return r.data;
+  }
+
+  async listTrays(): Promise<TraysListResponse> {
+    try {
+      const r = await this.transport.request<TraysListResponse>({
+        method: 'GET',
+        path: '/local/trays',
+      });
+      return r.data;
+    } catch {
+      const items = await this.getTrays();
+      return { ok: true, trays: items as TraysListResponse['trays'] };
+    }
+  }
+
+  async clearTrays(): Promise<void> {
+    await this.transport.request({
+      method: 'POST',
+      path: '/api/clearTrays',
+      body: {},
+    });
+  }
+
+  async listAgentSkills(agentId: string): Promise<SkillsListResponse> {
+    const r = await this.transport.request<SkillsListResponse>({
+      method: 'GET',
+      path: `/local/skills?agentId=${encodeURIComponent(agentId)}`,
+    });
+    return r.data;
+  }
+
+  async getSkillDiff(
+    skillId: string,
+    query: { fromVersion?: number; toVersion?: number } = {},
+  ): Promise<SkillDiffResponse> {
+    const qs = new URLSearchParams();
+    if (query.fromVersion !== undefined) qs.set('fromVersion', String(query.fromVersion));
+    if (query.toVersion !== undefined) qs.set('toVersion', String(query.toVersion));
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    const r = await this.transport.request<SkillDiffResponse>({
+      method: 'GET',
+      path: `/local/skills/${encodeURIComponent(skillId)}/diff${suffix}`,
+    });
+    return r.data;
+  }
+
+  async listSkillReviews(query: { agentId?: string; status?: string } = {}): Promise<SkillReviewsResponse> {
+    const qs = new URLSearchParams();
+    if (query.agentId) qs.set('agentId', query.agentId);
+    if (query.status) qs.set('status', query.status);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    const r = await this.transport.request<SkillReviewsResponse>({
+      method: 'GET',
+      path: `/local/skills/reviews${suffix}`,
+    });
+    return r.data;
+  }
+
+  async approveSkillReview(reviewId: string): Promise<Record<string, unknown>> {
+    const r = await this.transport.request<Record<string, unknown>>({
+      method: 'POST',
+      path: `/local/skills/reviews/${encodeURIComponent(reviewId)}/approve`,
+      body: {},
+    });
+    return r.data;
+  }
+
+  async rejectSkillReview(reviewId: string): Promise<Record<string, unknown>> {
+    const r = await this.transport.request<Record<string, unknown>>({
+      method: 'POST',
+      path: `/local/skills/reviews/${encodeURIComponent(reviewId)}/reject`,
+      body: {},
+    });
+    return r.data;
+  }
+
+  async listAutomationRuns(
+    automationId: string,
+    query: { cursor?: string; limit?: number } = {},
+  ): Promise<AutomationRunsPage> {
+    const qs = new URLSearchParams();
+    if (query.cursor) qs.set('cursor', query.cursor);
+    if (query.limit !== undefined) qs.set('limit', String(query.limit));
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    const r = await this.transport.request<AutomationRunsPage>({
+      method: 'GET',
+      path: `/local/automations/${encodeURIComponent(automationId)}/runs${suffix}`,
+    });
+    return r.data;
+  }
+
+  async rerunAutomation(automationId: string): Promise<Record<string, unknown>> {
+    const r = await this.transport.request<Record<string, unknown>>({
+      method: 'POST',
+      path: `/local/automations/${encodeURIComponent(automationId)}/rerun`,
+      body: {},
+    });
+    return r.data;
+  }
+
+  async listUnifiedLibrary(
+    query: { agentId?: string; kind?: string; q?: string; sort?: string; cursor?: string; limit?: number } = {},
+  ): Promise<LibraryUnifiedResponse> {
+    const qs = new URLSearchParams();
+    if (query.agentId) qs.set('agentId', query.agentId);
+    if (query.kind && query.kind !== 'all') qs.set('kind', query.kind);
+    if (query.q) qs.set('q', query.q);
+    if (query.sort) qs.set('sort', query.sort);
+    if (query.cursor) qs.set('cursor', query.cursor);
+    if (query.limit !== undefined) qs.set('limit', String(query.limit));
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    const r = await this.transport.request<LibraryUnifiedResponse>({
+      method: 'GET',
+      path: `/local/library${suffix}`,
+    });
+    return r.data;
+  }
+
+  async listLibraryDocs(agentId: string): Promise<LibraryDocsListResponse> {
+    const r = await this.transport.request<LibraryDocsListResponse>({
+      method: 'GET',
+      path: `/local/docs?agentId=${encodeURIComponent(agentId)}`,
+    });
+    return r.data;
+  }
+
+  async createLibraryDoc(body: CreateLibraryDocRequest): Promise<unknown> {
+    const r = await this.transport.request({
+      method: 'POST',
+      path: '/local/docs',
+      body,
+    });
+    return r.data;
+  }
+
+  async updateLibraryDoc(docId: string, body: UpdateLibraryDocRequest): Promise<unknown> {
+    const r = await this.transport.request({
+      method: 'PATCH',
+      path: `/local/docs/${encodeURIComponent(docId)}`,
+      body,
+    });
+    return r.data;
+  }
+
+  async deleteLibraryDoc(docId: string): Promise<void> {
+    await this.transport.request({
+      method: 'DELETE',
+      path: `/local/docs/${encodeURIComponent(docId)}`,
+    });
+  }
+
+  async listLibraryLinks(query: { agentId?: string; cursor?: string; limit?: number } = {}): Promise<LibraryLinksResponse> {
+    const qs = new URLSearchParams();
+    if (query.agentId) qs.set('agentId', query.agentId);
+    if (query.cursor) qs.set('cursor', query.cursor);
+    if (query.limit !== undefined) qs.set('limit', String(query.limit));
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    const r = await this.transport.request<LibraryLinksResponse>({
+      method: 'GET',
+      path: `/local/library/links${suffix}`,
+    });
+    return r.data;
+  }
+
+  async createLibraryLink(body: CreateLibraryLinkRequest): Promise<unknown> {
+    const r = await this.transport.request({
+      method: 'POST',
+      path: '/local/library/links',
+      body,
+    });
+    return r.data;
+  }
+
+  async deleteLibraryLink(id: string): Promise<void> {
+    await this.transport.request({
+      method: 'DELETE',
+      path: `/local/library/links/${encodeURIComponent(id)}`,
+    });
+  }
+
+  async listLibraryPages(query: { agentId?: string; cursor?: string; limit?: number } = {}): Promise<LibraryPagesResponse> {
+    const qs = new URLSearchParams();
+    if (query.agentId) qs.set('agentId', query.agentId);
+    if (query.cursor) qs.set('cursor', query.cursor);
+    if (query.limit !== undefined) qs.set('limit', String(query.limit));
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    const r = await this.transport.request<LibraryPagesResponse>({
+      method: 'GET',
+      path: `/local/library/pages${suffix}`,
+    });
+    return r.data;
+  }
+
+  async createLibraryPage(body: {
+    agentId: string;
+    title: string;
+    content?: string;
+    slug?: string;
+    public?: boolean;
+  }): Promise<unknown> {
+    const r = await this.transport.request({
+      method: 'POST',
+      path: '/local/library/pages',
+      body,
+    });
+    return r.data;
+  }
+
+  async deleteLibraryPage(id: string): Promise<void> {
+    await this.transport.request({
+      method: 'DELETE',
+      path: `/local/library/pages/${encodeURIComponent(id)}`,
+    });
+  }
+
+  async listTemplates(): Promise<TemplateListResponse> {
+    const r = await this.transport.request<TemplateListResponse>({
+      method: 'GET',
+      path: '/local/templates',
+    });
+    return r.data;
+  }
+
+  async exportTemplate(body: ExportBotTemplateRequest): Promise<TemplateDetailResponse> {
+    const r = await this.transport.request<TemplateDetailResponse>({
+      method: 'POST',
+      path: '/local/templates/export',
+      body,
+    });
+    return r.data;
+  }
+
+  async importTemplate(body: ImportBotTemplateRequest | { template: BotTemplate }): Promise<Record<string, unknown>> {
+    const r = await this.transport.request<Record<string, unknown>>({
+      method: 'POST',
+      path: '/local/templates/import',
+      body,
+    });
+    return r.data;
+  }
+
+  async transferVoiceCall(body: VoiceTransferRequest): Promise<VoiceTransferResponse> {
+    const r = await this.transport.request<VoiceTransferResponse>({
+      method: 'POST',
+      path: '/local/voice/transfer',
+      body,
+    });
+    return r.data;
+  }
+
+  async getTasksOverview(): Promise<TaskProgressOverviewResponse> {
+    const r = await this.transport.request<TaskProgressOverviewResponse>({
+      method: 'GET',
+      path: '/local/tasks/overview',
+    });
+    return r.data;
+  }
+
+  async getAgentTasksProgress(agentId: string): Promise<AgentProgressSnapshotResponse> {
+    const r = await this.transport.request<AgentProgressSnapshotResponse>({
+      method: 'GET',
+      path: `/local/tasks/${encodeURIComponent(agentId)}`,
+    });
+    return r.data;
+  }
+
+  async mutateAgentTasks(agentId: string, body: TaskMutateRequest): Promise<AgentProgressSnapshotResponse> {
+    const r = await this.transport.request<AgentProgressSnapshotResponse>({
+      method: 'POST',
+      path: `/local/tasks/${encodeURIComponent(agentId)}/mutate`,
+      body,
+    });
+    return r.data;
+  }
+
+  async nudgeAgentTasks(agentId: string, body: { note?: string; prompt?: string } = {}): Promise<unknown> {
+    const r = await this.transport.request({
+      method: 'POST',
+      path: `/local/tasks/${encodeURIComponent(agentId)}/nudge`,
+      body,
+    });
+    return r.data;
+  }
+
+  async markTasksSeen(body: { agentId?: string; seenAtMs?: number } = {}): Promise<unknown> {
+    const r = await this.transport.request({
+      method: 'POST',
+      path: '/local/tasks/seen',
+      body,
+    });
+    return r.data;
+  }
+
+  async listThreads(agentId: string): Promise<ThreadsListResponse> {
+    const r = await this.transport.request<ThreadsListResponse>({
+      method: 'GET',
+      path: `/local/threads?agentId=${encodeURIComponent(agentId)}`,
+    });
+    return r.data;
   }
 }
 

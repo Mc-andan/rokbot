@@ -3,9 +3,11 @@ package dev.rokbot.app
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.AnimatedContent
@@ -21,10 +23,12 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.zIndex
 import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavHostController
@@ -43,12 +47,21 @@ import dev.rokbot.app.ui.chat.VoiceCallSessionController
 import dev.rokbot.app.ui.chat.VoiceCallSessionHost
 import dev.rokbot.app.ui.chat.isInAppDeepLinkUrl
 import dev.rokbot.app.ui.components.LocalAvatarStyle
+import dev.rokbot.app.ui.components.LocalToastController
 import dev.rokbot.app.ui.components.RokBotBackSwipeContainer
+import dev.rokbot.app.ui.components.RokBotToastController
+import dev.rokbot.app.ui.components.RokBotToastTone
+import dev.rokbot.app.ui.components.SquircleShape
+import dev.rokbot.app.ui.components.ToastHost
 import dev.rokbot.app.ui.connectors.ConnectorsScreen
+import dev.rokbot.app.ui.detail.AutomationScreen
 import dev.rokbot.app.ui.detail.AvatarStyleScreen
 import dev.rokbot.app.ui.detail.BotDetailScreen
+import dev.rokbot.app.ui.detail.CanvasScreen
 import dev.rokbot.app.ui.detail.LibraryScreen
+import dev.rokbot.app.ui.detail.SkillDetailScreen
 import dev.rokbot.app.ui.home.HomeScreen
+import dev.rokbot.app.ui.home.ThreadsScreen
 import dev.rokbot.app.ui.pairing.ConnectDeepLink
 import dev.rokbot.app.ui.pairing.PairingScreen
 import dev.rokbot.app.ui.pairing.WelcomeScreen
@@ -56,6 +69,8 @@ import dev.rokbot.app.ui.settings.*
 import dev.rokbot.app.ui.theme.LocalIsChinese
 import dev.rokbot.app.ui.theme.RokBotPalette
 import dev.rokbot.app.ui.theme.RokBotTheme
+import dev.rokbot.app.ui.theme.clampRokBotDensity
+import dev.rokbot.app.ui.theme.tr
 import dev.rokbot.design.tokens.BotAvatarStyle
 import dev.rokbot.nativeapp.AppContextHolder
 import dev.rokbot.nativeapp.Localize
@@ -77,14 +92,25 @@ class MainActivity : ComponentActivity() {
         get() = (application as RokBotApp).repository
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        val initialDark = UiChrome.isDark(this)
         UiChrome.applyThemeBeforeCreate(this)
-        enableEdgeToEdge()
+        val initialBarStyle = if (initialDark) {
+            SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+        } else {
+            SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT)
+        }
+        enableEdgeToEdge(statusBarStyle = initialBarStyle, navigationBarStyle = initialBarStyle)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            window?.isStatusBarContrastEnforced = false
+            window?.isNavigationBarContrastEnforced = false
+        }
         super.onCreate(savedInstanceState)
 
         handleIncomingIntent(intent)
 
         setContent {
             val homeState by repository.homeState.collectAsState()
+            val pendingCallCrash by repository.pendingCallCrashRecovery.collectAsState()
             val context = LocalContext.current
             val scope = rememberCoroutineScope()
             val isChinese = remember(homeState.language, homeState.isPaired) {
@@ -94,6 +120,7 @@ class MainActivity : ComponentActivity() {
             val navController = rememberNavController()
             val unpairedNavController = rememberNavController()
             val voiceCallController = remember { VoiceCallSessionController() }
+            val toastController = remember { RokBotToastController() }
             val deepLink by pendingDeepLink.collectAsState()
             val initialConnectParams = remember {
                 intent?.data?.toString()?.let { ConnectDeepLink.parse(it) }
@@ -178,16 +205,21 @@ class MainActivity : ComponentActivity() {
                     }
                     return@LaunchedEffect
                 }
-                dispatchDeepLink(uri, navController)
+                dispatchDeepLink(uri, navController, voiceCallController, resolvedGateway)
             }
 
+            val rootDensity = LocalDensity.current
+            val clampedDensity = remember(rootDensity) { clampRokBotDensity(rootDensity) }
+
             CompositionLocalProvider(
+                LocalDensity provides clampedDensity,
                 LocalIsChinese provides isChinese,
                 LocalAvatarStyle provides BotAvatarStyle.fromId(homeState.avatarStyle),
                 LocalVoiceCallController provides voiceCallController,
+                LocalToastController provides toastController,
                 LocalInAppLinkHandler provides { rawUrl ->
                     if (isInAppDeepLinkUrl(rawUrl)) {
-                        dispatchDeepLink(Uri.parse(rawUrl), navController)
+                        dispatchDeepLink(Uri.parse(rawUrl), navController, voiceCallController, resolvedGateway)
                         true
                     } else {
                         false
@@ -199,8 +231,9 @@ class MainActivity : ComponentActivity() {
                         modifier = Modifier.fillMaxSize(),
                         color = RokBotPalette.bgPaper
                     ) {
-                        AnimatedContent(
-                            targetState = homeState.isPaired,
+                        Box(modifier = Modifier.fillMaxSize()) {
+                            AnimatedContent(
+                                targetState = homeState.isPaired,
                             transitionSpec = {
                                 fadeIn(tween(240, easing = RokNavEasing)) togetherWith
                                     fadeOut(tween(180, easing = RokNavEasing))
@@ -287,6 +320,61 @@ class MainActivity : ComponentActivity() {
                                 )
                             }
                         }
+
+                        ToastHost(
+                            controller = toastController,
+                            modifier = Modifier.zIndex(90f)
+                        )
+
+                        pendingCallCrash?.let { crashedCall ->
+                            if (homeState.isPaired) {
+                                val botLabel = crashedCall.agentName.ifBlank { crashedCall.agentId }
+                                androidx.compose.material3.AlertDialog(
+                                    onDismissRequest = { repository.dismissInterruptedVoiceCall() },
+                                    shape = SquircleShape(dev.rokbot.design.tokens.RokBotRadius.card),
+                                    title = {
+                                        androidx.compose.material3.Text(
+                                            tr("恢复中断的语音通话记录？", "Recover interrupted voice call?")
+                                        )
+                                    },
+                                    text = {
+                                        androidx.compose.material3.Text(
+                                            tr(
+                                                "检测到与「$botLabel」的通话意外中断（${crashedCall.turns.size} 条对话片段）。是否保存为通话记录？",
+                                                "A voice call with \"$botLabel\" ended unexpectedly (${crashedCall.turns.size} turns). Save its transcript receipt?"
+                                            )
+                                        )
+                                    },
+                                    confirmButton = {
+                                        val crashSavedMsg = tr("已恢复通话记录", "Call transcript saved")
+                                        androidx.compose.material3.TextButton(
+                                            onClick = {
+                                                val recovered = repository.recoverInterruptedVoiceCall()
+                                                if (recovered != null) {
+                                                    toastController.show(
+                                                        crashSavedMsg,
+                                                        RokBotToastTone.SUCCESS
+                                                    )
+                                                    navController.navigate(buildChatNavRoute(recovered.agentId)) {
+                                                        launchSingleTop = true
+                                                    }
+                                                }
+                                            }
+                                        ) {
+                                            androidx.compose.material3.Text(tr("保存记录", "Save Transcript"))
+                                        }
+                                    },
+                                    dismissButton = {
+                                        androidx.compose.material3.TextButton(
+                                            onClick = { repository.dismissInterruptedVoiceCall() }
+                                        ) {
+                                            androidx.compose.material3.Text(tr("丢弃", "Discard"))
+                                        }
+                                    }
+                                )
+                            }
+                        }
+                        }
                     }
                 }
             }
@@ -342,7 +430,12 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun dispatchDeepLink(uri: Uri, navController: NavHostController) {
+    private fun dispatchDeepLink(
+        uri: Uri,
+        navController: NavHostController,
+        voiceCallController: VoiceCallSessionController? = null,
+        gatewayUrl: String? = null
+    ) {
         if (uri.scheme?.equals("rokbot", ignoreCase = true) == true &&
             uri.host?.equals("oauth", ignoreCase = true) == true
         ) {
@@ -374,6 +467,15 @@ class MainActivity : ComponentActivity() {
                     launchSingleTop = true
                 }
                 navController.navigate("chat/${Uri.encode(agentId)}")
+                val startVoice = uri.getQueryParameter("voice") == "1" || parsed.getQueryParameter("voice") == "1"
+                if (startVoice && voiceCallController != null) {
+                    val agents = repository.homeState.value.agents
+                    val target = agents.find { it.id == agentId }
+                        ?: dev.rokbot.app.data.model.AgentSummary(id = agentId, name = agentId)
+                    if (!target.isGroup) {
+                        voiceCallController.startOrExpandCall(target, agents, gatewayUrl)
+                    }
+                }
             }
             return
         }
@@ -443,6 +545,22 @@ class MainActivity : ComponentActivity() {
                 }
                 "push", "push-settings" -> {
                     navController.navigate("push-settings")
+                    return
+                }
+                "notifications" -> {
+                    navController.navigate("settings?anchor=notifications") { launchSingleTop = true }
+                    return
+                }
+                "vault", "secrets" -> {
+                    navController.navigate("vault?agentId=") { launchSingleTop = true }
+                    return
+                }
+                "device-tools" -> {
+                    navController.navigate("device-tools") { launchSingleTop = true }
+                    return
+                }
+                "devices", "manage-devices" -> {
+                    navController.navigate("manage-devices") { launchSingleTop = true }
                     return
                 }
             }
@@ -554,6 +672,9 @@ private fun RokBotNavHost(
                 },
                 onOpenBotDetail = { agentId ->
                     navController.navigate("detail/${Uri.encode(agentId)}")
+                },
+                onOpenThreads = {
+                    navController.navigate("threads")
                 }
             )
         }
@@ -668,6 +789,15 @@ private fun RokBotNavHost(
                     onOpenSearch = { id ->
                         navController.navigate(buildChatNavRoute(id, openSearch = true))
                     },
+                    onOpenAutomations = { id ->
+                        navController.navigate("automations/${Uri.encode(id)}")
+                    },
+                    onOpenVault = { id ->
+                        navController.navigate("vault?agentId=${Uri.encode(id)}")
+                    },
+                    onOpenSkillDetail = { id, sk ->
+                        navController.navigate("skill-detail/${Uri.encode(id)}/${Uri.encode(sk.id)}")
+                    },
                     onDeleted = {
                         navController.popBackStack("home", inclusive = false)
                     }
@@ -727,6 +857,15 @@ private fun RokBotNavHost(
                     },
                     onOpenPushSettings = {
                         navController.navigate("push-settings")
+                    },
+                    onOpenVault = {
+                        navController.navigate("vault?agentId=")
+                    },
+                    onOpenDeviceTools = {
+                        navController.navigate("device-tools")
+                    },
+                    onOpenManageDevices = {
+                        navController.navigate("manage-devices")
                     },
                     onSignedOut = onSignedOut
                 )
@@ -982,7 +1121,10 @@ private fun RokBotNavHost(
                     agentId = agentId,
                     agentName = agentName,
                     repository = repository,
-                    onBack = buttonOrSystemBack
+                    onBack = buttonOrSystemBack,
+                    onOpenCanvas = { canvasId ->
+                        navController.navigate("canvas/${Uri.encode(canvasId)}")
+                    }
                 )
             }
         }
@@ -1011,6 +1153,131 @@ private fun RokBotNavHost(
                     onBack = buttonOrSystemBack
                 )
             }
+        }
+
+        composable(
+            route = "canvas/{canvasId}",
+            arguments = listOf(navArgument("canvasId") { type = NavType.StringType })
+        ) { entry ->
+            val canvasId = Uri.decode(entry.arguments?.getString("canvasId").orEmpty())
+            val buttonOrSystemBack: () -> Unit = {
+                consumedInteractivePop = false
+                navController.popBackStack()
+            }
+            CanvasScreen(
+                canvasId = canvasId,
+                repository = repository,
+                gatewayUrl = gatewayUrl,
+                onBack = buttonOrSystemBack
+            )
+        }
+
+        composable(
+            route = "automations/{agentId}",
+            arguments = listOf(navArgument("agentId") { type = NavType.StringType })
+        ) { entry ->
+            val agentId = Uri.decode(entry.arguments?.getString("agentId").orEmpty())
+            val buttonOrSystemBack: () -> Unit = {
+                consumedInteractivePop = false
+                navController.popBackStack()
+            }
+            AutomationScreen(
+                agentId = agentId,
+                gatewayUrl = gatewayUrl,
+                repository = repository,
+                onBack = buttonOrSystemBack
+            )
+        }
+
+        composable(
+            route = "skill-detail/{agentId}/{skillId}",
+            arguments = listOf(
+                navArgument("agentId") { type = NavType.StringType },
+                navArgument("skillId") { type = NavType.StringType }
+            )
+        ) { entry ->
+            val agentId = Uri.decode(entry.arguments?.getString("agentId").orEmpty())
+            val skillId = Uri.decode(entry.arguments?.getString("skillId").orEmpty())
+            val buttonOrSystemBack: () -> Unit = {
+                consumedInteractivePop = false
+                navController.popBackStack()
+            }
+            var loadedSkill by remember(agentId, skillId) { mutableStateOf<dev.rokbot.app.data.model.SkillItem?>(null) }
+            LaunchedEffect(agentId, skillId) {
+                loadedSkill = runCatching {
+                    repository.api.listAgentSkills(agentId).find { it.id == skillId }
+                }.getOrNull() ?: dev.rokbot.app.data.model.SkillItem(id = skillId, agentId = agentId, name = skillId)
+            }
+            val skillObj = loadedSkill
+            if (skillObj != null) {
+                SkillDetailScreen(
+                    agentId = agentId,
+                    initialSkill = skillObj,
+                    repository = repository,
+                    onBack = buttonOrSystemBack
+                )
+            } else {
+                Box(Modifier.fillMaxSize()) {
+                    CircularProgressIndicator(modifier = Modifier.align(androidx.compose.ui.Alignment.Center))
+                }
+            }
+        }
+
+        composable(route = "threads") {
+            val buttonOrSystemBack: () -> Unit = {
+                consumedInteractivePop = false
+                navController.popBackStack()
+            }
+            ThreadsScreen(
+                repository = repository,
+                gatewayUrl = gatewayUrl,
+                onBack = buttonOrSystemBack,
+                onOpenThread = { agentId, rootEntryId ->
+                    navController.navigate(buildChatNavRoute(agentId, jumpEntryId = rootEntryId))
+                }
+            )
+        }
+
+        composable(
+            route = "vault?agentId={agentId}",
+            arguments = listOf(navArgument("agentId") { type = NavType.StringType; defaultValue = "" })
+        ) { entry ->
+            val agentId = Uri.decode(entry.arguments?.getString("agentId").orEmpty()).takeIf { it.isNotBlank() }
+            val buttonOrSystemBack: () -> Unit = {
+                consumedInteractivePop = false
+                navController.popBackStack()
+            }
+            VaultScreen(
+                repository = repository,
+                initialAgentId = agentId,
+                onBack = buttonOrSystemBack
+            )
+        }
+
+        composable(route = "device-tools") {
+            val buttonOrSystemBack: () -> Unit = {
+                consumedInteractivePop = false
+                navController.popBackStack()
+            }
+            DeviceToolsScreen(onBack = buttonOrSystemBack)
+        }
+
+        composable(route = "manage-devices") {
+            val context = LocalContext.current
+            val buttonOrSystemBack: () -> Unit = {
+                consumedInteractivePop = false
+                navController.popBackStack()
+            }
+            ManageDevicesScreen(
+                repository = repository,
+                onBack = buttonOrSystemBack,
+                onCurrentDeviceRevoked = {
+                    dev.rokbot.nativeapp.ConnectionHistory.forgetCurrent(context)
+                    Storage.clearCredentials(context)
+                    AppContextHolder.onPairingChanged()
+                    onSignedOut()
+                }
+            )
         }
         }
 

@@ -313,7 +313,12 @@ export class AgentKernel {
   }
 
   setScheduler(scheduler: AutomationScheduler): void {
-    this.tools.setHooks({ scheduler });
+    this.tools.setHooks({
+      scheduler,
+      onSkillReview: (agentId, reviewId) => {
+        this.bus.publish('skills-review', { agentId, reviewId, status: 'pending' }, { agentId });
+      },
+    });
   }
 
   isDemoLlmMode(): boolean {
@@ -1859,6 +1864,22 @@ export class AgentKernel {
       this.bus.publish('transcript', { type: 'appended', agentId, entry: handoffEntry }, { ownerUserId, agentId });
       const boxStatus = await this.boxManager.getStatus(agentId);
       this.bus.publish('forever-box', boxStatus, { ownerUserId, agentId });
+    }
+
+    if (execRes.renderedCard) {
+      const cardEntry = this.db.appendTranscriptEntry(agentId, {
+        kind: 'render-card',
+        id: `card-${uuid().slice(0, 12)}`,
+        cardType: execRes.renderedCard.cardType,
+        ...(execRes.renderedCard.title ? { title: execRes.renderedCard.title } : {}),
+        ...(execRes.renderedCard.subtitle ? { subtitle: execRes.renderedCard.subtitle } : {}),
+        ...(execRes.renderedCard.summary ? { summary: execRes.renderedCard.summary } : {}),
+        data: execRes.renderedCard.data,
+        requestId,
+        ...(author ? { author } : {}),
+        timestampMs: Date.now(),
+      });
+      this.bus.publish('transcript', { type: 'appended', agentId, entry: cardEntry }, { ownerUserId, agentId });
     }
   }
 

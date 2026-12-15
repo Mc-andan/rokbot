@@ -83,6 +83,8 @@ import dev.rokbot.app.ui.theme.tr
 import dev.rokbot.design.tokens.RokBotMotion
 import dev.rokbot.design.tokens.RokBotRadius
 import dev.rokbot.design.tokens.RokBotSize
+import dev.rokbot.design.tokens.glassStroke
+import dev.rokbot.design.tokens.glassSurface
 import dev.rokbot.nativeapp.Storage
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay

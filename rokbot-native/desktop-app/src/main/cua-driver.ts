@@ -10,6 +10,7 @@ import type {
   CuaPermissionsDescriptor,
   DesktopPlatform,
 } from '../shared/desktop-bridge.js';
+import { createOsInputDriver, type OsExecRunner } from './cua-os-drivers.js';
 import type { CredentialStore } from './credential-store.js';
 import type { HostBridge } from './host-bridge.js';
 import { MUTATING_CUA_ACTIONS, type LocalPermissionStore } from './local-permissions.js';
@@ -739,9 +740,12 @@ export interface ElectronCuaDeps {
   shell: {
     openExternal(url: string): Promise<void>;
   };
+  osExecRunner?: OsExecRunner;
 }
 
 export function createElectronPlatformAdapter(deps: ElectronCuaDeps): CuaPlatformAdapter {
+  const osInput = createOsInputDriver(deps.platform, deps.osExecRunner);
+
   const getDisplays = (): CuaDisplayDescriptor[] => {
     const primaryId = deps.screen.getPrimaryDisplay().id;
     return deps.screen.getAllDisplays().map((d, idx) => ({
@@ -826,7 +830,11 @@ export function createElectronPlatformAdapter(deps: ElectronCuaDeps): CuaPlatfor
       const tmpFile = path.join(os.tmpdir(), `rokbot-cua-shot-${Date.now()}.${format === 'jpeg' ? 'jpg' : 'png'}`);
       try {
         if (deps.platform === 'darwin') {
-          await runExecFile('screencapture', ['-x', '-t', format === 'jpeg' ? 'jpg' : 'png', tmpFile]);
+          const rectArg =
+            targetDisplay.width > 0 && targetDisplay.height > 0
+              ? ['-R', `${targetDisplay.x},${targetDisplay.y},${targetDisplay.width},${targetDisplay.height}`]
+              : [];
+          await runExecFile('screencapture', ['-x', ...rectArg, '-t', format === 'jpeg' ? 'jpg' : 'png', tmpFile]);
         } else if (deps.platform === 'win32') {
           const ps = `Add-Type -AssemblyName System.Windows.Forms,System.Drawing; $b = [System.Windows.Forms.SystemInformation]::VirtualScreen; $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height; $g = [System.Drawing.Graphics]::FromImage($bmp); $g.CopyFromScreen($b.Left, $b.Top, 0, 0, $bmp.Size); $bmp.Save('${tmpFile.replace(/'/g, "''")}', [System.Drawing.Imaging.ImageFormat]::Png)`;
           await runExecFile('powershell', ['-NoProfile', '-Command', ps]);
@@ -1029,81 +1037,22 @@ export function createElectronPlatformAdapter(deps: ElectronCuaDeps): CuaPlatfor
       return { appName: '', windowTitle: '', nodes: [] };
     },
     mouseMove: async (x, y) => {
-      if (deps.platform === 'linux') {
-        await runExecFile('xdotool', ['mousemove', String(x), String(y)]).catch(() => undefined);
-      } else if (deps.platform === 'win32') {
-        const ps = `Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.Cursor]::Position = New-Object System.Drawing.Point(${x}, ${y})`;
-        await runExecFile('powershell', ['-NoProfile', '-Command', ps]).catch(() => undefined);
-      }
+      await osInput.execute({ type: 'mouseMove', x, y });
     },
     mouseClick: async (x, y, button, clickCount) => {
-      if (deps.platform === 'darwin') {
-        const script =
-          `tell application "System Events" to click at {${x}, ${y}}`;
-        for (let i = 0; i < clickCount; i += 1) {
-          await runExecFile('osascript', ['-e', script]).catch(() => undefined);
-        }
-      } else if (deps.platform === 'linux') {
-        const btn = button === 'right' ? '3' : button === 'middle' ? '2' : '1';
-        await runExecFile('xdotool', ['mousemove', String(x), String(y), 'click', '--repeat', String(clickCount), btn]).catch(
-          () => undefined,
-        );
-      }
+      await osInput.execute({ type: 'mouseClick', x, y, button, clickCount });
     },
-    mouseDrag: async (fromX, fromY, toX, toY) => {
-      if (deps.platform === 'linux') {
-        await runExecFile('xdotool', [
-          'mousemove',
-          String(fromX),
-          String(fromY),
-          'mousedown',
-          '1',
-          'mousemove',
-          String(toX),
-          String(toY),
-          'mouseup',
-          '1',
-        ]).catch(() => undefined);
-      }
+    mouseDrag: async (fromX, fromY, toX, toY, button, durationMs) => {
+      await osInput.execute({ type: 'mouseDrag', fromX, fromY, toX, toY, button, durationMs });
     },
-    mouseScroll: async (x, y, _deltaX, deltaY) => {
-      if (deps.platform === 'linux') {
-        const dir = deltaY < 0 ? '4' : '5';
-        await runExecFile('xdotool', ['mousemove', String(x), String(y), 'click', dir]).catch(() => undefined);
-      }
+    mouseScroll: async (x, y, deltaX, deltaY) => {
+      await osInput.execute({ type: 'mouseScroll', x, y, deltaX, deltaY });
     },
-    typeText: async (text) => {
-      if (deps.platform === 'darwin') {
-        await runExecFile('osascript', [
-          '-e',
-          `tell application "System Events" to keystroke ${JSON.stringify(text)}`,
-        ]);
-      } else if (deps.platform === 'win32') {
-        const ps = `Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.SendKeys]::SendWait(${JSON.stringify(text)})`;
-        await runExecFile('powershell', ['-NoProfile', '-Command', ps]);
-      } else {
-        await runExecFile('xdotool', ['type', '--clearmodifiers', text]);
-      }
+    typeText: async (text, delayMs) => {
+      await osInput.execute({ type: 'typeText', text, delayMs });
     },
     hotkey: async (keys) => {
-      if (deps.platform === 'darwin') {
-        const key = keys[keys.length - 1] ?? '';
-        const mods = keys.slice(0, -1).map((m) => {
-          const lm = m.toLowerCase();
-          if (lm === 'cmd' || lm === 'meta' || lm === 'command') return 'command down';
-          if (lm === 'ctrl' || lm === 'control') return 'control down';
-          if (lm === 'alt' || lm === 'option') return 'option down';
-          if (lm === 'shift') return 'shift down';
-          return '';
-        }).filter(Boolean);
-        const usingClause = mods.length ? ` using {${mods.join(', ')}}` : '';
-        await runExecFile('osascript', [
-          '-e',
-          `tell application "System Events" to keystroke ${JSON.stringify(key)}${usingClause}`,
-        ]);
-      } else if (deps.platform === 'linux') {
-        await runExecFile('xdotool', ['key', keys.join('+')]);
-      }
+      await osInput.execute({ type: 'hotkey', keys });
     },
     clipboardRead: async () => await deps.clipboard.readText(),
     clipboardWrite: async (text) => {

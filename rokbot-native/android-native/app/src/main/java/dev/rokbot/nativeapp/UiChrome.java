@@ -205,7 +205,7 @@ public final class UiChrome {
             activity.setTheme(dark ? dev.rokbot.app.R.style.Theme_RokBot_Dark : dev.rokbot.app.R.style.Theme_RokBot);
             Window window = activity.getWindow();
             if (window != null) {
-                int bg = dark ? 0xFF0A0B0F : 0xFFFFFFFF;
+                int bg = dark ? 0xFF141414 : 0xFFFCFCFC;
                 window.setBackgroundDrawable(new ColorDrawable(bg));
             }
         } catch (Throwable ignored) {}

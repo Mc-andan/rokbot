@@ -23,6 +23,8 @@ export const SseChannelSchema = z.enum([
   'messages-grants',
   'teach-recording',
   'tray',
+  'skills-review',
+  'voice-transfer',
   'cloud-agent-update',
   'coordinator-transport-state',
   'transport-connected',
@@ -151,6 +153,19 @@ export const HostSseEnvelopeSchema = z.discriminatedUnion('channel', [
   z.object({
     channel: z.literal('tray'),
     payload: z.object({ trays: z.array(z.unknown()).optional() }).passthrough(),
+  }),
+  z.object({
+    channel: z.literal('skills-review'),
+    payload: z.object({ agentId: z.string().optional(), reviewId: z.string().optional(), status: z.string().optional() }).passthrough(),
+  }),
+  z.object({
+    channel: z.literal('voice-transfer'),
+    payload: z.object({
+      callId: z.string().optional(),
+      fromAgentId: z.string().optional(),
+      toAgentId: z.string().optional(),
+      handoffGreeting: z.string().optional(),
+    }).passthrough(),
   }),
   z.object({
     channel: z.literal('cloud-agent-update'),

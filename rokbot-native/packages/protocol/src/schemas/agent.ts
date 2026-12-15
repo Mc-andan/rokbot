@@ -97,6 +97,7 @@ export const AgentSummarySchema = z.object({
   notifyOnUpdatesEnabled: z.boolean().default(true),
   isHiddenFromSidebar: z.boolean().default(false),
   origin: z.string().default('user'),
+  isMain: z.boolean().optional(),
   isGroup: z.boolean().default(false),
   memberIds: z.array(z.string()).default([]),
 }).passthrough();
@@ -150,6 +151,7 @@ export const HostSettingsSchema = z.object({
   playNotificationSound: z.boolean().optional(),
   publicCanvasSharingEnabled: z.boolean().optional(),
   hasSeenOnboarding: z.boolean().optional(),
+  mainAgentId: z.string().nullable().optional(),
   defaultBotAvatarStyle: BotAvatarStyleEnum.optional(),
 }).passthrough();
 export type HostSettings = z.infer<typeof HostSettingsSchema>;

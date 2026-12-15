@@ -79,7 +79,9 @@ export type CanvasMetadata = z.infer<typeof CanvasMetadataSchema>;
 
 export const CanvasListResponseSchema = z.object({
   canvases: z.array(CanvasMetadataSchema),
-});
+  nextCursor: z.string().nullable().optional(),
+  total: z.number().int().nonnegative().optional(),
+}).passthrough();
 export type CanvasListResponse = z.infer<typeof CanvasListResponseSchema>;
 
 export const CanvasDetailResponseSchema = z.object({
@@ -151,6 +153,8 @@ export type LibraryDoc = z.infer<typeof LibraryDocSchema>;
 export const LibraryDocsListResponseSchema = z.object({
   ok: z.boolean().optional(),
   docs: z.array(LibraryDocSchema),
+  nextCursor: z.string().nullable().optional(),
+  total: z.number().int().nonnegative().optional(),
 }).passthrough();
 export type LibraryDocsListResponse = z.infer<typeof LibraryDocsListResponseSchema>;
 
@@ -174,6 +178,81 @@ export const UpdateLibraryDocRequestSchema = z.object({
   format: z.string().optional(),
 });
 export type UpdateLibraryDocRequest = z.infer<typeof UpdateLibraryDocRequestSchema>;
+
+// Library Links, Unified Library & Pages
+export const LibraryLinkSchema = z.object({
+  id: z.string().min(1),
+  agentId: z.string().min(1),
+  url: z.string().min(1),
+  title: z.string().default(''),
+  description: z.string().default(''),
+  hostname: z.string().default(''),
+  siteName: z.string().default(''),
+  faviconDataUrl: z.string().nullable().optional(),
+  imageDataUrl: z.string().nullable().optional(),
+  sourceEntryId: z.string().nullable().optional(),
+  createdAtMs: z.number(),
+}).passthrough();
+export type LibraryLink = z.infer<typeof LibraryLinkSchema>;
+
+export const LibraryLinksResponseSchema = z.object({
+  ok: z.boolean().default(true),
+  links: z.array(LibraryLinkSchema),
+  nextCursor: z.string().nullable().optional(),
+}).passthrough();
+export type LibraryLinksResponse = z.infer<typeof LibraryLinksResponseSchema>;
+
+export const CreateLibraryLinkRequestSchema = z.object({
+  agentId: z.string().min(1),
+  url: z.string().min(1).max(2048),
+  title: z.string().optional(),
+  description: z.string().optional(),
+  sourceEntryId: z.string().optional(),
+});
+export type CreateLibraryLinkRequest = z.infer<typeof CreateLibraryLinkRequestSchema>;
+
+export const LibraryPageSchema = z.object({
+  id: z.string().min(1),
+  agentId: z.string().min(1),
+  slug: z.string().min(1),
+  title: z.string(),
+  content: z.string().default(''),
+  public: z.boolean().default(false),
+  publicUrl: z.string().nullable().optional(),
+  createdAtMs: z.number(),
+  updatedAtMs: z.number(),
+}).passthrough();
+export type LibraryPage = z.infer<typeof LibraryPageSchema>;
+
+export const LibraryPagesResponseSchema = z.object({
+  ok: z.boolean().default(true),
+  pages: z.array(LibraryPageSchema),
+  nextCursor: z.string().nullable().optional(),
+}).passthrough();
+export type LibraryPagesResponse = z.infer<typeof LibraryPagesResponseSchema>;
+
+export const LibraryUnifiedItemSchema = z.object({
+  id: z.string().min(1),
+  kind: z.enum(['file', 'doc', 'canvas', 'link', 'page']).or(z.string()),
+  agentId: z.string().min(1),
+  title: z.string(),
+  subtitle: z.string().optional(),
+  pinned: z.boolean().default(false),
+  mimeType: z.string().optional(),
+  sizeBytes: z.number().nonnegative().optional(),
+  url: z.string().nullable().optional(),
+  createdAtMs: z.number(),
+  updatedAtMs: z.number(),
+}).passthrough();
+export type LibraryUnifiedItem = z.infer<typeof LibraryUnifiedItemSchema>;
+
+export const LibraryUnifiedResponseSchema = z.object({
+  ok: z.boolean().default(true),
+  items: z.array(LibraryUnifiedItemSchema),
+  counts: z.record(z.string(), z.number().int().nonnegative()).optional(),
+  nextCursor: z.string().nullable().optional(),
+}).passthrough();
+export type LibraryUnifiedResponse = z.infer<typeof LibraryUnifiedResponseSchema>;
 
 // Link Preview Unfurl
 export const LinkPreviewSchema = z.object({
@@ -205,11 +284,11 @@ export type LinkPreviewResponse = z.infer<typeof LinkPreviewResponseSchema>;
 
 // Automations & Workflows
 export const AutomationScheduleSchema = z.object({
-  kind: z.enum(['cron', 'interval', 'webhook', 'manual']).or(z.string()),
+  kind: z.enum(['cron', 'interval', 'webhook', 'manual', 'event']).or(z.string()),
   cron: z.string().optional(),
   timeZone: z.string().optional(),
   intervalMs: z.number().int().positive().optional(),
-});
+}).passthrough();
 export type AutomationSchedule = z.infer<typeof AutomationScheduleSchema>;
 
 export const AutomationSummarySchema = z.object({
@@ -218,17 +297,103 @@ export const AutomationSummarySchema = z.object({
   name: z.string(),
   prompt: z.string(),
   enabled: z.boolean(),
-  triggerType: z.enum(['cron', 'webhook']).or(z.string()).optional(),
+  paused: z.boolean().optional(),
+  triggerType: z.enum(['cron', 'webhook', 'event', 'manual']).or(z.string()).optional(),
   schedule: AutomationScheduleSchema.optional(),
   cron: z.string().optional(),
+  timeZone: z.string().optional(),
+  scheduleMeta: z.record(z.string(), z.unknown()).optional(),
+  triggerPresentation: z.string().optional(),
+  triggerDescription: z.string().optional(),
+  eventTrigger: z.record(z.string(), z.unknown()).optional(),
+  deliveryTarget: z.string().optional(),
   lastRunAt: z.number().nullable().optional(),
   nextRunAt: z.number().nullable().optional(),
   lastRunAtMs: z.number().nullable().optional(),
   nextRunAtMs: z.number().nullable().optional(),
-  lastStatus: z.enum(['ok', 'error', 'running']).nullable().optional(),
+  lastStatus: z.enum(['ok', 'error', 'running', 'succeeded', 'failed']).nullable().optional(),
   webhook: z.object({ id: z.string().min(1) }).optional(),
 }).passthrough();
 export type AutomationSummary = z.infer<typeof AutomationSummarySchema>;
+
+export const AutomationRunSchema = z.object({
+  id: z.string().min(1),
+  automationId: z.string().min(1),
+  agentId: z.string().min(1),
+  trigger: z.string(),
+  status: z.enum(['queued', 'running', 'succeeded', 'failed', 'cancelled']).or(z.string()),
+  startedAtMs: z.number(),
+  finishedAtMs: z.number().nullable().optional(),
+  durationMs: z.number().nonnegative().nullable().optional(),
+  error: z.string().nullable().optional(),
+  outputPreview: z.string().optional(),
+  entryId: z.string().nullable().optional(),
+}).passthrough();
+export type AutomationRun = z.infer<typeof AutomationRunSchema>;
+
+export const AutomationRunsPageSchema = z.object({
+  ok: z.boolean().default(true),
+  runs: z.array(AutomationRunSchema),
+  nextCursor: z.string().nullable().optional(),
+  total: z.number().int().nonnegative().optional(),
+}).passthrough();
+export type AutomationRunsPage = z.infer<typeof AutomationRunsPageSchema>;
+
+// Skills & Skill Reviews
+export const SkillSummarySchema = z.object({
+  id: z.string().min(1),
+  agentId: z.string().min(1),
+  name: z.string().min(1),
+  description: z.string().default(''),
+  content: z.string().default(''),
+  version: z.number().int().positive().default(1),
+  authorType: z.enum(['user', 'agent', 'system']).or(z.string()).default('user'),
+  turnId: z.string().nullable().optional(),
+  pendingReviewCount: z.number().int().nonnegative().default(0),
+  createdAtMs: z.number(),
+  updatedAtMs: z.number(),
+}).passthrough();
+export type SkillSummary = z.infer<typeof SkillSummarySchema>;
+
+export const SkillsListResponseSchema = z.object({
+  ok: z.boolean().default(true),
+  skills: z.array(SkillSummarySchema),
+}).passthrough();
+export type SkillsListResponse = z.infer<typeof SkillsListResponseSchema>;
+
+export const SkillDiffResponseSchema = z.object({
+  ok: z.boolean().default(true),
+  skillId: z.string().min(1),
+  fromVersion: z.number().int().nonnegative(),
+  toVersion: z.number().int().nonnegative(),
+  fromContent: z.string(),
+  toContent: z.string(),
+  diffUnified: z.string().optional(),
+}).passthrough();
+export type SkillDiffResponse = z.infer<typeof SkillDiffResponseSchema>;
+
+export const SkillReviewItemSchema = z.object({
+  id: z.string().min(1),
+  skillId: z.string().nullable().optional(),
+  agentId: z.string().min(1),
+  skillName: z.string().min(1),
+  description: z.string().default(''),
+  proposedContent: z.string(),
+  previousContent: z.string().default(''),
+  reason: z.string().default(''),
+  authorType: z.string().default('agent'),
+  turnId: z.string().nullable().optional(),
+  status: z.enum(['pending', 'approved', 'rejected']).default('pending'),
+  createdAtMs: z.number(),
+  resolvedAtMs: z.number().nullable().optional(),
+}).passthrough();
+export type SkillReviewItem = z.infer<typeof SkillReviewItemSchema>;
+
+export const SkillReviewsResponseSchema = z.object({
+  ok: z.boolean().default(true),
+  reviews: z.array(SkillReviewItemSchema),
+}).passthrough();
+export type SkillReviewsResponse = z.infer<typeof SkillReviewsResponseSchema>;
 
 export const AutomationWebhookCredentialSchema = z.object({
   automationId: z.string().min(1),
@@ -363,8 +528,37 @@ export const VoiceSessionResponseSchema = z.object({
   websocketUrl: z.string(),
   model: z.string(),
   expiresAtUnixSeconds: z.number().int().positive(),
-});
+  callId: z.string().optional(),
+  voice: z.union([z.string(), VoicePreferenceSchema]).optional(),
+  transferTargets: z.array(z.object({
+    agentId: z.string(),
+    name: z.string(),
+    role: z.string().optional(),
+  }).passthrough()).optional(),
+  instructions: z.string().optional(),
+  tools: z.array(z.unknown()).optional(),
+  handoffGreeting: z.string().optional(),
+}).passthrough();
 export type VoiceSessionResponse = z.infer<typeof VoiceSessionResponseSchema>;
+
+export const VoiceTransferRequestSchema = z.object({
+  callId: z.string().min(1),
+  fromAgentId: z.string().min(1),
+  toAgentId: z.string().min(1),
+  reason: z.string().optional(),
+  turns: z.array(z.record(z.string(), z.unknown())).optional(),
+});
+export type VoiceTransferRequest = z.infer<typeof VoiceTransferRequestSchema>;
+
+export const VoiceTransferResponseSchema = z.object({
+  ok: z.boolean(),
+  callId: z.string().min(1),
+  fromAgentId: z.string().min(1),
+  toAgentId: z.string().min(1),
+  toAgentName: z.string().optional(),
+  handoffGreeting: z.string().optional(),
+}).passthrough();
+export type VoiceTransferResponse = z.infer<typeof VoiceTransferResponseSchema>;
 
 export const VoiceStatusResponseSchema = z.object({
   enabled: z.boolean(),

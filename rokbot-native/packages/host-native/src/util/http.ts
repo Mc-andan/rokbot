@@ -16,6 +16,7 @@ export const badRequest = (msg: string) => new HttpError(400, msg);
 export const notFound = (msg = 'not found') => new HttpError(404, msg);
 export const forbidden = (msg = 'forbidden') => new HttpError(403, msg);
 export const unauthorized = (msg = 'unauthorized') => new HttpError(401, msg);
+export const conflict = (msg = 'conflict') => new HttpError(409, msg);
 
 export async function readBody(req: IncomingMessage, limit: number): Promise<Buffer> {
   const declared = Number(req.headers['content-length'] ?? '0');

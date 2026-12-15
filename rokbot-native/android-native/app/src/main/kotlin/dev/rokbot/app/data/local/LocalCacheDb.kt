@@ -10,6 +10,8 @@ import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import dev.rokbot.app.data.model.AgentSummary
+import dev.rokbot.app.data.model.HostSettings
 import dev.rokbot.app.data.model.SavedAccountRecord
 import dev.rokbot.app.data.remote.HostEventDecoder
 import dev.rokbot.nativeapp.ConnectionHistory
@@ -17,6 +19,7 @@ import dev.rokbot.nativeapp.Storage
 import kotlinx.coroutines.flow.Flow
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
+import java.io.File
 import java.security.MessageDigest
 import java.util.UUID
 
@@ -481,6 +484,138 @@ object SavedAccountStore {
         val sanitized = dedupe(records).take(20)
         runCatching {
             Storage.setStringPref(context, PREF_SAVED_ACCOUNTS, HostEventDecoder.json.encodeToString(sanitized))
+        }
+    }
+}
+
+@Serializable
+data class ColdStartRosterSnapshot(
+    val hostId: String = "",
+    val agents: List<AgentSummary> = emptyList(),
+    val hostSettings: HostSettings = HostSettings(),
+    val profileName: String? = null,
+    val profileAvatarUrl: String? = null,
+    val savedAt: Long = 0L
+)
+
+/**
+ * Synchronous file-backed JSON roster cache read during init so Home paints immediately
+ * on frame 1 without waiting for Room async queries or showing a cold-start spinner flicker.
+ */
+object ColdStartRosterCache {
+    private val lock = Any()
+    private val json = HostEventDecoder.json
+
+    private fun cacheFile(context: Context, hostId: String): File {
+        val safeHost = hostId.replace(Regex("[^A-Za-z0-9_-]"), "_").ifBlank { "default" }
+        return File(context.applicationContext.filesDir, "rokbot_roster_cache_$safeHost.json")
+    }
+
+    fun readSync(context: Context, hostId: String): ColdStartRosterSnapshot? {
+        synchronized(lock) {
+            val file = cacheFile(context, hostId)
+            if (!file.exists()) return null
+            return runCatching {
+                json.decodeFromString<ColdStartRosterSnapshot>(file.readText())
+            }.getOrNull()
+        }
+    }
+
+    fun writeSync(context: Context, snapshot: ColdStartRosterSnapshot) {
+        synchronized(lock) {
+            runCatching {
+                val target = cacheFile(context, snapshot.hostId)
+                val tmp = File(target.parentFile, "${target.name}.tmp")
+                tmp.writeText(json.encodeToString(snapshot))
+                if (!tmp.renameTo(target)) {
+                    target.writeText(tmp.readText())
+                    tmp.delete()
+                }
+            }
+        }
+    }
+
+    fun clear(context: Context, hostId: String) {
+        synchronized(lock) {
+            runCatching {
+                val target = cacheFile(context, hostId)
+                if (target.exists()) target.delete()
+            }
+        }
+    }
+}
+
+@Serializable
+data class PersistedChatPosition(
+    val lastReadEntryId: String? = null,
+    val unreadCount: Int = 0,
+    val scrollItemIndex: Int = 0,
+    val scrollItemOffset: Int = 0,
+    val updatedAtMs: Long = 0L
+)
+
+/**
+ * Persists per-agent `lastReadEntryId`, `unreadCount`, and saved LazyList scroll offset across
+ * app restarts, scoped per hostId with bounded LRU pruning.
+ */
+object ChatReadStateStore {
+    private const val MAX_TRACKED_AGENTS = 200
+    private val lock = Any()
+    private val json = HostEventDecoder.json
+
+    private fun prefKey(hostId: String): String =
+        "chat_read_state_v1_${hostId.ifBlank { "default" }}"
+
+    private fun readMapLocked(context: Context, hostId: String): LinkedHashMap<String, PersistedChatPosition> {
+        val raw = runCatching { Storage.getStringPref(context, prefKey(hostId), "") }.getOrDefault("")
+        if (raw.isNullOrBlank()) return LinkedHashMap()
+        return runCatching {
+            LinkedHashMap(json.decodeFromString<Map<String, PersistedChatPosition>>(raw))
+        }.getOrDefault(LinkedHashMap())
+    }
+
+    private fun writeMapLocked(context: Context, hostId: String, map: LinkedHashMap<String, PersistedChatPosition>) {
+        while (map.size > MAX_TRACKED_AGENTS) {
+            val oldestKey = map.entries.minByOrNull { it.value.updatedAtMs }?.key ?: break
+            map.remove(oldestKey)
+        }
+        runCatching {
+            Storage.setStringPref(context, prefKey(hostId), json.encodeToString<Map<String, PersistedChatPosition>>(map))
+        }
+    }
+
+    fun get(context: Context, hostId: String, agentId: String): PersistedChatPosition {
+        if (agentId.isBlank()) return PersistedChatPosition()
+        synchronized(lock) {
+            return readMapLocked(context, hostId)[agentId] ?: PersistedChatPosition()
+        }
+    }
+
+    fun update(
+        context: Context,
+        hostId: String,
+        agentId: String,
+        transform: (PersistedChatPosition) -> PersistedChatPosition
+    ): PersistedChatPosition {
+        if (agentId.isBlank()) return PersistedChatPosition()
+        synchronized(lock) {
+            val map = readMapLocked(context, hostId)
+            val prev = map[agentId] ?: PersistedChatPosition()
+            val next = transform(prev).copy(updatedAtMs = System.currentTimeMillis())
+            map.remove(agentId)
+            map[agentId] = next
+            writeMapLocked(context, hostId, map)
+            return next
+        }
+    }
+
+    fun remove(context: Context, hostId: String, agentId: String) {
+        if (agentId.isBlank()) return
+        synchronized(lock) {
+            val map = readMapLocked(context, hostId)
+            if (map.remove(agentId) != null) {
+                writeMapLocked(context, hostId, map)
+            }
         }
     }
 }

@@ -113,6 +113,8 @@ import dev.rokbot.app.ui.theme.tr
 import dev.rokbot.design.tokens.RokBotMotion
 import dev.rokbot.design.tokens.RokBotRadius
 import dev.rokbot.design.tokens.RokBotSize
+import dev.rokbot.design.tokens.glassStroke
+import dev.rokbot.design.tokens.glassSurface
 import dev.rokbot.design.tokens.RokBotType
 import dev.rokbot.nativeapp.AppUpdater
 import dev.rokbot.nativeapp.ConnectionHistory
@@ -301,7 +303,8 @@ fun HomeScreen(
     onOpenPairing: () -> Unit,
     onOpenNotificationSettings: () -> Unit = onOpenSettings,
     onOpenChatEntry: (agentId: String, entryId: String?) -> Unit = { id, _ -> onOpenChat(id) },
-    onOpenBotDetail: (String) -> Unit = { onOpenChat(it) }
+    onOpenBotDetail: (String) -> Unit = { onOpenChat(it) },
+    onOpenThreads: () -> Unit = {}
 ) {
     val state by repository.homeState.collectAsState()
     val draftsByAgent by repository.draftsByAgent.collectAsState()
@@ -333,7 +336,10 @@ fun HomeScreen(
     var showAddAccountLogin by remember { mutableStateOf(false) }
     var showModelSettingsOverlay by remember { mutableStateOf(false) }
     var showHiddenBotsSheet by remember { mutableStateOf(false) }
+    var showHiddenHelpSheet by remember { mutableStateOf(false) }
     var showFailuresSheet by remember { mutableStateOf(false) }
+    var showChooseMainAgentSheet by remember { mutableStateOf(false) }
+    var showImportTemplateSheet by remember { mutableStateOf(false) }
     var contextMenuRequest by remember { mutableStateOf<HomeContextMenuRequest?>(null) }
     var deleteConfirmAgent by remember { mutableStateOf<AgentSummary?>(null) }
     var openedSwipeAgentId by remember { mutableStateOf<String?>(null) }
@@ -476,8 +482,8 @@ fun HomeScreen(
         }
     }
 
-    val totalFailedSends = remember(state.outboxCountByAgent) {
-        state.outboxCountByAgent.values.sum()
+    val totalFailedSends = remember(state.outboxCountByAgent, state.trays) {
+        state.outboxCountByAgent.values.sum() + state.trays.size
     }
 
     val snackbarHostState = remember { SnackbarHostState() }
@@ -659,6 +665,7 @@ fun HomeScreen(
                                                     allAgents = state.agents,
                                                     gatewayUrl = effectiveGatewayUrl,
                                                     isOffline = state.isOffline,
+                                                    onPrewarmAgent = { agent -> repository.prewarmChat(agent.id) },
                                                     onClickAgent = { agent ->
                                                         if (openedSwipeAgentId != null) {
                                                             openedSwipeAgentId = null
@@ -716,6 +723,7 @@ fun HomeScreen(
                                                             allAgents = state.agents,
                                                             gatewayUrl = effectiveGatewayUrl,
                                                             isPinned = isPinned,
+                                                            isMain = isMainBot(agent, state.mainAgentId),
                                                             draft = draft,
                                                             outboxCount = outboxCount,
                                                             isOffline = state.isOffline,
@@ -778,6 +786,7 @@ fun HomeScreen(
                                                                 openedSwipeAgentId = null
                                                                 deleteConfirmAgent = agent
                                                             },
+                                                            onPrewarm = { repository.prewarmChat(agent.id) },
                                                             modifier = Modifier.animateItem()
                                                         )
                                                     }
@@ -862,6 +871,7 @@ fun HomeScreen(
                                                                 allAgents = state.agents,
                                                                 gatewayUrl = effectiveGatewayUrl,
                                                                 isPinned = isPinned,
+                                                                isMain = isMainBot(agent, state.mainAgentId),
                                                                 draft = draft,
                                                                 outboxCount = outboxCount,
                                                                 isOffline = state.isOffline,
@@ -924,6 +934,7 @@ fun HomeScreen(
                                                                     openedSwipeAgentId = null
                                                                     deleteConfirmAgent = agent
                                                                 },
+                                                                onPrewarm = { repository.prewarmChat(agent.id) },
                                                                 modifier = Modifier.animateItem()
                                                             )
                                                         }
@@ -945,6 +956,7 @@ fun HomeScreen(
                                                     allAgents = state.agents,
                                                     gatewayUrl = effectiveGatewayUrl,
                                                     isPinned = isPinned,
+                                                    isMain = isMainBot(agent, state.mainAgentId),
                                                     draft = draft,
                                                     outboxCount = outboxCount,
                                                     isOffline = state.isOffline,
@@ -1007,6 +1019,7 @@ fun HomeScreen(
                                                         openedSwipeAgentId = null
                                                         deleteConfirmAgent = agent
                                                     },
+                                                    onPrewarm = { repository.prewarmChat(agent.id) },
                                                     modifier = Modifier.animateItem()
                                                 )
                                             }
@@ -1200,7 +1213,7 @@ fun HomeScreen(
             }
         )
 
-        val plusMenuItems = remember(state.unreadNotificationCount, isZh) {
+        val plusMenuItems = remember(state.unreadNotificationCount, state.trays.size, isZh) {
             listOf(
                 SandMenuActionItem(
                     label = zhEn(isZh, "新建 Bot", "New Bot"),
@@ -1208,6 +1221,14 @@ fun HomeScreen(
                     onClick = {
                         plusMenuAnchorBounds = null
                         showCreateBotDialog = true
+                    }
+                ),
+                SandMenuActionItem(
+                    label = zhEn(isZh, "导入 Bot 模板", "Import Template"),
+                    icon = Icons.Rounded.IosShare,
+                    onClick = {
+                        plusMenuAnchorBounds = null
+                        showImportTemplateSheet = true
                     }
                 ),
                 SandMenuActionItem(
@@ -1225,6 +1246,31 @@ fun HomeScreen(
                         plusMenuAnchorBounds = null
                         createSectionPreselectedAgentId = null
                         showCreateSectionSheet = true
+                    }
+                ),
+                SandMenuActionItem(
+                    label = zhEn(isZh, "选择主 Bot", "Choose Main Bot"),
+                    icon = Icons.Rounded.StarOutline,
+                    onClick = {
+                        plusMenuAnchorBounds = null
+                        showChooseMainAgentSheet = true
+                    }
+                ),
+                SandMenuActionItem(
+                    label = zhEn(isZh, "话题与任务", "Threads & Tasks"),
+                    icon = Icons.Rounded.Forum,
+                    onClick = {
+                        plusMenuAnchorBounds = null
+                        onOpenThreads()
+                    }
+                ),
+                SandMenuActionItem(
+                    label = zhEn(isZh, "异常与失败中心", "Failures & Alerts"),
+                    icon = Icons.Rounded.ErrorOutline,
+                    badgeText = if (totalFailedSends > 0) totalFailedSends.toString() else null,
+                    onClick = {
+                        plusMenuAnchorBounds = null
+                        showFailuresSheet = true
                     }
                 ),
                 SandMenuActionItem(
@@ -1533,6 +1579,7 @@ fun HomeScreen(
             allAgents = state.agents,
             gatewayUrl = gatewayUrl,
             onDismiss = { showHiddenBotsSheet = false },
+            onShowHelp = { showHiddenHelpSheet = true },
             onOpenChat = { agentId ->
                 showHiddenBotsSheet = false
                 onOpenChat(agentId)
@@ -1556,11 +1603,42 @@ fun HomeScreen(
         )
     }
 
+    if (showHiddenHelpSheet) {
+        HiddenChatsHelpSheet(
+            hiddenCount = hiddenAgents.size,
+            onDismiss = { showHiddenHelpSheet = false }
+        )
+    }
+
+    if (showChooseMainAgentSheet) {
+        ChooseMainAgentSheet(
+            agents = state.agents,
+            currentMainAgentId = state.mainAgentId,
+            gatewayUrl = effectiveGatewayUrl,
+            repository = repository,
+            onDismiss = { showChooseMainAgentSheet = false }
+        )
+    }
+
+    if (showImportTemplateSheet) {
+        dev.rokbot.app.ui.detail.BotShareSheet(
+            agent = null,
+            repository = repository,
+            gatewayUrl = effectiveGatewayUrl,
+            initialTab = 1,
+            onDismiss = { showImportTemplateSheet = false },
+            onImported = { created ->
+                showImportTemplateSheet = false
+                if (created.id.isNotBlank()) onOpenChat(created.id)
+            }
+        )
+    }
+
     if (showFailuresSheet) {
-        FailedSendsSheet(
+        FailuresCenterSheet(
             repository = repository,
             agents = state.agents,
-            gatewayUrl = gatewayUrl,
+            gatewayUrl = effectiveGatewayUrl,
             onDismiss = { showFailuresSheet = false },
             onOpenAgent = { agentId ->
                 showFailuresSheet = false
@@ -1927,7 +2005,7 @@ private fun HomeBanners(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 4.dp),
-            shape = RoundedCornerShape(12.dp),
+            shape = SquircleShape(12.dp),
             border = BorderStroke(RokBotSize.border, colors.border)
         ) {
             Row(
@@ -1965,7 +2043,7 @@ private fun HomeBanners(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 4.dp),
-            shape = RoundedCornerShape(RokBotRadius.card),
+            shape = SquircleShape(RokBotRadius.card),
             border = BorderStroke(RokBotSize.border, colors.warning.copy(alpha = 0.55f))
         ) {
             Row(
@@ -2239,6 +2317,7 @@ private fun PinnedStrip(
     allAgents: List<AgentSummary>,
     gatewayUrl: String?,
     isOffline: Boolean,
+    onPrewarmAgent: (AgentSummary) -> Unit = {},
     onClickAgent: (AgentSummary) -> Unit,
     onLongPressAgent: (AgentSummary, Rect) -> Unit
 ) {
@@ -2289,7 +2368,7 @@ private fun PinnedStrip(
                     val groupKey = TranscriptNormalizer.classifyGroup(agent)
                     val isUnread = groupKey == HomeGroupKey.UNREAD || agent.hasUnread || agent.unreadCount > 0
                     val isTyping = agent.isRunning || agent.isComposingMessage
-                    val mainBot = isMainBot(agent)
+                    val mainBot = isMainBot(agent, allAgents.firstOrNull { it.isMain }?.id)
                     var anchorBounds by remember(agent.id) { mutableStateOf(Rect.Zero) }
                     val tileInteraction = remember(agent.id) { MutableInteractionSource() }
 
@@ -2299,8 +2378,14 @@ private fun PinnedStrip(
                             .width(slotWidthDp)
                             .height(tileHeightDp)
                             .onGloballyPositioned { anchorBounds = it.boundsInWindow() }
+                            .pointerInput(agent.id) {
+                                awaitEachGesture {
+                                    awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                                    onPrewarmAgent(agent)
+                                }
+                            }
                             .rokBotPressScale(pressedScale = 0.96f, interactionSource = tileInteraction)
-                            .clip(RoundedCornerShape(18.dp))
+                            .clip(SquircleShape(18.dp))
                             .combinedClickable(
                                 interactionSource = tileInteraction,
                                 indication = null,
@@ -2513,6 +2598,7 @@ private fun HomeAgentRow(
     allAgents: List<AgentSummary>,
     gatewayUrl: String?,
     isPinned: Boolean,
+    isMain: Boolean = false,
     draft: DraftEntity?,
     outboxCount: Int,
     isOffline: Boolean,
@@ -2525,6 +2611,7 @@ private fun HomeAgentRow(
     onTogglePin: () -> Unit,
     onHide: () -> Unit,
     onDelete: () -> Unit,
+    onPrewarm: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val colors = RokBotPalette
@@ -2762,6 +2849,7 @@ private fun HomeAgentRow(
                 .pointerInput(agent.id, rowWidthPx, activationOffsetPx, verticalFailOffsetPx) {
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
+                        onPrewarm()
                         if (isDismissing) return@awaitEachGesture
                         val velocityTracker = VelocityTracker()
                         var totalDx = 0f
@@ -2897,14 +2985,22 @@ private fun HomeAgentRow(
                 .padding(start = 8.dp, end = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            AgentAvatar(
-                agent = agent,
-                allAgents = allAgents,
-                gatewayUrl = gatewayUrl,
-                size = 48.dp,
-                showRunningDot = groupKey == HomeGroupKey.RUNNING,
-                dimmed = isOffline
-            )
+            Box {
+                AgentAvatar(
+                    agent = agent,
+                    allAgents = allAgents,
+                    gatewayUrl = gatewayUrl,
+                    size = 48.dp,
+                    showRunningDot = groupKey == HomeGroupKey.RUNNING,
+                    dimmed = isOffline
+                )
+                if (isMain) {
+                    NotchedMainAgentStar(
+                        notchBackground = colors.bgPaper,
+                        modifier = Modifier.align(Alignment.BottomEnd)
+                    )
+                }
+            }
 
             Spacer(Modifier.width(14.dp))
 
@@ -3367,7 +3463,7 @@ private fun CreateSectionSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         containerColor = colors.bgHeader,
-        shape = RoundedCornerShape(topStart = RokBotRadius.sheet, topEnd = RokBotRadius.sheet)
+        shape = SquircleSheetShape(RokBotRadius.sheet)
     ) {
         Column(
             modifier = Modifier
@@ -3397,7 +3493,7 @@ private fun CreateSectionSheet(
                 modifier = Modifier.padding(top = 12.dp)
             )
             Surface(
-                shape = RoundedCornerShape(RokBotRadius.card),
+                shape = SquircleShape(RokBotRadius.card),
                 color = colors.bgCard,
                 border = BorderStroke(RokBotSize.border, colors.border),
                 modifier = Modifier
@@ -3502,7 +3598,7 @@ private fun MoveToGroupSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         containerColor = colors.bgHeader,
-        shape = RoundedCornerShape(topStart = RokBotRadius.sheet, topEnd = RokBotRadius.sheet)
+        shape = SquircleSheetShape(RokBotRadius.sheet)
     ) {
         Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
             Text(
@@ -3553,6 +3649,7 @@ private fun HiddenBotsSheet(
     allAgents: List<AgentSummary>,
     gatewayUrl: String?,
     onDismiss: () -> Unit,
+    onShowHelp: () -> Unit = {},
     onOpenChat: (String) -> Unit,
     onUnhide: (AgentSummary) -> Unit
 ) {
@@ -3560,20 +3657,34 @@ private fun HiddenBotsSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         containerColor = colors.bgHeader,
-        shape = RoundedCornerShape(topStart = RokBotRadius.sheet, topEnd = RokBotRadius.sheet)
+        shape = SquircleSheetShape(RokBotRadius.sheet)
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 8.dp)
         ) {
-            Text(
-                text = tr("已隐藏的 Bot", "Hidden Bots"),
-                color = colors.textPrimary,
-                fontSize = 19.sp,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp)
-            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = tr("已隐藏的 Bot", "Hidden Bots"),
+                    color = colors.textPrimary,
+                    fontSize = 19.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f)
+                )
+                IconButton(onClick = onShowHelp) {
+                    Icon(
+                        imageVector = Icons.Rounded.HelpOutline,
+                        contentDescription = tr("隐藏说明", "Hidden Bots help"),
+                        tint = colors.textSecondary
+                    )
+                }
+            }
             if (hiddenAgents.isEmpty()) {
                 Box(
                     modifier = Modifier
@@ -3663,7 +3774,7 @@ private fun FailedSendsSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         containerColor = colors.bgHeader,
-        shape = RoundedCornerShape(topStart = RokBotRadius.sheet, topEnd = RokBotRadius.sheet)
+        shape = SquircleSheetShape(RokBotRadius.sheet)
     ) {
         Column(
             modifier = Modifier

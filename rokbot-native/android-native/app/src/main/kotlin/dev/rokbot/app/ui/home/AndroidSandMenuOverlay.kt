@@ -52,6 +52,8 @@ import dev.rokbot.app.ui.components.rokBotSoftShadow
 import dev.rokbot.app.ui.theme.LocalReducedMotion
 import dev.rokbot.app.ui.theme.RokBotPalette
 import dev.rokbot.app.ui.theme.tr
+import dev.rokbot.design.tokens.glassStroke
+import dev.rokbot.design.tokens.glassSurface
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
@@ -79,11 +81,16 @@ internal data class SandMenuActionItem(
     val onClick: () -> Unit
 )
 
-internal fun isMainBot(agent: AgentSummary): Boolean =
-    agent.id == "main" ||
-        agent.origin.equals("system", ignoreCase = true) ||
-        agent.origin.equals("main", ignoreCase = true) ||
-        agent.origin.equals("default", ignoreCase = true)
+internal fun isMainBot(agent: AgentSummary, mainAgentId: String? = null): Boolean =
+    if (!mainAgentId.isNullOrBlank()) {
+        agent.id == mainAgentId || agent.isMain
+    } else {
+        agent.isMain ||
+            agent.id == "main" ||
+            agent.origin.equals("system", ignoreCase = true) ||
+            agent.origin.equals("main", ignoreCase = true) ||
+            agent.origin.equals("default", ignoreCase = true)
+    }
 
 /**
  * Pure placement math for [AndroidSandMenuOverlay]:

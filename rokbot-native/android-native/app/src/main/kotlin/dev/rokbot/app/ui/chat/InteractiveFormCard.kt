@@ -49,6 +49,7 @@ import dev.rokbot.app.data.repo.FormStepSpec
 import dev.rokbot.app.data.repo.NormalizedChatItem
 import dev.rokbot.app.ui.components.LocalBotTint
 import dev.rokbot.app.ui.components.RokBotSwitch
+import dev.rokbot.app.ui.components.SquircleShape
 import dev.rokbot.app.ui.components.dampedColorSpring
 import dev.rokbot.app.ui.components.rememberRokBotHaptics
 import dev.rokbot.app.ui.theme.RokBotPalette
@@ -286,7 +287,7 @@ fun InteractiveFormCard(
     }
 
     Surface(
-        shape = RoundedCornerShape(RokBotRadius.card),
+        shape = SquircleShape(RokBotRadius.card),
         color = colors.bgCard,
         border = BorderStroke(RokBotSize.border, colors.border),
         shadowElevation = if (colors.isDark) 0.dp else 2.dp,

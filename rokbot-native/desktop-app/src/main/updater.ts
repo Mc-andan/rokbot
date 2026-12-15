@@ -18,6 +18,8 @@ export interface UpdateManifest {
   track?: DesktopUpdateTrack;
 }
 
+export const UPDATE_CHECK_INTERVAL_MS = 3600 * 1000;
+
 export const DEFAULT_UPDATER_PREFS: DesktopUpdatePreferences = {
   track: 'stable',
   autoUpdateWhenIdle: false,
@@ -55,6 +57,10 @@ export class UpdaterPreferencesStore {
 
   constructor(filePath: string) {
     this.filePath = filePath;
+  }
+
+  getPreferencesSync(): DesktopUpdatePreferences {
+    return { ...this.prefs };
   }
 
   async load(): Promise<DesktopUpdatePreferences> {
@@ -168,10 +174,14 @@ export class UpdaterController {
   private readonly fetchImpl?: typeof fetch;
   private readonly onOpenDownload?: (url: string) => Promise<void>;
   private readonly onRelaunch?: () => void;
+  private readonly onStateChange?: (info: DesktopUpdateInfo) => void;
 
   private status: DesktopUpdateStatus = 'idle';
   private lastInfo: DesktopUpdateInfo;
   private restartDismissed = false;
+  private inFlightCheck: Promise<DesktopUpdateInfo> | null = null;
+  private inFlightDownload: Promise<DesktopUpdateInfo> | null = null;
+  private periodicTimer: ReturnType<typeof setInterval> | null = null;
 
   constructor(options: {
     prefsFilePath: string;
@@ -182,6 +192,7 @@ export class UpdaterController {
     fetchImpl?: typeof fetch;
     onOpenDownload?: (url: string) => Promise<void>;
     onRelaunch?: () => void;
+    onStateChange?: (info: DesktopUpdateInfo) => void;
   }) {
     this.prefsStore = new UpdaterPreferencesStore(options.prefsFilePath);
     this.currentVersion = options.currentVersion;
@@ -191,6 +202,7 @@ export class UpdaterController {
     this.fetchImpl = options.fetchImpl;
     this.onOpenDownload = options.onOpenDownload;
     this.onRelaunch = options.onRelaunch;
+    this.onStateChange = options.onStateChange;
     this.lastInfo = {
       available: false,
       currentVersion: options.currentVersion,
@@ -199,8 +211,32 @@ export class UpdaterController {
     };
   }
 
+  private emitState(): void {
+    this.onStateChange?.(this.getState());
+  }
+
   getState(): DesktopUpdateInfo {
     return { ...this.lastInfo, status: this.status };
+  }
+
+  getPreferencesSync(): DesktopUpdatePreferences {
+    return this.prefsStore.getPreferencesSync();
+  }
+
+  startPeriodicChecks(intervalMs: number = UPDATE_CHECK_INTERVAL_MS): void {
+    this.stopPeriodicChecks();
+    const boundedMs = Math.max(60_000, Math.round(intervalMs));
+    this.periodicTimer = setInterval(() => {
+      void this.checkForUpdates().catch(() => undefined);
+    }, boundedMs);
+    this.periodicTimer.unref?.();
+  }
+
+  stopPeriodicChecks(): void {
+    if (this.periodicTimer) {
+      clearInterval(this.periodicTimer);
+      this.periodicTimer = null;
+    }
   }
 
   async getPreferences(): Promise<DesktopUpdatePreferences> {
@@ -210,48 +246,94 @@ export class UpdaterController {
   async setPreferences(patch: Partial<DesktopUpdatePreferences>): Promise<DesktopUpdatePreferences> {
     const next = await this.prefsStore.update(patch);
     this.lastInfo = { ...this.lastInfo, track: next.track };
+    this.emitState();
     return next;
   }
 
   async checkForUpdates(): Promise<DesktopUpdateInfo> {
-    const prefs = await this.prefsStore.load();
-    this.status = 'checking';
-    try {
-      const info = await checkUpdateManifest({
-        currentVersion: this.currentVersion,
-        platform: this.platform,
-        hostBridge: this.hostBridge,
-        track: prefs.track,
-        manifestUrl: this.manifestUrl,
-        fetchImpl: this.fetchImpl,
-      });
-      this.status = info.available ? 'available' : 'idle';
-      this.lastInfo = { ...info, track: prefs.track, status: this.status };
-      if (info.available) {
-        this.restartDismissed = false;
+    if (this.inFlightCheck) {
+      return this.inFlightCheck;
+    }
+
+    this.inFlightCheck = (async () => {
+      const prefs = await this.prefsStore.load();
+      this.status = 'checking';
+      this.lastInfo = { ...this.lastInfo, track: prefs.track, status: 'checking', error: undefined };
+      this.emitState();
+      try {
+        const info = await checkUpdateManifest({
+          currentVersion: this.currentVersion,
+          platform: this.platform,
+          hostBridge: this.hostBridge,
+          track: prefs.track,
+          manifestUrl: this.manifestUrl,
+          fetchImpl: this.fetchImpl,
+        });
+        this.status = info.available ? 'available' : 'idle';
+        this.lastInfo = { ...info, track: prefs.track, status: this.status };
+        if (info.available) {
+          this.restartDismissed = false;
+        }
+        this.emitState();
+        return this.getState();
+      } catch (err) {
+        this.status = 'error';
+        this.lastInfo = {
+          available: false,
+          currentVersion: this.currentVersion,
+          track: prefs.track,
+          status: 'error',
+          error: err instanceof Error ? err.message : String(err),
+        };
+        this.emitState();
+        return this.getState();
+      } finally {
+        this.inFlightCheck = null;
+      }
+    })();
+
+    return this.inFlightCheck;
+  }
+
+  async downloadUpdate(): Promise<DesktopUpdateInfo> {
+    if (this.inFlightDownload) {
+      return this.inFlightDownload;
+    }
+
+    this.inFlightDownload = (async () => {
+      const info = this.lastInfo.available ? this.lastInfo : await this.checkForUpdates();
+      if (info.available && info.downloadUrl) {
+        this.status = 'downloading';
+        this.lastInfo = { ...info, status: 'downloading' };
+        this.emitState();
+        try {
+          await this.onOpenDownload?.(info.downloadUrl);
+          this.status = 'downloaded';
+          this.lastInfo = { ...info, status: 'downloaded' };
+          this.emitState();
+        } catch (err) {
+          this.status = 'error';
+          this.lastInfo = {
+            ...info,
+            status: 'error',
+            error: err instanceof Error ? err.message : String(err),
+          };
+          this.emitState();
+          throw err;
+        }
       }
       return this.getState();
-    } catch (err) {
-      this.status = 'error';
-      this.lastInfo = {
-        available: false,
-        currentVersion: this.currentVersion,
-        track: prefs.track,
-        status: 'error',
-        error: err instanceof Error ? err.message : String(err),
-      };
-      return this.getState();
+    })();
+
+    try {
+      return await this.inFlightDownload;
+    } finally {
+      this.inFlightDownload = null;
     }
   }
 
   async installUpdate(): Promise<void> {
-    const info = this.lastInfo.available ? this.lastInfo : await this.checkForUpdates();
-    if (info.available && info.downloadUrl) {
-      this.status = 'downloading';
-      await this.onOpenDownload?.(info.downloadUrl);
-      this.status = 'downloaded';
-      this.lastInfo = { ...info, status: 'downloaded' };
-    }
+    await this.downloadUpdate();
   }
 
   dismissRestart(): void {
@@ -264,13 +346,14 @@ export class UpdaterController {
 
   async quitAndInstall(): Promise<void> {
     if (this.lastInfo.available && this.lastInfo.downloadUrl && this.status !== 'downloaded') {
-      await this.installUpdate();
+      await this.downloadUpdate();
     }
     this.onRelaunch?.();
   }
 
   /** Called when the app transitions to background/idle; applies update if `autoUpdateWhenIdle` is enabled. */
   async onAppIdle(): Promise<boolean> {
+    if (this.inFlightCheck || this.inFlightDownload) return false;
     const prefs = await this.prefsStore.load();
     if (!prefs.autoUpdateWhenIdle || this.restartDismissed) return false;
     if (this.status === 'downloaded') {

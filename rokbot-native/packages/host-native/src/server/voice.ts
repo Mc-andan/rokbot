@@ -298,6 +298,7 @@ interface PendingVoiceSession {
 
 interface ActiveAgentCall {
   callId: string;
+  agentId?: string;
   userId: string;
   startedAt: number;
   ws: WebSocket;
@@ -503,13 +504,101 @@ export class VoiceGateway {
       expiresAtMs,
     });
     const wsOrigin = params.origin.replace(/^http/i, 'ws');
+    const transferTargets = this.db
+      .listAgentRecordsForUser(params.userId, 'member')
+      .filter((a) => !a.isGroup && a.id !== params.agentId)
+      .map((a) => ({ agentId: a.id, name: a.name, role: a.role || 'assistant' }));
     return {
       callId,
       clientSecret,
       websocketUrl: `${wsOrigin}/local/voice/realtime`,
       model: 'rokbot-voice-demo-1',
       voice,
+      transferTargets,
+      handoffGreeting: `Hello, this is ${agent?.name ?? 'your assistant'} ready to continue our call.`,
       expiresAtUnixSeconds: Math.floor(expiresAtMs / 1000),
+    };
+  }
+
+  transferActiveCall(params: {
+    callId: string;
+    userId: string;
+    fromAgentId: string;
+    toAgentId: string;
+    toAgentName?: string;
+    reason?: string;
+    turns?: (VoiceCallTurnRecord | Record<string, unknown>)[];
+  }) {
+    const now = Date.now();
+    const targetAgent = this.db.getAgentRecord(params.toAgentId);
+    const targetName = params.toAgentName || targetAgent?.name || params.toAgentId;
+    const handoffGreeting = `Hi, ${targetName} here — taking over the call${params.reason ? ` (${params.reason})` : ''}.`;
+
+    const existing = this.db.db
+      .prepare('SELECT id FROM voice_calls WHERE id = ?')
+      .get(params.callId) as { id: string } | undefined;
+    if (existing) {
+      this.db.db
+        .prepare(
+          'UPDATE voice_calls SET agent_id = ?, transferred_from_agent_id = ?, transferred_to_agent_id = ?, updated_at_ms = ? WHERE id = ?',
+        )
+        .run(params.toAgentId, params.fromAgentId, params.toAgentId, now, params.callId);
+    } else {
+      const turns = Array.isArray(params.turns) ? params.turns : [];
+      this.db.db
+        .prepare(
+          `INSERT INTO voice_calls (id, agent_id, user_id, started_at_ms, ended_at_ms, duration_ms, status, turns_json, summary, receipt_entry_id, transferred_from_agent_id, transferred_to_agent_id, created_at_ms, updated_at_ms)
+           VALUES (?, ?, ?, ?, NULL, 0, 'active', ?, '', NULL, ?, ?, ?, ?)`,
+        )
+        .run(params.callId, params.toAgentId, params.userId, now, JSON.stringify(turns), params.fromAgentId, params.toAgentId, now, now);
+    }
+
+    const active = this.activeCallsByAgent.get(params.fromAgentId);
+    if (active && active.callId === params.callId) {
+      this.activeCallsByAgent.delete(params.fromAgentId);
+      active.agentId = params.toAgentId;
+      this.activeCallsByAgent.set(params.toAgentId, active);
+      for (const dev of this.activeCallsByDevice.values()) {
+        if (dev.callId === params.callId) dev.agentId = params.toAgentId;
+      }
+      if (active.ws.readyState === active.ws.OPEN) {
+        try {
+          active.ws.send(
+            JSON.stringify({
+              event_id: uuid(),
+              type: 'voice.transferred',
+              callId: params.callId,
+              fromAgentId: params.fromAgentId,
+              toAgentId: params.toAgentId,
+              toAgentName: targetName,
+              handoffGreeting,
+            }),
+          );
+        } catch {
+          // ignore closed socket
+        }
+      }
+    }
+
+    this.bus?.publish(
+      'voice-transfer',
+      {
+        callId: params.callId,
+        fromAgentId: params.fromAgentId,
+        toAgentId: params.toAgentId,
+        toAgentName: targetName,
+        handoffGreeting,
+      },
+      { ownerUserId: params.userId, agentId: params.toAgentId },
+    );
+
+    return {
+      ok: true,
+      callId: params.callId,
+      fromAgentId: params.fromAgentId,
+      toAgentId: params.toAgentId,
+      toAgentName: targetName,
+      handoffGreeting,
     };
   }
 
@@ -1401,6 +1490,22 @@ export class VoiceGateway {
         if (!cancelActiveResponse()) {
           sendEvent('response.cancelled', {});
         }
+      } else if (type === 'voice.transfer' || type === 'transfer_the_call') {
+        const toAgentId = typeof msg.toAgentId === 'string' ? msg.toAgentId.trim() : '';
+        if (!toAgentId) {
+          sendEvent('error', { error: { type: 'invalid_request_error', code: 'missing_target', message: 'toAgentId required' } });
+          return;
+        }
+        const transferred = this.transferActiveCall({
+          callId,
+          userId: session.userId,
+          fromAgentId: session.agentId,
+          toAgentId,
+          reason: typeof msg.reason === 'string' ? msg.reason : undefined,
+          turns: callTurns,
+        });
+        session.agentId = toAgentId;
+        sendEvent('voice.transferred', transferred);
       } else if (type === 'session.close') {
         ws.close(1000, 'session closed');
       }

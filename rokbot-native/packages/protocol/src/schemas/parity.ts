@@ -206,3 +206,47 @@ export const ProactiveHistoryResponseSchema = z.object({
   items: z.array(ProactiveHistoryItemSchema),
 }).passthrough();
 export type ProactiveHistoryResponse = z.infer<typeof ProactiveHistoryResponseSchema>;
+
+export const TrayItemSchema = z.object({
+  id: z.string().min(1),
+  category: z.enum(['automation_failure', 'connector_error', 'update', 'system', 'approval']).or(z.string()),
+  severity: z.enum(['info', 'warning', 'error']).default('warning'),
+  title: z.string(),
+  body: z.string().default(''),
+  agentId: z.string().nullable().optional(),
+  resourceId: z.string().nullable().optional(),
+  actionLabel: z.string().nullable().optional(),
+  deepLink: z.string().nullable().optional(),
+  dismissed: z.boolean().default(false),
+  createdAtMs: z.number(),
+}).passthrough();
+export type TrayItem = z.infer<typeof TrayItemSchema>;
+
+export const TraysListResponseSchema = z.object({
+  ok: z.boolean().default(true),
+  trays: z.array(TrayItemSchema),
+}).passthrough();
+export type TraysListResponse = z.infer<typeof TraysListResponseSchema>;
+
+export const MainAgentResponseSchema = z.object({
+  ok: z.boolean().default(true),
+  mainAgentId: z.string().nullable(),
+}).passthrough();
+export type MainAgentResponse = z.infer<typeof MainAgentResponseSchema>;
+
+export const ThreadSummarySchema = z.object({
+  rootEntryId: z.string().min(1),
+  agentId: z.string().min(1),
+  agentName: z.string().optional(),
+  rootPreview: z.string().default(''),
+  replyCount: z.number().int().nonnegative().default(0),
+  unreadCount: z.number().int().nonnegative().default(0),
+  lastReplyAtMs: z.number(),
+}).passthrough();
+export type ThreadSummary = z.infer<typeof ThreadSummarySchema>;
+
+export const ThreadsListResponseSchema = z.object({
+  ok: z.boolean().default(true),
+  threads: z.array(ThreadSummarySchema),
+}).passthrough();
+export type ThreadsListResponse = z.infer<typeof ThreadsListResponseSchema>;

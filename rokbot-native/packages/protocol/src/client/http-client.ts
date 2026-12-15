@@ -38,6 +38,8 @@ import {
   type UserProfile,
 } from '../schemas/common.js';
 import {
+  AutomationRunsPageSchema,
+  type AutomationRunsPage,
   AutomationSummarySchema,
   type AutomationSummary,
   CanvasDetailResponseSchema,
@@ -47,6 +49,7 @@ import {
   type CanvasVisibility,
   type CreateCanvasRequest,
   type CreateLibraryDocRequest,
+  type CreateLibraryLinkRequest,
   ForeverBoxStatusResponseSchema,
   type ForeverBoxStatusResponse,
   GetVoiceCallResponseSchema,
@@ -57,8 +60,14 @@ import {
   type LibraryDocDetailResponse,
   LibraryDocsListResponseSchema,
   type LibraryDocsListResponse,
+  LibraryLinksResponseSchema,
+  type LibraryLinksResponse,
+  LibraryPagesResponseSchema,
+  type LibraryPagesResponse,
   LibraryPinsResponseSchema,
   type LibraryPinsResponse,
+  LibraryUnifiedResponseSchema,
+  type LibraryUnifiedResponse,
   LinkPreviewResponseSchema,
   type LinkPreviewRequest,
   type LinkPreviewResponse,
@@ -69,6 +78,12 @@ import {
   type PluginListResponse,
   type RecordVoiceCallRequest,
   type SetLibraryPinRequest,
+  SkillDiffResponseSchema,
+  type SkillDiffResponse,
+  SkillReviewsResponseSchema,
+  type SkillReviewsResponse,
+  SkillsListResponseSchema,
+  type SkillsListResponse,
   SuggestionHabitsResponseSchema,
   type SuggestionHabitsResponse,
   SuggestionsResponseSchema,
@@ -93,6 +108,9 @@ import {
   type VoiceSessionResponse,
   VoiceStatusResponseSchema,
   type VoiceStatusResponse,
+  type VoiceTransferRequest,
+  VoiceTransferResponseSchema,
+  type VoiceTransferResponse,
   VoiceTranscriptionResponseSchema,
   type VoiceTranscriptionRequest,
   type VoiceTranscriptionResponse,
@@ -100,8 +118,28 @@ import {
   type WorkflowSummary,
 } from '../schemas/features.js';
 import {
+  type CreateSecretRequest,
+  ListSecretsResponseSchema,
+  type ListSecretsResponse,
+  RevealSecretResponseSchema,
+  type RevealSecretResponse,
+  SecretMutationResponseSchema,
+  type SecretMutationResponse,
+  type UpdateSecretRequest,
+} from '../schemas/vault.js';
+import {
+  type ExportBotTemplateRequest,
+  type ImportBotTemplateRequest,
+  TemplateDetailResponseSchema,
+  type TemplateDetailResponse,
+  TemplateListResponseSchema,
+  type TemplateListResponse,
+} from '../schemas/templates.js';
+import {
   AgentProgressSnapshotResponseSchema,
   type AgentProgressSnapshotResponse,
+  MainAgentResponseSchema,
+  type MainAgentResponse,
   ProactiveHistoryResponseSchema,
   type ProactiveHistoryResponse,
   ProactiveSettingsBundleSchema,
@@ -109,6 +147,10 @@ import {
   type TaskMutateRequest,
   TaskProgressOverviewResponseSchema,
   type TaskProgressOverviewResponse,
+  ThreadsListResponseSchema,
+  type ThreadsListResponse,
+  TraysListResponseSchema,
+  type TraysListResponse,
 } from '../schemas/parity.js';
 import {
   LocalModelResponseSchema,
@@ -1286,6 +1328,214 @@ export class HostHttpClient {
     return this.request('POST', `/local/devices/${encodeURIComponent(deviceId)}/revoke`, {
       ...options,
       body: {},
+    });
+  }
+
+  // Round 24 Parity Contracts: Vault, Main Agent, Trays, Skills Diff/Review, Automations Runs, Library Links/Pages, Templates, Voice Transfer, Tasks Seen
+  listSecrets(query: { scope?: string; agentId?: string } = {}, options?: RequestOptions): Promise<ListSecretsResponse> {
+    return this.request('GET', '/local/secrets', {
+      ...options,
+      query,
+      schema: ListSecretsResponseSchema,
+    });
+  }
+
+  createSecret(body: CreateSecretRequest, options?: RequestOptions): Promise<SecretMutationResponse> {
+    return this.request('POST', '/local/secrets', {
+      ...options,
+      body,
+      schema: SecretMutationResponseSchema,
+    });
+  }
+
+  updateSecret(id: string, body: UpdateSecretRequest, options?: RequestOptions): Promise<SecretMutationResponse> {
+    return this.request('PATCH', `/local/secrets/${encodeURIComponent(id)}`, {
+      ...options,
+      body,
+      schema: SecretMutationResponseSchema,
+    });
+  }
+
+  revealSecret(id: string, options?: RequestOptions): Promise<RevealSecretResponse> {
+    return this.request('POST', `/local/secrets/${encodeURIComponent(id)}/reveal`, {
+      ...options,
+      body: {},
+      schema: RevealSecretResponseSchema,
+    });
+  }
+
+  deleteSecret(id: string, options?: RequestOptions): Promise<{ ok: boolean; id: string }> {
+    return this.request('DELETE', `/local/secrets/${encodeURIComponent(id)}`, { ...options });
+  }
+
+  getMainAgent(options?: RequestOptions): Promise<MainAgentResponse> {
+    return this.request('GET', '/local/main-agent', {
+      ...options,
+      schema: MainAgentResponseSchema,
+    });
+  }
+
+  setMainAgent(agentId: string | null, options?: RequestOptions): Promise<MainAgentResponse> {
+    return this.request('PUT', '/local/main-agent', {
+      ...options,
+      body: { agentId },
+      schema: MainAgentResponseSchema,
+    });
+  }
+
+  listTrays(options?: RequestOptions): Promise<TraysListResponse> {
+    return this.request('GET', '/local/trays', {
+      ...options,
+      schema: TraysListResponseSchema,
+    });
+  }
+
+  dismissTray(trayId: string, options?: RequestOptions): Promise<unknown> {
+    return this.request('POST', '/api/dismissTray', { ...options, body: { trayId } });
+  }
+
+  clearTrays(options?: RequestOptions): Promise<unknown> {
+    return this.request('POST', '/api/clearTrays', { ...options, body: {} });
+  }
+
+  listAgentSkills(agentId: string, options?: RequestOptions): Promise<SkillsListResponse> {
+    return this.request('GET', '/local/skills', {
+      ...options,
+      query: { agentId },
+      schema: SkillsListResponseSchema,
+    });
+  }
+
+  getSkillDiff(
+    skillId: string,
+    query: { fromVersion?: number; toVersion?: number } = {},
+    options?: RequestOptions,
+  ): Promise<SkillDiffResponse> {
+    return this.request('GET', `/local/skills/${encodeURIComponent(skillId)}/diff`, {
+      ...options,
+      query,
+      schema: SkillDiffResponseSchema,
+    });
+  }
+
+  listSkillReviews(query: { agentId?: string; status?: string } = {}, options?: RequestOptions): Promise<SkillReviewsResponse> {
+    return this.request('GET', '/local/skills/reviews', {
+      ...options,
+      query,
+      schema: SkillReviewsResponseSchema,
+    });
+  }
+
+  approveSkillReview(reviewId: string, options?: RequestOptions): Promise<unknown> {
+    return this.request('POST', `/local/skills/reviews/${encodeURIComponent(reviewId)}/approve`, {
+      ...options,
+      body: {},
+    });
+  }
+
+  rejectSkillReview(reviewId: string, options?: RequestOptions): Promise<unknown> {
+    return this.request('POST', `/local/skills/reviews/${encodeURIComponent(reviewId)}/reject`, {
+      ...options,
+      body: {},
+    });
+  }
+
+  listAutomationRuns(
+    automationId: string,
+    query: { cursor?: string; limit?: number } = {},
+    options?: RequestOptions,
+  ): Promise<AutomationRunsPage> {
+    return this.request('GET', `/local/automations/${encodeURIComponent(automationId)}/runs`, {
+      ...options,
+      query,
+      schema: AutomationRunsPageSchema,
+    });
+  }
+
+  rerunAutomation(automationId: string, options?: RequestOptions): Promise<unknown> {
+    return this.request('POST', `/local/automations/${encodeURIComponent(automationId)}/rerun`, {
+      ...options,
+      body: {},
+    });
+  }
+
+  listUnifiedLibrary(
+    query: { agentId?: string; kind?: string; q?: string; sort?: string; cursor?: string; limit?: number } = {},
+    options?: RequestOptions,
+  ): Promise<LibraryUnifiedResponse> {
+    return this.request('GET', '/local/library', {
+      ...options,
+      query,
+      schema: LibraryUnifiedResponseSchema,
+    });
+  }
+
+  listLibraryLinks(
+    query: { agentId?: string; cursor?: string; limit?: number } = {},
+    options?: RequestOptions,
+  ): Promise<LibraryLinksResponse> {
+    return this.request('GET', '/local/library/links', {
+      ...options,
+      query,
+      schema: LibraryLinksResponseSchema,
+    });
+  }
+
+  createLibraryLink(body: CreateLibraryLinkRequest, options?: RequestOptions): Promise<unknown> {
+    return this.request('POST', '/local/library/links', { ...options, body });
+  }
+
+  deleteLibraryLink(id: string, options?: RequestOptions): Promise<unknown> {
+    return this.request('DELETE', `/local/library/links/${encodeURIComponent(id)}`, { ...options });
+  }
+
+  listLibraryPages(
+    query: { agentId?: string; cursor?: string; limit?: number } = {},
+    options?: RequestOptions,
+  ): Promise<LibraryPagesResponse> {
+    return this.request('GET', '/local/library/pages', {
+      ...options,
+      query,
+      schema: LibraryPagesResponseSchema,
+    });
+  }
+
+  listTemplates(options?: RequestOptions): Promise<TemplateListResponse> {
+    return this.request('GET', '/local/templates', {
+      ...options,
+      schema: TemplateListResponseSchema,
+    });
+  }
+
+  exportTemplate(body: ExportBotTemplateRequest, options?: RequestOptions): Promise<TemplateDetailResponse> {
+    return this.request('POST', '/local/templates/export', {
+      ...options,
+      body,
+      schema: TemplateDetailResponseSchema,
+    });
+  }
+
+  importTemplate(body: ImportBotTemplateRequest, options?: RequestOptions): Promise<unknown> {
+    return this.request('POST', '/local/templates/import', { ...options, body });
+  }
+
+  transferVoiceCall(body: VoiceTransferRequest, options?: RequestOptions): Promise<VoiceTransferResponse> {
+    return this.request('POST', '/local/voice/transfer', {
+      ...options,
+      body,
+      schema: VoiceTransferResponseSchema,
+    });
+  }
+
+  markTasksSeen(body: { agentId?: string; seenAtMs?: number } = {}, options?: RequestOptions): Promise<unknown> {
+    return this.request('POST', '/local/tasks/seen', { ...options, body });
+  }
+
+  listThreads(agentId: string, options?: RequestOptions): Promise<ThreadsListResponse> {
+    return this.request('GET', '/local/threads', {
+      ...options,
+      query: { agentId },
+      schema: ThreadsListResponseSchema,
     });
   }
 }

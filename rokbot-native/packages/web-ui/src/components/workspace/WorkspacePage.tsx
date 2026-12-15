@@ -8,7 +8,7 @@ import { useSessionStore } from '@/stores/session-store';
 import { startRealtimeSync, stopRealtimeSync } from '@/stores/sse-coordinator';
 import { useUiStore, type SettingsAnchor } from '@/stores/ui-store';
 import { api } from '@/transport';
-import { getDesktopBridge } from '@/transport/desktop-bridge';
+import { getDesktopBridge, openHostAdminUrl } from '@/transport/desktop-bridge';
 import { ChatPane } from '@/components/chat/ChatPane';
 import { LightboxModal } from '@/components/chat/LightboxModal';
 import {
@@ -21,11 +21,16 @@ import { AccountSwitcherModal } from '@/components/common/AccountSwitcherModal';
 import { OnboardingTour } from '@/components/common/OnboardingTour';
 import { BotDetailPanel } from '@/components/detail/BotDetailPanel';
 import { PluginSandboxedDrawer } from '@/components/plugins/PluginSlotRenderer';
+import { StageViewerPane } from '@/components/stage/StageViewers';
 import { NewBotDialog } from './NewBotDialog';
 import { NewGroupDialog } from './NewGroupDialog';
 import { NotificationsDrawer } from './NotificationsDrawer';
 import { SearchDialog } from './SearchDialog';
+import { ShortcutsDialog } from './ShortcutsDialog';
 import { Sidebar } from './Sidebar';
+import { TasksThreadsHubModal } from './TasksThreadsHubModal';
+import { TemplatesModal } from './TemplatesModal';
+import { TraysDrawer } from './TraysDrawer';
 
 const LazySettingsModal = lazy(() =>
   import('@/components/settings/SettingsModal').then((m) => ({ default: m.SettingsModal })),
@@ -93,8 +98,16 @@ export const WorkspacePage: React.FC = () => {
   const rightPanelOpen = useUiStore((s) => s.rightPanelOpen);
   const setRightPanelOpen = useUiStore((s) => s.setRightPanelOpen);
   const toggleRightPanel = useUiStore((s) => s.toggleRightPanel);
+  const rightPanelTab = useUiStore((s) => s.rightPanelTab);
+  const rightPanelWidth = useUiStore((s) => s.rightPanelWidth);
+  const setRightPanelWidth = useUiStore((s) => s.setRightPanelWidth);
+  const stageItem = useUiStore((s) => s.stageItem);
+  const closeStageItem = useUiStore((s) => s.closeStageItem);
   const sidebarWidth = useUiStore((s) => s.sidebarWidth);
+  const sidebarCollapsed = useUiStore((s) => s.sidebarCollapsed);
+  const toggleSidebarCollapsed = useUiStore((s) => s.toggleSidebarCollapsed);
   const setSidebarWidth = useUiStore((s) => s.setSidebarWidth);
+  const setShortcutsOpen = useUiStore((s) => s.setShortcutsOpen);
   const openSettings = useUiStore((s) => s.openSettings);
   const settingsOpen = useUiStore((s) => s.settingsOpen);
   const connectorsOpen = useUiStore((s) => s.connectorsOpen);
@@ -104,6 +117,7 @@ export const WorkspacePage: React.FC = () => {
   const setNewBotOpen = useUiStore((s) => s.setNewBotOpen);
   const setNewGroupOpen = useUiStore((s) => s.setNewGroupOpen);
   const setSearchOpen = useUiStore((s) => s.setSearchOpen);
+  const activeAccount = useSessionStore((s) => s.activeAccount);
 
   const width = useWindowWidth();
   const isCompact = width < 600;
@@ -188,7 +202,9 @@ export const WorkspacePage: React.FC = () => {
       else if (cmd === 'search') setSearchOpen(true);
       else if (cmd === 'settings') openSettings('account');
       else if (cmd === 'toggle-right-panel') toggleRightPanel();
-      else if (cmd === 'cua-emergency-stop') {
+      else if (cmd === 'open-host-admin') {
+        void openHostAdminUrl(activeAccount?.gatewayUrl);
+      } else if (cmd === 'cua-emergency-stop') {
         useUiStore
           .getState()
           .pushToast(bi('CUA 已紧急停止', 'CUA emergency stop triggered', lang), 'warning');
@@ -204,7 +220,23 @@ export const WorkspacePage: React.FC = () => {
       }
     });
 
-    const unsubFocus = bridge.app ? undefined : undefined;
+    const unsubSwipe = bridge.navigation.onSwipe?.((direction) => {
+      if (direction === 'right') {
+        if (isCompact) setMobileView('list');
+      } else if (direction === 'left' && isCompact && selectedAgentId) {
+        setMobileView('detail');
+      }
+    });
+
+    const unsubAppCmd = bridge.navigation.onAppCommand?.((command) => {
+      const list = useRosterStore.getState().agents.filter((a) => !a.isHiddenFromSidebar);
+      if (list.length === 0) return;
+      const idx = list.findIndex((a) => a.id === useRosterStore.getState().selectedAgentId);
+      const delta = command === 'browser-backward' ? -1 : 1;
+      const next = list[(idx + delta + list.length) % list.length];
+      if (next) selectAgent(next.id);
+    });
+
     const unsubWinFocus = bridge.window.onFocus((focused) => {
       void api.setWindowFocused(focused).catch(() => undefined);
     });
@@ -212,12 +244,13 @@ export const WorkspacePage: React.FC = () => {
     return () => {
       unsubDeep();
       unsubMenu();
+      unsubSwipe?.();
+      unsubAppCmd?.();
       unsubWinFocus();
-      void unsubFocus;
     };
-  }, [openSettings, selectAgent, selectedAgentId, setNewBotOpen, setNewGroupOpen, setSearchOpen, toggleRightPanel]);
+  }, [activeAccount?.gatewayUrl, isCompact, lang, openSettings, selectAgent, selectedAgentId, setMobileView, setNewBotOpen, setNewGroupOpen, setSearchOpen, toggleRightPanel]);
 
-  // Keyboard shortcuts (UX_SPEC §8.2)
+  // Keyboard shortcuts (UX_SPEC §8.2 + Wave 3 sand.* shortcuts)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const mod = e.metaKey || e.ctrlKey;
@@ -225,6 +258,21 @@ export const WorkspacePage: React.FC = () => {
         e.preventDefault();
         if (e.shiftKey) setNewGroupOpen(true);
         else setNewBotOpen(true);
+        return;
+      }
+      if (mod && e.key.toLowerCase() === 'b' && !e.shiftKey && !e.altKey) {
+        e.preventDefault();
+        toggleSidebarCollapsed();
+        return;
+      }
+      if (mod && e.key === '/' && !e.shiftKey && !e.altKey) {
+        e.preventDefault();
+        setShortcutsOpen(true);
+        return;
+      }
+      if (mod && e.key === '\\' && !e.shiftKey && !e.altKey) {
+        e.preventDefault();
+        toggleRightPanel();
         return;
       }
       if (mod && e.key.toLowerCase() === 'k') {
@@ -253,6 +301,11 @@ export const WorkspacePage: React.FC = () => {
         return;
       }
       if (e.key === 'Escape') {
+        const ui = useUiStore.getState();
+        if (ui.shortcutsOpen) {
+          ui.setShortcutsOpen(false);
+          return;
+        }
         const chat = useChatStore.getState();
         if (chat.multiSelectMode) {
           chat.exitMultiSelect();
@@ -261,16 +314,41 @@ export const WorkspacePage: React.FC = () => {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [agents, openSettings, selectAgent, selectedAgentId, setNewBotOpen, setNewGroupOpen, setSearchOpen]);
+  }, [agents, openSettings, selectAgent, selectedAgentId, setNewBotOpen, setNewGroupOpen, setSearchOpen, setShortcutsOpen, toggleRightPanel, toggleSidebarCollapsed]);
 
-  // Sidebar resize handle (desktop)
-  const effectiveSidebarWidth = sidebarWidth === 264 ? 272 : sidebarWidth;
+  // Sidebar resize handle & Right Stage resize handle (enforcing min chat width 424px)
+  const effectiveSidebarWidth = sidebarCollapsed
+    ? 88
+    : sidebarWidth === 264
+      ? 272
+      : sidebarWidth;
+  const maxAllowedRightWidth = Math.max(300, width - effectiveSidebarWidth - 424);
+  const clampedRightPanelWidth = Math.min(rightPanelWidth, maxAllowedRightWidth);
+
   const startResize = (e: React.MouseEvent) => {
+    if (sidebarCollapsed) return;
     e.preventDefault();
     const startX = e.clientX;
     const startW = effectiveSidebarWidth;
     const onMove = (ev: MouseEvent) => {
       setSidebarWidth(startW + (ev.clientX - startX));
+    };
+    const onUp = () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
+
+  const startRightResize = (e: React.MouseEvent) => {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startW = clampedRightPanelWidth;
+    const onMove = (ev: MouseEvent) => {
+      const candidate = startW - (ev.clientX - startX);
+      const maxAllowed = Math.max(300, window.innerWidth - effectiveSidebarWidth - 424);
+      setRightPanelWidth(Math.min(candidate, maxAllowed));
     };
     const onUp = () => {
       window.removeEventListener('mousemove', onMove);
@@ -303,24 +381,27 @@ export const WorkspacePage: React.FC = () => {
         </div>
       )}
 
-      {trays.slice(0, 1).map((t) => (
-        <div
-          key={t.id}
-          className="px-4 py-1.5 bg-[var(--rok-bg-header)] border-b border-[var(--rok-border)] text-xs flex items-center justify-between gap-2"
-        >
-          <span className="truncate font-medium">
-            {t.title ? `${t.title}: ` : ''}
-            {t.message}
-          </span>
-          <button
-            type="button"
-            onClick={() => void dismissTray(t.id)}
-            className="text-[var(--rok-text-muted)] hover:text-[var(--rok-text-primary)] cursor-pointer"
+      {trays.slice(0, 1).map((t) => {
+        const trayRecord = t as { id: string; title?: string; body?: string; message?: string };
+        const detail = trayRecord.body || trayRecord.message || '';
+        const line = trayRecord.title && detail ? `${trayRecord.title} — ${detail}` : trayRecord.title || detail;
+        return (
+          <div
+            key={trayRecord.id}
+            data-testid="top-tray-banner"
+            className="px-4 py-1.5 bg-[var(--rok-bg-header)] border-b border-[var(--rok-border)] text-xs flex items-center justify-between gap-2"
           >
-            <X className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      ))}
+            <span className="truncate font-medium">{line}</span>
+            <button
+              type="button"
+              onClick={() => void dismissTray(trayRecord.id)}
+              className="text-[var(--rok-text-muted)] hover:text-[var(--rok-text-primary)] cursor-pointer shrink-0"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        );
+      })}
 
       {/* Main layout columns */}
       <div className="flex-1 min-h-0 flex relative overflow-hidden">
@@ -558,35 +639,55 @@ export const WorkspacePage: React.FC = () => {
           );
         })() : (
           <>
-            <div style={{ width: isExpanded ? effectiveSidebarWidth : 272 }} className="h-full shrink-0">
+            <div style={{ width: isExpanded ? effectiveSidebarWidth : sidebarCollapsed ? 88 : 272 }} className="h-full shrink-0">
               <Sidebar />
             </div>
-            {isExpanded && (
+            {isExpanded && !sidebarCollapsed && (
               <div
                 onMouseDown={startResize}
                 className="w-1 cursor-col-resize hover:bg-[var(--rok-blue-accent)]/40 transition-colors shrink-0"
               />
             )}
 
-            <div className="flex-1 min-w-0 h-full flex">
+            <div className="flex-1 min-w-[424px] h-full flex">
               <ChatPane />
             </div>
 
             {rightPanelOpen && selectedAgentId && (
               isExpanded ? (
-                <div className="w-[340px] h-full shrink-0">
-                  <BotDetailPanel />
-                </div>
+                <>
+                  <div
+                    data-testid="right-stage-resize-handle"
+                    onMouseDown={startRightResize}
+                    className="w-1 cursor-col-resize hover:bg-[var(--rok-blue-accent)]/40 transition-colors shrink-0"
+                  />
+                  <div
+                    data-testid="right-stage-pane"
+                    style={{ width: clampedRightPanelWidth }}
+                    className="h-full shrink-0 border-l border-[var(--rok-border-subtle)]"
+                  >
+                    {stageItem && rightPanelTab === 'stage' ? (
+                      <StageViewerPane item={stageItem} onClose={closeStageItem} />
+                    ) : (
+                      <BotDetailPanel />
+                    )}
+                  </div>
+                </>
               ) : (
                 <div
                   className="fixed inset-0 z-40 bg-black/30 flex justify-end"
                   onClick={() => setRightPanelOpen(false)}
                 >
                   <div
-                    className="w-[340px] max-w-[90vw] h-full"
+                    data-testid="right-stage-pane"
+                    className="w-[360px] max-w-[90vw] h-full"
                     onClick={(e) => e.stopPropagation()}
                   >
-                    <BotDetailPanel />
+                    {stageItem && rightPanelTab === 'stage' ? (
+                      <StageViewerPane item={stageItem} onClose={closeStageItem} />
+                    ) : (
+                      <BotDetailPanel />
+                    )}
                   </div>
                 </div>
               )
@@ -606,6 +707,10 @@ export const WorkspacePage: React.FC = () => {
       <NewBotDialog />
       <NewGroupDialog />
       <SearchDialog />
+      <ShortcutsDialog />
+      <TraysDrawer />
+      <TasksThreadsHubModal />
+      <TemplatesModal />
       <NotificationsDrawer />
       <AccountSwitcherModal />
       <OnboardingTour />

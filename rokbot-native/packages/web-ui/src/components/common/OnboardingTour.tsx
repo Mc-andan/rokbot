@@ -3,6 +3,7 @@ import { ArrowLeft, ArrowRight, Bot, Cpu, Monitor, Plug, Sparkles } from 'lucide
 import { bi } from '@/lib/i18n';
 import { useSessionStore } from '@/stores/session-store';
 import { useUiStore } from '@/stores/ui-store';
+import { openHostAdminUrl } from '@/transport/desktop-bridge';
 import { Modal } from './Modal';
 
 export function getOnboardingStorageKey(accountId?: string | null): string {
@@ -49,17 +50,17 @@ export const OnboardingTour: React.FC = () => {
     },
     {
       icon: <Cpu className="w-7 h-7 text-[var(--rok-blue-accent)]" />,
-      titleZh: '免费 / 本地模型一键接入',
-      titleEn: 'Free & Local Model Quick-Connect',
+      titleZh: '在 Host Admin 中统一管理模型与密钥',
+      titleEn: 'Manage Models & Providers in Host Admin',
       descZh:
-        '前往「设置 → 模型与用量」，即可一键接入 OpenRouter Free、Groq、Gemini、硅基流动或本地 Ollama / LM Studio，零门槛开箱即用。',
+        '所有模型供应商、API Key 与路由策略均由宿主机后台 Host Admin (/admin/) 统一托管与配额控制，客户端无需单独配置模型。',
       descEn:
-        'Open Settings → Models & Usage to quick-connect OpenRouter Free, Groq, Gemini, or local Ollama / LM Studio in one click.',
-      actionLabelZh: '打开模型设置',
-      actionLabelEn: 'Open Model Settings',
+        'Model providers, API keys, and routing rules are centrally managed on your Host Admin console (/admin/).',
+      actionLabelZh: '打开 Host Admin (/admin/)',
+      actionLabelEn: 'Open Host Admin (/admin/)',
       onAction: () => {
         finishTour();
-        openSettings('models');
+        void openHostAdminUrl(activeAccount?.gatewayUrl);
       },
     },
     {
@@ -146,6 +147,7 @@ export const OnboardingTour: React.FC = () => {
           {current.onAction && (
             <button
               type="button"
+              data-testid="onboarding-action-btn"
               onClick={current.onAction}
               className="h-8 px-3.5 rounded-full border border-[var(--rok-border)] bg-[var(--rok-bg-card)] hover:bg-[var(--rok-bg-surface-2)] text-xs font-semibold cursor-pointer transition"
             >

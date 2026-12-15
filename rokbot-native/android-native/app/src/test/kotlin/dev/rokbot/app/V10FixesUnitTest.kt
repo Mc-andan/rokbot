@@ -25,6 +25,8 @@ import dev.rokbot.design.tokens.LightRokBotColors
 import dev.rokbot.design.tokens.RokBotMotion
 import dev.rokbot.design.tokens.RokBotRadius
 import dev.rokbot.design.tokens.RokBotSize
+import dev.rokbot.design.tokens.glassStroke
+import dev.rokbot.design.tokens.glassSurface
 import kotlinx.serialization.json.Json
 import org.junit.Assert.*
 import org.junit.Test
@@ -39,14 +41,14 @@ class V10FixesUnitTest {
 
     @Test
     fun `design tokens match v10 radius, button size, shimmer period, and opaque glass specs`() {
-        assertEquals(16.dp, RokBotRadius.card)
-        assertEquals(44.dp, RokBotSize.circleButton)
-        assertEquals(2200, RokBotMotion.shimmerPeriodMs)
+        assertEquals(18.dp, RokBotRadius.card)
+        assertEquals(40.dp, RokBotSize.circleButton)
+        assertEquals(1250, RokBotMotion.shimmerPeriodMs)
 
         assertEquals(Color(0xFFFFFFFF), LightRokBotColors.glassSurface)
-        assertEquals(Color(0xFF2C2C2E), DarkRokBotColors.glassSurface)
-        assertEquals(Color(0x16141414), LightRokBotColors.glassStroke)
-        assertEquals(Color(0x26FCFCFC), DarkRokBotColors.glassStroke)
+        assertEquals(DarkRokBotColors.surfaceElevated, DarkRokBotColors.glassSurface)
+        assertEquals(LightRokBotColors.hairlineRing, LightRokBotColors.glassStroke)
+        assertEquals(DarkRokBotColors.hairlineRing, DarkRokBotColors.glassStroke)
     }
 
     @Test

@@ -62,6 +62,10 @@ export class DesktopTransport implements RokBotTransport {
         password: params.password,
         ...(params.username ? { username: params.username } : {}),
         ...(params.deviceName ? { deviceName: params.deviceName } : {}),
+        ...(params.keepPrevious !== undefined ? { keepPrevious: params.keepPrevious } : {}),
+        ...(params.tailcatLink ? { tailcatLink: params.tailcatLink } : {}),
+        ...(params.publicServer ? { publicServer: params.publicServer } : {}),
+        ...(params.preferTailcat !== undefined ? { preferTailcat: params.preferTailcat } : {}),
       });
       return fromDesktopAccount(account);
     } catch (err) {
@@ -91,14 +95,37 @@ export class DesktopTransport implements RokBotTransport {
       headers['x-rokbot-admin-password'] = this.adminPassword;
     }
 
-    const res = await this.bridge.host.request({
-      method: opts.method,
-      path: opts.path,
-      body: opts.body,
-      headers,
-      timeoutMs: opts.timeoutMs,
-      responseType: opts.responseType ?? 'auto',
-    });
+    const requestId =
+      opts.signal && typeof this.bridge.host.abort === 'function'
+        ? `req-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+        : undefined;
+    let onAbort: (() => void) | undefined;
+    if (requestId && opts.signal) {
+      if (opts.signal.aborted) {
+        throw new TransportError('Request aborted', 499);
+      }
+      onAbort = () => {
+        void this.bridge.host.abort?.(requestId);
+      };
+      opts.signal.addEventListener('abort', onAbort, { once: true });
+    }
+
+    let res;
+    try {
+      res = await this.bridge.host.request({
+        ...(requestId ? { requestId } : {}),
+        method: opts.method,
+        path: opts.path,
+        body: opts.body,
+        headers,
+        timeoutMs: opts.timeoutMs,
+        responseType: opts.responseType ?? 'auto',
+      });
+    } finally {
+      if (onAbort && opts.signal) {
+        opts.signal.removeEventListener('abort', onAbort);
+      }
+    }
 
     const lowerHeaders: Record<string, string> = {};
     for (const [k, v] of Object.entries(res.headers ?? {})) {

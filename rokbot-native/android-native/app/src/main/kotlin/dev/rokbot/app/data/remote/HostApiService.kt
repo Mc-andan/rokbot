@@ -2072,6 +2072,432 @@ class HostApiService(
         return getJson<WebhookLogsResponse>("/local/webhooks/${encodeSegment(id)}/logs").logs
     }
 
+    // ---- Wave 5 Deep Parity Endpoints ----
+
+    suspend fun transferVoiceCall(
+        callId: String,
+        fromAgentId: String,
+        toAgentId: String,
+        reason: String? = null,
+        turns: List<VoiceCallTurn>? = null
+    ): VoiceTransferResponse {
+        return postJson(
+            "/local/voice/transfer",
+            buildJsonObject {
+                put("callId", callId)
+                put("fromAgentId", fromAgentId)
+                put("toAgentId", toAgentId)
+                if (!reason.isNullOrBlank()) put("reason", reason)
+                if (!turns.isNullOrEmpty()) {
+                    putJsonArray("turns") {
+                        turns.forEach { t ->
+                            addJsonObject {
+                                put("id", t.id)
+                                put("speaker", t.speaker)
+                                put("text", t.text)
+                                put("timestampMs", t.effectiveTimestampMs)
+                            }
+                        }
+                    }
+                }
+            }
+        )
+    }
+
+    suspend fun getAutomationRunsPage(
+        automationId: String,
+        cursor: String? = null,
+        limit: Int = 20
+    ): AutomationRunsPage {
+        val safeLimit = limit.coerceIn(1, 100)
+        val q = buildString {
+            append("?limit=$safeLimit")
+            if (!cursor.isNullOrBlank()) append("&cursor=${encodeSegment(cursor)}")
+        }
+        return getJson("/local/automations/${encodeSegment(automationId)}/runs$q")
+    }
+
+    suspend fun rerunAutomation(automationId: String) {
+        postJsonRaw("/local/automations/${encodeSegment(automationId)}/rerun", JsonObject(emptyMap()))
+    }
+
+    suspend fun createLocalAutomation(
+        agentId: String,
+        name: String,
+        triggerType: String,
+        cron: String = "",
+        timeZone: String? = null,
+        prompt: String,
+        triggerDescription: String? = null,
+        eventTrigger: JsonObject? = null,
+        enabled: Boolean = true
+    ): AutomationItem {
+        val raw = postJsonRaw(
+            "/local/automations",
+            buildJsonObject {
+                put("agentId", agentId)
+                put("name", name)
+                put("triggerType", triggerType)
+                if (triggerType == "cron") put("cron", cron)
+                if (!timeZone.isNullOrBlank()) put("timeZone", timeZone)
+                if (!triggerDescription.isNullOrBlank()) put("triggerDescription", triggerDescription)
+                if (eventTrigger != null) put("eventTrigger", eventTrigger)
+                put("prompt", prompt)
+                put("enabled", enabled)
+            }
+        )
+        val obj = json.parseToJsonElement(raw).jsonObject
+        val autoElem = obj["automation"] ?: obj
+        return json.decodeFromJsonElement(autoElem)
+    }
+
+    suspend fun updateLocalAutomation(
+        automationId: String,
+        name: String? = null,
+        triggerType: String? = null,
+        cron: String? = null,
+        timeZone: String? = null,
+        prompt: String? = null,
+        triggerDescription: String? = null,
+        eventTrigger: JsonObject? = null,
+        enabled: Boolean? = null
+    ): AutomationItem {
+        val raw = requestRaw(
+            "PATCH",
+            "/local/automations/${encodeSegment(automationId)}",
+            buildJsonObject {
+                if (name != null) put("name", name)
+                if (triggerType != null) put("triggerType", triggerType)
+                if (cron != null) put("cron", cron)
+                if (timeZone != null) put("timeZone", timeZone)
+                if (triggerDescription != null) put("triggerDescription", triggerDescription)
+                if (eventTrigger != null) put("eventTrigger", eventTrigger)
+                if (prompt != null) put("prompt", prompt)
+                if (enabled != null) put("enabled", enabled)
+            }.toString(),
+            30L
+        )
+        val obj = json.parseToJsonElement(raw).jsonObject
+        val autoElem = obj["automation"] ?: obj
+        return json.decodeFromJsonElement(autoElem)
+    }
+
+    suspend fun getUnifiedLibrary(
+        agentId: String? = null,
+        kind: String = "all",
+        query: String = "",
+        sort: String = "recent",
+        limit: Int = 50,
+        cursor: String? = null
+    ): UnifiedLibraryResponse {
+        val params = buildList {
+            if (!agentId.isNullOrBlank()) add("agentId=${encodeSegment(agentId)}")
+            add("kind=${encodeSegment(kind)}")
+            if (query.isNotBlank()) add("q=${encodeSegment(query)}")
+            add("sort=${encodeSegment(sort)}")
+            add("limit=${limit.coerceIn(1, 200)}")
+            if (!cursor.isNullOrBlank()) add("cursor=${encodeSegment(cursor)}")
+        }
+        return getJson("/local/library?${params.joinToString("&")}")
+    }
+
+    suspend fun listLibraryLinks(agentId: String? = null): List<LibraryLinkItem> {
+        val q = if (!agentId.isNullOrBlank()) "?agentId=${encodeSegment(agentId)}" else ""
+        return getJson<LibraryLinksResponse>("/local/library/links$q").links
+    }
+
+    suspend fun createLibraryLink(
+        agentId: String,
+        url: String,
+        title: String = "",
+        description: String = ""
+    ): LibraryLinkItem {
+        val raw = postJsonRaw(
+            "/local/library/links",
+            buildJsonObject {
+                put("agentId", agentId)
+                put("url", url)
+                if (title.isNotBlank()) put("title", title)
+                if (description.isNotBlank()) put("description", description)
+            }
+        )
+        val obj = json.parseToJsonElement(raw).jsonObject
+        val elem = obj["link"] ?: obj
+        return json.decodeFromJsonElement(elem)
+    }
+
+    suspend fun deleteLibraryLink(id: String) {
+        requestRaw("DELETE", "/local/library/links/${encodeSegment(id)}", null, 20L)
+    }
+
+    suspend fun listLibraryPages(agentId: String? = null): List<LibraryPageItem> {
+        val q = if (!agentId.isNullOrBlank()) "?agentId=${encodeSegment(agentId)}" else ""
+        return getJson<LibraryPagesResponse>("/local/library/pages$q").pages
+    }
+
+    suspend fun createLibraryPage(
+        agentId: String,
+        title: String,
+        content: String,
+        isPublic: Boolean = false
+    ): LibraryPageItem {
+        val raw = postJsonRaw(
+            "/local/library/pages",
+            buildJsonObject {
+                put("agentId", agentId)
+                put("title", title)
+                put("content", content)
+                put("public", isPublic)
+            }
+        )
+        val obj = json.parseToJsonElement(raw).jsonObject
+        val elem = obj["page"] ?: obj
+        return json.decodeFromJsonElement(elem)
+    }
+
+    suspend fun updateLibraryPage(pageId: String, title: String, content: String) {
+        requestRaw(
+            "PATCH",
+            "/local/library/pages/${encodeSegment(pageId)}",
+            buildJsonObject {
+                put("title", title)
+                put("content", content)
+            }.toString(),
+            20L
+        )
+    }
+
+    suspend fun deleteLibraryPage(pageId: String) {
+        requestRaw("DELETE", "/local/library/pages/${encodeSegment(pageId)}", null, 20L)
+    }
+
+    suspend fun listCanvases(agentId: String? = null): List<CanvasItem> {
+        val q = if (!agentId.isNullOrBlank()) "?agentId=${encodeSegment(agentId)}" else ""
+        return getJson<CanvasesListResponse>("/local/canvases$q").canvases
+    }
+
+    suspend fun getCanvas(canvasId: String): CanvasItem? {
+        return getJson<CanvasEnvelope>("/local/canvases/${encodeSegment(canvasId)}").canvas
+    }
+
+    suspend fun setCanvasVisibility(canvasId: String, visibility: String): CanvasItem? {
+        val raw = postJsonRaw(
+            "/local/canvases/${encodeSegment(canvasId)}/visibility",
+            buildJsonObject { put("visibility", visibility) }
+        )
+        return runCatching { json.decodeFromString<CanvasEnvelope>(raw).canvas }.getOrNull()
+    }
+
+    suspend fun getSkillDiff(
+        skillId: String,
+        fromVersion: Int? = null,
+        toVersion: Int? = null
+    ): SkillDiffResponse {
+        val params = buildList {
+            if (fromVersion != null) add("fromVersion=$fromVersion")
+            if (toVersion != null) add("toVersion=$toVersion")
+        }
+        val q = if (params.isEmpty()) "" else "?${params.joinToString("&")}"
+        return getJson("/local/skills/${encodeSegment(skillId)}/diff$q")
+    }
+
+    suspend fun updateSkillWithVersion(
+        skillId: String,
+        name: String,
+        description: String?,
+        content: String,
+        expectedVersion: Int?
+    ): JsonObject {
+        val raw = requestRaw(
+            "PUT",
+            "/local/skills/${encodeSegment(skillId)}",
+            buildJsonObject {
+                put("name", name)
+                if (description != null) put("description", description)
+                put("content", content)
+                if (expectedVersion != null) put("expectedVersion", expectedVersion)
+            }.toString(),
+            30L
+        )
+        return json.parseToJsonElement(raw).jsonObject
+    }
+
+    suspend fun listSkillReviews(agentId: String? = null, status: String? = null): List<SkillReviewItem> {
+        val params = buildList {
+            if (!agentId.isNullOrBlank()) add("agentId=${encodeSegment(agentId)}")
+            if (!status.isNullOrBlank()) add("status=${encodeSegment(status)}")
+        }
+        val q = if (params.isEmpty()) "" else "?${params.joinToString("&")}"
+        return getJson<SkillReviewsResponse>("/local/skills/reviews$q").reviews
+    }
+
+    suspend fun approveSkillReview(reviewId: String): SkillReviewItem? {
+        val raw = postJsonRaw("/local/skills/reviews/${encodeSegment(reviewId)}/approve", JsonObject(emptyMap()))
+        val obj = runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull()
+        return obj?.get("review")?.let { runCatching { json.decodeFromJsonElement<SkillReviewItem>(it) }.getOrNull() }
+    }
+
+    suspend fun rejectSkillReview(reviewId: String): SkillReviewItem? {
+        val raw = postJsonRaw("/local/skills/reviews/${encodeSegment(reviewId)}/reject", JsonObject(emptyMap()))
+        val obj = runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull()
+        return obj?.get("review")?.let { runCatching { json.decodeFromJsonElement<SkillReviewItem>(it) }.getOrNull() }
+    }
+
+    suspend fun listBotTemplates(): List<BotTemplateItem> {
+        return getJson<BotTemplatesResponse>("/local/templates").templates
+    }
+
+    suspend fun exportBotTemplate(
+        agentId: String,
+        name: String? = null,
+        description: String? = null,
+        isPublic: Boolean = true
+    ): BotTemplateExportResponse {
+        return postJson(
+            "/local/templates/export",
+            buildJsonObject {
+                put("agentId", agentId)
+                if (!name.isNullOrBlank()) put("name", name)
+                if (!description.isNullOrBlank()) put("description", description)
+                put("public", isPublic)
+            }
+        )
+    }
+
+    suspend fun importBotTemplate(
+        templateId: String? = null,
+        shareId: String? = null,
+        templateJson: JsonObject? = null,
+        name: String? = null
+    ): AgentSummary? {
+        val raw = postJsonRaw(
+            "/local/templates/import",
+            buildJsonObject {
+                if (!templateId.isNullOrBlank()) put("templateId", templateId)
+                if (!shareId.isNullOrBlank()) put("shareId", shareId)
+                if (templateJson != null) put("template", templateJson)
+                if (!name.isNullOrBlank()) put("name", name)
+            }
+        )
+        val obj = runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull()
+        return obj?.get("agent")?.let { runCatching { json.decodeFromJsonElement<AgentSummary>(it) }.getOrNull() }
+    }
+
+    suspend fun deleteBotTemplate(templateId: String) {
+        requestRaw("DELETE", "/local/templates/${encodeSegment(templateId)}", null, 20L)
+    }
+
+    suspend fun getMainAgentId(): String? {
+        val raw = getRaw("/local/main-agent")
+        val obj = runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull() ?: return null
+        return obj["mainAgentId"]?.str?.takeIf { it.isNotBlank() }
+    }
+
+    suspend fun setMainAgentId(agentId: String?): String? {
+        val raw = requestRaw(
+            "PUT",
+            "/local/main-agent",
+            buildJsonObject {
+                if (agentId.isNullOrBlank()) put("agentId", JsonNull) else put("agentId", agentId)
+            }.toString(),
+            20L
+        )
+        val obj = runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull() ?: return null
+        return obj["mainAgentId"]?.str?.takeIf { it.isNotBlank() }
+    }
+
+    suspend fun listTrays(): List<TrayItem> {
+        return getJson<TraysResponse>("/local/trays").trays
+    }
+
+    suspend fun dismissTray(trayId: String) {
+        postJsonRaw("/local/trays/${encodeSegment(trayId)}/dismiss", JsonObject(emptyMap()))
+    }
+
+    suspend fun clearTrays() {
+        requestRaw("DELETE", "/local/trays", null, 20L)
+    }
+
+    suspend fun listThreads(agentId: String? = null): List<ThreadSummaryItem> {
+        val q = if (!agentId.isNullOrBlank()) "?agentId=${encodeSegment(agentId)}" else ""
+        return getJson<ThreadsResponse>("/local/threads$q").threads
+    }
+
+    suspend fun markTasksSeen(agentId: String? = null) {
+        postJsonRaw(
+            "/local/tasks/seen",
+            buildJsonObject {
+                if (!agentId.isNullOrBlank()) put("agentId", agentId)
+            }
+        )
+    }
+
+    suspend fun listVaultSecrets(scope: String? = null, agentId: String? = null): List<VaultSecretItem> {
+        val params = buildList {
+            if (!scope.isNullOrBlank()) add("scope=${encodeSegment(scope)}")
+            if (!agentId.isNullOrBlank()) add("agentId=${encodeSegment(agentId)}")
+        }
+        val q = if (params.isEmpty()) "" else "?${params.joinToString("&")}"
+        return getJson<VaultSecretsResponse>("/local/secrets$q").secrets
+    }
+
+    suspend fun createVaultSecret(
+        name: String,
+        value: String,
+        scope: String = "global",
+        agentId: String? = null,
+        envVarName: String? = null,
+        description: String = ""
+    ): VaultSecretItem {
+        val raw = postJsonRaw(
+            "/local/secrets",
+            buildJsonObject {
+                put("name", name)
+                put("value", value)
+                put("scope", scope)
+                if (scope == "agent" && !agentId.isNullOrBlank()) put("agentId", agentId)
+                if (!envVarName.isNullOrBlank()) put("envVarName", envVarName)
+                if (description.isNotBlank()) put("description", description)
+            }
+        )
+        val obj = json.parseToJsonElement(raw).jsonObject
+        return json.decodeFromJsonElement(obj["secret"] ?: obj)
+    }
+
+    suspend fun updateVaultSecret(
+        secretId: String,
+        name: String? = null,
+        value: String? = null,
+        scope: String? = null,
+        agentId: String? = null,
+        envVarName: String? = null,
+        description: String? = null
+    ): VaultSecretItem {
+        val raw = requestRaw(
+            "PATCH",
+            "/local/secrets/${encodeSegment(secretId)}",
+            buildJsonObject {
+                if (name != null) put("name", name)
+                if (!value.isNullOrEmpty()) put("value", value)
+                if (scope != null) put("scope", scope)
+                if (agentId != null) put("agentId", agentId)
+                if (envVarName != null) put("envVarName", envVarName)
+                if (description != null) put("description", description)
+            }.toString(),
+            20L
+        )
+        val obj = json.parseToJsonElement(raw).jsonObject
+        return json.decodeFromJsonElement(obj["secret"] ?: obj)
+    }
+
+    suspend fun deleteVaultSecret(secretId: String) {
+        requestRaw("DELETE", "/local/secrets/${encodeSegment(secretId)}", null, 20L)
+    }
+
+    suspend fun revealVaultSecret(secretId: String): String {
+        return postJson<VaultSecretRevealResponse>("/local/secrets/${encodeSegment(secretId)}/reveal", JsonObject(emptyMap())).value
+    }
+
     // ---- Core HTTP helpers ----
 
     private suspend inline fun <reified T> rpc(method: String, args: JsonObject, timeoutSeconds: Long = 30L): T {

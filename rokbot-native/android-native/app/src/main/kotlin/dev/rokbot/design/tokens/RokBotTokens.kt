@@ -36,8 +36,6 @@ data class RokBotColors(
     val pressOverlay: Color,
     val bgSidebar: Color,
     val bgGlass: Color,
-    val glassSurface: Color,
-    val glassStroke: Color,
     val borderSubtle: Color,
     val bgCodeBlock: Color,
     val bgCodeHeader: Color,
@@ -48,7 +46,23 @@ data class RokBotColors(
     val switchTrackOn: Color,
     val switchThumbOn: Color,
     val switchTrackOff: Color,
-    val switchThumbOff: Color
+    val switchThumbOff: Color,
+    val surfaceSidebar: Color,
+    val surfaceChrome: Color,
+    val surfacePane: Color,
+    val surfaceElevated: Color,
+    val hairlineRing: Color,
+    val hairlineStrong: Color,
+    val specularSheen: Color,
+    val specularRim: Color,
+    val bgCardOpaque: Color,
+    val linkText: Color,
+    val liftDim: Color,
+    val semanticRed: Color,
+    val semanticGreen: Color,
+    val semanticBlue: Color,
+    val semanticAmber: Color,
+    val semanticPurple: Color
 )
 
 val LightRokBotColors = RokBotColors(
@@ -76,8 +90,6 @@ val LightRokBotColors = RokBotColors(
     pressOverlay = Color(0x2A141414),
     bgSidebar = Color(0xFFF5F5F7),
     bgGlass = Color(0xCCFFFFFF),
-    glassSurface = Color(0xFFFFFFFF),
-    glassStroke = Color(0x16141414),
     borderSubtle = Color(0x0F000000),
     bgCodeBlock = Color(0xFFF6F7F9),
     bgCodeHeader = Color(0xFFECEEF2),
@@ -88,13 +100,29 @@ val LightRokBotColors = RokBotColors(
     switchTrackOn = Color(0xFF141414),
     switchThumbOn = Color(0xFFFFFFFF),
     switchTrackOff = Color(0xFFE5E5EA),
-    switchThumbOff = Color(0xFFFFFFFF)
+    switchThumbOff = Color(0xFFFFFFFF),
+    surfaceSidebar = Color(0xFFF5F5F5),
+    surfaceChrome = Color(0xFFFCFCFC),
+    surfacePane = Color(0xFFFFFFFF),
+    surfaceElevated = Color(0xFFFFFFFF),
+    hairlineRing = Color(0x14000000),
+    hairlineStrong = Color(0x24000000),
+    specularSheen = Color(0x99FFFFFF),
+    specularRim = Color(0xCCFFFFFF),
+    bgCardOpaque = Color(0xFFFFFFFF),
+    linkText = Color(0xFF006CEB),
+    liftDim = Color(0x38000000),
+    semanticRed = Color(0xFFE5484D),
+    semanticGreen = Color(0xFF3FA266),
+    semanticBlue = Color(0xFF006CEB),
+    semanticAmber = Color(0xFFB77400),
+    semanticPurple = Color(0xFF7565CC)
 )
 
 val DarkRokBotColors = RokBotColors(
     isDark = true,
     bgPaper = Color(0xFF141414),
-    bgCard = Color(0xFF232327),
+    bgCard = Color(0xFF1E1E22),
     bgSurface2 = Color(0xFF2C2C32),
     bgHeader = Color(0xFF1A1A1E),
     textPrimary = Color(0xFFF5F5F7),
@@ -116,8 +144,6 @@ val DarkRokBotColors = RokBotColors(
     pressOverlay = Color(0x2AF5F5F7),
     bgSidebar = Color(0xFF16161A),
     bgGlass = Color(0xCC1E1E24),
-    glassSurface = Color(0xFF2C2C2E),
-    glassStroke = Color(0x26FCFCFC),
     borderSubtle = Color(0x14FFFFFF),
     bgCodeBlock = Color(0xFF181A20),
     bgCodeHeader = Color(0xFF22252E),
@@ -128,7 +154,23 @@ val DarkRokBotColors = RokBotColors(
     switchTrackOn = Color(0xFFF5F5F7),
     switchThumbOn = Color(0xFF141414),
     switchTrackOff = Color(0xFF2C2C32),
-    switchThumbOff = Color(0xFFA1A1AA)
+    switchThumbOff = Color(0xFFA1A1AA),
+    surfaceSidebar = Color(0xFF0E0E0E),
+    surfaceChrome = Color(0xFF121212),
+    surfacePane = Color(0xFF161616),
+    surfaceElevated = Color(0xFF1F1F1F),
+    hairlineRing = Color(0x14FFFFFF),
+    hairlineStrong = Color(0x29FFFFFF),
+    specularSheen = Color(0x1AFFFFFF),
+    specularRim = Color(0x24FFFFFF),
+    bgCardOpaque = Color(0xFF1F1F1F),
+    linkText = Color(0xFF58A6FF),
+    liftDim = Color(0x66000000),
+    semanticRed = Color(0xFFF26368),
+    semanticGreen = Color(0xFF4EC27B),
+    semanticBlue = Color(0xFF4A9EFF),
+    semanticAmber = Color(0xFFE09B24),
+    semanticPurple = Color(0xFF9B8CE8)
 )
 
 object RokBotAvatarPalette {
@@ -212,17 +254,23 @@ object RokBotAvatarStyles {
 }
 
 object RokBotRadius {
-    val card: Dp = 16.dp
+    val card: Dp = 18.dp
     val input: Dp = 14.dp
     val pill: Dp = 22.dp
     val bubble: Dp = 20.dp
     val sheet: Dp = 28.dp
+    val xs: Dp = 8.dp
+    val sm: Dp = 12.dp
+    val md: Dp = 16.dp
+    val lg: Dp = 20.dp
+    val xl: Dp = 24.dp
+    val xxl: Dp = 30.dp
 }
 
 object RokBotSize {
-    val circleButton: Dp = 44.dp
+    val circleButton: Dp = 40.dp
     val rowMin: Dp = 52.dp
-    val listAvatar: Dp = 56.dp
+    val listAvatar: Dp = 48.dp
     val detailAvatar: Dp = 96.dp
     val statusDot: Dp = 12.dp
     val statusDotRing: Dp = 2.dp
@@ -273,7 +321,7 @@ object RokBotMotion {
     const val suggestionBarFadeMs: Int = 170
     const val chipFadeInMs: Int = 200
     const val chipStaggerMs: Int = 45
-    const val shimmerPeriodMs: Int = 2200
+    const val shimmerPeriodMs: Int = 1250
     const val busySpinMs: Int = 700
 }
 

@@ -34,11 +34,19 @@ export function readRuntimePreferencesSync(filePath: string): DesktopRuntimePref
 export class DesktopRuntimeSettingsStore {
   private readonly filePath: string;
   private prefs: DesktopRuntimePreferences;
+  private openAtLogin = false;
   private initialHardwareAccel: boolean;
 
   constructor(filePath: string) {
     this.filePath = filePath;
     this.prefs = readRuntimePreferencesSync(filePath);
+    try {
+      const raw = fsSync.readFileSync(filePath, 'utf8');
+      const parsed = JSON.parse(raw) as { openAtLogin?: unknown };
+      this.openAtLogin = typeof parsed.openAtLogin === 'boolean' ? parsed.openAtLogin : false;
+    } catch {
+      this.openAtLogin = false;
+    }
     this.initialHardwareAccel = this.prefs.hardwareAccelerationEnabled;
   }
 
@@ -47,6 +55,16 @@ export class DesktopRuntimeSettingsStore {
       ...this.prefs,
       restartRequired: this.prefs.hardwareAccelerationEnabled !== this.initialHardwareAccel,
     };
+  }
+
+  getOpenAtLogin(): boolean {
+    return this.openAtLogin;
+  }
+
+  async setOpenAtLogin(enabled: boolean): Promise<boolean> {
+    this.openAtLogin = Boolean(enabled);
+    await this.persist();
+    return this.openAtLogin;
   }
 
   async setSpellCheckEnabled(enabled: boolean): Promise<DesktopRuntimePreferences> {
@@ -70,6 +88,7 @@ export class DesktopRuntimeSettingsStore {
         {
           spellCheckEnabled: this.prefs.spellCheckEnabled,
           hardwareAccelerationEnabled: this.prefs.hardwareAccelerationEnabled,
+          openAtLogin: this.openAtLogin,
         },
         null,
         2,

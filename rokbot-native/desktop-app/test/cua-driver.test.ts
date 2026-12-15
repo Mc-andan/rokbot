@@ -20,7 +20,7 @@ async function makeStore(): Promise<CredentialStore> {
     encryptString: (s) => Buffer.from(s, 'utf8'),
     decryptString: (b) => b.toString('utf8'),
   };
-  return new CredentialStore({ filePath: path.join(dir, 'accounts.json'), cipher });
+  return new CredentialStore({ filePath: path.join(dir, 'accounts.json'), cipher, allowUnencryptedFallback: true });
 }
 
 afterEach(async () => {

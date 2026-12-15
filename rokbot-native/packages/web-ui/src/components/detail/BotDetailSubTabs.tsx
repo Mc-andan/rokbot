@@ -34,6 +34,9 @@ import type {
   ForeverBoxStatusResponse,
   InstalledConnector,
   LibraryFile,
+  LibraryLink,
+  LibraryPage,
+  LibraryUnifiedItem,
   ToolPermissionLevel,
 } from '@rokbot/protocol';
 import { bi, formatBytes, formatListTime } from '@/lib/i18n';
@@ -43,6 +46,7 @@ import { useUiStore } from '@/stores/ui-store';
 import {
   api,
   type AutomationWebhookCredentialResponse,
+  type ComputerNodeInfo,
   type ContextOverviewItem,
   type RoutineRunRecord,
 } from '@/transport';
@@ -64,13 +68,34 @@ function bytesToBase64(buf: ArrayBuffer): string {
   return btoa(bin);
 }
 
+type RoutineTriggerKind = 'cron' | 'webhook' | 'event' | 'manual';
+
 type RoutineItem = AutomationSummary & {
-  triggerType?: 'cron' | 'webhook';
+  triggerType?: RoutineTriggerKind | string;
+  timeZone?: string;
+  eventTrigger?: Record<string, unknown>;
   webhook?: { id: string } | null;
 };
 
-function resolveRoutineTriggerType(r: RoutineItem): 'cron' | 'webhook' {
+const ROUTINE_TIMEZONES = [
+  'Asia/Shanghai',
+  'America/New_York',
+  'America/Los_Angeles',
+  'Europe/London',
+  'UTC',
+];
+
+const CRON_VISUAL_PRESETS = [
+  { labelZh: '每天 09:00', labelEn: 'Daily 09:00', cron: '0 9 * * *' },
+  { labelZh: '每小时', labelEn: 'Hourly', cron: '0 * * * *' },
+  { labelZh: '工作日 09:00', labelEn: 'Weekdays 09:00', cron: '0 9 * * 1-5' },
+  { labelZh: '每周一 10:00', labelEn: 'Mondays 10:00', cron: '0 10 * * 1' },
+];
+
+function resolveRoutineTriggerType(r: RoutineItem): RoutineTriggerKind {
   if (r.triggerType === 'webhook' || r.schedule?.kind === 'webhook') return 'webhook';
+  if (r.triggerType === 'event' || r.schedule?.kind === 'event') return 'event';
+  if (r.triggerType === 'manual' || r.schedule?.kind === 'manual') return 'manual';
   return 'cron';
 }
 
@@ -89,8 +114,16 @@ export const RoutinesSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
   const [editingId, setEditingId] = useState<string | null>(null);
 
   const [name, setName] = useState('');
-  const [triggerType, setTriggerType] = useState<'cron' | 'webhook'>('cron');
+  const [triggerType, setTriggerType] = useState<RoutineTriggerKind>('cron');
   const [cron, setCron] = useState('0 9 * * *');
+  const [timeZone, setTimeZone] = useState<string>(() => {
+    try {
+      return Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai';
+    } catch {
+      return 'Asia/Shanghai';
+    }
+  });
+  const [eventName, setEventName] = useState('file.changed');
   const [prompt, setPrompt] = useState('');
   const [saving, setSaving] = useState(false);
 
@@ -102,7 +135,9 @@ export const RoutinesSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const [runs, setRuns] = useState<RoutineRunRecord[]>([]);
+  const [runsCursor, setRunsCursor] = useState<string | null>(null);
   const [runsLoading, setRunsLoading] = useState(false);
+  const [rerunning, setRerunning] = useState(false);
   const [expandedRunIds, setExpandedRunIds] = useState<Record<string, boolean>>({});
   const [testingRun, setTestingRun] = useState(false);
   const [testStatus, setTestStatus] = useState<{ ok: boolean; text: string } | null>(null);
@@ -138,16 +173,54 @@ export const RoutinesSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
   const selectedTriggerType = selectedRoutine ? resolveRoutineTriggerType(selectedRoutine) : null;
 
   const loadRuns = useCallback(
-    (automationId: string) => {
+    (automationId: string, cursor?: string) => {
       setRunsLoading(true);
+      if (cursor) {
+        void api
+          .listAutomationRuns(automationId, { cursor, limit: 10 })
+          .then((page) => {
+            const extra = (Array.isArray(page?.runs) ? page.runs : []) as unknown as RoutineRunRecord[];
+            setRuns((prev) => [...prev, ...extra]);
+            setRunsCursor(page?.nextCursor ?? null);
+          })
+          .catch(() => setRunsCursor(null))
+          .finally(() => setRunsLoading(false));
+        return;
+      }
       void api
         .getAutomationRuns(agentId, automationId, 10)
-        .then((list) => setRuns(Array.isArray(list) ? list.slice(0, 10) : []))
+        .then((list) => {
+          const items = Array.isArray(list) ? list : [];
+          setRuns(items);
+          setRunsCursor(null);
+          if (items.length === 10 && typeof api.listAutomationRuns === 'function') {
+            void api
+              .listAutomationRuns(automationId, { limit: 10 })
+              .then((page) => {
+                if (page?.nextCursor) setRunsCursor(page.nextCursor);
+              })
+              .catch(() => undefined);
+          }
+        })
         .catch(() => setRuns([]))
         .finally(() => setRunsLoading(false));
     },
     [agentId],
   );
+
+  const handleRerun = async (automationId: string) => {
+    if (rerunning) return;
+    setRerunning(true);
+    try {
+      await api.rerunAutomation(automationId);
+      pushToast(bi('已触发重新运行', 'Triggered rerun', lang), 'success');
+      loadRuns(automationId);
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Rerun failed', 'danger');
+    } finally {
+      setRerunning(false);
+    }
+  };
 
   useEffect(() => {
     setShowSecret(false);
@@ -264,6 +337,7 @@ export const RoutinesSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
     setName('');
     setTriggerType('cron');
     setCron('0 9 * * *');
+    setEventName('file.changed');
     setPrompt('');
   };
 
@@ -273,6 +347,9 @@ export const RoutinesSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
     setName(routine.name);
     setTriggerType(resolveRoutineTriggerType(routine));
     setCron(resolveRoutineCron(routine) || '0 9 * * *');
+    if (routine.timeZone || routine.schedule?.timeZone) {
+      setTimeZone(routine.timeZone || routine.schedule?.timeZone || timeZone);
+    }
     setPrompt(routine.prompt);
   };
 
@@ -283,13 +360,18 @@ export const RoutinesSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
     try {
       const payload = {
         name: name.trim(),
-        triggerType,
-        ...(triggerType === 'cron' ? { cron: cron.trim() || '0 9 * * *' } : { cron: '' }),
+        triggerType: (triggerType === 'webhook' ? 'webhook' : 'cron') as 'cron' | 'webhook',
+        ...(triggerType === 'cron' ? { cron: cron.trim() || '0 9 * * *', timeZone } : { cron: '' }),
+        ...(triggerType === 'event' ? { eventTrigger: { event: eventName } } : {}),
         prompt: prompt.trim(),
         schedule:
           triggerType === 'webhook'
             ? { kind: 'webhook' as const }
-            : { kind: 'cron' as const, cron: cron.trim() || '0 9 * * *' },
+            : triggerType === 'event'
+              ? { kind: 'event' as unknown as 'cron' }
+              : triggerType === 'manual'
+                ? { kind: 'manual' as unknown as 'cron' }
+                : { kind: 'cron' as const, cron: cron.trim() || '0 9 * * *', timeZone },
       };
 
       if (formMode === 'edit' && editingId) {
@@ -333,45 +415,115 @@ export const RoutinesSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
         className="w-full h-9 px-3 rounded-lg bg-[var(--rok-bg-card)] text-[13px] outline-none"
       />
 
-      {/* Trigger type toggle: 定时计划 vs Webhook 触发 */}
-      <div className="grid grid-cols-2 gap-1.5 p-1 rounded-[10px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)]">
+      {/* Trigger type toggle: 定时 / Webhook / 事件 / 手动 */}
+      <div className="grid grid-cols-4 gap-1 p-1 rounded-[10px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)]">
         <button
           type="button"
           data-testid="routine-trigger-cron"
           onClick={() => setTriggerType('cron')}
-          className={`h-7 rounded-[7px] text-[12px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition ${
+          className={`h-7 rounded-[7px] text-[11.5px] font-semibold flex items-center justify-center gap-1 cursor-pointer transition ${
             triggerType === 'cron'
               ? 'bg-[var(--rok-accent)] text-[var(--rok-accent-text)]'
               : 'text-[var(--rok-text-secondary)] hover:text-[var(--rok-text-primary)]'
           }`}
         >
-          <Clock className="w-3.5 h-3.5" />
-          <span>{bi('定时计划', 'Schedule', lang)}</span>
+          <Clock className="w-3 h-3" />
+          <span>{bi('定时', 'Cron', lang)}</span>
         </button>
         <button
           type="button"
           data-testid="routine-trigger-webhook"
           onClick={() => setTriggerType('webhook')}
-          className={`h-7 rounded-[7px] text-[12px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition ${
+          className={`h-7 rounded-[7px] text-[11.5px] font-semibold flex items-center justify-center gap-1 cursor-pointer transition ${
             triggerType === 'webhook'
               ? 'bg-[var(--rok-accent)] text-[var(--rok-accent-text)]'
               : 'text-[var(--rok-text-secondary)] hover:text-[var(--rok-text-primary)]'
           }`}
         >
-          <Globe className="w-3.5 h-3.5" />
-          <span>{bi('Webhook 触发', 'Webhook', lang)}</span>
+          <Globe className="w-3 h-3" />
+          <span>Webhook</span>
+        </button>
+        <button
+          type="button"
+          data-testid="routine-trigger-event"
+          onClick={() => setTriggerType('event')}
+          className={`h-7 rounded-[7px] text-[11.5px] font-semibold flex items-center justify-center gap-1 cursor-pointer transition ${
+            triggerType === 'event'
+              ? 'bg-[var(--rok-accent)] text-[var(--rok-accent-text)]'
+              : 'text-[var(--rok-text-secondary)] hover:text-[var(--rok-text-primary)]'
+          }`}
+        >
+          <span>{bi('事件', 'Event', lang)}</span>
+        </button>
+        <button
+          type="button"
+          data-testid="routine-trigger-manual"
+          onClick={() => setTriggerType('manual')}
+          className={`h-7 rounded-[7px] text-[11.5px] font-semibold flex items-center justify-center gap-1 cursor-pointer transition ${
+            triggerType === 'manual'
+              ? 'bg-[var(--rok-accent)] text-[var(--rok-accent-text)]'
+              : 'text-[var(--rok-text-secondary)] hover:text-[var(--rok-text-primary)]'
+          }`}
+        >
+          <span>{bi('手动', 'Manual', lang)}</span>
         </button>
       </div>
 
       {triggerType === 'cron' && (
-        <input
-          type="text"
-          data-testid="routine-cron-input"
-          value={cron}
-          onChange={(e) => setCron(e.target.value)}
-          placeholder="0 9 * * *"
-          className="w-full h-9 px-3 rounded-lg bg-[var(--rok-bg-card)] text-[13px] font-mono outline-none"
-        />
+        <div className="space-y-2">
+          <div className="flex flex-wrap gap-1">
+            {CRON_VISUAL_PRESETS.map((preset) => (
+              <button
+                key={preset.cron}
+                type="button"
+                data-testid={`routine-cron-preset-${preset.cron}`}
+                onClick={() => setCron(preset.cron)}
+                className={`h-6 px-2 rounded-full text-[11px] font-medium cursor-pointer ${
+                  cron === preset.cron
+                    ? 'bg-[var(--rok-blue-accent)] text-white'
+                    : 'bg-[var(--rok-bg-card)] text-[var(--rok-text-secondary)]'
+                }`}
+              >
+                {bi(preset.labelZh, preset.labelEn, lang)}
+              </button>
+            ))}
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+            <input
+              type="text"
+              data-testid="routine-cron-input"
+              value={cron}
+              onChange={(e) => setCron(e.target.value)}
+              placeholder="0 9 * * *"
+              className="w-full h-9 px-3 rounded-lg bg-[var(--rok-bg-card)] text-[13px] font-mono outline-none"
+            />
+            <select
+              data-testid="routine-tz-select"
+              value={timeZone}
+              onChange={(e) => setTimeZone(e.target.value)}
+              className="w-full h-9 px-2.5 rounded-lg bg-[var(--rok-bg-card)] text-[12px] outline-none"
+            >
+              {Array.from(new Set([timeZone, ...ROUTINE_TIMEZONES])).map((tz) => (
+                <option key={tz} value={tz}>
+                  {tz}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+      )}
+
+      {triggerType === 'event' && (
+        <select
+          data-testid="routine-event-select"
+          value={eventName}
+          onChange={(e) => setEventName(e.target.value)}
+          className="w-full h-9 px-3 rounded-lg bg-[var(--rok-bg-card)] text-[12.5px] outline-none"
+        >
+          <option value="file.changed">{bi('文件变更时 (file.changed)', 'On file change (file.changed)', lang)}</option>
+          <option value="message.mentioned">{bi('被 @ 提及时 (message.mentioned)', 'On mention (message.mentioned)', lang)}</option>
+          <option value="task.completed">{bi('后台任务完成时 (task.completed)', 'On task completion (task.completed)', lang)}</option>
+        </select>
       )}
 
       <textarea
@@ -695,15 +847,27 @@ export const RoutinesSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
             <span className="text-[11.5px] font-semibold text-[var(--rok-text-muted)]">
               {bi('最近运行记录', 'Recent Runs', lang)} ({runs.length})
             </span>
-            <button
-              type="button"
-              data-testid="routine-runs-refresh"
-              onClick={() => loadRuns(selectedRoutine.id)}
-              className="text-[11px] text-[var(--rok-text-secondary)] hover:text-[var(--rok-text-primary)] inline-flex items-center gap-1 cursor-pointer"
-            >
-              <RefreshCw className={`w-3 h-3 ${runsLoading ? 'animate-spin' : ''}`} />
-              <span>{bi('刷新', 'Refresh', lang)}</span>
-            </button>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                data-testid="routine-rerun-btn"
+                disabled={rerunning}
+                onClick={() => void handleRerun(selectedRoutine.id)}
+                className="text-[11px] font-semibold text-[var(--rok-blue-accent)] hover:underline inline-flex items-center gap-1 cursor-pointer disabled:opacity-40"
+              >
+                <Play className="w-3 h-3" />
+                <span>{bi('重跑', 'Rerun', lang)}</span>
+              </button>
+              <button
+                type="button"
+                data-testid="routine-runs-refresh"
+                onClick={() => loadRuns(selectedRoutine.id)}
+                className="text-[11px] text-[var(--rok-text-secondary)] hover:text-[var(--rok-text-primary)] inline-flex items-center gap-1 cursor-pointer"
+              >
+                <RefreshCw className={`w-3 h-3 ${runsLoading ? 'animate-spin' : ''}`} />
+                <span>{bi('刷新', 'Refresh', lang)}</span>
+              </button>
+            </div>
           </div>
           {runsLoading && runs.length === 0 ? (
             <div className="py-3 flex justify-center text-[var(--rok-text-muted)]">
@@ -714,8 +878,8 @@ export const RoutinesSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
               {bi('暂无运行记录', 'No runs recorded yet', lang)}
             </div>
           ) : (
-            <div className="divide-y divide-[var(--rok-border-subtle)]">
-              {runs.slice(0, 10).map((run) => {
+            <div data-testid="routine-runs-list" className="divide-y divide-[var(--rok-border-subtle)]">
+              {runs.map((run) => {
                 const expanded = Boolean(expandedRunIds[run.id]);
                 const isOk = run.status === 'ok' || run.status === 'success';
                 const isErr = run.status === 'error' || run.status === 'failed';
@@ -771,6 +935,19 @@ export const RoutinesSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
                   </div>
                 );
               })}
+              {runsCursor && (
+                <div className="pt-2 flex justify-center">
+                  <button
+                    type="button"
+                    data-testid="routine-runs-load-more"
+                    disabled={runsLoading}
+                    onClick={() => loadRuns(selectedRoutine.id, runsCursor)}
+                    className="h-7 px-3 rounded-full bg-[var(--rok-bg-surface-2)] text-[11px] font-medium cursor-pointer"
+                  >
+                    {bi('加载更多记录', 'Load more runs', lang)}
+                  </button>
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -918,9 +1095,22 @@ export const LibrarySubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
   const lang = useSessionStore((s) => s.lang);
   const pushToast = useUiStore((s) => s.pushToast);
   const openLightbox = useUiStore((s) => s.openLightbox);
+  const openStageItem = useUiStore((s) => s.openStageItem);
   const [files, setFiles] = useState<LibraryFile[]>([]);
   const [totalBytes, setTotalBytes] = useState(0);
   const [canEdit, setCanEdit] = useState(true);
+  const [kindTab, setKindTab] = useState<'all' | 'file' | 'doc' | 'canvas' | 'link' | 'page'>('all');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [sortMode, setSortMode] = useState<'newest' | 'name' | 'size'>('newest');
+  const [unifiedItems, setUnifiedItems] = useState<LibraryUnifiedItem[]>([]);
+  const [links, setLinks] = useState<LibraryLink[]>([]);
+  const [pages, setPages] = useState<LibraryPage[]>([]);
+  const [newLinkUrl, setNewLinkUrl] = useState('');
+  const [newLinkTitle, setNewLinkTitle] = useState('');
+  const [showNewLinkForm, setShowNewLinkForm] = useState(false);
+  const [newPageTitle, setNewPageTitle] = useState('');
+  const [newPageContent, setNewPageContent] = useState('');
+  const [showNewPageForm, setShowNewPageForm] = useState(false);
   const [audioPreview, setAudioPreview] = useState<{ file: LibraryFile; src: string } | null>(null);
   const [docPreview, setDocPreview] = useState<LibraryFile | null>(null);
   const [openingName, setOpeningName] = useState<string | null>(null);
@@ -934,7 +1124,31 @@ export const LibrarySubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
         setCanEdit(res.canEdit ?? true);
       })
       .catch(() => setFiles([]));
-  }, [agentId]);
+
+    if (typeof api.listUnifiedLibrary === 'function') {
+      void api
+        .listUnifiedLibrary({
+          agentId,
+          ...(kindTab !== 'all' ? { kind: kindTab } : {}),
+          ...(searchQuery.trim() ? { q: searchQuery.trim() } : {}),
+          sort: sortMode,
+        })
+        .then((res) => setUnifiedItems(Array.isArray(res?.items) ? res.items : []))
+        .catch(() => setUnifiedItems([]));
+    }
+    if ((kindTab === 'all' || kindTab === 'link') && typeof api.listLibraryLinks === 'function') {
+      void api
+        .listLibraryLinks({ agentId })
+        .then((res) => setLinks(Array.isArray(res?.links) ? res.links : []))
+        .catch(() => setLinks([]));
+    }
+    if ((kindTab === 'all' || kindTab === 'page') && typeof api.listLibraryPages === 'function') {
+      void api
+        .listLibraryPages({ agentId })
+        .then((res) => setPages(Array.isArray(res?.pages) ? res.pages : []))
+        .catch(() => setPages([]));
+    }
+  }, [agentId, kindTab, searchQuery, sortMode]);
 
   useEffect(() => {
     load();
@@ -1001,36 +1215,310 @@ export const LibrarySubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
     setDocPreview(f);
   };
 
+  const handleCreateLink = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newLinkUrl.trim()) return;
+    try {
+      await api.createLibraryLink({
+        agentId,
+        url: newLinkUrl.trim(),
+        ...(newLinkTitle.trim() ? { title: newLinkTitle.trim() } : {}),
+      });
+      setNewLinkUrl('');
+      setNewLinkTitle('');
+      setShowNewLinkForm(false);
+      load();
+      pushToast(bi('已保存链接到资料库', 'Link saved to library', lang), 'success');
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Save link failed', 'danger');
+    }
+  };
+
+  const handleCreatePage = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newPageTitle.trim()) return;
+    try {
+      await api.createLibraryPage({
+        agentId,
+        title: newPageTitle.trim(),
+        content: newPageContent,
+      });
+      setNewPageTitle('');
+      setNewPageContent('');
+      setShowNewPageForm(false);
+      load();
+      pushToast(bi('已创建知识页面', 'Library page created', lang), 'success');
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Create page failed', 'danger');
+    }
+  };
+
+  const filteredFiles = React.useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    const list = q ? files.filter((f) => f.name.toLowerCase().includes(q)) : [...files];
+    if (sortMode === 'name') list.sort((a, b) => a.name.localeCompare(b.name));
+    else if (sortMode === 'size') list.sort((a, b) => b.sizeBytes - a.sizeBytes);
+    else list.sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+    return list;
+  }, [files, searchQuery, sortMode]);
+
   return (
     <div data-testid="detail-library-tab" className="space-y-3">
-      <div className="flex items-center justify-between">
-        <span className="text-[12.5px] text-[var(--rok-text-muted)]">
+      {/* Unified Library Hub Kind Tabs + Search + Sort */}
+      <div className="flex items-center gap-1 flex-wrap">
+        {(['all', 'file', 'doc', 'canvas', 'link', 'page'] as const).map((k) => (
+          <button
+            key={k}
+            type="button"
+            data-testid={`library-kind-tab-${k}`}
+            onClick={() => setKindTab(k)}
+            className={`h-7 px-2.5 rounded-full text-[11.5px] font-medium cursor-pointer ${
+              kindTab === k
+                ? 'bg-[var(--rok-accent)] text-[var(--rok-accent-text)]'
+                : 'bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-secondary)]'
+            }`}
+          >
+            {k === 'all'
+              ? bi('全部', 'All', lang)
+              : k === 'file'
+                ? bi('文件', 'Files', lang)
+                : k === 'doc'
+                  ? bi('文档', 'Docs', lang)
+                  : k === 'canvas'
+                    ? bi('画布', 'Canvas', lang)
+                    : k === 'link'
+                      ? bi('链接', 'Links', lang)
+                      : bi('页面', 'Pages', lang)}
+          </button>
+        ))}
+      </div>
+
+      <div className="flex items-center gap-1.5">
+        <input
+          type="text"
+          data-testid="library-search-input"
+          value={searchQuery}
+          onChange={(e) => setSearchQuery(e.target.value)}
+          placeholder={bi('搜索资料库…', 'Search library…', lang)}
+          className="flex-1 min-w-0 h-8 px-3 rounded-full bg-[var(--rok-bg-surface-2)] text-[12px] outline-none"
+        />
+        <select
+          data-testid="library-sort-select"
+          value={sortMode}
+          onChange={(e) => setSortMode(e.target.value as 'newest' | 'name' | 'size')}
+          className="h-8 px-2 rounded-full bg-[var(--rok-bg-surface-2)] text-[11.5px] outline-none"
+        >
+          <option value="newest">{bi('最新', 'Newest', lang)}</option>
+          <option value="name">{bi('名称', 'Name', lang)}</option>
+          <option value="size">{bi('大小', 'Size', lang)}</option>
+        </select>
+      </div>
+
+      <div className="flex items-center justify-between gap-2 flex-wrap">
+        <span className="text-[12px] text-[var(--rok-text-muted)]">
           {bi(`共 ${files.length} 个文件 · ${formatBytes(totalBytes)}`, `${files.length} files · ${formatBytes(totalBytes)}`, lang)}
         </span>
         {canEdit && (
-          <label className="h-8 px-3 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-[12px] font-semibold flex items-center gap-1.5 cursor-pointer">
-            <Upload className="w-3.5 h-3.5" />
-            <span>{bi('上传', 'Upload', lang)}</span>
-            <input
-              type="file"
-              multiple
-              className="hidden"
-              onChange={(e) => {
-                void handleUpload(e.target.files);
-                e.target.value = '';
-              }}
-            />
-          </label>
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              data-testid="library-add-link-btn"
+              onClick={() => setShowNewLinkForm((v) => !v)}
+              className="h-7 px-2.5 rounded-full bg-[var(--rok-bg-surface-2)] text-[11px] font-medium cursor-pointer"
+            >
+              + {bi('链接', 'Link', lang)}
+            </button>
+            <button
+              type="button"
+              data-testid="library-add-page-btn"
+              onClick={() => setShowNewPageForm((v) => !v)}
+              className="h-7 px-2.5 rounded-full bg-[var(--rok-bg-surface-2)] text-[11px] font-medium cursor-pointer"
+            >
+              + {bi('页面', 'Page', lang)}
+            </button>
+            <label className="h-7 px-2.5 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-[11px] font-semibold flex items-center gap-1 cursor-pointer">
+              <Upload className="w-3 h-3" />
+              <span>{bi('上传', 'Upload', lang)}</span>
+              <input
+                type="file"
+                multiple
+                className="hidden"
+                onChange={(e) => {
+                  void handleUpload(e.target.files);
+                  e.target.value = '';
+                }}
+              />
+            </label>
+          </div>
         )}
       </div>
 
-      {files.length === 0 ? (
+      {showNewLinkForm && (
+        <form
+          data-testid="library-new-link-form"
+          onSubmit={handleCreateLink}
+          className="p-2.5 rounded-[12px] bg-[var(--rok-bg-surface-2)]/70 space-y-2"
+        >
+          <input
+            type="url"
+            required
+            data-testid="library-link-url-input"
+            value={newLinkUrl}
+            onChange={(e) => setNewLinkUrl(e.target.value)}
+            placeholder="https://example.com"
+            className="w-full h-8 px-2.5 rounded-lg bg-[var(--rok-bg-card)] text-[12px] outline-none"
+          />
+          <input
+            type="text"
+            data-testid="library-link-title-input"
+            value={newLinkTitle}
+            onChange={(e) => setNewLinkTitle(e.target.value)}
+            placeholder={bi('标题（可选）', 'Title (optional)', lang)}
+            className="w-full h-8 px-2.5 rounded-lg bg-[var(--rok-bg-card)] text-[12px] outline-none"
+          />
+          <div className="flex justify-end gap-1.5">
+            <button type="submit" data-testid="library-link-submit-btn" className="h-7 px-3 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-[11px] font-semibold cursor-pointer">
+              {bi('保存链接', 'Save Link', lang)}
+            </button>
+          </div>
+        </form>
+      )}
+
+      {showNewPageForm && (
+        <form
+          data-testid="library-new-page-form"
+          onSubmit={handleCreatePage}
+          className="p-2.5 rounded-[12px] bg-[var(--rok-bg-surface-2)]/70 space-y-2"
+        >
+          <input
+            type="text"
+            required
+            data-testid="library-page-title-input"
+            value={newPageTitle}
+            onChange={(e) => setNewPageTitle(e.target.value)}
+            placeholder={bi('页面标题', 'Page title', lang)}
+            className="w-full h-8 px-2.5 rounded-lg bg-[var(--rok-bg-card)] text-[12px] outline-none"
+          />
+          <textarea
+            rows={3}
+            data-testid="library-page-content-input"
+            value={newPageContent}
+            onChange={(e) => setNewPageContent(e.target.value)}
+            placeholder={bi('Markdown 内容…', 'Markdown content…', lang)}
+            className="w-full p-2 rounded-lg bg-[var(--rok-bg-card)] text-[12px] outline-none"
+          />
+          <div className="flex justify-end gap-1.5">
+            <button type="submit" data-testid="library-page-submit-btn" className="h-7 px-3 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-[11px] font-semibold cursor-pointer">
+              {bi('保存页面', 'Save Page', lang)}
+            </button>
+          </div>
+        </form>
+      )}
+
+      {(kindTab === 'all' || kindTab === 'link') && links.length > 0 && (
+        <div data-testid="library-links-list" className="space-y-1.5">
+          {links.map((lk) => (
+            <div
+              key={lk.id}
+              data-testid={`library-link-row-${lk.id}`}
+              className="px-3 py-2 rounded-[12px] border border-[var(--rok-border-subtle)] bg-[var(--rok-bg-card)] flex items-center justify-between gap-2"
+            >
+              <a
+                href={lk.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="min-w-0 flex-1 text-[12.5px] font-medium text-[var(--rok-blue-accent)] truncate"
+              >
+                {lk.title || lk.url}
+              </a>
+              <button
+                type="button"
+                data-testid={`library-link-delete-${lk.id}`}
+                onClick={() => void api.deleteLibraryLink(lk.id).then(load)}
+                className="w-6 h-6 rounded-full hover:bg-[var(--rok-danger)]/10 text-[var(--rok-danger)] flex items-center justify-center cursor-pointer"
+              >
+                <Trash2 className="w-3 h-3" />
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {(kindTab === 'all' || kindTab === 'page') && pages.length > 0 && (
+        <div data-testid="library-pages-list" className="space-y-1.5">
+          {pages.map((pg) => (
+            <div
+              key={pg.id}
+              data-testid={`library-page-row-${pg.id}`}
+              className="px-3 py-2 rounded-[12px] border border-[var(--rok-border-subtle)] bg-[var(--rok-bg-card)] flex items-center justify-between gap-2"
+            >
+              <button
+                type="button"
+                onClick={() =>
+                  openStageItem({
+                    id: `page-${pg.id}`,
+                    kind: 'markdown',
+                    title: pg.title,
+                    content: pg.content,
+                    agentId,
+                  })
+                }
+                className="min-w-0 flex-1 text-left text-[12.5px] font-medium truncate cursor-pointer"
+              >
+                {pg.title}
+              </button>
+              <button
+                type="button"
+                data-testid={`library-page-delete-${pg.id}`}
+                onClick={() => void api.deleteLibraryPage(pg.id).then(load)}
+                className="w-6 h-6 rounded-full hover:bg-[var(--rok-danger)]/10 text-[var(--rok-danger)] flex items-center justify-center cursor-pointer"
+              >
+                <Trash2 className="w-3 h-3" />
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {kindTab !== 'all' && kindTab !== 'file' && kindTab !== 'link' && kindTab !== 'page' && (
+        <div data-testid="library-unified-list" className="space-y-1.5">
+          {unifiedItems.length === 0 ? (
+            <div className="py-6 text-center text-[12.5px] text-[var(--rok-text-muted)]">
+              {bi('暂无该类型内容', 'No items for this category', lang)}
+            </div>
+          ) : (
+            unifiedItems.map((it) => (
+              <button
+                key={it.id}
+                type="button"
+                data-testid={`library-unified-row-${it.id}`}
+                onClick={() =>
+                  openStageItem({
+                    id: it.id,
+                    kind: it.kind === 'canvas' ? 'canvas' : 'markdown',
+                    title: it.title,
+                    subtitle: it.subtitle,
+                    url: it.url ?? undefined,
+                    agentId,
+                  })
+                }
+                className="w-full text-left px-3 py-2 rounded-[12px] border border-[var(--rok-border-subtle)] bg-[var(--rok-bg-card)] text-[12.5px] font-medium truncate cursor-pointer"
+              >
+                {it.title}
+              </button>
+            ))
+          )}
+        </div>
+      )}
+
+      {(kindTab === 'all' || kindTab === 'file') && (
+        filteredFiles.length === 0 ? (
         <div className="py-6 text-center text-[13px] text-[var(--rok-text-muted)]">
           {bi('资料库暂无文件', 'Library is empty', lang)}
         </div>
       ) : (
         <div className="divide-y divide-[var(--rok-border-subtle)] border border-[var(--rok-border-subtle)] rounded-[14px] bg-[var(--rok-bg-card)] overflow-hidden">
-          {files.map((f) => {
+          {filteredFiles.map((f) => {
             const visual = resolveFileVisual(f.name, f.contentType);
             const Icon = visual.Icon;
             const isOpening = openingName === f.name;
@@ -1097,7 +1585,7 @@ export const LibrarySubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
             );
           })}
         </div>
-      )}
+      ))}
 
       {audioPreview && (
         <AudioNowPlayingModal
@@ -1332,6 +1820,47 @@ export const ComputerSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
   const [box, setBox] = useState<ForeverBoxStatusResponse | null>(null);
   const [vncSrc, setVncSrc] = useState<string>('');
   const [starting, setStarting] = useState(false);
+  const [computers, setComputers] = useState<ComputerNodeInfo[]>([]);
+  const [selectedComputerId, setSelectedComputerId] = useState<string>('default');
+  const [awayPaused, setAwayPaused] = useState(false);
+  const [clipboardText, setClipboardText] = useState('');
+
+  useEffect(() => {
+    void api
+      .getComputers()
+      .then((res) => {
+        const list = Array.isArray(res?.computers) ? res.computers : [];
+        setComputers(list);
+        if (list[0]?.id) setSelectedComputerId(list[0].id);
+      })
+      .catch(() => setComputers([]));
+  }, [agentId]);
+
+  const handleSyncClipboardToComputer = async () => {
+    if (!clipboardText.trim()) return;
+    try {
+      await api.sendComputerCuaCommand(agentId, 'clipboard_write', { text: clipboardText });
+      pushToast(bi('已同步剪贴板到云电脑', 'Synced clipboard to Computer', lang), 'success');
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Clipboard sync failed', 'danger');
+    }
+  };
+
+  const handleReadClipboardFromComputer = async () => {
+    try {
+      const res = await api.sendComputerCuaCommand(agentId, 'clipboard_read', {});
+      const text = String((res as { text?: string; output?: string })?.text ?? (res as { output?: string })?.output ?? '');
+      if (text) {
+        setClipboardText(text);
+        if (typeof navigator !== 'undefined' && navigator.clipboard) {
+          void navigator.clipboard.writeText(text).catch(() => undefined);
+        }
+        pushToast(bi('已读取云电脑剪贴板', 'Pulled clipboard from Computer', lang), 'success');
+      }
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Clipboard read failed', 'danger');
+    }
+  };
 
   const handleStatusChange = useCallback(
     (nextBox: ForeverBoxStatusResponse | null, resolvedUrl: string) => {
@@ -1422,6 +1951,86 @@ export const ComputerSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
         agentName={agent?.name ?? 'Bot'}
         onStatusChange={handleStatusChange}
       />
+
+      {/* Multi-computer node switcher + Away-Pause + Bidirectional Clipboard */}
+      {computers.length > 0 && (
+        <div className="flex items-center justify-between gap-2 text-xs">
+          <span className="text-[var(--rok-text-muted)]">{bi('主机节点', 'Node', lang)}</span>
+          <select
+            data-testid="computer-node-switcher"
+            value={selectedComputerId}
+            onChange={(e) => setSelectedComputerId(e.target.value)}
+            className="h-7 px-2.5 rounded-lg bg-[var(--rok-bg-surface-2)] outline-none"
+          >
+            {computers.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.label || c.hostname || c.id} ({c.platform})
+              </option>
+            ))}
+          </select>
+        </div>
+      )}
+
+      {awayPaused && (
+        <div
+          data-testid="computer-away-pause-banner"
+          className="p-2.5 rounded-[12px] bg-amber-500/12 border border-amber-500/30 text-xs flex items-center justify-between gap-2"
+        >
+          <span>{bi('已开启离开暂停：自动操控已挂起', 'Away-Pause active: autonomous actions paused', lang)}</span>
+          <button
+            type="button"
+            onClick={() => setAwayPaused(false)}
+            className="h-6 px-2.5 rounded-full bg-amber-500 text-white font-semibold cursor-pointer"
+          >
+            {bi('恢复', 'Resume', lang)}
+          </button>
+        </div>
+      )}
+
+      <div
+        data-testid="computer-clipboard-sync"
+        className="p-2.5 rounded-[12px] border border-[var(--rok-border-subtle)] bg-[var(--rok-bg-card)] space-y-2"
+      >
+        <div className="flex items-center justify-between text-[11.5px]">
+          <span className="font-semibold text-[var(--rok-text-secondary)]">
+            {bi('双向剪贴板同步', 'Bidirectional Clipboard Sync', lang)}
+          </span>
+          <button
+            type="button"
+            data-testid="computer-away-pause-btn"
+            onClick={() => setAwayPaused((v) => !v)}
+            className="text-[11px] font-medium text-[var(--rok-blue-accent)] cursor-pointer"
+          >
+            {awayPaused ? bi('取消离开暂停', 'Disable Away-Pause', lang) : bi('离开时暂停', 'Away-Pause', lang)}
+          </button>
+        </div>
+        <div className="flex items-center gap-1.5">
+          <input
+            type="text"
+            data-testid="computer-clipboard-input"
+            value={clipboardText}
+            onChange={(e) => setClipboardText(e.target.value)}
+            placeholder={bi('粘贴文本以发送到云电脑…', 'Clipboard text…', lang)}
+            className="flex-1 min-w-0 h-7 px-2.5 rounded-lg bg-[var(--rok-bg-surface-2)] text-[12px] outline-none"
+          />
+          <button
+            type="button"
+            data-testid="computer-clipboard-push-btn"
+            onClick={() => void handleSyncClipboardToComputer()}
+            className="h-7 px-2 rounded-lg bg-[var(--rok-bg-surface-2)] text-[11px] font-medium cursor-pointer"
+          >
+            {bi('发送', 'Push', lang)}
+          </button>
+          <button
+            type="button"
+            data-testid="computer-clipboard-pull-btn"
+            onClick={() => void handleReadClipboardFromComputer()}
+            className="h-7 px-2 rounded-lg bg-[var(--rok-bg-surface-2)] text-[11px] font-medium cursor-pointer"
+          >
+            {bi('拉取', 'Pull', lang)}
+          </button>
+        </div>
+      </div>
 
       <div className="flex flex-wrap items-center gap-2 pt-1">
         <button

@@ -56,14 +56,14 @@ private val ONBOARDING_STEPS = listOf(
     ),
     OnboardingStep(
         icon = Icons.Rounded.AutoAwesome,
-        badgeZh = "第 2 步 · 免费与本地模型",
-        badgeEn = "Step 2 · Free & Local Models",
-        titleZh = "一键接入免费 / 本地模型",
-        titleEn = "1-Tap Free & Local Models",
-        bodyZh = "前往 设置 → 模型，内置 OpenRouter Free、Groq、Google AI Studio、硅基流动、DeepSeek 与 Ollama / LM Studio 一键接入卡片。",
-        bodyEn = "Open Settings → Model for curated presets: OpenRouter Free, Groq, Google AI Studio, DeepSeek & local Ollama.",
-        tipZh = "提示：本地 Ollama 与 LM Studio 无需 API Key 即可连接。",
-        tipEn = "Tip: Local Ollama & LM Studio connect without an API key."
+        badgeZh = "第 2 步 · 模型路由与档案",
+        badgeEn = "Step 2 · Model Routing",
+        titleZh = "灵活切换主机模型档案",
+        titleEn = "Switch Host Model Profiles",
+        bodyZh = "前往 设置 → 模型，查看主机已配置的模型档案并一键切换默认对话路由；密钥与 Provider 配置统一在 Host 管理后台管理。",
+        bodyEn = "Open Settings → Model to inspect Host-configured model profiles and switch your default route; provider keys live in Host Admin.",
+        tipZh = "提示：管理员也可在 设置 → 模型 → 高级路由 中调整默认路由。",
+        tipEn = "Tip: Admins can also adjust default routing in Settings → Model → Routing."
     ),
     OnboardingStep(
         icon = Icons.Rounded.Extension,

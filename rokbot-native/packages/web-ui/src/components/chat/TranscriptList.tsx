@@ -101,6 +101,7 @@ const NON_GROUPABLE_KINDS = new Set([
   'turn-ended',
   'voice-call',
   'voice-call-receipt',
+  'render-card',
 ]);
 
 function getBubbleGroupKey(item: VirtuosoRowItem | undefined): { side: 'user' | 'assistant'; key: string } | null {

@@ -116,6 +116,7 @@ export const USER_SCOPED_SETTING_KEYS = new Set<string>([
   'userTimeZone',
   'userTimeZoneOverride',
   'notifications',
+  'mainAgentId',
 ]);
 
 const OFF_CHAT_PREFIXES = ['voice:', 'meeting:', 'meeting-request:'];
@@ -1079,9 +1080,98 @@ export class HostDatabase {
       notifyOnUpdatesEnabled: rec.notifyOnUpdatesEnabled,
       isHiddenFromSidebar: rec.isHiddenFromSidebar,
       origin: rec.origin,
+      isMain: this.getMainAgentId(rec.ownerUserId) === rec.id,
       isGroup: rec.isGroup,
       memberIds,
     };
+  }
+
+  getMainAgentId(userId: string): string | null {
+    const row = this.db
+      .prepare('SELECT settings_json FROM host_settings WHERE scope = ?')
+      .get(`user:${userId}`) as { settings_json: string } | undefined;
+    if (!row) return null;
+    const parsed = safeJsonParse<Record<string, unknown>>(row.settings_json, {});
+    return typeof parsed.mainAgentId === 'string' && parsed.mainAgentId.trim()
+      ? parsed.mainAgentId.trim()
+      : null;
+  }
+
+  setMainAgentId(userId: string, agentId: string | null): void {
+    const now = Date.now();
+    const row = this.db
+      .prepare('SELECT settings_json FROM host_settings WHERE scope = ?')
+      .get(`user:${userId}`) as { settings_json: string } | undefined;
+    const cur = safeJsonParse<Record<string, unknown>>(row?.settings_json, {});
+    cur.mainAgentId = agentId;
+    this.db
+      .prepare(
+        'INSERT INTO host_settings (scope, settings_json, updated_at_ms) VALUES (?, ?, ?) ON CONFLICT(scope) DO UPDATE SET settings_json = excluded.settings_json, updated_at_ms = excluded.updated_at_ms',
+      )
+      .run(`user:${userId}`, JSON.stringify(cur), now);
+  }
+
+  listTrays(userId: string) {
+    const rows = this.db
+      .prepare('SELECT * FROM trays WHERE user_id = ? AND COALESCE(dismissed, 0) = 0 ORDER BY created_at_ms DESC')
+      .all(userId) as Record<string, unknown>[];
+    return rows.map((r) => ({
+      id: String(r.id),
+      agentId: r.agent_id ? String(r.agent_id) : null,
+      category: String(r.category ?? r.kind ?? 'system'),
+      severity: (r.severity === 'info' || r.severity === 'error' ? r.severity : 'warning') as 'info' | 'warning' | 'error',
+      kind: String(r.kind ?? r.category ?? 'system'),
+      title: String(r.title ?? ''),
+      body: String(r.body ?? ''),
+      resourceId: r.resource_id ? String(r.resource_id) : null,
+      actionLabel: r.action_label ? String(r.action_label) : null,
+      deepLink: r.deep_link ? String(r.deep_link) : null,
+      dismissed: Boolean(r.dismissed),
+      createdAtMs: Number(r.created_at_ms),
+    }));
+  }
+
+  addTray(params: {
+    userId: string;
+    agentId?: string | null;
+    category: string;
+    severity?: 'info' | 'warning' | 'error';
+    title: string;
+    body: string;
+    resourceId?: string | null;
+    actionLabel?: string | null;
+    deepLink?: string | null;
+  }): string {
+    const id = `tray-${uuid().slice(0, 12)}`;
+    const now = Date.now();
+    this.db
+      .prepare(
+        `INSERT INTO trays (id, user_id, agent_id, title, body, kind, category, severity, resource_id, action_label, deep_link, dismissed, created_at_ms)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`,
+      )
+      .run(
+        id,
+        params.userId,
+        params.agentId ?? null,
+        params.title,
+        params.body,
+        params.category,
+        params.category,
+        params.severity ?? 'warning',
+        params.resourceId ?? null,
+        params.actionLabel ?? null,
+        params.deepLink ?? null,
+        now,
+      );
+    return id;
+  }
+
+  dismissTray(userId: string, trayId: string): void {
+    this.db.prepare('UPDATE trays SET dismissed = 1 WHERE id = ? AND user_id = ?').run(trayId, userId);
+  }
+
+  clearTrays(userId: string): void {
+    this.db.prepare('UPDATE trays SET dismissed = 1 WHERE user_id = ?').run(userId);
   }
 
   private mapAgentRecord(r: Record<string, unknown>): AgentRecord {

@@ -89,6 +89,8 @@ import dev.rokbot.design.tokens.RokBotPad
 import dev.rokbot.design.tokens.RokBotRadius
 import dev.rokbot.design.tokens.RokBotSize
 import dev.rokbot.design.tokens.RokBotType
+import dev.rokbot.design.tokens.glassStroke
+import dev.rokbot.design.tokens.glassSurface
 import dev.rokbot.nativeapp.RokBotAvatarManager
 import kotlinx.coroutines.launch
 
@@ -613,7 +615,7 @@ fun InsetGroup(
     val borderStroke = if (highlighted) BorderStroke(1.5.dp, colors.blueAccent) else null
     Surface(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(RokBotRadius.card),
+        shape = SquircleShape(RokBotRadius.card),
         color = colors.bgCard,
         border = borderStroke,
         shadowElevation = 0.dp,
@@ -998,6 +1000,9 @@ val RokBotMotion.SheetSpring: SpringSpec<Float>
 val RokBotMotion.SwipeSpring: SpringSpec<Float>
     get() = spring(dampingRatio = 0.80f, stiffness = 420f)
 
+val RokBotMotion.PressableBounceSpring: SpringSpec<Float>
+    get() = spring(dampingRatio = 0.560f, stiffness = 420f)
+
 /**
  * Smooth asymptotic rubber-band resistance past [limitPx] with zero hard clamping.
  */
@@ -1011,8 +1016,21 @@ fun RokBotMotion.rubberBand(offsetPx: Float, limitPx: Float): Float {
 }
 
 /**
+ * Tactile spring press scale (`0.95f`-`0.97f`) with `0.560f` dampingRatio bounce on release.
+ */
+fun Modifier.pressableScale(
+    enabled: Boolean = true,
+    pressedScale: Float = 0.97f,
+    interactionSource: MutableInteractionSource? = null
+): Modifier = rokBotPressScale(
+    enabled = enabled,
+    pressedScale = pressedScale,
+    interactionSource = interactionSource
+)
+
+/**
  * Tactile spring press scale (`0.95f`-`0.97f`) backed by [MutableInteractionSource] +
- * [collectIsPressedAsState] + [RokBotMotion.TactileSpring] + [graphicsLayer].
+ * [collectIsPressedAsState] + [RokBotMotion.PressableBounceSpring] (`0.560f` dampingRatio) + [graphicsLayer].
  */
 fun Modifier.rokBotPressScale(
     enabled: Boolean = true,
@@ -1028,7 +1046,7 @@ fun Modifier.rokBotPressScale(
         animationSpec = when {
             reducedMotion -> snap()
             isPressed -> tween(durationMillis = 90, easing = FastOutSlowInEasing)
-            else -> spring(dampingRatio = 0.76f, stiffness = 560f)
+            else -> RokBotMotion.PressableBounceSpring
         },
         label = "rokbot_press_scale"
     )

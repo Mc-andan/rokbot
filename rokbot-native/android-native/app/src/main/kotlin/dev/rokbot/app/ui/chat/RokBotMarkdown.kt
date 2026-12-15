@@ -1473,7 +1473,7 @@ private fun MermaidDiagramCard(code: String) {
                     showLightbox = true
                 },
                 shape = CircleShape,
-                color = colors.bgCard.copy(alpha = 0.85f),
+                color = sand.bgCardOpaque.copy(alpha = 0.90f),
                 border = BorderStroke(0.5.dp, sand.strokeSoft),
                 modifier = Modifier
                     .align(Alignment.TopEnd)
@@ -1835,25 +1835,27 @@ fun StandaloneTableCard(
             }
 
             // Minimal subtle expand trigger (Copy Table / Copy Markdown moved into long-press menu)
-            Box(
+            Surface(
+                onClick = {
+                    haptics.tick()
+                    showFullscreenReader = true
+                },
+                shape = CircleShape,
+                color = sand.bgCardOpaque.copy(alpha = 0.90f),
+                border = BorderStroke(0.5.dp, sand.strokeSoft),
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .padding(6.dp)
                     .size(26.dp)
-                    .clip(CircleShape)
-                    .background(sand.bgCard.copy(alpha = 0.88f))
-                    .clickable {
-                        haptics.tick()
-                        showFullscreenReader = true
-                    },
-                contentAlignment = Alignment.Center
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.OpenInFull,
-                    contentDescription = tr("全屏表格", "Expand table"),
-                    tint = sand.textTertiary,
-                    modifier = Modifier.size(13.dp)
-                )
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Rounded.OpenInFull,
+                        contentDescription = tr("全屏表格", "Expand table"),
+                        tint = sand.textTertiary,
+                        modifier = Modifier.size(13.dp)
+                    )
+                }
             }
         }
     }

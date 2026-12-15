@@ -21,6 +21,95 @@ export const DEFAULT_VAD_SILENCE_MS = 900;
 export const VAD_FRAME_MS = 20;
 export const VAD_FRAME_BYTES = (SAMPLE_RATE * 2 * VAD_FRAME_MS) / 1000; // 960 bytes (480 PCM16 samples)
 
+/** Strip markdown formatting and raw URLs so TTS reads crisp spoken text. */
+export function stripMarkdownForSpeech(text: string): string {
+  return text
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '$1')
+    .replace(/https?:\/\/\S+/g, '')
+    .replace(/(^|\n)\s{0,3}#{1,6}\s+/g, '$1')
+    .replace(/(^|\n)\s*>\s?/g, '$1')
+    .replace(/[*_~`]+/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * Split streaming LLM text into speakable chunks at natural boundaries:
+ * - First chunk splits early on clause punctuation (comma/semicolon/colon >= 10 non-ws chars) for minimal TTFA.
+ * - Subsequent chunks split on sentence-ending punctuation (.!?。！？ or newline >= 4 non-ws chars).
+ * - Unpunctuated runs > 85 chars split cleanly at word/char boundaries.
+ */
+export function extractSpeakableSegments(
+  buffer: string,
+  isFirstChunk: boolean,
+): { ready: string[]; rest: string } {
+  const ready: string[] = [];
+  let rest = buffer;
+  let first = isFirstChunk;
+
+  while (rest.length > 0) {
+    let splitIdx = -1;
+    let firstHardBoundary = -1;
+    let firstClauseBoundary = -1;
+
+    for (let i = 0; i < rest.length; i++) {
+      const ch = rest[i]!;
+      const isNewline = ch === '\n';
+      const isSentencePunct =
+        ch === '。' ||
+        ch === '！' ||
+        ch === '？' ||
+        ch === '!' ||
+        ch === '?' ||
+        (ch === '.' && !(/\d/.test(rest[i - 1] ?? '') && /\d/.test(rest[i + 1] ?? '')));
+
+      if (isNewline || isSentencePunct) {
+        let end = i + 1;
+        while (end < rest.length && /[”’"')\]）】》\s\n.!?\u3002\uff01\uff1f]/.test(rest[end]!)) {
+          end += 1;
+        }
+        const cand = rest.slice(0, end).trim();
+        const nonWs = cand.replace(/\s+/g, '').length;
+        if (nonWs >= 4) {
+          firstHardBoundary = end;
+          break;
+        }
+      }
+
+      if (first && firstClauseBoundary < 0 && (ch === '，' || ch === ',' || ch === '；' || ch === ';' || ch === '：' || ch === ':' || ch === '、')) {
+        const end = i + 1;
+        const cand = rest.slice(0, end).trim();
+        const nonWs = cand.replace(/\s+/g, '').length;
+        if (nonWs >= 10) {
+          firstClauseBoundary = end;
+          break;
+        }
+      }
+    }
+
+    if (firstHardBoundary > 0) {
+      splitIdx = firstHardBoundary;
+    } else if (first && firstClauseBoundary > 0) {
+      splitIdx = firstClauseBoundary;
+    } else if (rest.length > 85) {
+      const slice = rest.slice(0, 85);
+      const lastSpace = Math.max(slice.lastIndexOf(' '), slice.lastIndexOf('　'));
+      splitIdx = lastSpace >= 30 ? lastSpace + 1 : 80;
+    }
+
+    if (splitIdx <= 0) break;
+    const chunk = rest.slice(0, splitIdx).trim();
+    rest = rest.slice(splitIdx).replace(/^\s+/, '');
+    if (chunk.length > 0) {
+      ready.push(chunk);
+      first = false;
+    }
+  }
+
+  return { ready, rest };
+}
+
 export interface VoiceVadConfig {
   vadEnabled: boolean;
   speechThreshold: number;
@@ -1664,6 +1753,17 @@ export class VoiceGateway {
       userCached = this.cacheTurnWav(session.agentId, 'user', resolvedUserText, userWav);
     }
 
+    const respId = `resp-${uuid().slice(0, 8)}`;
+    const outItemId = `out-${respId}`;
+    const respState = {
+      respId,
+      outItemId,
+      cancelled: false,
+      completed: false,
+      abortController: new AbortController(),
+    };
+    setActiveResponse?.(respState);
+
     const userEntry = this.db.appendTranscriptEntry(session.agentId, {
       kind: 'message',
       id: `voice-u-${uuid().slice(0, 12)}`,
@@ -1678,32 +1778,112 @@ export class VoiceGateway {
       { ownerUserId, agentId: session.agentId },
     );
 
-    const respId = `resp-${uuid().slice(0, 8)}`;
-    const outItemId = `out-${respId}`;
-    const respState = {
-      respId,
-      outItemId,
-      cancelled: false,
-      completed: false,
-      abortController: new AbortController(),
+    if (respState.cancelled || respState.abortController.signal.aborted) {
+      return;
+    }
+
+    // Emit user STT completion + response header immediately so client subtitles stream live from token #1
+    sendEvent('conversation.item.input_audio_transcription.completed', { item_id: itemId, transcript: resolvedUserText });
+    sendEvent('response.created', { response: { id: respId, status: 'in_progress' } });
+    sendEvent('response.output_item.added', { item: { id: outItemId, role: 'assistant' } });
+
+    let pendingBuf = '';
+    let chunkIndex = 0;
+    let emittedAnyAudioChunk = false;
+    let emitChain: Promise<void> = Promise.resolve();
+    const mp3CacheChunks: Buffer[] = [];
+    const pcmCacheChunks: Buffer[] = [];
+
+    const enqueueSentenceTts = (rawSentence: string) => {
+      if (respState.cancelled || respState.abortController.signal.aborted) return;
+      const speakable = stripMarkdownForSpeech(rawSentence);
+      if (!speakable) return;
+      emittedAnyAudioChunk = true;
+      const myIndex = chunkIndex++;
+      // Chain TTS HTTP synthesis (concurrency=1 per turn) so clause 1 starts as soon as streamed
+      // without triggering HTTP 429 burst limits on external relays, while pipelining with LLM & client playback.
+      emitChain = emitChain.then(async () => {
+        if (respState.cancelled || respState.abortController.signal.aborted) return;
+        const synth = await synthesizeSpeechAudio({
+          text: speakable,
+          voice: activeCall.voice.voiceId,
+          speed: activeCall.voice.speed,
+          signal: respState.abortController.signal,
+          dataDir: this.db.dataDir,
+          fetchImpl: this.fetchImpl,
+        });
+        if (respState.cancelled || respState.abortController.signal.aborted || synth.buffer.length === 0) return;
+
+        if (!synth.isFallback && synth.contentType.includes('mpeg')) {
+          mp3CacheChunks.push(synth.buffer);
+          sendEvent('response.audio.mp3', {
+            response_id: respId,
+            item_id: outItemId,
+            chunk_index: myIndex,
+            is_chunk: true,
+            audio: synth.buffer.toString('base64'),
+            mimeType: synth.contentType,
+          });
+        } else {
+          const botPcm = isValidWavBuffer(synth.buffer)
+            ? synth.buffer.subarray(44)
+            : synthesizeDemoWav(speakable, activeCall.voice).pcm;
+          pcmCacheChunks.push(botPcm);
+          const chunkBytes = 4800; // 100ms at 24kHz mono PCM16
+          for (let off = 0; off < botPcm.length; off += chunkBytes) {
+            if (respState.cancelled || respState.abortController.signal.aborted) return;
+            sendEvent('response.audio.delta', {
+              response_id: respId,
+              item_id: outItemId,
+              delta: botPcm.subarray(off, Math.min(botPcm.length, off + chunkBytes)).toString('base64'),
+            });
+          }
+        }
+      });
     };
-    setActiveResponse?.(respState);
+
+    const feedTextDelta = (delta: string) => {
+      if (!delta || respState.cancelled || respState.abortController.signal.aborted) return;
+      sendEvent('response.audio_transcript.delta', { response_id: respId, item_id: outItemId, delta });
+      pendingBuf += delta;
+      const { ready, rest } = extractSpeakableSegments(pendingBuf, !emittedAnyAudioChunk);
+      pendingBuf = rest;
+      for (const seg of ready) {
+        enqueueSentenceTts(seg);
+      }
+    };
 
     let replyText = '';
     if (this.kernel && !this.kernel.isDemoLlmMode()) {
-      const llmRes = await this.kernel.runVoiceTurn(
+      const llmRes = await this.kernel.streamVoiceTurn(
         session.agentId,
         ownerUserId,
         resolvedUserText,
+        (delta) => feedTextDelta(delta),
         respState.abortController.signal,
       );
       if (llmRes.ok && llmRes.text) {
         replyText = llmRes.text;
       }
     }
+
+    if (respState.cancelled || respState.abortController.signal.aborted) {
+      await emitChain.catch(() => {});
+      return;
+    }
+
     if (!replyText) {
       replyText = this.buildVoiceReply(botName, resolvedUserText);
+      feedTextDelta(replyText);
     }
+
+    const leftover = pendingBuf.trim();
+    pendingBuf = '';
+    if (leftover.length > 0 && !respState.cancelled && !respState.abortController.signal.aborted) {
+      enqueueSentenceTts(leftover);
+    }
+
+    await emitChain;
 
     if (respState.cancelled || respState.abortController.signal.aborted) {
       return;
@@ -1715,6 +1895,19 @@ export class VoiceGateway {
       timestampMs: now + 5,
       hasCachedAudio: false,
     };
+
+    if (mp3CacheChunks.length > 0 && pcmCacheChunks.length === 0) {
+      botTurnRecord.hasCachedAudio = this.cacheTurnAudio(
+        session.agentId,
+        'assistant',
+        replyText,
+        Buffer.concat(mp3CacheChunks),
+        'audio/mpeg',
+      );
+    } else if (pcmCacheChunks.length > 0) {
+      const combinedWav = encodePcm16ToWav(Buffer.concat(pcmCacheChunks), SAMPLE_RATE, 1);
+      botTurnRecord.hasCachedAudio = this.cacheTurnWav(session.agentId, 'assistant', replyText, combinedWav);
+    }
 
     const botEntry = this.db.appendTranscriptEntry(session.agentId, {
       kind: 'send-message',
@@ -1746,70 +1939,12 @@ export class VoiceGateway {
       );
     }
 
-    sendEvent('conversation.item.input_audio_transcription.completed', { item_id: itemId, transcript: resolvedUserText });
-
-    sendEvent('response.created', { response: { id: respId, status: 'in_progress' } });
-    sendEvent('response.output_item.added', { item: { id: outItemId, role: 'assistant' } });
-    sendEvent('response.audio_transcript.delta', { response_id: respId, delta: replyText });
-
-    if (respState.cancelled) return;
-
-    const synth = await synthesizeSpeechAudio({
-      text: replyText,
-      voice: activeCall.voice.voiceId,
-      speed: activeCall.voice.speed,
-      signal: respState.abortController.signal,
-      dataDir: this.db.dataDir,
-      fetchImpl: this.fetchImpl,
-    });
-
-    if (respState.cancelled || respState.abortController.signal.aborted) {
-      return;
-    }
-
-    if (!synth.isFallback && synth.contentType.includes('mpeg')) {
-      botTurnRecord.hasCachedAudio = this.cacheTurnAudio(
-        session.agentId,
-        'assistant',
-        replyText,
-        synth.buffer,
-        synth.contentType,
-      );
-      sendEvent('response.audio.mp3', {
-        response_id: respId,
-        item_id: outItemId,
-        audio: synth.buffer.toString('base64'),
-        mimeType: synth.contentType,
-      });
-      // Emit real synthesized 24kHz PCM16 waveform frames so PCM-only Realtime clients receive valid audio deltas
-      const { pcm } = synthesizeDemoWav(replyText, activeCall.voice);
-      const chunkBytes = 4800; // 100ms at 24kHz mono PCM16
-      for (let off = 0; off < pcm.length; off += chunkBytes) {
-        sendEvent('response.audio.delta', {
-          response_id: respId,
-          item_id: outItemId,
-          delta: pcm.subarray(off, Math.min(pcm.length, off + chunkBytes)).toString('base64'),
-        });
-      }
-    } else {
-      const botPcm = isValidWavBuffer(synth.buffer) ? synth.buffer.subarray(44) : synthesizeDemoWav(replyText, activeCall.voice).pcm;
-      const wavToCache = isValidWavBuffer(synth.buffer) ? synth.buffer : encodePcm16ToWav(botPcm, SAMPLE_RATE, 1);
-      botTurnRecord.hasCachedAudio = this.cacheTurnWav(session.agentId, 'assistant', replyText, wavToCache);
-      const chunkBytes = 4800;
-      for (let off = 0; off < botPcm.length; off += chunkBytes) {
-        sendEvent('response.audio.delta', {
-          response_id: respId,
-          item_id: outItemId,
-          delta: botPcm.subarray(off, Math.min(botPcm.length, off + chunkBytes)).toString('base64'),
-        });
-      }
-    }
-
     if (respState.cancelled || respState.abortController.signal.aborted) {
       return;
     }
 
     respState.completed = true;
+    sendEvent('response.audio_transcript.done', { response_id: respId, item_id: outItemId, transcript: replyText });
     sendEvent('response.audio.done', { response_id: respId });
     sendEvent('response.playback.done', { response_id: respId, item_id: outItemId });
     sendEvent('response.done', { response: { id: respId, status: 'completed' } });

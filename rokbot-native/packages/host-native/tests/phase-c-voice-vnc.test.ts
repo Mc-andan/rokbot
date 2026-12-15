@@ -12,7 +12,9 @@ import {
   DEFAULT_VAD_SPEECH_THRESHOLD,
   VAD_FRAME_BYTES,
   computePcm16Rms,
+  extractSpeakableSegments,
   resolveVadConfigUpdate,
+  stripMarkdownForSpeech,
 } from '../src/server/voice.js';
 import {
   encodeX11UnicodeKeysym,
@@ -261,6 +263,138 @@ describe('Phase C: Voice Server-Side Silence VAD', () => {
       expect(ttsAbortedCount).toBeGreaterThanOrEqual(1);
     } finally {
       releaseFirstTts?.();
+      await new Promise<void>((r) => mockTtsServer.close(() => r()));
+    }
+  });
+
+  it('splits first clause and subsequent sentences incrementally and emits multiple ordered response.audio.mp3 chunks before response.done', async () => {
+    expect(stripMarkdownForSpeech('## Hello **world**! See [docs](https://example.com) https://raw.url')).toBe(
+      'Hello world! See docs',
+    );
+    const first = extractSpeakableSegments('你好，我现在开始为你处理，请稍等。第二句来了。第三', true);
+    expect(first.ready[0]).toBe('你好，我现在开始为你处理，');
+    expect(first.ready.length).toBeGreaterThanOrEqual(2);
+    expect(first.rest).toBe('第三');
+
+    const ttsCalls: string[] = [];
+    const mockTtsServer = http.createServer((req, res) => {
+      if (req.url === '/v1/audio/speech' && req.method === 'POST') {
+        const chunks: Buffer[] = [];
+        req.on('data', (d) => chunks.push(d));
+        req.on('end', () => {
+          const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { input?: string };
+          ttsCalls.push(parsed.input ?? '');
+          const idx = ttsCalls.length;
+          res.writeHead(200, { 'Content-Type': 'audio/mpeg' });
+          res.end(Buffer.from([0x49, 0x44, 0x33, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, idx]));
+        });
+        return;
+      }
+      res.writeHead(404).end();
+    });
+    await new Promise<void>((r) => mockTtsServer.listen(0, '127.0.0.1', r));
+    const ttsPort = (mockTtsServer.address() as { port: number }).port;
+    process.env.ROKBOT_TTS_URL = `http://127.0.0.1:${ttsPort}/v1/audio/speech`;
+
+    try {
+      const bot = (await call('createAgent', { name: 'StreamVoiceBot' })).body.agent;
+      const sess = await createVoiceSession(bot.id);
+      const events: Array<{ type: string; [k: string]: unknown }> = [];
+
+      await new Promise<void>((resolve, reject) => {
+        const ws = new WebSocket(sess.websocketUrl, [`xai-client-secret.${sess.clientSecret}`]);
+        ws.on('error', reject);
+        ws.on('message', (raw) => {
+          const msg = JSON.parse(raw.toString('utf8')) as { type: string; [k: string]: unknown };
+          events.push(msg);
+          if (msg.type === 'conversation.created') {
+            ws.send(JSON.stringify({ type: 'input_audio_buffer.commit', text: '帮我总结一下今天的工作进度' }));
+          } else if (msg.type === 'response.done') {
+            ws.close(1000, 'done');
+          }
+        });
+        ws.on('close', () => setTimeout(resolve, 40));
+      });
+
+      const mp3Events = events.filter((e) => e.type === 'response.audio.mp3');
+      const doneIdx = events.findIndex((e) => e.type === 'response.done');
+      const firstMp3Idx = events.findIndex((e) => e.type === 'response.audio.mp3');
+      expect(mp3Events.length).toBeGreaterThanOrEqual(2);
+      expect(mp3Events.map((e) => e.chunk_index)).toEqual(mp3Events.map((_, idx) => idx));
+      expect(firstMp3Idx).toBeGreaterThan(-1);
+      expect(firstMp3Idx).toBeLessThan(doneIdx);
+      expect(ttsCalls.length).toBeGreaterThanOrEqual(2);
+    } finally {
+      await new Promise<void>((r) => mockTtsServer.close(() => r()));
+    }
+  });
+
+  it('resolves generic voice aliases to configured custom TTS voice and serializes clause TTS requests', async () => {
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const seenVoices: string[] = [];
+    const mockTtsServer = http.createServer((req, res) => {
+      if (req.url === '/v1/audio/speech' && req.method === 'POST') {
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        const chunks: Buffer[] = [];
+        req.on('data', (c: Buffer) => chunks.push(c));
+        req.on('end', () => {
+          setTimeout(() => {
+            inFlight -= 1;
+            const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { voice?: string };
+            seenVoices.push(String(parsed.voice ?? ''));
+            res.writeHead(200, { 'Content-Type': 'audio/mpeg' });
+            res.end(Buffer.from([0x49, 0x44, 0x33, 0x03, 0, 0, 0, 0, 0, 0, 0xff, 0xfb, 0x90, 0x64]));
+          }, 20);
+        });
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    await new Promise<void>((r) => mockTtsServer.listen(0, '127.0.0.1', r));
+    const addr = mockTtsServer.address() as { port: number };
+    fs.writeFileSync(
+      path.join(tmpDir, 'voice.json'),
+      JSON.stringify({
+        version: 1,
+        enabled: true,
+        tts: {
+          provider: 'openai',
+          endpoint: `http://127.0.0.1:${addr.port}/v1/audio/speech`,
+          apiKey: 'test-key',
+          model: 'fish-audio/s3-pro:free',
+          voice: '7f92f8afb8ec43bf81429cc1c9199cb1',
+        },
+      }),
+    );
+
+    try {
+      const bot = (await call('createAgent', { name: 'VoiceAliasBot' })).body.agent;
+      const sess = await createVoiceSession(bot.id);
+      const events: Array<{ type: string; [k: string]: unknown }> = [];
+
+      await new Promise<void>((resolve, reject) => {
+        const ws = new WebSocket(sess.websocketUrl, [`xai-client-secret.${sess.clientSecret}`]);
+        ws.on('error', reject);
+        ws.on('message', (raw) => {
+          const msg = JSON.parse(raw.toString('utf8')) as { type: string; [k: string]: unknown };
+          events.push(msg);
+          if (msg.type === 'conversation.created') {
+            ws.send(JSON.stringify({ type: 'session.update', session: { voice: 'alloy' } }));
+            ws.send(JSON.stringify({ type: 'input_audio_buffer.commit', text: '帮我总结一下今天的工作进度' }));
+          } else if (msg.type === 'response.done') {
+            ws.close(1000, 'done');
+          }
+        });
+        ws.on('close', () => setTimeout(resolve, 40));
+      });
+
+      expect(seenVoices.length).toBeGreaterThanOrEqual(2);
+      expect(seenVoices.every((v) => v === '7f92f8afb8ec43bf81429cc1c9199cb1')).toBe(true);
+      expect(maxInFlight).toBe(1);
+    } finally {
       await new Promise<void>((r) => mockTtsServer.close(() => r()));
     }
   });

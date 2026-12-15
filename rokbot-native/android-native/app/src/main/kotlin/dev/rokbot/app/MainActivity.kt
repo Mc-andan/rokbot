@@ -651,7 +651,9 @@ private fun RokBotNavHost(
                 repository = repository,
                 gatewayUrl = gatewayUrl,
                 onOpenChat = { agentId ->
-                    navController.navigate(buildChatNavRoute(agentId))
+                    navController.navigate(buildChatNavRoute(agentId)) {
+                        launchSingleTop = true
+                    }
                 },
                 onOpenSettings = {
                     navController.navigate("settings?anchor=")

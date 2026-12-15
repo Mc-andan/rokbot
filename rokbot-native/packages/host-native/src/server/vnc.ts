@@ -372,6 +372,17 @@ const VNC_EMBED_SCRIPT = `<script id="rokbot-vnc-embed-bridge">
 
   function clientToFb(clientX, clientY) {
     var m = getStageMetrics();
+    var rect = m.canvas && typeof m.canvas.getBoundingClientRect === 'function' ? m.canvas.getBoundingClientRect() : null;
+    if (rect && rect.width > 0 && rect.height > 0) {
+      var rFbX = ((clientX - rect.left) / rect.width) * m.fbWidth;
+      var rFbY = ((clientY - rect.top) / rect.height) * m.fbHeight;
+      return {
+        x: Math.max(0, Math.min(m.fbWidth - 1, rFbX)),
+        y: Math.max(0, Math.min(m.fbHeight - 1, rFbY)),
+        rawX: rFbX,
+        rawY: rFbY,
+      };
+    }
     var effScale = m.baseScale * zoomScale;
     var fbX = (clientX - m.canvasCenterX - panX) / effScale + m.fbWidth / 2;
     var fbY = (clientY - m.canvasCenterY - panY) / effScale + m.fbHeight / 2;
@@ -385,6 +396,13 @@ const VNC_EMBED_SCRIPT = `<script id="rokbot-vnc-embed-bridge">
 
   function fbToClient(fbX, fbY) {
     var m = getStageMetrics();
+    var rect = m.canvas && typeof m.canvas.getBoundingClientRect === 'function' ? m.canvas.getBoundingClientRect() : null;
+    if (rect && rect.width > 0 && rect.height > 0) {
+      return {
+        x: rect.left + (fbX / m.fbWidth) * rect.width,
+        y: rect.top + (fbY / m.fbHeight) * rect.height,
+      };
+    }
     var effScale = m.baseScale * zoomScale;
     return {
       x: m.canvasCenterX + panX + (fbX - m.fbWidth / 2) * effScale,
@@ -1454,7 +1472,12 @@ const VNC_EMBED_SCRIPT = `<script id="rokbot-vnc-embed-bridge">
       var canvas = getCanvas();
       if (!canvas) return false;
       var target = e.target;
-      if (target === canvas) return true;
+      if (target === canvas || target === document.body || target === docEl) return true;
+      if (target && target.id === 'rokbot-vnc-cursor-layer') return true;
+      var controlBar = document.getElementById('noVNC_control_bar');
+      if (controlBar && typeof controlBar.contains === 'function' && controlBar.contains(target)) {
+        return false;
+      }
       var container = document.getElementById('noVNC_container') || document.getElementById('noVNC_screen');
       if (container && typeof container.contains === 'function' && container.contains(target)) {
         return true;
@@ -1594,8 +1617,10 @@ const VNC_EMBED_SCRIPT = `<script id="rokbot-vnc-embed-bridge">
           }
         } else if (pointerMode === 'trackpad') {
           var effScale = m.baseScale * zoomScale;
-          var dfbX = (dx / effScale) * MOVE_SENSITIVITY;
-          var dfbY = (dy / effScale) * MOVE_SENSITIVITY;
+          var speed = Math.hypot(dx, dy) / dt;
+          var accel = MOVE_SENSITIVITY + Math.min(1.2, speed * 0.8);
+          var dfbX = (dx / effScale) * accel;
+          var dfbY = (dy / effScale) * accel;
           cursorFbX = Math.max(0, Math.min(m.fbWidth - 1, cursorFbX + dfbX));
           cursorFbY = Math.max(0, Math.min(m.fbHeight - 1, cursorFbY + dfbY));
           if (zoomScale > 1.01) {
@@ -1624,7 +1649,7 @@ const VNC_EMBED_SCRIPT = `<script id="rokbot-vnc-embed-bridge">
           var fb = clientToFb(t.clientX, t.clientY);
           cursorFbX = fb.x;
           cursorFbY = fb.y;
-          if (!g.directDownSent && (g.moved || (now - g.startTime) > 45)) {
+          if (!g.directDownSent && g.moved) {
             g.directDownSent = true;
             var startFb = clientToFb(g.startX, g.startY);
             dispatchCanvasMouse('mousemove', startFb.x, startFb.y, 0, 0);
@@ -1900,6 +1925,30 @@ const VNC_EMBED_SCRIPT = `<script id="rokbot-vnc-embed-bridge">
       case 'recenter':
         recenterCursor();
         return buildFullState();
+      case 'rightClick': {
+        if (getViewOnly()) return { ok: false, reason: 'viewOnly' };
+        var rcm = getStageMetrics();
+        ensureCursorInitialized(rcm);
+        dispatchCanvasMouse('mousemove', cursorFbX, cursorFbY, 0, 0);
+        dispatchCanvasMouse('mousedown', cursorFbX, cursorFbY, 2, 2);
+        dispatchCanvasMouse('mouseup', cursorFbX, cursorFbY, 2, 0);
+        dispatchCanvasMouse('contextmenu', cursorFbX, cursorFbY, 2, 0);
+        emitHaptic('click');
+        return { ok: true };
+      }
+      case 'doubleClick': {
+        if (getViewOnly()) return { ok: false, reason: 'viewOnly' };
+        var dcm = getStageMetrics();
+        ensureCursorInitialized(dcm);
+        dispatchCanvasMouse('mousemove', cursorFbX, cursorFbY, 0, 0);
+        dispatchCanvasMouse('mousedown', cursorFbX, cursorFbY, 0, 1);
+        dispatchCanvasMouse('mouseup', cursorFbX, cursorFbY, 0, 0);
+        dispatchCanvasMouse('mousedown', cursorFbX, cursorFbY, 0, 1);
+        dispatchCanvasMouse('mouseup', cursorFbX, cursorFbY, 0, 0);
+        dispatchCanvasMouse('dblclick', cursorFbX, cursorFbY, 0, 0);
+        emitHaptic('click');
+        return { ok: true };
+      }
       case 'sendClipboard': {
         var str = typeof cmd.text === 'string' ? cmd.text : String(cmd.text == null ? '' : cmd.text);
         var cbOk = writeClientClipboard(str);

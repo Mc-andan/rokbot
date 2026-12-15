@@ -1041,7 +1041,7 @@ fun Modifier.rokBotPressScale(
     val density = LocalDensity.current
     val resolvedInteraction = interactionSource ?: remember { MutableInteractionSource() }
     val isPressed by resolvedInteraction.collectIsPressedAsState()
-    val scale by animateFloatAsState(
+    val scaleState = animateFloatAsState(
         targetValue = if (enabled && !reducedMotion && isPressed) pressedScale else 1f,
         animationSpec = when {
             reducedMotion -> snap()
@@ -1085,8 +1085,9 @@ fun Modifier.rokBotPressScale(
     this
         .then(trackingModifier)
         .graphicsLayer {
-            scaleX = scale
-            scaleY = scale
+            val s = scaleState.value
+            scaleX = s
+            scaleY = s
         }
 }
 

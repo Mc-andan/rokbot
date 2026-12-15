@@ -134,7 +134,7 @@ class Wave1ChatFidelityTest {
 
         val sm = BotActivityPacingStateMachine()
 
-        // 1. Generic working respects 5000ms quiet onset grace
+        // 1. Generic working shows immediately at 0ms onset (no 5000ms grace gap)
         val g0 = sm.step(
             BotActivityPacingStateMachine.Input(
                 nowMs = 1_000L, isRunning = true, isComposing = false,
@@ -144,28 +144,8 @@ class Wave1ChatFidelityTest {
                 activeProgressStep = null, activeProgressPhase = null
             )
         )
-        assertFalse(g0.visible)
-        val g4999 = sm.step(
-            BotActivityPacingStateMachine.Input(
-                nowMs = 5_999L, isRunning = true, isComposing = false,
-                hasStreamingEntry = false, tailUserFailed = false,
-                hasPendingAction = false, hasTurnErrorTail = false,
-                activeSubagentSpawning = false, activeToolName = null,
-                activeProgressStep = null, activeProgressPhase = null
-            )
-        )
-        assertFalse(g4999.visible)
-        val g5000 = sm.step(
-            BotActivityPacingStateMachine.Input(
-                nowMs = 6_000L, isRunning = true, isComposing = false,
-                hasStreamingEntry = false, tailUserFailed = false,
-                hasPendingAction = false, hasTurnErrorTail = false,
-                activeSubagentSpawning = false, activeToolName = null,
-                activeProgressStep = null, activeProgressPhase = null
-            )
-        )
-        assertTrue(g5000.visible)
-        assertEquals(LivingBotExpression.WORKING, g5000.expression)
+        assertTrue(g0.visible)
+        assertEquals(LivingBotExpression.WORKING, g0.expression)
 
         // 2. Specific tool has 0ms onset and 800ms debounce reverting tool -> generic
         val smTool = BotActivityPacingStateMachine()
@@ -193,7 +173,7 @@ class Wave1ChatFidelityTest {
         assertTrue(t500.visible)
         assertEquals("search", t500.semanticLabel?.key)
 
-        // 3. Immediately hidden while any transcript entry has isStreaming == true, reappears for next tool
+        // 3. Remains visibly alive during active streaming, and switches back cleanly to next tool
         val streaming = smTool.step(
             BotActivityPacingStateMachine.Input(
                 nowMs = 11_000L, isRunning = true, isComposing = false,
@@ -203,7 +183,8 @@ class Wave1ChatFidelityTest {
                 activeProgressStep = null, activeProgressPhase = null
             )
         )
-        assertFalse(streaming.visible)
+        assertTrue(streaming.visible)
+        assertEquals(LivingBotExpression.TYPING, streaming.expression)
 
         val nextTool = smTool.step(
             BotActivityPacingStateMachine.Input(
@@ -217,22 +198,11 @@ class Wave1ChatFidelityTest {
         assertTrue(nextTool.visible)
         assertEquals("shell", nextTool.semanticLabel?.key)
 
-        // 4. Thinking has 2500ms grace
+        // 4. Thinking has 0ms onset
         val smThink = BotActivityPacingStateMachine()
-        assertFalse(
-            smThink.step(
-                BotActivityPacingStateMachine.Input(
-                    nowMs = 1_000L, isRunning = true, isComposing = false,
-                    hasStreamingEntry = false, tailUserFailed = false,
-                    hasPendingAction = false, hasTurnErrorTail = false,
-                    activeSubagentSpawning = false, activeToolName = null,
-                    activeProgressStep = null, activeProgressPhase = "thinking"
-                )
-            ).visible
-        )
         val thinkReady = smThink.step(
             BotActivityPacingStateMachine.Input(
-                nowMs = 3_500L, isRunning = true, isComposing = false,
+                nowMs = 1_000L, isRunning = true, isComposing = false,
                 hasStreamingEntry = false, tailUserFailed = false,
                 hasPendingAction = false, hasTurnErrorTail = false,
                 activeSubagentSpawning = false, activeToolName = null,

@@ -109,9 +109,11 @@ import dev.rokbot.design.tokens.RokBotRadius
 import dev.rokbot.design.tokens.RokBotSize
 import dev.rokbot.nativeapp.VoiceCallService
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.*
 import okhttp3.Request
@@ -121,6 +123,8 @@ import okhttp3.WebSocketListener
 import java.io.File
 import java.io.FileOutputStream
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.coroutines.resume
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -131,7 +135,7 @@ import kotlin.math.sqrt
 const val VOICE_SHEET_ENTER_MS = 320
 const val VOICE_SHEET_EXIT_MS = 260
 const val VOICE_SAMPLE_RATE_HZ = 24_000
-const val VOICE_VAD_SILENCE_MS = 900L
+const val VOICE_VAD_SILENCE_MS = 650L
 const val VOICE_MIC_WATCHDOG_MS = 3_000L
 val VOICE_ISLAND_HEIGHT_DP = 76.dp
 const val VOICE_RUBBER_BAND_STIFFNESS = 300f
@@ -175,6 +179,21 @@ data class BargeInTruncation(
     val itemId: String?,
     val playedMs: Long
 )
+
+/** Queued audio chunk + generation gate for ordered sentence-by-sentence playback with instant barge-in drop. */
+internal data class QueuedVoiceAudioChunk(
+    val responseId: String,
+    val bytes: ByteArray,
+    val ext: String,
+    val generation: Long
+)
+
+internal class VoiceAudioQueueGate {
+    private val gen = AtomicLong(0L)
+    fun currentGeneration(): Long = gen.get()
+    fun advanceGeneration(): Long = gen.incrementAndGet()
+    fun shouldPlay(chunkGeneration: Long): Boolean = chunkGeneration == gen.get()
+}
 
 /** Computes exact millisecond playback offset from 24kHz mono PCM16 byte count. */
 fun computePlayedAudioMs(
@@ -997,6 +1016,9 @@ private fun VoiceCallSessionContent(
     val audioTrackRef = remember { mutableStateOf<AudioTrack?>(null) }
     val mediaPlayerRef = remember { mutableStateOf<MediaPlayer?>(null) }
     val mp3PlaybackJobRef = remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    val audioQueueGate = remember { VoiceAudioQueueGate() }
+    val audioChunkQueue = remember { Channel<QueuedVoiceAudioChunk>(Channel.UNLIMITED) }
+    val responseDoneForCurrentIdRef = remember { mutableStateOf(false) }
     val currentResponseIdRef = remember { mutableStateOf<String?>(null) }
     val currentResponseItemIdRef = remember { mutableStateOf<String?>(null) }
     val receivedMp3RespIdRef = remember { mutableStateOf<String?>(null) }
@@ -1043,6 +1065,10 @@ private fun VoiceCallSessionContent(
     }
 
     fun stopActivePlayback() {
+        audioQueueGate.advanceGeneration()
+        while (audioChunkQueue.tryReceive().isSuccess) {
+            // Drain all queued sentence chunks on barge-in or hangup
+        }
         mp3PlaybackJobRef.value?.cancel()
         mp3PlaybackJobRef.value = null
         runCatching { mediaPlayerRef.value?.stop() }
@@ -1086,92 +1112,16 @@ private fun VoiceCallSessionContent(
         }
     }
 
-    fun playSynthesizedAudio(bytes: ByteArray, ext: String) {
+    fun playSynthesizedAudio(bytes: ByteArray, ext: String, responseId: String = currentResponseIdRef.value ?: "") {
         if (bytes.isEmpty() || phase == VoiceCallPhase.ENDING || userEndedCall) return
-        mp3PlaybackJobRef.value?.cancel()
-        mp3PlaybackJobRef.value = scope.launch {
-            runCatching {
-                val file = withContext(Dispatchers.IO) {
-                    File(context.cacheDir, "voice_live_${System.currentTimeMillis()}.$ext").also { f ->
-                        FileOutputStream(f).use { it.write(bytes) }
-                    }
-                }
-                if (phase == VoiceCallPhase.ENDING || userEndedCall) {
-                    runCatching { file.delete() }
-                    return@launch
-                }
-
-                // Prefer real PCM decoding via MediaExtractor + MediaCodec -> AudioTrack for exact RMS & barge-in bytes
-                val decodedOk = withContext(Dispatchers.IO) {
-                    playFileAsPcmWithRealRms(
-                        file = file,
-                        shouldContinue = { isActive && phase != VoiceCallPhase.ENDING && !userEndedCall },
-                        onPlaybackStarted = {
-                            scope.launch(Dispatchers.Main) { activity = VoiceCallActivity.AGENT_SPEAKING }
-                        },
-                        onPcmPlayed = { eq24kBytes, rms ->
-                            playedAudioBytesRef.longValue += eq24kBytes
-                            scope.launch(Dispatchers.Main) {
-                                speakerRmsLevel = rms
-                                pushWaveformSample(rms)
-                            }
-                        }
-                    )
-                }
-
-                if (decodedOk) {
-                    runCatching { file.delete() }
-                    speakerRmsLevel = 0f
-                    if (activity == VoiceCallActivity.AGENT_SPEAKING) {
-                        activity = VoiceCallActivity.QUIET
-                    }
-                    return@launch
-                }
-
-                // Fallback to MediaPlayer if codec decode wasn't available
-                runCatching { mediaPlayerRef.value?.stop() }
-                runCatching { mediaPlayerRef.value?.release() }
-                mediaPlayerRef.value = null
-                val attrs = AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                    .build()
-                val mp = withContext(Dispatchers.IO) {
-                    MediaPlayer().apply {
-                        setAudioAttributes(attrs)
-                        setDataSource(file.absolutePath)
-                        prepare()
-                    }
-                }
-                mp.setOnCompletionListener { finished ->
-                    runCatching { finished.release() }
-                    runCatching { file.delete() }
-                    if (mediaPlayerRef.value === finished) mediaPlayerRef.value = null
-                    speakerRmsLevel = 0f
-                    if (activity == VoiceCallActivity.AGENT_SPEAKING) {
-                        activity = VoiceCallActivity.QUIET
-                    }
-                }
-                mp.setOnErrorListener { failed, _, _ ->
-                    runCatching { failed.release() }
-                    runCatching { file.delete() }
-                    if (mediaPlayerRef.value === failed) mediaPlayerRef.value = null
-                    speakerRmsLevel = 0f
-                    if (activity == VoiceCallActivity.AGENT_SPEAKING) {
-                        activity = VoiceCallActivity.QUIET
-                    }
-                    true
-                }
-                mediaPlayerRef.value = mp
-                activity = VoiceCallActivity.AGENT_SPEAKING
-                mp.start()
-            }.onFailure {
-                speakerRmsLevel = 0f
-                if (activity == VoiceCallActivity.AGENT_SPEAKING) {
-                    activity = VoiceCallActivity.QUIET
-                }
-            }
-        }
+        audioChunkQueue.trySend(
+            QueuedVoiceAudioChunk(
+                responseId = responseId,
+                bytes = bytes,
+                ext = ext,
+                generation = audioQueueGate.currentGeneration()
+            )
+        )
     }
 
     fun persistVoicePref(voiceId: String?, speed: Float, language: String = selectedLanguage) {
@@ -1566,6 +1516,110 @@ private fun VoiceCallSessionContent(
             applyAudioRoutingCompat(audioMgr, initialRoute)
         }
 
+        val audioQueueConsumerJob = scope.launch {
+            for (chunk in audioChunkQueue) {
+                if (phase == VoiceCallPhase.ENDING || userEndedCall) break
+                val chunkGen = chunk.generation
+                if (!audioQueueGate.shouldPlay(chunkGen) || chunk.bytes.isEmpty()) continue
+                val chunkJob = launch {
+                    runCatching {
+                        val file = withContext(Dispatchers.IO) {
+                            File(context.cacheDir, "voice_live_${System.currentTimeMillis()}.${chunk.ext}").also { f ->
+                                FileOutputStream(f).use { it.write(chunk.bytes) }
+                            }
+                        }
+                        if (!audioQueueGate.shouldPlay(chunkGen) || phase == VoiceCallPhase.ENDING || userEndedCall) {
+                            runCatching { file.delete() }
+                            return@launch
+                        }
+
+                        val decodedOk = withContext(Dispatchers.IO) {
+                            playFileAsPcmWithRealRms(
+                                file = file,
+                                shouldContinue = {
+                                    isActive &&
+                                        audioQueueGate.shouldPlay(chunkGen) &&
+                                        phase != VoiceCallPhase.ENDING &&
+                                        !userEndedCall
+                                },
+                                onPlaybackStarted = {
+                                    scope.launch(Dispatchers.Main) { activity = VoiceCallActivity.AGENT_SPEAKING }
+                                },
+                                onPcmPlayed = { eq24kBytes, rms ->
+                                    playedAudioBytesRef.longValue += eq24kBytes
+                                    scope.launch(Dispatchers.Main) {
+                                        speakerRmsLevel = rms
+                                        pushWaveformSample(rms)
+                                    }
+                                }
+                            )
+                        }
+
+                        if (decodedOk) {
+                            runCatching { file.delete() }
+                            return@launch
+                        }
+
+                        if (!audioQueueGate.shouldPlay(chunkGen) || phase == VoiceCallPhase.ENDING || userEndedCall) {
+                            runCatching { file.delete() }
+                            return@launch
+                        }
+
+                        // Suspending MediaPlayer fallback so sequential sentence chunks NEVER overlap
+                        runCatching { mediaPlayerRef.value?.stop() }
+                        runCatching { mediaPlayerRef.value?.release() }
+                        mediaPlayerRef.value = null
+                        val attrs = AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .build()
+                        val mp = withContext(Dispatchers.IO) {
+                            MediaPlayer().apply {
+                                setAudioAttributes(attrs)
+                                setDataSource(file.absolutePath)
+                                prepare()
+                            }
+                        }
+                        mediaPlayerRef.value = mp
+                        activity = VoiceCallActivity.AGENT_SPEAKING
+                        suspendCancellableCoroutine<Unit> { cont ->
+                            mp.setOnCompletionListener { finished ->
+                                runCatching { finished.release() }
+                                runCatching { file.delete() }
+                                if (mediaPlayerRef.value === finished) mediaPlayerRef.value = null
+                                if (cont.isActive) cont.resume(Unit)
+                            }
+                            mp.setOnErrorListener { failed, _, _ ->
+                                runCatching { failed.release() }
+                                runCatching { file.delete() }
+                                if (mediaPlayerRef.value === failed) mediaPlayerRef.value = null
+                                if (cont.isActive) cont.resume(Unit)
+                                true
+                            }
+                            cont.invokeOnCancellation {
+                                runCatching { mp.stop() }
+                                runCatching { mp.release() }
+                                runCatching { file.delete() }
+                                if (mediaPlayerRef.value === mp) mediaPlayerRef.value = null
+                            }
+                            mp.start()
+                        }
+                    }
+                }
+                mp3PlaybackJobRef.value = chunkJob
+                chunkJob.join()
+                if (mp3PlaybackJobRef.value === chunkJob) {
+                    mp3PlaybackJobRef.value = null
+                }
+                if (audioChunkQueue.isEmpty && (responseDoneForCurrentIdRef.value || !audioQueueGate.shouldPlay(chunkGen))) {
+                    speakerRmsLevel = 0f
+                    if (activity == VoiceCallActivity.AGENT_SPEAKING) {
+                        activity = VoiceCallActivity.QUIET
+                    }
+                }
+            }
+        }
+
         val wsJob = scope.launch(Dispatchers.IO) {
             try {
                 if (reconnectAttempt > 0) {
@@ -1667,6 +1721,7 @@ private fun VoiceCallSessionContent(
                                         val respId = obj["response"]?.jsonObject?.get("id")?.jsonPrimitive?.contentOrNull
                                         currentResponseIdRef.value = respId
                                         receivedMp3RespIdRef.value = null
+                                        responseDoneForCurrentIdRef.value = false
                                         transcriptLine = ""
                                         playedAudioBytesRef.longValue = 0L
                                         currentResponseItemIdRef.value = null
@@ -1700,10 +1755,11 @@ private fun VoiceCallSessionContent(
                                         val b64 = obj["audio"]?.jsonPrimitive?.contentOrNull
                                         val mime = obj["mimeType"]?.jsonPrimitive?.contentOrNull ?: "audio/mpeg"
                                         if (!b64.isNullOrBlank()) {
-                                            receivedMp3RespIdRef.value = respId ?: currentResponseIdRef.value ?: "mp3"
+                                            val effectiveRespId = respId ?: currentResponseIdRef.value ?: "mp3"
+                                            receivedMp3RespIdRef.value = effectiveRespId
                                             val bytes = Base64.decode(b64, Base64.DEFAULT)
                                             val ext = if (mime.contains("wav", ignoreCase = true)) "wav" else "mp3"
-                                            playSynthesizedAudio(bytes, ext)
+                                            playSynthesizedAudio(bytes, ext, effectiveRespId)
                                         }
                                     }
                                     "response.audio.delta" -> {
@@ -1727,6 +1783,7 @@ private fun VoiceCallSessionContent(
                                     "response.done" -> {
                                         val respId = obj["response"]?.jsonObject?.get("id")?.jsonPrimitive?.contentOrNull
                                             ?: currentResponseIdRef.value
+                                        responseDoneForCurrentIdRef.value = true
                                         val replyText = transcriptLine.trim()
                                         transcriptLine = ""
                                         if (replyText.isNotBlank()) {
@@ -1739,11 +1796,11 @@ private fun VoiceCallSessionContent(
                                                 )
                                             )
                                         }
-                                        if (replyText.isNotBlank() &&
-                                            receivedMp3RespIdRef.value != respId &&
-                                            mediaPlayerRef.value == null &&
-                                            mp3PlaybackJobRef.value?.isActive != true
-                                        ) {
+                                        val alreadyHadAudio = receivedMp3RespIdRef.value == respId ||
+                                            playedAudioBytesRef.longValue > 0L ||
+                                            mediaPlayerRef.value != null ||
+                                            mp3PlaybackJobRef.value?.isActive == true
+                                        if (replyText.isNotBlank() && !alreadyHadAudio) {
                                             scope.launch {
                                                 runCatching {
                                                     val (bytes, ct) = repository.api.synthesizeSpeech(
@@ -1752,10 +1809,13 @@ private fun VoiceCallSessionContent(
                                                         agentId = agent.id
                                                     )
                                                     val ext = if (ct.contains("wav", ignoreCase = true)) "wav" else "mp3"
-                                                    playSynthesizedAudio(bytes, ext)
+                                                    playSynthesizedAudio(bytes, ext, respId.orEmpty())
                                                 }
                                             }
-                                        } else if (mediaPlayerRef.value == null && mp3PlaybackJobRef.value?.isActive != true) {
+                                        } else if (audioChunkQueue.isEmpty &&
+                                            mediaPlayerRef.value == null &&
+                                            mp3PlaybackJobRef.value?.isActive != true
+                                        ) {
                                             speakerRmsLevel = 0f
                                             activity = VoiceCallActivity.QUIET
                                         }
@@ -1834,6 +1894,9 @@ private fun VoiceCallSessionContent(
 
         onDispose {
             wsJob.cancel()
+            audioQueueGate.advanceGeneration()
+            while (audioChunkQueue.tryReceive().isSuccess) {}
+            audioQueueConsumerJob.cancel()
             mp3PlaybackJobRef.value?.cancel()
             mp3PlaybackJobRef.value = null
             runCatching {

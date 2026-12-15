@@ -2367,6 +2367,16 @@ export class AgentKernel {
     userText: string,
     signal?: AbortSignal,
   ): Promise<{ text: string; ok: boolean }> {
+    return this.streamVoiceTurn(agentId, userId, userText, () => {}, signal);
+  }
+
+  async streamVoiceTurn(
+    agentId: string,
+    userId: string,
+    userText: string,
+    onTextDelta: (delta: string) => void,
+    signal?: AbortSignal,
+  ): Promise<{ text: string; ok: boolean }> {
     const agent = this.db.getAgentRecord(agentId);
     if (!agent) return { text: '', ok: false };
     const messages = this.buildChatHistory(agentId, agent, {
@@ -2395,8 +2405,16 @@ export class AgentKernel {
           signal,
           metadata: { agentId, botId: agent.id, botName: agent.name, voiceCall: true },
         })) {
+          if (signal?.aborted) break;
           if (event.type === 'text') {
             stepText += event.delta;
+            if (event.delta) {
+              try {
+                onTextDelta(event.delta);
+              } catch {
+                // ignore delta listener errors
+              }
+            }
           } else if (event.type === 'tool-call') {
             stepCalls.push(event.call);
           } else if (event.type === 'usage') {

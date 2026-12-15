@@ -8,6 +8,7 @@ import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.content.pm.ActivityInfo;
 import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
@@ -185,7 +186,8 @@ public class ComputerViewerActivity extends Activity {
     private boolean mHasActiveHandoff = false;
     private String mHandoffRequestId = null;
     private final String mResizeMode = "scale";
-    private String mPointerMode = "direct";
+    private String mPointerMode = "trackpad";
+    private boolean mLandscapeForced = false;
     private double mZoomScale = 1.0;
     private String mRemoteClipboard = "";
     private boolean mKeyboardVisible = false;
@@ -211,6 +213,7 @@ public class ComputerViewerActivity extends Activity {
     private FrameLayout mAvatarSlot;
     private TextView mTitleLabel;
     private LinearLayout mHeaderTitleRow;
+    private TextView mRotateButton;
     private TextView mMoreButton;
     private TextView mHelpButton;
 
@@ -234,7 +237,9 @@ public class ComputerViewerActivity extends Activity {
     private HorizontalScrollView mKeyStripScroll;
     private LinearLayout mKeyStripRow;
     private LinearLayout mActionRow;
+    private TextView mZoomResetBtn;
     private TextView mWatchTakeControlBtn;
+    private TextView mPointerModeBtn;
     private TextView mCopyBtn;
     private TextView mPasteBtn;
     private TextView mClipboardBtn;
@@ -306,10 +311,10 @@ public class ComputerViewerActivity extends Activity {
     private String loadPointerModePref() {
         try {
             SharedPreferences sp = getSharedPreferences(PREFS_VNC, Context.MODE_PRIVATE);
-            String saved = sp.getString(KEY_POINTER_MODE, "direct");
-            return "trackpad".equals(saved) ? "trackpad" : "direct";
+            String saved = sp.getString(KEY_POINTER_MODE, "trackpad");
+            return "direct".equals(saved) ? "direct" : "trackpad";
         } catch (Throwable ignored) {
-            return "direct";
+            return "trackpad";
         }
     }
 
@@ -602,6 +607,14 @@ public class ComputerViewerActivity extends Activity {
         mHeaderTitleRow.addView(mTitleLabel, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         topBar.addView(mHeaderTitleRow);
 
+        mRotateButton = makeCircleGlyphButton("⤢", "rotate_computer_button", v -> {
+            RokBotHaptics.INSTANCE.tick(v);
+            toggleOrientation();
+        });
+        LinearLayout.LayoutParams rotLp = new LinearLayout.LayoutParams(dp(38), dp(38));
+        rotLp.rightMargin = dp(10);
+        topBar.addView(mRotateButton, rotLp);
+
         mMoreButton = makeCircleGlyphButton("⋯", "more_computer_button", v -> showOverflowMenu());
         mMoreButton.setVisibility(View.GONE);
         LinearLayout.LayoutParams moreLp = new LinearLayout.LayoutParams(dp(38), dp(38));
@@ -696,7 +709,25 @@ public class ComputerViewerActivity extends Activity {
         mBottomBarsStack.setOrientation(LinearLayout.VERTICAL);
         mBottomBarsStack.setGravity(Gravity.CENTER_HORIZONTAL);
 
-        // 5a. Horizontally scrollable Special Key Strip: Esc, Tab, Ctrl, Alt, Cmd, ←, ↑, ↓, →, Del
+        // 5.0 Floating Reset Zoom pill (visible only when zoomScale > 1.05)
+        mZoomResetBtn = makePillButton(
+                "100%",
+                COLOR_PILL_FILL,
+                COLOR_PILL_STROKE,
+                COLOR_TEXT_PRIMARY,
+                v -> {
+                    RokBotHaptics.INSTANCE.tick(v);
+                    resetRemoteZoom();
+                }
+        );
+        mZoomResetBtn.setContentDescription("reset_zoom_computer_button");
+        mZoomResetBtn.setVisibility(View.GONE);
+        LinearLayout.LayoutParams zoomResetLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(34));
+        zoomResetLp.bottomMargin = dp(8);
+        zoomResetLp.gravity = Gravity.CENTER_HORIZONTAL;
+        mBottomBarsStack.addView(mZoomResetBtn, zoomResetLp);
+
+        // 5a. Horizontally scrollable Special Key Strip: Esc, Tab, Ctrl, Alt, Cmd, ←, ↑, ↓, →, Del (keyboard-only)
         mKeyStripScroll = new HorizontalScrollView(this);
         mKeyStripScroll.setHorizontalScrollBarEnabled(false);
         mKeyStripRow = new LinearLayout(this);
@@ -741,6 +772,19 @@ public class ComputerViewerActivity extends Activity {
         mWatchTakeControlBtn.setContentDescription("toggle_control_button");
         mActionRow.addView(mWatchTakeControlBtn);
 
+        mPointerModeBtn = makePillButton(
+                Localize.t(this, "触控板", "Trackpad"),
+                COLOR_PILL_FILL,
+                COLOR_PILL_STROKE,
+                COLOR_TEXT_PRIMARY,
+                v -> {
+                    RokBotHaptics.INSTANCE.tick(v);
+                    togglePointerModeQuick();
+                }
+        );
+        mPointerModeBtn.setContentDescription("pointer_mode_computer_button");
+        mActionRow.addView(mPointerModeBtn, makeActionGapLp());
+
         mCopyBtn = makePillButton(
                 Localize.t(this, "复制", "Copy"),
                 COLOR_PILL_FILL,
@@ -752,6 +796,7 @@ public class ComputerViewerActivity extends Activity {
                 }
         );
         mCopyBtn.setContentDescription("copy_computer_button");
+        mCopyBtn.setVisibility(View.GONE);
         mActionRow.addView(mCopyBtn, makeActionGapLp());
 
         mPasteBtn = makePillButton(
@@ -765,6 +810,7 @@ public class ComputerViewerActivity extends Activity {
                 }
         );
         mPasteBtn.setContentDescription("paste_computer_button");
+        mPasteBtn.setVisibility(View.GONE);
         mActionRow.addView(mPasteBtn, makeActionGapLp());
 
         mClipboardBtn = makePillButton(
@@ -1079,6 +1125,13 @@ public class ComputerViewerActivity extends Activity {
                                 | WindowInsetsCompat.Type.displayCutout()
                                 | WindowInsetsCompat.Type.ime()
                 );
+                Insets sysBars = windowInsets.getInsets(WindowInsetsCompat.Type.systemBars());
+                Insets imeInsets = windowInsets.getInsets(WindowInsetsCompat.Type.ime());
+                int imeDelta = Math.max(0, imeInsets.bottom - sysBars.bottom);
+                if (mWebView != null) {
+                    float targetTy = imeDelta > 0 ? -imeDelta * 0.42f : 0f;
+                    mWebView.animate().translationY(targetTy).setDuration(180L).start();
+                }
                 if (topBar != null) {
                     topBar.setPadding(bars.left + dp(16), bars.top + dp(10), bars.right + dp(16), dp(10));
                 }
@@ -1130,9 +1183,17 @@ public class ComputerViewerActivity extends Activity {
         if (mBottomBarScrim != null) {
             mBottomBarScrim.setVisibility(isLive ? View.VISIBLE : View.GONE);
         }
+        if (mZoomResetBtn != null) {
+            boolean showZoomReset = isLive && mZoomScale > 1.05;
+            mZoomResetBtn.setVisibility(showZoomReset ? View.VISIBLE : View.GONE);
+            if (showZoomReset) {
+                mZoomResetBtn.setText(Math.round(mZoomScale * 100) + "% ↺");
+            }
+        }
         if (isLive) {
             if (!mInteractive) {
                 mWatchTakeControlBtn.setVisibility(View.VISIBLE);
+                mPointerModeBtn.setVisibility(View.GONE);
                 mCopyBtn.setVisibility(View.GONE);
                 mPasteBtn.setVisibility(View.GONE);
                 mClipboardBtn.setVisibility(View.GONE);
@@ -1140,9 +1201,20 @@ public class ComputerViewerActivity extends Activity {
                 mKeyStripScroll.setVisibility(View.GONE);
                 mKeyboardBtn.setVisibility(View.GONE);
             } else {
+                boolean isTrackpad = "trackpad".equals(mPointerMode);
                 mWatchTakeControlBtn.setVisibility(View.GONE);
-                mCopyBtn.setVisibility(View.VISIBLE);
-                mPasteBtn.setVisibility(View.VISIBLE);
+                mPointerModeBtn.setVisibility(View.VISIBLE);
+                mPointerModeBtn.setText(isTrackpad
+                        ? Localize.t(this, "触控板", "Trackpad")
+                        : Localize.t(this, "直触", "Direct"));
+                mPointerModeBtn.setBackground(roundRect(
+                        isTrackpad ? COLOR_PILL_ACTIVE_FILL : COLOR_PILL_FILL,
+                        dp(19),
+                        isTrackpad ? COLOR_PILL_ACTIVE_FILL : COLOR_PILL_STROKE,
+                        Math.max(1, dp(0.75f))
+                ));
+                mCopyBtn.setVisibility(View.GONE);
+                mPasteBtn.setVisibility(View.GONE);
                 mClipboardBtn.setVisibility(View.VISIBLE);
                 mControlStopOrDoneBtn.setVisibility(View.VISIBLE);
                 if (mHasActiveHandoff) {
@@ -1154,7 +1226,7 @@ public class ComputerViewerActivity extends Activity {
                     mControlStopOrDoneBtn.setTextColor(COLOR_TEXT_PRIMARY);
                     mControlStopOrDoneBtn.setBackground(roundRect(COLOR_PILL_FILL, dp(19), COLOR_PILL_STROKE, Math.max(1, dp(0.75f))));
                 }
-                mKeyStripScroll.setVisibility(View.VISIBLE);
+                mKeyStripScroll.setVisibility(mKeyboardVisible ? View.VISIBLE : View.GONE);
                 updateModifierHighlights();
                 mKeyboardBtn.setVisibility(View.VISIBLE);
                 mKeyboardBtn.setBackground(roundRect(
@@ -1165,6 +1237,24 @@ public class ComputerViewerActivity extends Activity {
                 ));
             }
         }
+    }
+
+    private void toggleOrientation() {
+        mLandscapeForced = !mLandscapeForced;
+        setRequestedOrientation(mLandscapeForced
+                ? ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                : ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
+    }
+
+    private void togglePointerModeQuick() {
+        mPointerMode = "trackpad".equals(mPointerMode) ? "direct" : "trackpad";
+        savePointerModePref(mPointerMode);
+        updateStageAndChrome();
+        try {
+            execVncCommand(new JSONObject()
+                    .put("rokbotVncCmd", "setPointerMode")
+                    .put("mode", mPointerMode));
+        } catch (Throwable ignored) {}
     }
 
     private void onStopOrDoneClicked() {
@@ -1441,6 +1531,7 @@ public class ComputerViewerActivity extends Activity {
 
     private void resetRemoteZoom() {
         mZoomScale = 1.0;
+        updateStageAndChrome();
         try {
             execVncCommand(new JSONObject().put("rokbotVncCmd", "resetZoom"));
         } catch (Throwable ignored) {}

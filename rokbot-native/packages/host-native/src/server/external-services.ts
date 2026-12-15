@@ -172,6 +172,20 @@ function resolveTtsApiKey(dataDir: string, cfg: VoiceFileConfig): string {
   return typeof tts.apiKey === 'string' ? tts.apiKey.trim() : '';
 }
 
+const GENERIC_VOICE_ALIASES = new Set([
+  'alloy',
+  'echo',
+  'fable',
+  'onyx',
+  'nova',
+  'shimmer',
+  'gentle-female',
+  'calm-narrator',
+  'crisp-studio',
+  'zh-cn-xiaoxiaoneural',
+  'zh-cn-yunxineural',
+]);
+
 function resolveVoiceTarget(
   cfg: VoiceFileConfig,
   requestedVoice?: string,
@@ -180,6 +194,7 @@ function resolveVoiceTarget(
   const defaultProvider = (tts.provider ?? 'openai').trim().toLowerCase();
   const candidates = Array.isArray(cfg.selection?.candidates) ? cfg.selection!.candidates! : [];
   const needle = (requestedVoice ?? '').trim();
+  const hasConfiguredTarget = Boolean(tts.voice?.trim() || tts.referenceId?.trim() || candidates.length > 0);
 
   if (needle && needle.toLowerCase() !== 'auto') {
     const match = candidates.find(
@@ -196,11 +211,13 @@ function resolveVoiceTarget(
         voice: match.voice?.trim() || match.referenceId?.trim() || match.id,
       };
     }
-    return {
-      provider: defaultProvider,
-      referenceId: defaultProvider === 'fish' ? needle : (tts.referenceId?.trim() || ''),
-      voice: needle,
-    };
+    if (!(GENERIC_VOICE_ALIASES.has(needle.toLowerCase()) && hasConfiguredTarget)) {
+      return {
+        provider: defaultProvider,
+        referenceId: defaultProvider === 'fish' ? needle : (tts.referenceId?.trim() || ''),
+        voice: needle,
+      };
+    }
   }
 
   const first = candidates[0];

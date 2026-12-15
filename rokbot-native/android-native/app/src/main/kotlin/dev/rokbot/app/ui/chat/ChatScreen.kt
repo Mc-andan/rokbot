@@ -93,7 +93,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.platform.rememberNestedScrollInteropConnection
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -141,9 +140,11 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
@@ -335,8 +336,8 @@ internal fun formatLivingActivityElapsed(elapsedMs: Long): String? {
  */
 class BotActivityPacingStateMachine {
     companion object {
-        const val GENERIC_WORKING_GRACE_MS = 5000L
-        const val THINKING_GRACE_MS = 2500L
+        const val GENERIC_WORKING_GRACE_MS = 0L
+        const val THINKING_GRACE_MS = 0L
         const val TOOL_REVERT_DEBOUNCE_MS = 800L
         const val TOOL_MIN_DWELL_MS = 800L
         const val FADE_EXIT_MS = 260L
@@ -374,20 +375,14 @@ class BotActivityPacingStateMachine {
 
     fun step(input: Input): Output {
         val now = input.nowMs
-        if (input.tailUserFailed || input.hasStreamingEntry) {
-            if (input.hasStreamingEntry) {
-                // Keep runStartMs alive so if streaming finishes and another tool runs, elapsed keeps counting
-                if (runStartMs == 0L && (input.isRunning || input.isComposing)) runStartMs = now
-            } else {
-                reset()
-            }
-            val elapsedMs = if (runStartMs > 0L) (now - runStartMs).coerceAtLeast(0L) else 0L
+        if (input.tailUserFailed) {
+            reset()
             return Output(
                 visible = false,
                 expression = LivingBotExpression.WORKING,
                 semanticLabel = null,
-                elapsedSec = elapsedMs / 1000L,
-                elapsedMs = elapsedMs
+                elapsedSec = 0L,
+                elapsedMs = 0L
             )
         }
 
@@ -414,7 +409,11 @@ class BotActivityPacingStateMachine {
             )
         }
 
-        val active = input.isRunning || input.isComposing || input.activeSubagentSpawning || !input.activeToolName.isNullOrBlank()
+        val active = input.isRunning ||
+            input.isComposing ||
+            input.hasStreamingEntry ||
+            input.activeSubagentSpawning ||
+            !input.activeToolName.isNullOrBlank()
         if (active) {
             if (!wasActiveRun) {
                 runStartMs = now
@@ -510,6 +509,16 @@ class BotActivityPacingStateMachine {
                     visible = visible,
                     expression = LivingBotExpression.THINKING,
                     semanticLabel = SemanticActivityLabel("thinking", "正在思考", "Thinking", false),
+                    elapsedSec = elapsed,
+                    elapsedMs = elapsedMs
+                )
+            }
+
+            if (input.hasStreamingEntry) {
+                return Output(
+                    visible = true,
+                    expression = LivingBotExpression.TYPING,
+                    semanticLabel = SemanticActivityLabel("typing", "正在回复", "Replying", false),
                     elapsedSec = elapsed,
                     elapsedMs = elapsedMs
                 )
@@ -641,17 +650,140 @@ internal class TranscriptSwipeController {
 @Composable
 private fun ImePinToBottomEffect(
     scrollMode: ChatScrollMode,
-    isRowPointerActive: Boolean,
+    isRowPointerActive: () -> Boolean,
     hasRows: Boolean,
     listState: androidx.compose.foundation.lazy.LazyListState
 ) {
     val density = LocalDensity.current
     val imeBottomPx = WindowInsets.ime.getBottom(density)
     LaunchedEffect(imeBottomPx, scrollMode) {
-        if (scrollMode == ChatScrollMode.PINNED_BOTTOM && !isRowPointerActive && hasRows) {
+        if (scrollMode == ChatScrollMode.PINNED_BOTTOM && !isRowPointerActive() && !listState.isScrollInProgress && hasRows) {
             listState.scrollToItem(0, 0)
         }
     }
+}
+
+@Composable
+private fun ChatLivingActivityFooterSlot(
+    agent: AgentSummary,
+    allAgents: List<AgentSummary>,
+    gatewayUrl: String?,
+    activeGroupMembers: List<AgentSummary>,
+    isRunning: Boolean,
+    hasStreamingEntry: Boolean,
+    tailUserFailed: Boolean,
+    hasPendingAction: Boolean,
+    hasTurnErrorTail: Boolean,
+    activeSubagentSpawning: Boolean,
+    activeToolName: String?,
+    isMultiSelect: Boolean,
+    isCovered: Boolean,
+    hapticsEnabled: Boolean
+) {
+    val pacingStateMachine = remember(agent.id) { BotActivityPacingStateMachine() }
+    var pacingTickMs by remember(agent.id) { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(
+        agent.id,
+        isRunning,
+        agent.isComposingMessage,
+        hasStreamingEntry,
+        tailUserFailed,
+        hasPendingAction,
+        hasTurnErrorTail,
+        activeSubagentSpawning,
+        activeToolName,
+        agent.activeProgress
+    ) {
+        pacingTickMs = System.currentTimeMillis()
+        while (isActive && (isRunning || agent.isComposingMessage || hasStreamingEntry || activeSubagentSpawning || activeToolName != null)) {
+            delay(250L)
+            pacingTickMs = System.currentTimeMillis()
+        }
+    }
+    val pacingOutput = remember(
+        pacingTickMs,
+        isRunning,
+        agent.isComposingMessage,
+        hasStreamingEntry,
+        tailUserFailed,
+        hasPendingAction,
+        hasTurnErrorTail,
+        activeSubagentSpawning,
+        activeToolName,
+        agent.activeProgress
+    ) {
+        pacingStateMachine.step(
+            BotActivityPacingStateMachine.Input(
+                nowMs = pacingTickMs,
+                isRunning = isRunning,
+                isComposing = agent.isComposingMessage,
+                hasStreamingEntry = hasStreamingEntry,
+                tailUserFailed = tailUserFailed,
+                hasPendingAction = hasPendingAction,
+                hasTurnErrorTail = hasTurnErrorTail,
+                activeSubagentSpawning = activeSubagentSpawning,
+                activeToolName = activeToolName,
+                activeProgressStep = agent.activeProgress?.currentStep,
+                activeProgressPhase = agent.activeProgress?.phase
+            )
+        )
+    }
+    val showActivityIndicator = pacingOutput.visible && !isMultiSelect
+    androidx.compose.animation.AnimatedVisibility(
+        visible = showActivityIndicator,
+        enter = fadeIn(tween(260)) + scaleIn(
+            initialScale = 0.90f,
+            animationSpec = spring(dampingRatio = 0.82f, stiffness = 260f)
+        ),
+        exit = fadeOut(tween(260)) + scaleOut(
+            targetScale = 0.92f,
+            animationSpec = tween(260)
+        )
+    ) {
+        LivingBotActivityRow(
+            agent = agent,
+            allAgents = allAgents,
+            gatewayUrl = gatewayUrl,
+            activeGroupMembers = activeGroupMembers,
+            expression = pacingOutput.expression,
+            semanticLabel = pacingOutput.semanticLabel,
+            elapsedMs = pacingOutput.elapsedMs,
+            isCovered = isCovered,
+            hapticsEnabled = hapticsEnabled
+        )
+    }
+}
+
+@Composable
+private fun ChatJumpToBottomFab(
+    listState: androidx.compose.foundation.lazy.LazyListState,
+    jumpThresholdPx: Float,
+    arrivalCount: Int,
+    unreadCount: Int,
+    isMultiSelect: Boolean,
+    isZh: Boolean,
+    onJumpToFirstArrival: () -> Unit,
+    onJumpToBottom: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val isScrolledPastThreshold by remember(listState, jumpThresholdPx) {
+        derivedStateOf {
+            if (!listState.canScrollBackward) false
+            else if (listState.firstVisibleItemIndex > 1) true
+            else if (listState.firstVisibleItemIndex == 1) true
+            else listState.firstVisibleItemScrollOffset > jumpThresholdPx
+        }
+    }
+    val visible = (isScrolledPastThreshold || arrivalCount > 0) && !isMultiSelect
+    BackUnreadButton(
+        visible = visible,
+        arrivalCount = arrivalCount,
+        unreadCount = unreadCount,
+        isZh = isZh,
+        onJumpToFirstArrival = onJumpToFirstArrival,
+        onJumpToBottom = onJumpToBottom,
+        modifier = modifier
+    )
 }
 
 internal fun computeCenteredJumpScrollOffset(
@@ -865,9 +997,12 @@ fun ChatScreen(
         }
     }
 
-    // Unified dual-direction swipe controller + explicit scroll pinning state
+    // Unified dual-direction swipe controller + explicit non-snapshot scroll pinning ref
     val swipeController = remember { TranscriptSwipeController() }
-    var isRowPointerActive by remember { mutableStateOf(false) }
+    val rowPointerActiveRef = remember { AtomicBoolean(false) }
+    var optimisticAwaitingReply by remember(agentId) { mutableStateOf(false) }
+    var optimisticBaselineCount by remember(agentId) { mutableIntStateOf(0) }
+    val effectiveIsRunning = isRunning || optimisticAwaitingReply
     val peekThresholdPx = with(density) { 68.dp.toPx() }
     val maxPeekPx = with(density) { 88.dp.toPx() }
     val edgeExclusionPx = with(density) { PaneEdgeSwipe.toPx() }
@@ -1761,9 +1896,13 @@ fun ChatScreen(
         if (trimmed.isNotEmpty()) {
             recentSentMap[trimmed] = System.currentTimeMillis()
         }
-        // Force PINNED_BOTTOM immediately on user send, even if scrolled up
+        // Force PINNED_BOTTOM immediately on user send and show bottom-left living bot at 0ms
         scrollMode = ChatScrollMode.PINNED_BOTTOM
         unviewedArrivalIds.clear()
+        if (!isVoiceSheetOpenHere) {
+            optimisticBaselineCount = chatState.normalizedItems.size
+            optimisticAwaitingReply = true
+        }
         scope.launch {
             val sentOverVoice = isVoiceSheetOpenHere && sentAtts.isEmpty() && (
                 (voiceCallController?.isCallActiveFor(agentId) == true && voiceCallController.sendTextTurn(trimmed)) ||
@@ -2089,55 +2228,26 @@ fun ChatScreen(
         runningItem?.name
     }
 
-    val pacingStateMachine = remember(agentId) { BotActivityPacingStateMachine() }
-    var pacingTickMs by remember(agentId) { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(
-        agentId,
-        isRunning,
-        agent.isComposingMessage,
-        hasStreamingEntry,
-        tailUserFailed,
-        hasPendingAction,
-        hasTurnErrorTail,
-        activeSubagentSpawning,
-        activeToolName,
-        agent.activeProgress
-    ) {
-        pacingTickMs = System.currentTimeMillis()
-        while (isActive && (isRunning || agent.isComposingMessage || activeSubagentSpawning || activeToolName != null)) {
-            delay(250L)
-            pacingTickMs = System.currentTimeMillis()
+    LaunchedEffect(agentId, isRunning, tailUserFailed, hasTurnErrorTail, hasPendingAction, chatState.normalizedItems.size) {
+        if (isRunning) {
+            optimisticAwaitingReply = false
+        } else if (optimisticAwaitingReply) {
+            val hasNewBotReply = chatState.normalizedItems.size > optimisticBaselineCount &&
+                chatState.normalizedItems.drop(optimisticBaselineCount).any { item ->
+                    item is NormalizedChatItem.MessageBubble && !item.isUser && !item.isStreaming
+                }
+            if (tailUserFailed || hasTurnErrorTail || hasPendingAction || hasNewBotReply) {
+                optimisticAwaitingReply = false
+            }
         }
     }
-    val pacingOutput = remember(
-        pacingTickMs,
-        isRunning,
-        agent.isComposingMessage,
-        hasStreamingEntry,
-        tailUserFailed,
-        hasPendingAction,
-        hasTurnErrorTail,
-        activeSubagentSpawning,
-        activeToolName,
-        agent.activeProgress
-    ) {
-        pacingStateMachine.step(
-            BotActivityPacingStateMachine.Input(
-                nowMs = pacingTickMs,
-                isRunning = isRunning,
-                isComposing = agent.isComposingMessage,
-                hasStreamingEntry = hasStreamingEntry,
-                tailUserFailed = tailUserFailed,
-                hasPendingAction = hasPendingAction,
-                hasTurnErrorTail = hasTurnErrorTail,
-                activeSubagentSpawning = activeSubagentSpawning,
-                activeToolName = activeToolName,
-                activeProgressStep = agent.activeProgress?.currentStep,
-                activeProgressPhase = agent.activeProgress?.phase
-            )
-        )
+    LaunchedEffect(agentId, optimisticAwaitingReply) {
+        if (optimisticAwaitingReply) {
+            delay(12_000L)
+            optimisticAwaitingReply = false
+        }
     }
-    val showActivityIndicator = pacingOutput.visible && !isMultiSelect
+
     var finishedHeaderUntilMs by remember(agentId) { mutableLongStateOf(0L) }
     var prevIsRunning by remember(agentId) { mutableStateOf(false) }
     LaunchedEffect(agentId, isRunning, tailUserFailed, hasTurnErrorTail) {
@@ -2153,14 +2263,20 @@ fun ChatScreen(
         }
         prevIsRunning = isRunning
     }
+    val isThinkingHead = agent.activeProgress?.phase.equals("thinking", true) ||
+        agent.activeProgress?.currentStep.equals("thinking", true) ||
+        agent.activeProgress?.currentStep.equals("reasoning", true)
+    val headerSemanticHead = remember(activeToolName, agent.activeProgress?.currentStep) {
+        resolveSemanticActivity(activeToolName, agent.activeProgress?.currentStep)
+    }
     val headerLivingState = when {
-        hasTurnErrorTail && !isRunning -> BotLivingState.FAILED
+        hasTurnErrorTail && !effectiveIsRunning -> BotLivingState.FAILED
         hasPendingAction -> BotLivingState.BLOCKED
         hasStreamingEntry -> BotLivingState.STREAMING
         activeSubagentSpawning -> BotLivingState.SPAWNING
-        pacingOutput.expression == LivingBotExpression.THINKING -> BotLivingState.THINKING
-        pacingOutput.semanticLabel?.key == "search" -> BotLivingState.SEARCHING
-        isRunning -> BotLivingState.WORKING
+        isThinkingHead -> BotLivingState.THINKING
+        headerSemanticHead?.key == "search" -> BotLivingState.SEARCHING
+        effectiveIsRunning -> BotLivingState.WORKING
         finishedHeaderUntilMs > 0L -> BotLivingState.FINISHED
         else -> BotLivingState.IDLE
     }
@@ -2187,14 +2303,15 @@ fun ChatScreen(
         }
     }
 
-    // Persist scroll position when user scroll settles
-    LaunchedEffect(agentId, isBackSwipePreview) {
+    // Persist scroll position ONLY when user scroll settles (never recomposes during active scroll)
+    LaunchedEffect(agentId, listState, isBackSwipePreview) {
         if (isBackSwipePreview) return@LaunchedEffect
-        snapshotFlow { listState.isScrollInProgress to (listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset) }
-            .collect { (inProgress, pos) ->
+        snapshotFlow { listState.isScrollInProgress }
+            .distinctUntilChanged()
+            .collect { inProgress ->
                 if (!inProgress && restoredScrollPosition) {
-                    val idx = pos.first
-                    val offset = pos.second
+                    val idx = listState.firstVisibleItemIndex
+                    val offset = listState.firstVisibleItemScrollOffset
                     val lastRead = chatState.normalizedItems.lastOrNull()?.entryId
                     repository.savePersistedChatPosition(
                         agentId = agentId,
@@ -2242,17 +2359,6 @@ fun ChatScreen(
     }
 
     val jumpThresholdPx = with(density) { 80.dp.toPx() }
-    val isScrolledPast80dp by remember(jumpThresholdPx) {
-        derivedStateOf {
-            if (!listState.canScrollBackward) false
-            else if (listState.firstVisibleItemIndex > 1) true
-            else if (listState.firstVisibleItemIndex == 1) true
-            else listState.firstVisibleItemScrollOffset > jumpThresholdPx
-        }
-    }
-    val showJumpToBottom by remember {
-        derivedStateOf { isScrolledPast80dp || unviewedArrivalIds.isNotEmpty() }
-    }
 
     // Auto-scroll synchronously whenever pinned to bottom (IME pinning is isolated in ImePinToBottomEffect below)
     val bottomStreamingLength = (displayRowsReversed.firstOrNull() as? ChatRowModel.EntryRow)?.item?.let { bottomItem ->
@@ -2265,18 +2371,26 @@ fun ChatScreen(
     LaunchedEffect(
         displayRowsReversed.firstOrNull()?.key,
         bottomStreamingLength,
-        showActivityIndicator,
+        effectiveIsRunning,
         scrollMode
     ) {
-        if (scrollMode == ChatScrollMode.PINNED_BOTTOM && !isRowPointerActive && (displayRowsReversed.isNotEmpty() || showActivityIndicator)) {
+        if (scrollMode == ChatScrollMode.PINNED_BOTTOM &&
+            !rowPointerActiveRef.get() &&
+            !listState.isScrollInProgress &&
+            (displayRowsReversed.isNotEmpty() || effectiveIsRunning)
+        ) {
             listState.scrollToItem(0, 0)
         }
     }
-    LaunchedEffect(listState.canScrollBackward, listState.isScrollInProgress) {
-        if (!listState.canScrollBackward && !listState.isScrollInProgress && scrollMode == ChatScrollMode.FREE) {
-            scrollMode = ChatScrollMode.PINNED_BOTTOM
-            unviewedArrivalIds.clear()
-        }
+    LaunchedEffect(listState) {
+        snapshotFlow { !listState.canScrollBackward && !listState.isScrollInProgress }
+            .distinctUntilChanged()
+            .collect { atBottomIdle ->
+                if (atBottomIdle && scrollMode == ChatScrollMode.FREE) {
+                    scrollMode = ChatScrollMode.PINNED_BOTTOM
+                    unviewedArrivalIds.clear()
+                }
+            }
     }
     val scrollPinNestedConnection = remember {
         object : NestedScrollConnection {
@@ -2600,8 +2714,7 @@ fun ChatScreen(
                                 reverseLayout = true,
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .nestedScroll(scrollPinNestedConnection)
-                                    .nestedScroll(rememberNestedScrollInteropConnection()),
+                                    .nestedScroll(scrollPinNestedConnection),
                                 contentPadding = PaddingValues(
                                     start = 14.dp,
                                     end = 14.dp,
@@ -2618,29 +2731,22 @@ fun ChatScreen(
                                         stagedPreviewRef != null ||
                                         forwardingImageItem != null ||
                                         forwardingTextPrompt != null
-                                    androidx.compose.animation.AnimatedVisibility(
-                                        visible = showActivityIndicator,
-                                        enter = fadeIn(tween(260)) + scaleIn(
-                                            initialScale = 0.90f,
-                                            animationSpec = spring(dampingRatio = 0.82f, stiffness = 260f)
-                                        ),
-                                        exit = fadeOut(tween(260)) + scaleOut(
-                                            targetScale = 0.92f,
-                                            animationSpec = tween(260)
-                                        )
-                                    ) {
-                                        LivingBotActivityRow(
-                                            agent = agent,
-                                            allAgents = homeState.agents,
-                                            gatewayUrl = gatewayUrl,
-                                            activeGroupMembers = activeGroupMembers,
-                                            expression = pacingOutput.expression,
-                                            semanticLabel = pacingOutput.semanticLabel,
-                                            elapsedMs = pacingOutput.elapsedMs,
-                                            isCovered = isActivityCovered,
-                                            hapticsEnabled = homeState.hapticsEnabled
-                                        )
-                                    }
+                                    ChatLivingActivityFooterSlot(
+                                        agent = agent,
+                                        allAgents = homeState.agents,
+                                        gatewayUrl = gatewayUrl,
+                                        activeGroupMembers = activeGroupMembers,
+                                        isRunning = effectiveIsRunning,
+                                        hasStreamingEntry = hasStreamingEntry,
+                                        tailUserFailed = tailUserFailed,
+                                        hasPendingAction = hasPendingAction,
+                                        hasTurnErrorTail = hasTurnErrorTail,
+                                        activeSubagentSpawning = activeSubagentSpawning,
+                                        activeToolName = activeToolName,
+                                        isMultiSelect = isMultiSelect,
+                                        isCovered = isActivityCovered,
+                                        hapticsEnabled = homeState.hapticsEnabled
+                                    )
                                 }
 
                                 itemsIndexed(
@@ -2849,7 +2955,7 @@ fun ChatScreen(
                                                     peekOffsetPx = swipeController.peekOffsetPx,
                                                     peekThresholdPx = peekThresholdPx,
                                                     swipeController = swipeController,
-                                                    onPointerActiveChange = { active -> isRowPointerActive = active },
+                                                    onPointerActiveChange = { active -> rowPointerActiveRef.set(active) },
                                                     timeZone = timeZone,
                                                     edgeExclusionPx = edgeExclusionPx,
                                                     hapticsEnabled = homeState.hapticsEnabled,
@@ -2930,8 +3036,8 @@ fun ChatScreen(
 
                         ImePinToBottomEffect(
                             scrollMode = scrollMode,
-                            isRowPointerActive = isRowPointerActive,
-                            hasRows = displayRowsReversed.isNotEmpty() || showActivityIndicator,
+                            isRowPointerActive = { rowPointerActiveRef.get() },
+                            hasRows = displayRowsReversed.isNotEmpty() || effectiveIsRunning,
                             listState = listState
                         )
 
@@ -3016,10 +3122,12 @@ fun ChatScreen(
                         }
 
                         // Jump-to-bottom + "N 条新消息" BackUnreadButton (180ms/160ms scale 0.9f <-> 1.0f)
-                        BackUnreadButton(
-                            visible = showJumpToBottom && !isMultiSelect,
+                        ChatJumpToBottomFab(
+                            listState = listState,
+                            jumpThresholdPx = jumpThresholdPx,
                             arrivalCount = unviewedArrivalIds.size,
                             unreadCount = agent.unreadCount,
+                            isMultiSelect = isMultiSelect,
                             isZh = isZh,
                             onJumpToFirstArrival = {
                                 val firstArrivalId = unviewedArrivalIds.firstOrNull()
@@ -5498,9 +5606,13 @@ private fun TranscriptEntryRowWrapper(
     val quoteThresholdPx = with(density) { 34.dp.toPx() }
     val quoteMaxLimitPx = with(density) { 54.dp.toPx() }
     var pressed by remember { mutableStateOf(false) }
-    var contentCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
-    var bubbleCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
-    var rowCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    val coordsHolder = remember {
+        object {
+            var content: LayoutCoordinates? = null
+            var bubble: LayoutCoordinates? = null
+            var row: LayoutCoordinates? = null
+        }
+    }
     var lastTapUpTimeMs by remember { mutableLongStateOf(0L) }
     var lastTapUpPos by remember { mutableStateOf(Offset.Zero) }
     val latestCanLongPress by rememberUpdatedState(canLongPress)
@@ -5522,24 +5634,24 @@ private fun TranscriptEntryRowWrapper(
         }
     }
 
-    val bubblePressScale by animateFloatAsState(
+    val bubblePressScaleState = animateFloatAsState(
         targetValue = if (pressed) 0.97f else 1f,
         animationSpec = androidx.compose.animation.core.tween(durationMillis = 90),
         label = "bubble_press_scale"
     )
-    val bubblePressAlpha by animateFloatAsState(
+    val bubblePressAlphaState = animateFloatAsState(
         targetValue = if (pressed) 0.85f else 1f,
         animationSpec = androidx.compose.animation.core.tween(durationMillis = 90),
         label = "bubble_press_alpha"
     )
     val bubbleModifier = Modifier
-        .onGloballyPositioned { bubbleCoords = it }
+        .onGloballyPositioned { coordsHolder.bubble = it }
         .graphicsLayer {
-            val combinedScale = bubblePressScale * pulseScaleAnim.value
+            val combinedScale = bubblePressScaleState.value * pulseScaleAnim.value
             scaleX = combinedScale
             scaleY = combinedScale
             transformOrigin = TransformOrigin(if (isUserDirection) 1f else 0f, 0.5f)
-            alpha = bubblePressAlpha
+            alpha = bubblePressAlphaState.value
         }
     val highlightColor by animateColorAsState(
         targetValue = if (isHighlighted) colors.blueAccent.copy(alpha = if (colors.isDark) 0.22f else 0.12f) else Color.Transparent,
@@ -5552,7 +5664,7 @@ private fun TranscriptEntryRowWrapper(
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .onGloballyPositioned { rowCoords = it }
+            .onGloballyPositioned { coordsHolder.row = it }
             .clip(RoundedCornerShape(14.dp))
             .background(highlightColor)
             .graphicsLayer {
@@ -5617,8 +5729,8 @@ private fun TranscriptEntryRowWrapper(
                         Modifier
                             .pointerInput(item.key, item.isDeletable, edgeExclusionPx, hapticsEnabled, swipeController) {
                                 if (!item.isDeletable) return@pointerInput
-                                val activationPx = with(density) { 12.dp.toPx() }
-                                val verticalFailPx = with(density) { 12.dp.toPx() }
+                                val activationPx = with(density) { 14.dp.toPx() }
+                                val verticalFailPx = with(density) { 10.dp.toPx() }
                                 fun setQuoteOffset(px: Float) {
                                     if (swipeController != null) {
                                         swipeController.activeQuoteRowKey = item.key
@@ -5742,8 +5854,8 @@ private fun TranscriptEntryRowWrapper(
                                             delay(MESSAGE_ACTIONS_LONG_PRESS_MS - 90L)
                                             if (latestCanLongPress) {
                                                 pressed = false
-                                                val coords = bubbleCoords?.takeIf { it.isAttached }
-                                                    ?: contentCoords?.takeIf { it.isAttached }
+                                                val coords = coordsHolder.bubble?.takeIf { it.isAttached }
+                                                    ?: coordsHolder.content?.takeIf { it.isAttached }
                                                 if (coords != null) {
                                                     longPressFired = true
                                                     RokBotHaptics.longPressTrigger(view)
@@ -5752,7 +5864,7 @@ private fun TranscriptEntryRowWrapper(
                                                     view.rootView.getLocationOnScreen(origin)
                                                     val left = pos.x + origin[0]
                                                     val top = pos.y + origin[1]
-                                                    rowCoords?.takeIf { it.isAttached }?.localToWindow(lastLocalPos)?.let { winPos ->
+                                                    coordsHolder.row?.takeIf { it.isAttached }?.localToWindow(lastLocalPos)?.let { winPos ->
                                                         liftBridge?.startTracking(winPos)
                                                     }
                                                     latestOnLongPress(
@@ -5775,13 +5887,13 @@ private fun TranscriptEntryRowWrapper(
                                                 val ch = event.changes.firstOrNull { it.id == down.id }
                                                 if (ch == null || !ch.pressed) {
                                                     val upWin = ch?.position?.let {
-                                                        rowCoords?.takeIf { c -> c.isAttached }?.localToWindow(it)
+                                                        coordsHolder.row?.takeIf { c -> c.isAttached }?.localToWindow(it)
                                                     }
                                                     liftBridge?.finishTracking(upWin)
                                                     break
                                                 }
                                                 lastLocalPos = ch.position
-                                                rowCoords?.takeIf { it.isAttached }?.localToWindow(ch.position)?.let { winPos ->
+                                                coordsHolder.row?.takeIf { it.isAttached }?.localToWindow(ch.position)?.let { winPos ->
                                                     liftBridge?.updatePosition(winPos)
                                                 }
                                                 continue
@@ -5846,7 +5958,7 @@ private fun TranscriptEntryRowWrapper(
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .onGloballyPositioned { contentCoords = it }
+                    .onGloballyPositioned { coordsHolder.content = it }
             ) {
                 TranscriptItemBody(
                     item = item,

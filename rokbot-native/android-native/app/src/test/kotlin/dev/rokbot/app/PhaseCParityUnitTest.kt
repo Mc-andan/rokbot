@@ -8,6 +8,7 @@ import dev.rokbot.app.ui.chat.VOICE_SHEET_ENTER_MS
 import dev.rokbot.app.ui.chat.VOICE_SHEET_EXIT_MS
 import dev.rokbot.app.ui.chat.VOICE_VAD_SILENCE_MS
 import dev.rokbot.app.ui.chat.VoiceAudioFocusState
+import dev.rokbot.app.ui.chat.VoiceAudioQueueGate
 import dev.rokbot.app.ui.chat.VoiceCallActivity
 import dev.rokbot.app.ui.chat.VoiceCallPhase
 import dev.rokbot.app.ui.chat.VoiceCallSessionController
@@ -57,7 +58,7 @@ class PhaseCParityUnitTest {
 
     @Test
     fun clientSilenceVad_transitionsSpeechOnsetSilence900msCommitAndManualDone() {
-        assertEquals(900L, VOICE_VAD_SILENCE_MS)
+        assertEquals(650L, VOICE_VAD_SILENCE_MS)
         val vad = ClientSilenceVad(speechThreshold = 0.04f, speechOnsetMs = 120L, silenceCommitMs = 900L)
 
         // Short transient spike (100ms < 120ms onset) does not activate speech
@@ -205,5 +206,15 @@ class PhaseCParityUnitTest {
         ctrl.clearSession()
         assertFalse(ctrl.hasActiveCall)
         assertFalse(ctrl.isSheetVisible)
+    }
+
+    @Test
+    fun voiceAudioQueueGate_dropsStaleGenerationChunksImmediatelyOnBargeIn() {
+        val gate = VoiceAudioQueueGate()
+        val g0 = gate.currentGeneration()
+        assertTrue(gate.shouldPlay(g0))
+        val g1 = gate.advanceGeneration()
+        assertFalse(gate.shouldPlay(g0))
+        assertTrue(gate.shouldPlay(g1))
     }
 }

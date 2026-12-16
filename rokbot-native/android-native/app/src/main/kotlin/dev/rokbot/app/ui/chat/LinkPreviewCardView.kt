@@ -16,13 +16,15 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -32,8 +34,10 @@ import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import dev.rokbot.app.data.model.LinkPreviewData
 import dev.rokbot.app.data.repo.ChatRepository
+import dev.rokbot.app.ui.components.ShimmerBox
 import dev.rokbot.app.ui.components.SquircleShape
 import dev.rokbot.app.ui.components.rememberRokBotHaptics
+import dev.rokbot.app.ui.components.rokBotSoftShadow
 import dev.rokbot.app.ui.theme.LocalIsChinese
 import dev.rokbot.app.ui.theme.RokBotPalette
 import dev.rokbot.app.ui.theme.tr
@@ -293,14 +297,24 @@ private fun RichLinkCardFace(
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
 
+    val cardShape = SquircleShape(24.dp)
     Surface(
-        shape = SquircleShape(14.dp),
+        shape = cardShape,
         color = colors.bgCard,
-        border = BorderStroke(RokBotSize.border, colors.border),
+        border = BorderStroke(RokBotSize.border, colors.borderSubtle),
+        shadowElevation = 0.dp,
+        tonalElevation = 0.dp,
         modifier = Modifier
             .fillMaxWidth()
-            .alpha(if (pressed) 0.70f else 1f)
-            .clip(SquircleShape(14.dp))
+            .then(
+                if (!colors.isDark) {
+                    Modifier.rokBotSoftShadow(shapeRadiusDp = 24.dp, blurRadius = 22.dp, offsetY = 4.dp, alpha = 0.035f)
+                } else {
+                    Modifier
+                }
+            )
+            .alpha(if (pressed) 0.60f else 1f)
+            .clip(cardShape)
             .combinedClickable(
                 interactionSource = interactionSource,
                 indication = LocalIndication.current,
@@ -319,16 +333,27 @@ private fun RichLinkCardFace(
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 110.dp, max = 160.dp)
+                        .aspectRatio(708f / 372f)
                         .background(colors.bgSurface2)
                 )
             }
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                    .padding(horizontal = 16.dp, vertical = 9.dp),
                 verticalArrangement = Arrangement.spacedBy(3.dp)
             ) {
+                if (data.title.isNotBlank()) {
+                    Text(
+                        text = data.title,
+                        color = colors.textPrimary,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        lineHeight = 19.sp
+                    )
+                }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -339,45 +364,25 @@ private fun RichLinkCardFace(
                             contentDescription = null,
                             contentScale = ContentScale.Crop,
                             modifier = Modifier
-                                .size(16.dp)
-                                .clip(RoundedCornerShape(4.dp))
+                                .size(14.dp)
+                                .clip(RoundedCornerShape(3.dp))
                         )
                     } else {
                         Icon(
-                            imageVector = Icons.Rounded.Link,
+                            imageVector = Icons.Rounded.Public,
                             contentDescription = null,
                             tint = colors.textMuted,
-                            modifier = Modifier.size(14.dp)
+                            modifier = Modifier.size(13.dp)
                         )
                     }
                     Text(
                         text = siteLabel,
-                        color = colors.textMuted,
-                        fontSize = 11.5.sp,
+                        color = colors.textSecondary,
+                        fontSize = 13.sp,
+                        lineHeight = 16.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
-                    )
-                }
-                if (data.title.isNotBlank()) {
-                    Text(
-                        text = data.title,
-                        color = colors.textPrimary,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        lineHeight = 19.sp
-                    )
-                }
-                if (data.description.isNotBlank()) {
-                    Text(
-                        text = data.description,
-                        color = colors.textSecondary,
-                        fontSize = 12.5.sp,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        lineHeight = 17.sp
                     )
                 }
             }
@@ -399,14 +404,24 @@ private fun LinkCardFace(
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
 
+    val cardShape = SquircleShape(24.dp)
     Surface(
-        shape = SquircleShape(14.dp),
+        shape = cardShape,
         color = colors.bgCard,
-        border = BorderStroke(RokBotSize.border, colors.border),
+        border = BorderStroke(RokBotSize.border, colors.borderSubtle),
+        shadowElevation = 0.dp,
+        tonalElevation = 0.dp,
         modifier = Modifier
             .fillMaxWidth()
-            .alpha(if (pressed) 0.70f else 1f)
-            .clip(SquircleShape(14.dp))
+            .then(
+                if (!colors.isDark) {
+                    Modifier.rokBotSoftShadow(shapeRadiusDp = 24.dp, blurRadius = 22.dp, offsetY = 4.dp, alpha = 0.035f)
+                } else {
+                    Modifier
+                }
+            )
+            .alpha(if (pressed) 0.60f else 1f)
+            .clip(cardShape)
             .combinedClickable(
                 interactionSource = interactionSource,
                 indication = LocalIndication.current,
@@ -420,14 +435,14 @@ private fun LinkCardFace(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
+                .padding(14.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Box(
                 modifier = Modifier
                     .size(44.dp)
-                    .clip(RoundedCornerShape(6.dp))
+                    .clip(RoundedCornerShape(8.dp))
                     .background(colors.bgSurface2),
                 contentAlignment = Alignment.Center
             ) {
@@ -438,13 +453,13 @@ private fun LinkCardFace(
                         contentScale = ContentScale.Crop,
                         modifier = Modifier
                             .fillMaxSize()
-                            .clip(RoundedCornerShape(6.dp))
+                            .clip(RoundedCornerShape(8.dp))
                     )
                 } else {
                     Icon(
-                        imageVector = Icons.Rounded.Link,
+                        imageVector = Icons.Rounded.Public,
                         contentDescription = null,
-                        tint = colors.textSecondary,
+                        tint = colors.textMuted,
                         modifier = Modifier.size(20.dp)
                     )
                 }
@@ -453,25 +468,16 @@ private fun LinkCardFace(
                 Text(
                     text = data.title.ifBlank { siteLabel },
                     color = colors.textPrimary,
-                    fontSize = 13.5.sp,
+                    fontSize = 15.5.sp,
+                    lineHeight = 20.sp,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
-                if (data.description.isNotBlank()) {
-                    Text(
-                        text = data.description,
-                        color = colors.textSecondary,
-                        fontSize = 12.sp,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        lineHeight = 16.sp
-                    )
-                }
                 Text(
                     text = siteLabel,
                     color = colors.textMuted,
-                    fontSize = 11.5.sp,
+                    fontSize = 13.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -491,14 +497,24 @@ private fun LinkLoadPromptFace(
     val haptics = rememberRokBotHaptics()
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
+    val cardShape = SquircleShape(24.dp)
     Surface(
-        shape = SquircleShape(12.dp),
+        shape = cardShape,
         color = colors.bgCard,
-        border = BorderStroke(RokBotSize.border, colors.border),
+        border = BorderStroke(RokBotSize.border, colors.borderSubtle),
+        shadowElevation = 0.dp,
+        tonalElevation = 0.dp,
         modifier = Modifier
             .fillMaxWidth()
-            .alpha(if (pressed) 0.70f else 1f)
-            .clip(SquircleShape(12.dp))
+            .then(
+                if (!colors.isDark) {
+                    Modifier.rokBotSoftShadow(shapeRadiusDp = 24.dp, blurRadius = 22.dp, offsetY = 4.dp, alpha = 0.035f)
+                } else {
+                    Modifier
+                }
+            )
+            .alpha(if (pressed) 0.60f else 1f)
+            .clip(cardShape)
             .combinedClickable(
                 interactionSource = interactionSource,
                 indication = LocalIndication.current,
@@ -509,39 +525,57 @@ private fun LinkLoadPromptFace(
                 }
             )
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            if (loading) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(14.dp),
-                    strokeWidth = 1.8.dp,
-                    color = colors.textMuted
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(76.dp)
+                    .background(colors.bgSurface2.copy(alpha = 0.72f)),
+                contentAlignment = Alignment.Center
+            ) {
+                if (loading) {
+                    ShimmerBox(modifier = Modifier.fillMaxSize())
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        strokeWidth = 2.dp,
+                        color = colors.textMuted
+                    )
+                } else {
+                    Text(
+                        text = tr("点击加载预览", "Tap to load preview"),
+                        color = if (colors.isDark) colors.textPrimary else colors.blueAccent,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = 36.dp)
+                    .background(
+                        if (colors.isDark) Color.Black.copy(alpha = 0.22f)
+                        else Color.Black.copy(alpha = 0.045f)
+                    )
+                    .padding(start = 16.dp, end = 12.dp, top = 8.dp, bottom = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = hostname,
+                    color = colors.textSecondary,
+                    fontSize = 13.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
                 )
-            } else {
                 Icon(
-                    imageVector = Icons.Rounded.Link,
+                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
                     contentDescription = null,
-                    tint = colors.textSecondary,
-                    modifier = Modifier.size(16.dp)
+                    tint = colors.textMuted,
+                    modifier = Modifier.size(14.dp)
                 )
             }
-            Text(
-                text = hostname,
-                color = colors.textPrimary,
-                fontSize = 12.5.sp,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
-            )
-            Text(
-                text = if (loading) tr("加载预览…", "Loading…") else tr("加载预览", "Load preview"),
-                color = colors.textMuted,
-                fontSize = 11.5.sp
-            )
         }
     }
 }

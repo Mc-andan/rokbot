@@ -8,6 +8,7 @@ import dev.rokbot.app.ui.chat.VoiceCallPhase
 import dev.rokbot.app.ui.chat.VoiceCallSessionController
 import dev.rokbot.app.ui.chat.formatVoiceCallReceiptLabel
 import dev.rokbot.app.ui.chat.humanizeApprovalTitle
+import dev.rokbot.app.ui.chat.shouldShowApprovalExpandLink
 import dev.rokbot.app.ui.home.computeHomeElasticOverscrollPx
 import dev.rokbot.app.ui.home.computeHomeElasticStretchScale
 import org.junit.Assert.assertEquals
@@ -154,13 +155,40 @@ class R27UxPolishUnitTest {
     }
 
     @Test
-    fun formatVoiceCallReceiptLabel_stripsRedundantParenthesizedDuration() {
-        val (enLabel, enDur) = formatVoiceCallReceiptLabel("Voice call (35s)", null, 34_000L, isZh = false)
-        assertEquals("Voice call", enLabel)
-        assertEquals("34s", enDur)
+    fun formatVoiceCallReceiptLabel_usesConciseUpstreamLabelAndClockDuration() {
+        val (enLabel, enDur) = formatVoiceCallReceiptLabel(
+            rawSummary = "Discussed quarterly roadmap and deployment plan for 35 seconds",
+            firstTurnText = "Hi there, can you check my calendar?",
+            durationMs = 34_000L,
+            isZh = false
+        )
+        assertEquals("Voice chat", enLabel)
+        assertEquals("00:34", enDur)
 
-        val (zhLabel, zhDur) = formatVoiceCallReceiptLabel("Voice call (128s)", null, 128_000L, isZh = true)
+        val (zhLabel, zhDur) = formatVoiceCallReceiptLabel(
+            rawSummary = "通话摘要：讨论了版本发布计划 (128s)",
+            firstTurnText = "你好，帮我看一下日程",
+            durationMs = 128_000L,
+            isZh = true
+        )
         assertEquals("语音通话", zhLabel)
-        assertEquals("2分8秒", zhDur)
+        assertEquals("02:08", zhDur)
+
+        val (failLabel, failDur) = formatVoiceCallReceiptLabel("Disconnected", null, 0L, isZh = false)
+        assertEquals("Voice chat failed", failLabel)
+        assertEquals("", failDur)
+
+        val (zhFailLabel, zhFailDur) = formatVoiceCallReceiptLabel("Disconnected", null, 0L, isZh = true)
+        assertEquals("语音通话未接通", zhFailLabel)
+        assertEquals("", zhFailDur)
+    }
+
+    @Test
+    fun shouldShowApprovalExpandLink_detectsLongCommands() {
+        assertFalse(shouldShowApprovalExpandLink(""))
+        assertFalse(shouldShowApprovalExpandLink("ls -la /tmp"))
+        assertFalse(shouldShowApprovalExpandLink("line1\nline2\nline3"))
+        assertTrue(shouldShowApprovalExpandLink("line1\nline2\nline3\nline4"))
+        assertTrue(shouldShowApprovalExpandLink("x".repeat(131)))
     }
 }

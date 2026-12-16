@@ -127,6 +127,7 @@ import dev.rokbot.app.ui.components.ShimmerBox
 import dev.rokbot.app.ui.components.SquircleShape
 import dev.rokbot.app.ui.components.SquircleSheetShape
 import dev.rokbot.app.ui.components.rememberRokBotHaptics
+import dev.rokbot.app.ui.components.rokBotSoftShadow
 import dev.rokbot.app.ui.components.RokBotLivingAvatar
 import dev.rokbot.app.ui.theme.LocalIsChinese
 import dev.rokbot.app.ui.theme.RokBotPalette
@@ -1003,23 +1004,32 @@ fun CanvasPreviewCard(
     }
 
     val displayTitle = title ?: tr("交互式画布", "Interactive Canvas")
+    val cardShape = SquircleShape(24.dp)
     Surface(
         onClick = {
             haptics.tick()
             NativeActivityLauncher.launchCanvas(context, ref.canvasId, displayTitle)
         },
-        shape = RoundedCornerShape(16.dp),
+        shape = cardShape,
         color = colors.bgCard,
         border = BorderStroke(RokBotSize.border, colors.borderSubtle),
         shadowElevation = 0.dp,
         tonalElevation = 0.dp,
-        modifier = modifier.fillMaxWidth()
+        modifier = modifier
+            .fillMaxWidth()
+            .then(
+                if (!colors.isDark) {
+                    Modifier.rokBotSoftShadow(shapeRadiusDp = 24.dp, blurRadius = 22.dp, offsetY = 4.dp, alpha = 0.035f)
+                } else {
+                    Modifier
+                }
+            )
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(156.dp)
+                    .aspectRatio(708f / 372f)
                     .background(colors.bgSurface2)
             ) {
                 when {
@@ -1098,46 +1108,54 @@ fun CanvasPreviewCard(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Box(
                     modifier = Modifier
-                        .size(22.dp)
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(colors.blueAccent.copy(alpha = 0.14f)),
+                        .size(40.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(colors.blueAccent.copy(alpha = 0.12f)),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.AutoAwesome,
                         contentDescription = null,
                         tint = colors.blueAccent,
-                        modifier = Modifier.size(14.dp)
+                        modifier = Modifier.size(18.dp)
                     )
                 }
-                Column(modifier = Modifier.weight(1f)) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                     Text(
                         text = displayTitle,
                         color = colors.textPrimary,
-                        fontSize = 13.5.sp,
-                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Medium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = tr("画布 · 点击全屏交互", "Canvas · Tap to open"),
+                        text = tr("画布", "Page"),
                         color = colors.textMuted,
-                        fontSize = 11.sp,
+                        fontSize = 13.sp,
                         maxLines = 1
                     )
                 }
-                Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                    contentDescription = null,
-                    tint = colors.textMuted,
-                    modifier = Modifier.size(18.dp)
-                )
+                Surface(
+                    shape = RoundedCornerShape(RokBotRadius.pill),
+                    color = colors.bgSurface2,
+                    shadowElevation = 0.dp,
+                    tonalElevation = 0.dp
+                ) {
+                    Text(
+                        text = tr("打开", "Open"),
+                        color = colors.textPrimary,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp)
+                    )
+                }
             }
         }
     }
@@ -1861,16 +1879,24 @@ fun FileAttachmentCardView(
     val sizeLabel = ref.resolvedSizeBytes?.takeIf { it > 0L }?.let(::formatAttachmentBytes)
     val metaLine = listOfNotNull(extLabel, sizeLabel).joinToString(" · ")
 
+    val fileCardShape = SquircleShape(24.dp)
     Surface(
-        shape = RoundedCornerShape(24.dp),
+        shape = fileCardShape,
         color = colors.bgCard,
         border = BorderStroke(RokBotSize.border, colors.borderSubtle),
         shadowElevation = 0.dp,
         tonalElevation = 0.dp,
         modifier = modifier
             .fillMaxWidth()
+            .then(
+                if (!colors.isDark) {
+                    Modifier.rokBotSoftShadow(shapeRadiusDp = 24.dp, blurRadius = 22.dp, offsetY = 4.dp, alpha = 0.035f)
+                } else {
+                    Modifier
+                }
+            )
             .alpha(if (pressed) 0.70f else 1f)
-            .clip(RoundedCornerShape(24.dp))
+            .clip(fileCardShape)
             .combinedClickable(
                 interactionSource = interaction,
                 indication = LocalIndication.current,
@@ -2383,7 +2409,7 @@ private fun StreamingVideoAttachmentCard(
             Image(
                 bitmap = poster,
                 contentDescription = ref.resolvedName,
-                contentScale = ContentScale.Fit,
+                contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
             )
         }
@@ -2417,19 +2443,30 @@ private fun StreamingVideoAttachmentCard(
         if (durationMs > 0L) {
             Surface(
                 shape = RoundedCornerShape(RokBotRadius.pill),
-                color = Color.Black.copy(alpha = 0.62f),
+                color = Color.Black.copy(alpha = 0.45f),
                 modifier = Modifier
                     .align(Alignment.BottomStart)
                     .padding(6.dp)
             ) {
-                Text(
-                    text = formatDurationSeconds(durationMs),
-                    color = Color.White,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Medium,
-                    style = TextStyle(fontFeatureSettings = "tnum"),
-                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.PlayArrow,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(10.dp)
+                    )
+                    Text(
+                        text = formatDurationSeconds(durationMs),
+                        color = Color.White,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        style = TextStyle(fontFeatureSettings = "tnum")
+                    )
+                }
             }
         }
     }

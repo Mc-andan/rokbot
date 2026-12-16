@@ -9,12 +9,17 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -26,8 +31,11 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import dev.rokbot.app.R
 import dev.rokbot.app.ui.theme.LocalReducedMotion
 import dev.rokbot.app.ui.theme.RokBotPalette
 import dev.rokbot.design.tokens.RokBotLogoAnimation
@@ -189,15 +197,30 @@ fun RokBotLivingLogo(
             val tileTop = cy - tileSize / 2f
             val tileRadius = tileSize * 0.29f
 
-            // Warm-porcelain ceramic squircle badge (Option C "Pebble Spark")
+            // Subtle outer ambient shadow under the warm-porcelain squircle
+            drawRoundRect(
+                brush = Brush.radialGradient(
+                    colors = listOf(
+                        Color.Black.copy(alpha = if (colors.isDark) 0.34f else 0.14f),
+                        Color.Transparent
+                    ),
+                    center = Offset(cx + s * 0.014f, cy + s * 0.032f),
+                    radius = tileSize * 0.62f
+                ),
+                topLeft = Offset(tileLeft - s * 0.02f, tileTop + s * 0.015f),
+                size = Size(tileSize + s * 0.04f, tileSize + s * 0.04f),
+                cornerRadius = CornerRadius(tileRadius, tileRadius)
+            )
+
+            // Warm-porcelain ceramic squircle badge (3D Pebble Spark)
             val tileBrush = Brush.linearGradient(
                 colors = if (colors.isDark) {
-                    listOf(Color(0xFFF6F2E8), Color(0xFFE6DFD0))
+                    listOf(Color(0xFFF6F2E8), Color(0xFFE7DFCF), Color(0xFFDCD3C0))
                 } else {
-                    listOf(Color(0xFFFDFBF6), Color(0xFFF1ECE1))
+                    listOf(Color(0xFFFDFBF5), Color(0xFFF4EFE4), Color(0xFFE9E2D3))
                 },
-                start = Offset(tileLeft + tileSize * 0.28f, tileTop - tileSize * 0.10f),
-                end = Offset(tileLeft + tileSize * 0.72f, tileTop + tileSize * 1.10f)
+                start = Offset(tileLeft + tileSize * 0.15f, tileTop - tileSize * 0.05f),
+                end = Offset(tileLeft + tileSize * 0.85f, tileTop + tileSize * 1.05f)
             )
             drawRoundRect(
                 brush = tileBrush,
@@ -205,35 +228,100 @@ fun RokBotLivingLogo(
                 size = Size(tileSize, tileSize),
                 cornerRadius = CornerRadius(tileRadius, tileRadius)
             )
+            // Inner top-left catch-light bevel + outer rim edge
             drawRoundRect(
-                color = if (colors.isDark) {
-                    Color(0xFF0A84FF).copy(alpha = 0.22f)
-                } else {
-                    Color(0xFF1F1E1B).copy(alpha = 0.10f)
-                },
+                brush = Brush.linearGradient(
+                    colors = listOf(
+                        Color.White.copy(alpha = 0.82f),
+                        Color.Transparent,
+                        Color(0xFF1F1E1B).copy(alpha = 0.12f)
+                    ),
+                    start = Offset(tileLeft, tileTop),
+                    end = Offset(tileLeft + tileSize, tileTop + tileSize)
+                ),
                 topLeft = Offset(tileLeft, tileTop),
                 size = Size(tileSize, tileSize),
                 cornerRadius = CornerRadius(tileRadius, tileRadius),
-                style = Stroke(width = (tileSize * 0.010f).coerceAtLeast(1f))
+                style = Stroke(width = (tileSize * 0.022f).coerceAtLeast(1.2f))
             )
 
-            // Smooth tactile obsidian pebble chassis + right-leaning eyes + cobalt shoulder spark
-            val chassisScale = (tileSize / 1024f) * 0.80f
-            val chassisOffX = cx - 512f * chassisScale
-            val chassisOffY = cy - 512f * chassisScale
-            val chassisPath = buildRokBotChassisPath(chassisScale, chassisOffX, chassisOffY)
+            // Concave warm-porcelain dish recessed inside the tile
+            val dishRadius = tileSize * 0.39f
+            drawCircle(
+                brush = Brush.linearGradient(
+                    colors = listOf(
+                        Color(0xFFD4CBB8).copy(alpha = 0.85f),
+                        Color(0xFFEEE8DA),
+                        Color(0xFFFDFBF6)
+                    ),
+                    start = Offset(cx - dishRadius, cy - dishRadius),
+                    end = Offset(cx + dishRadius, cy + dishRadius)
+                ),
+                radius = dishRadius,
+                center = Offset(cx, cy)
+            )
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(
+                        Color(0xFFF8F4EA),
+                        Color(0xFFEDE6D8),
+                        Color(0xFFDCD3C1)
+                    ),
+                    center = Offset(cx + dishRadius * 0.14f, cy + dishRadius * 0.16f),
+                    radius = dishRadius * 0.96f
+                ),
+                radius = dishRadius * 0.92f,
+                center = Offset(cx, cy)
+            )
 
-            val chassisBrush = Brush.verticalGradient(
-                colors = listOf(Color(0xFF34363C), Color(0xFF151619)),
-                startY = chassisOffY + 172f * chassisScale,
-                endY = chassisOffY + 872f * chassisScale
+            // High-relief 3D matte-obsidian pebble + cast shadow + deeply recessed eyes + sapphire bead
+            val chassisScale = (tileSize / 1024f) * 0.74f
+            val chassisOffX = cx - 512f * chassisScale
+            val chassisOffY = cy - 504f * chassisScale
+            val shadowPath = buildRokBotChassisPath(
+                chassisScale * 1.03f,
+                chassisOffX + s * 0.016f,
+                chassisOffY + s * 0.028f
+            )
+            drawPath(
+                path = shadowPath,
+                color = Color(0xFF1A1814).copy(alpha = 0.24f)
+            )
+            val contactShadowPath = buildRokBotChassisPath(
+                chassisScale * 1.01f,
+                chassisOffX + s * 0.008f,
+                chassisOffY + s * 0.014f
+            )
+            drawPath(
+                path = contactShadowPath,
+                color = Color(0xFF141210).copy(alpha = 0.34f)
+            )
+
+            val chassisPath = buildRokBotChassisPath(chassisScale, chassisOffX, chassisOffY)
+            val chassisBrush = Brush.radialGradient(
+                colors = listOf(
+                    Color(0xFF4C5059),
+                    Color(0xFF2B2D33),
+                    Color(0xFF17181C),
+                    Color(0xFF0E0F12)
+                ),
+                center = Offset(chassisOffX + 410f * chassisScale, chassisOffY + 365f * chassisScale),
+                radius = 520f * chassisScale
             )
             drawPath(path = chassisPath, brush = chassisBrush)
             drawPath(
                 path = chassisPath,
-                color = Color(0xFF3D4047),
+                brush = Brush.linearGradient(
+                    colors = listOf(
+                        Color(0xFF6B707C).copy(alpha = 0.72f),
+                        Color(0xFF25272C).copy(alpha = 0.35f),
+                        Color(0xFF5D574C).copy(alpha = 0.42f)
+                    ),
+                    start = Offset(chassisOffX + 180f * chassisScale, chassisOffY + 180f * chassisScale),
+                    end = Offset(chassisOffX + 840f * chassisScale, chassisOffY + 860f * chassisScale)
+                ),
                 style = Stroke(
-                    width = (18f * chassisScale).coerceAtLeast(1.2f),
+                    width = (14f * chassisScale).coerceAtLeast(1.1f),
                     join = StrokeJoin.Round
                 )
             )
@@ -258,11 +346,23 @@ fun RokBotLivingLogo(
             } else 0f
 
             val eyeColor = if (state == RokBotLogoState.ERROR) Color(0xFFFEE2E2) else Color(0xFFFFFAF0)
-            val eyeW = 120f * chassisScale
-            val eyeH = 264f * chassisScale * blinkScaleY
+            val eyeW = 114f * chassisScale
+            val eyeH = 252f * chassisScale * blinkScaleY
+            val wellPadW = 24f * chassisScale
+            val wellPadH = 24f * chassisScale * blinkScaleY
 
             val leftPivot = Offset(chassisOffX + 392f * chassisScale + gazeX, chassisOffY + 522f * chassisScale + gazeY)
             rotate(degrees = 18f, pivot = leftPivot) {
+                drawRoundRect(
+                    brush = Brush.linearGradient(
+                        colors = listOf(Color(0xFF07080A), Color(0xFF423B32)),
+                        start = Offset(leftPivot.x - eyeW / 2f, leftPivot.y - eyeH / 2f),
+                        end = Offset(leftPivot.x + eyeW / 2f, leftPivot.y + eyeH / 2f)
+                    ),
+                    topLeft = Offset(leftPivot.x - (eyeW + wellPadW) / 2f, leftPivot.y - (eyeH + wellPadH) / 2f),
+                    size = Size(eyeW + wellPadW, eyeH + wellPadH),
+                    cornerRadius = CornerRadius((eyeW + wellPadW) / 2f, (eyeW + wellPadW) / 2f)
+                )
                 drawRoundRect(
                     color = eyeColor,
                     topLeft = Offset(leftPivot.x - eyeW / 2f, leftPivot.y - eyeH / 2f),
@@ -274,6 +374,16 @@ fun RokBotLivingLogo(
             val rightPivot = Offset(chassisOffX + 632f * chassisScale + gazeX, chassisOffY + 522f * chassisScale + gazeY)
             rotate(degrees = 18f, pivot = rightPivot) {
                 drawRoundRect(
+                    brush = Brush.linearGradient(
+                        colors = listOf(Color(0xFF07080A), Color(0xFF423B32)),
+                        start = Offset(rightPivot.x - eyeW / 2f, rightPivot.y - eyeH / 2f),
+                        end = Offset(rightPivot.x + eyeW / 2f, rightPivot.y + eyeH / 2f)
+                    ),
+                    topLeft = Offset(rightPivot.x - (eyeW + wellPadW) / 2f, rightPivot.y - (eyeH + wellPadH) / 2f),
+                    size = Size(eyeW + wellPadW, eyeH + wellPadH),
+                    cornerRadius = CornerRadius((eyeW + wellPadW) / 2f, (eyeW + wellPadW) / 2f)
+                )
+                drawRoundRect(
                     color = eyeColor,
                     topLeft = Offset(rightPivot.x - eyeW / 2f, rightPivot.y - eyeH / 2f),
                     size = Size(eyeW, eyeH),
@@ -281,19 +391,36 @@ fun RokBotLivingLogo(
                 )
             }
 
-            // Cobalt-blue status spark at upper-right shoulder (852, 182) with subtle pulse
-            val beaconCenter = Offset(chassisOffX + 852f * chassisScale, chassisOffY + 182f * chassisScale)
+            // 3D Cobalt-sapphire glass cabochon droplet at upper-right shoulder + caustic shadow
+            val beaconCenter = Offset(chassisOffX + 860f * chassisScale, chassisOffY + 178f * chassisScale)
             val beaconPulse = if (reducedMotion) 1f else 1f + sin(phase * 1.5f) * 0.14f
-            val beaconRadius = 46f * chassisScale * beaconPulse
+            val beaconRadius = 52f * chassisScale * beaconPulse
             drawCircle(
-                color = beaconAccent.copy(alpha = 0.28f),
-                radius = beaconRadius * 1.50f,
+                brush = Brush.radialGradient(
+                    colors = listOf(beaconAccent.copy(alpha = 0.45f), Color.Transparent),
+                    center = Offset(beaconCenter.x + beaconRadius * 0.30f, beaconCenter.y + beaconRadius * 0.38f),
+                    radius = beaconRadius * 1.65f
+                ),
+                radius = beaconRadius * 1.65f,
+                center = Offset(beaconCenter.x + beaconRadius * 0.30f, beaconCenter.y + beaconRadius * 0.38f)
+            )
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(
+                        Color(0xFF8BE3FF),
+                        beaconAccent,
+                        Color(0xFF0045A8)
+                    ),
+                    center = Offset(beaconCenter.x - beaconRadius * 0.28f, beaconCenter.y - beaconRadius * 0.28f),
+                    radius = beaconRadius * 1.35f
+                ),
+                radius = beaconRadius,
                 center = beaconCenter
             )
             drawCircle(
-                color = beaconAccent,
-                radius = beaconRadius,
-                center = beaconCenter
+                color = Color.White.copy(alpha = 0.78f),
+                radius = beaconRadius * 0.26f,
+                center = Offset(beaconCenter.x - beaconRadius * 0.32f, beaconCenter.y - beaconRadius * 0.32f)
             )
         }
     }
@@ -308,82 +435,29 @@ fun RokBotMascotTile(
     size: Dp,
     modifier: Modifier = Modifier
 ) {
-    Canvas(modifier = modifier.size(size)) {
-        val tileSize = this.size.minDimension
-        val cx = this.size.width / 2f
-        val cy = this.size.height / 2f
-        val tileLeft = cx - tileSize / 2f
-        val tileTop = cy - tileSize / 2f
-        val tileRadius = tileSize * 0.29f
-
-        val tileBrush = Brush.linearGradient(
-            colors = if (isDark) {
-                listOf(Color(0xFFF6F2E8), Color(0xFFE6DFD0))
-            } else {
-                listOf(Color(0xFFFDFBF6), Color(0xFFF1ECE1))
-            },
-            start = Offset(tileLeft + tileSize * 0.28f, tileTop - tileSize * 0.10f),
-            end = Offset(tileLeft + tileSize * 0.72f, tileTop + tileSize * 1.10f)
-        )
-        drawRoundRect(
-            brush = tileBrush,
-            topLeft = Offset(tileLeft, tileTop),
-            size = Size(tileSize, tileSize),
-            cornerRadius = CornerRadius(tileRadius, tileRadius)
-        )
-        drawRoundRect(
-            color = if (isDark) Color(0xFF0A84FF).copy(alpha = 0.22f) else Color(0xFF1F1E1B).copy(alpha = 0.10f),
-            topLeft = Offset(tileLeft, tileTop),
-            size = Size(tileSize, tileSize),
-            cornerRadius = CornerRadius(tileRadius, tileRadius),
-            style = Stroke(width = (tileSize * 0.012f).coerceAtLeast(1f))
-        )
-
-        val chassisScale = (tileSize / 1024f) * 0.78f
-        val chassisOffX = cx - 512f * chassisScale
-        val chassisOffY = cy - 512f * chassisScale
-        val chassisPath = buildRokBotChassisPath(chassisScale, chassisOffX, chassisOffY)
-        val chassisBrush = Brush.verticalGradient(
-            colors = listOf(Color(0xFF34363C), Color(0xFF151619)),
-            startY = chassisOffY + 172f * chassisScale,
-            endY = chassisOffY + 872f * chassisScale
-        )
-        drawPath(path = chassisPath, brush = chassisBrush)
-        drawPath(
-            path = chassisPath,
-            color = Color(0xFF3D4047),
-            style = Stroke(width = (18f * chassisScale).coerceAtLeast(1f), join = StrokeJoin.Round)
-        )
-
-        val eyeW = 120f * chassisScale
-        val eyeH = 264f * chassisScale
-        val eyeColor = Color(0xFFFFFAF0)
-
-        val leftPivot = Offset(chassisOffX + 392f * chassisScale, chassisOffY + 522f * chassisScale)
-        rotate(degrees = 18f, pivot = leftPivot) {
-            drawRoundRect(
-                color = eyeColor,
-                topLeft = Offset(leftPivot.x - eyeW / 2f, leftPivot.y - eyeH / 2f),
-                size = Size(eyeW, eyeH),
-                cornerRadius = CornerRadius(eyeW / 2f, eyeW / 2f)
+    val tileShape = RoundedCornerShape(percent = 29)
+    Image(
+        painter = painterResource(id = R.drawable.rokbot_logo_3d),
+        contentDescription = null,
+        contentScale = ContentScale.Crop,
+        modifier = modifier
+            .size(size)
+            .shadow(
+                elevation = if (isDark) 8.dp else 4.dp,
+                shape = tileShape,
+                ambientColor = Color.Black.copy(alpha = if (isDark) 0.45f else 0.18f),
+                spotColor = Color.Black.copy(alpha = if (isDark) 0.45f else 0.18f)
             )
-        }
-
-        val rightPivot = Offset(chassisOffX + 632f * chassisScale, chassisOffY + 522f * chassisScale)
-        rotate(degrees = 18f, pivot = rightPivot) {
-            drawRoundRect(
-                color = eyeColor,
-                topLeft = Offset(rightPivot.x - eyeW / 2f, rightPivot.y - eyeH / 2f),
-                size = Size(eyeW, eyeH),
-                cornerRadius = CornerRadius(eyeW / 2f, eyeW / 2f)
+            .clip(tileShape)
+            .border(
+                width = 1.dp,
+                brush = Brush.linearGradient(
+                    colors = listOf(
+                        Color.White.copy(alpha = 0.55f),
+                        Color(0xFF1F1E1B).copy(alpha = 0.10f)
+                    )
+                ),
+                shape = tileShape
             )
-        }
-
-        val beaconCenter = Offset(chassisOffX + 852f * chassisScale, chassisOffY + 182f * chassisScale)
-        drawCircle(
-            color = Color(0xFF0A84FF),
-            radius = 46f * chassisScale,
-            center = beaconCenter
-        )
-    }
+    )
 }

@@ -120,7 +120,7 @@ fun VoiceCallReceiptBubble(
             },
             interactionSource = cardInteraction,
             shape = RoundedCornerShape(12.dp),
-            color = if (cardPressed) colors.bgSurface2.copy(alpha = 0.75f) else Color.Transparent,
+            color = if (cardPressed) colors.bgSurface2.copy(alpha = 0.72f) else Color.Transparent,
             border = null,
             shadowElevation = 0.dp,
             tonalElevation = 0.dp,
@@ -129,38 +129,33 @@ fun VoiceCallReceiptBubble(
                 .alpha(if (cardPressed) 0.70f else 1f)
         ) {
             Row(
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.PhoneInTalk,
+                    imageVector = Icons.Rounded.GraphicEq,
                     contentDescription = null,
-                    tint = colors.textMuted,
-                    modifier = Modifier.size(14.dp)
+                    tint = colors.textSecondary,
+                    modifier = Modifier.size(13.dp)
                 )
                 Text(
                     text = summaryLabel,
                     color = colors.textSecondary,
                     fontSize = 13.sp,
-                    fontWeight = FontWeight.Medium,
+                    fontWeight = FontWeight.Normal,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false)
+                    overflow = TextOverflow.Ellipsis
                 )
-                Text(
-                    text = "· $durationText",
-                    color = colors.textMuted,
-                    fontSize = 12.5.sp,
-                    style = TextStyle(fontFeatureSettings = "tnum"),
-                    maxLines = 1
-                )
-                Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                    contentDescription = null,
-                    tint = colors.textMuted.copy(alpha = 0.65f),
-                    modifier = Modifier.size(14.dp)
-                )
+                if (durationText.isNotBlank()) {
+                    Text(
+                        text = "· $durationText",
+                        color = colors.textMuted,
+                        fontSize = 13.sp,
+                        style = TextStyle(fontFeatureSettings = "tnum"),
+                        maxLines = 1
+                    )
+                }
             }
         }
     }
@@ -700,27 +695,31 @@ private fun TurnReplayButton(
     }
 }
 
-private val VOICE_SUMMARY_DURATION_SUFFIX = Regex("""\s*[(\（]\s*(?:\d+\s*[hms分秒]+\s*)+\s*[)\）]\s*$""", RegexOption.IGNORE_CASE)
-
+@Suppress("UNUSED_PARAMETER")
 internal fun formatVoiceCallReceiptLabel(
     rawSummary: String?,
     firstTurnText: String?,
     durationMs: Long,
     isZh: Boolean
 ): Pair<String, String> {
-    val durationText = formatVoiceCallDuration(durationMs, isZh)
-    val cleanedSummary = rawSummary
-        ?.trim()
-        ?.replace(VOICE_SUMMARY_DURATION_SUFFIX, "")
-        ?.trim()
-        ?.takeIf { it.isNotBlank() }
-    val label = when {
-        cleanedSummary == null -> firstTurnText?.takeIf { it.isNotBlank() } ?: if (isZh) "语音通话" else "Voice call"
-        cleanedSummary.equals("Voice call", ignoreCase = true) || cleanedSummary == "语音通话" ->
-            if (isZh) "语音通话" else "Voice call"
-        else -> cleanedSummary
+    if (durationMs <= 0L) {
+        return (if (isZh) "语音通话未接通" else "Voice chat failed") to ""
     }
-    return label to durationText
+    val label = if (isZh) "语音通话" else "Voice chat"
+    return label to formatVoiceCallDurationClock(durationMs)
+}
+
+internal fun formatVoiceCallDurationClock(durationMs: Long): String {
+    if (durationMs <= 0L) return ""
+    val totalSec = (durationMs / 1000L).coerceAtLeast(1L)
+    val hrs = totalSec / 3600L
+    val min = (totalSec % 3600L) / 60L
+    val sec = totalSec % 60L
+    return if (hrs > 0L) {
+        "%d:%02d:%02d".format(hrs, min, sec)
+    } else {
+        "%02d:%02d".format(min, sec)
+    }
 }
 
 fun formatVoiceCallDuration(durationMs: Long, isZh: Boolean): String {

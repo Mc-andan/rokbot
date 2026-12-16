@@ -75,9 +75,14 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
-private val APPROVAL_CODE_LIGHT = Color(0xFF007041)
-private val APPROVAL_CODE_DARK = Color(0xFF3FA266)
+private val APPROVAL_CODE_LIGHT = Color(0xFF2E8B57)
+private val APPROVAL_CODE_DARK = Color(0xFF4ADE80)
 private val APPROVAL_CAUTION_AMBER = Color(0xFFB77400)
+
+internal fun shouldShowApprovalExpandLink(codeText: String): Boolean {
+    if (codeText.isBlank()) return false
+    return codeText.lines().size > 3 || codeText.length > 130
+}
 
 /**
  * Pure state holder for [ApprovalCardView]'s AnswerLock concurrency guard:
@@ -220,13 +225,22 @@ fun ApprovalStackCard(
         val batchStatus = if (approvedCount == items.size) "approved" else "denied"
         val firstCard = items.first()
         val firstMeta = resolveApprovalSourceMeta(firstCard.approvalType, firstCard.connectorName)
+        val settledShape = SquircleShape(24.dp)
         Surface(
-            shape = SquircleShape(RokBotRadius.card),
-            color = colors.bgSurface2.copy(alpha = 0.55f),
+            shape = settledShape,
+            color = colors.bgCard,
             border = BorderStroke(RokBotSize.border, colors.borderSubtle),
             shadowElevation = 0.dp,
             tonalElevation = 0.dp,
-            modifier = modifier.fillMaxWidth()
+            modifier = modifier
+                .fillMaxWidth()
+                .then(
+                    if (!colors.isDark) {
+                        Modifier.rokBotSoftShadow(shapeRadiusDp = 24.dp, blurRadius = 22.dp, offsetY = 4.dp, alpha = 0.035f)
+                    } else {
+                        Modifier
+                    }
+                )
         ) {
             CardSettledRow(
                 title = tr(
@@ -404,8 +418,8 @@ fun ApprovalCardView(
     }
 
     Surface(
-        shape = SquircleShape(RokBotRadius.card),
-        color = if (isSettledNow) colors.bgSurface2.copy(alpha = 0.55f) else colors.bgCard,
+        shape = SquircleShape(24.dp),
+        color = colors.bgCard,
         border = BorderStroke(
             RokBotSize.border,
             if (isCaution && !isSettledNow) APPROVAL_CAUTION_AMBER.copy(alpha = 0.45f) else colors.borderSubtle
@@ -414,6 +428,13 @@ fun ApprovalCardView(
         tonalElevation = 0.dp,
         modifier = modifier
             .fillMaxWidth()
+            .then(
+                if (!colors.isDark) {
+                    Modifier.rokBotSoftShadow(shapeRadiusDp = 24.dp, blurRadius = 22.dp, offsetY = 4.dp, alpha = 0.035f)
+                } else {
+                    Modifier
+                }
+            )
             .animateContentSize(animationSpec = tween(260, easing = FastOutSlowInEasing))
     ) {
         AnimatedContent(
@@ -436,20 +457,28 @@ fun ApprovalCardView(
                     }
                 )
             } else {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    // Header: 24x24 source icon + dynamic label + countdown
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    // Compact CardTitleBar: 20x20 source icon + 14sp source label + countdown
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 16.dp, end = 14.dp, top = 12.dp, bottom = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         Surface(
-                            shape = RoundedCornerShape(7.dp),
+                            shape = RoundedCornerShape(6.dp),
                             color = colors.bgSurface2,
-                            modifier = Modifier.size(24.dp)
+                            border = BorderStroke(RokBotSize.border, colors.borderSubtle),
+                            shadowElevation = 0.dp,
+                            tonalElevation = 0.dp,
+                            modifier = Modifier.size(20.dp)
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
                                     imageVector = sourceMeta.icon,
                                     contentDescription = null,
                                     tint = if (isCaution) APPROVAL_CAUTION_AMBER else colors.textPrimary,
-                                    modifier = Modifier.size(15.dp)
+                                    modifier = Modifier.size(13.dp)
                                 )
                             }
                         }
@@ -457,7 +486,7 @@ fun ApprovalCardView(
                         Text(
                             text = tr(sourceMeta.labelZh, sourceMeta.labelEn),
                             color = colors.textSecondary,
-                            fontSize = 13.sp,
+                            fontSize = 14.sp,
                             fontWeight = FontWeight.Medium,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -476,103 +505,114 @@ fun ApprovalCardView(
                         }
                     }
 
-                    Spacer(Modifier.height(10.dp))
-                    Text(
-                        text = displayTitle,
-                        color = colors.textPrimary,
-                        fontSize = 17.sp,
-                        fontWeight = FontWeight.Bold,
-                        lineHeight = 22.sp
-                    )
-                    val subtitleText = item.subtitle?.takeIf { it.isNotBlank() } ?: item.reason?.takeIf { it.isNotBlank() }
-                    if (!subtitleText.isNullOrBlank()) {
-                        Spacer(Modifier.height(4.dp))
+                    // Compact CardHeader
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 2.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
                         Text(
-                            text = subtitleText,
-                            color = colors.textSecondary,
-                            fontSize = 13.5.sp,
-                            lineHeight = 19.sp
+                            text = displayTitle,
+                            color = colors.textPrimary,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            lineHeight = 22.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
                         )
-                    }
-
-                    // Collapsible ApprovalDetails toggle + code box (no inline SelectionContainer)
-                    if (codeText.isNotBlank()) {
-                        Spacer(Modifier.height(10.dp))
-                        var detailsExpanded by remember(item.entryId) { mutableStateOf(true) }
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    haptics.tick()
-                                    detailsExpanded = !detailsExpanded
-                                }
-                                .padding(vertical = 2.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
+                        val subtitleText = (item.subtitle?.takeIf { it.isNotBlank() }
+                            ?: item.reason?.takeIf { it.isNotBlank() })
+                            ?.takeIf { sub ->
+                                !sub.equals(displayTitle, ignoreCase = true) &&
+                                    !sub.equals(codeText, ignoreCase = true)
+                            }
+                        if (!subtitleText.isNullOrBlank()) {
                             Text(
-                                text = tr("详情", "Details"),
-                                color = colors.textMuted,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            Spacer(Modifier.width(4.dp))
-                            Icon(
-                                imageVector = if (detailsExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                                contentDescription = null,
-                                tint = colors.textMuted,
-                                modifier = Modifier.size(16.dp)
+                                text = subtitleText,
+                                color = colors.textSecondary,
+                                fontSize = 13.5.sp,
+                                lineHeight = 18.sp,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
-                        androidx.compose.animation.AnimatedVisibility(visible = detailsExpanded) {
-                            val codeColor = if (colors.isDark) APPROVAL_CODE_DARK else APPROVAL_CODE_LIGHT
-                            val markerColor = colors.textMuted.copy(alpha = 0.7f)
-                            val annotatedCode = remember(codeText, codeColor, markerColor) {
-                                buildVisibleWhitespaceCode(codeText, codeColor, markerColor)
-                            }
-                            Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = colors.bgSurface2,
-                                border = BorderStroke(RokBotSize.border, colors.border),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(top = 6.dp)
-                            ) {
-                                Box(modifier = Modifier.fillMaxWidth()) {
-                                    Text(
-                                        text = annotatedCode,
-                                        fontFamily = FontFamily.Monospace,
-                                        fontSize = 13.sp,
-                                        lineHeight = 19.sp,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(start = 12.dp, end = 40.dp, top = 10.dp, bottom = 10.dp)
+                    }
+
+                    // Compact ConsentTextBlock (max 3 lines, tap for ApprovalDetailSheet)
+                    if (codeText.isNotBlank()) {
+                        val codeColor = if (colors.isDark) APPROVAL_CODE_DARK else APPROVAL_CODE_LIGHT
+                        val markerColor = colors.textMuted.copy(alpha = 0.7f)
+                        val annotatedCode = remember(codeText, codeColor, markerColor) {
+                            buildVisibleWhitespaceCode(codeText, codeColor, markerColor)
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = colors.bgSurface2,
+                            border = BorderStroke(RokBotSize.border, colors.borderSubtle),
+                            shadowElevation = 0.dp,
+                            tonalElevation = 0.dp,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp)
+                                .padding(top = 6.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable {
+                                    haptics.tick()
+                                    showDetailSheet = true
+                                }
+                        ) {
+                            Box(modifier = Modifier.fillMaxWidth()) {
+                                Text(
+                                    text = annotatedCode,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 13.sp,
+                                    lineHeight = 18.sp,
+                                    maxLines = 3,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(start = 12.dp, end = 36.dp, top = 8.dp, bottom = 8.dp)
+                                )
+                                IconButton(
+                                    onClick = {
+                                        haptics.tick()
+                                        copyToClipboard(context, codeText)
+                                        Toast.makeText(context, if (isZh) "已复制" else "Copied", Toast.LENGTH_SHORT).show()
+                                    },
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .padding(2.dp)
+                                        .size(30.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.ContentCopy,
+                                        contentDescription = tr("复制", "Copy"),
+                                        tint = colors.textMuted,
+                                        modifier = Modifier.size(14.dp)
                                     )
-                                    IconButton(
-                                        onClick = {
-                                            haptics.tick()
-                                            copyToClipboard(context, codeText)
-                                            Toast.makeText(context, if (isZh) "已复制" else "Copied", Toast.LENGTH_SHORT).show()
-                                        },
-                                        modifier = Modifier
-                                            .align(Alignment.TopEnd)
-                                            .padding(2.dp)
-                                            .size(32.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.ContentCopy,
-                                            contentDescription = tr("复制", "Copy"),
-                                            tint = colors.textMuted,
-                                            modifier = Modifier.size(15.dp)
-                                        )
-                                    }
                                 }
                             }
+                        }
+                        if (shouldShowApprovalExpandLink(codeText)) {
+                            Text(
+                                text = tr("查看完整内容 ›", "Show full details ›"),
+                                color = colors.textMuted,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier
+                                    .padding(horizontal = 16.dp)
+                                    .padding(top = 4.dp)
+                                    .clickable {
+                                        haptics.tick()
+                                        showDetailSheet = true
+                                    }
+                            )
                         }
                     }
 
                     // Credential-request secret input
                     if (item.isCredentialRequest || item.approvalType == "credential-request") {
-                        Spacer(Modifier.height(10.dp))
                         OutlinedTextField(
                             value = secretInput,
                             onValueChange = { secretInput = it },
@@ -596,7 +636,10 @@ fun ApprovalCardView(
                                     )
                                 }
                             },
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp)
+                                .padding(top = 8.dp)
                         )
                     }
 
@@ -604,8 +647,11 @@ fun ApprovalCardView(
                     val cautionDisplay = item.cautionText?.takeIf { it.isNotBlank() }
                         ?: if (isCaution) tr("此操作具有较高权限影响，请确认命令内容。", "This action carries elevated impact. Verify carefully before allowing.") else null
                     if (!cautionDisplay.isNullOrBlank()) {
-                        Spacer(Modifier.height(8.dp))
                         Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp)
+                                .padding(top = 6.dp),
                             verticalAlignment = Alignment.Top,
                             horizontalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
@@ -621,7 +667,9 @@ fun ApprovalCardView(
                                 text = cautionDisplay,
                                 color = APPROVAL_CAUTION_AMBER,
                                 fontSize = 12.sp,
-                                lineHeight = 16.sp
+                                lineHeight = 16.sp,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
@@ -631,7 +679,8 @@ fun ApprovalCardView(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(top = 10.dp)
+                                .padding(horizontal = 16.dp)
+                                .padding(top = 8.dp)
                                 .clip(RoundedCornerShape(10.dp))
                                 .background(colors.danger.copy(alpha = 0.12f))
                                 .padding(horizontal = 10.dp, vertical = 7.dp),
@@ -657,8 +706,6 @@ fun ApprovalCardView(
                         }
                     }
 
-                    Spacer(Modifier.height(14.dp))
-
                     val isComputerApproval = item.approvalType == "cookie-origin-approval" ||
                         item.approvalType == "forever-box-handoff" ||
                         item.toolName?.contains("computer", ignoreCase = true) == true ||
@@ -673,7 +720,8 @@ fun ApprovalCardView(
                             border = BorderStroke(RokBotSize.border, colors.border),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(bottom = 8.dp)
+                                .padding(horizontal = 16.dp)
+                                .padding(top = 8.dp)
                                 .height(34.dp),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp)
                         ) {
@@ -683,10 +731,15 @@ fun ApprovalCardView(
                         }
                     }
 
-                    // Action Bar: adaptive inline (34.dp) vs narrow stacked (38.dp full-width)
-                    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                    // Compact CardActions bar
+                    BoxWithConstraints(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp)
+                            .padding(top = 10.dp, bottom = 14.dp)
+                    ) {
                         val isNarrow = maxWidth < 290.dp
-                        val btnHeight = if (isNarrow) 38.dp else 34.dp
+                        val btnHeight = 34.dp
                         val primaryTint = if (isCaution) APPROVAL_CAUTION_AMBER else colors.accent
                         val primaryOnTint = if (isCaution) Color.White else colors.accentText
 
@@ -757,7 +810,7 @@ fun ApprovalCardView(
                                     StackPagerLeadingSlot(pager = stackPager)
                                 }
                                 CardSplitAction(
-                                    primaryLabel = tr("允许一次", "Allow once"),
+                                    primaryLabel = tr("允许", "Allow"),
                                     height = btnHeight,
                                     fillMaxWidth = true,
                                     primaryBg = primaryTint,
@@ -793,7 +846,7 @@ fun ApprovalCardView(
                                 )
                                 Spacer(Modifier.width(8.dp))
                                 CardSplitAction(
-                                    primaryLabel = tr("允许一次", "Allow once"),
+                                    primaryLabel = tr("允许", "Allow"),
                                     height = btnHeight,
                                     fillMaxWidth = false,
                                     primaryBg = primaryTint,
@@ -841,10 +894,12 @@ private fun GhostDenyButton(
         enabled = !answerLock.isLocked,
         interactionSource = interaction,
         shape = RoundedCornerShape(RokBotRadius.pill),
-        color = colors.bgSurface2,
+        color = if (pressed) colors.bgSurface2 else Color.Transparent,
+        shadowElevation = 0.dp,
+        tonalElevation = 0.dp,
         modifier = modifier
             .height(height)
-            .alpha(answerLock.buttonAlpha("deny") * if (pressed) 0.70f else 1f)
+            .alpha(answerLock.buttonAlpha("deny") * if (pressed) 0.72f else 1f)
     ) {
         Box(
             modifier = Modifier.padding(horizontal = 14.dp),
@@ -854,8 +909,8 @@ private fun GhostDenyButton(
                 CircularProgressIndicator(color = colors.textPrimary, strokeWidth = 2.dp, modifier = Modifier.size(14.dp))
             } else {
                 Text(
-                    text = tr("拒绝", "Deny"),
-                    color = colors.textPrimary,
+                    text = tr("暂不", "Not now"),
+                    color = colors.textSecondary,
                     fontSize = 13.5.sp,
                     fontWeight = FontWeight.Medium,
                     maxLines = 1
@@ -1187,34 +1242,37 @@ fun CardSettledRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .alpha(if (pressed) 0.70f else 1f)
+            .alpha(if (pressed) 0.65f else 1f)
             .clickable(
                 interactionSource = interaction,
                 indication = LocalIndication.current,
                 onClick = onClick
             )
-            .padding(horizontal = 12.dp, vertical = 10.dp),
+            .padding(start = 16.dp, end = 14.dp, top = 12.dp, bottom = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Box(
-            modifier = Modifier
-                .size(26.dp)
-                .clip(CircleShape)
-                .background(colors.bgPaper),
-            contentAlignment = Alignment.Center
+        Surface(
+            shape = RoundedCornerShape(6.dp),
+            color = colors.bgSurface2,
+            border = BorderStroke(RokBotSize.border, colors.borderSubtle),
+            shadowElevation = 0.dp,
+            tonalElevation = 0.dp,
+            modifier = Modifier.size(20.dp)
         ) {
-            Icon(
-                imageVector = icon ?: if (status == "approved") Icons.Rounded.CheckCircle else Icons.Rounded.Block,
-                contentDescription = null,
-                tint = if (status == "approved") colors.success else colors.textMuted,
-                modifier = Modifier.size(15.dp)
-            )
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = icon ?: if (status == "approved") Icons.Rounded.CheckCircle else Icons.Rounded.Block,
+                    contentDescription = null,
+                    tint = if (status == "approved") colors.success else colors.textMuted,
+                    modifier = Modifier.size(13.dp)
+                )
+            }
         }
-        Spacer(Modifier.width(10.dp))
+        Spacer(Modifier.width(8.dp))
         Text(
             text = title,
             color = colors.textPrimary,
-            fontSize = 13.5.sp,
+            fontSize = 14.5.sp,
             fontWeight = FontWeight.Medium,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -1224,15 +1282,16 @@ fun CardSettledRow(
         Text(
             text = label,
             color = colors.textMuted,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.Medium
+            fontSize = 14.sp,
+            fontWeight = FontWeight.Normal,
+            maxLines = 1
         )
         Spacer(Modifier.width(4.dp))
         Icon(
             imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
             contentDescription = tr("查看详情", "Details"),
             tint = colors.textMuted,
-            modifier = Modifier.size(15.dp)
+            modifier = Modifier.size(16.dp)
         )
     }
 }

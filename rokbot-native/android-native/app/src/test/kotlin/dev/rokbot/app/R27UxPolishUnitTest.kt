@@ -6,6 +6,7 @@ import dev.rokbot.app.data.repo.TranscriptNormalizer
 import dev.rokbot.app.data.repo.sanitizeAgentReadState
 import dev.rokbot.app.ui.chat.VoiceCallPhase
 import dev.rokbot.app.ui.chat.VoiceCallSessionController
+import dev.rokbot.app.ui.home.computeHomeElasticOverscrollPx
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -103,5 +104,20 @@ class R27UxPolishUnitTest {
 
         controller.clearSession()
         assertFalse(controller.shouldShowMinimizedButton())
+    }
+
+    @Test
+    fun computeHomeElasticOverscrollPx_isSymmetricMonotonicAndBounded() {
+        assertEquals(0f, computeHomeElasticOverscrollPx(0f), 0.001f)
+
+        val p1 = computeHomeElasticOverscrollPx(120f, maxOffsetPx = 320f, resistancePx = 620f)
+        val p2 = computeHomeElasticOverscrollPx(400f, maxOffsetPx = 320f, resistancePx = 620f)
+        val p3 = computeHomeElasticOverscrollPx(4000f, maxOffsetPx = 320f, resistancePx = 620f)
+
+        assertTrue(p1 > 0f && p1 < p2 && p2 < p3)
+        assertTrue(p3 < 320f)
+
+        val n1 = computeHomeElasticOverscrollPx(-120f, maxOffsetPx = 320f, resistancePx = 620f)
+        assertEquals(-p1, n1, 0.001f)
     }
 }

@@ -31,6 +31,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.LocalIndication
+import androidx.compose.foundation.LocalOverscrollFactory
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -50,9 +51,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
-import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
-import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
@@ -67,9 +65,13 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
@@ -83,6 +85,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -135,6 +138,22 @@ private val HomeSwipeSpring = spring<Float>(
     dampingRatio = 34f / (2f * sqrt(300f)),
     stiffness = 300f
 )
+private val HomeElasticReboundSpring = spring<Float>(
+    dampingRatio = 0.72f,
+    stiffness = 340f
+)
+
+internal fun computeHomeElasticOverscrollPx(
+    rawPullPx: Float,
+    maxOffsetPx: Float = 320f,
+    resistancePx: Float = 620f
+): Float {
+    if (rawPullPx == 0f || maxOffsetPx <= 0f || resistancePx <= 0f) return 0f
+    val sign = if (rawPullPx > 0f) 1f else -1f
+    val mag = abs(rawPullPx)
+    return sign * maxOffsetPx * (1f - kotlin.math.exp((-mag / resistancePx).toDouble()).toFloat())
+}
+
 private val HOME_SWIPE_READ_BLUE = Color(0xFF0A84FF)
 private val HOME_SWIPE_HIDE_RED = Color(0xFFE5484D)
 
@@ -346,7 +365,6 @@ fun HomeScreen(
     var showImportTemplateSheet by remember { mutableStateOf(false) }
     var contextMenuRequest by remember { mutableStateOf<HomeContextMenuRequest?>(null) }
     var deleteConfirmAgent by remember { mutableStateOf<AgentSummary?>(null) }
-    var isPullRefreshing by remember { mutableStateOf(false) }
     var snackbarMessage by remember { mutableStateOf<String?>(null) }
     var activeToast by remember { mutableStateOf<Toast?>(null) }
     val voiceCallController = LocalVoiceCallController.current
@@ -517,44 +535,121 @@ fun HomeScreen(
             val bottomInset = maxOf(innerPadding.calculateBottomPadding(), navBottom) + 92.dp
 
             Box(modifier = Modifier.fillMaxSize()) {
-                val ptrState = rememberPullToRefreshState()
-                var ptrDetentFired by remember { mutableStateOf(false) }
-                LaunchedEffect(ptrState.distanceFraction, isPullRefreshing) {
-                    val crossed = ptrState.distanceFraction >= 1f
-                    if (crossed && !ptrDetentFired && !isPullRefreshing) {
-                        ptrDetentFired = true
-                        rbHaptics.tick()
-                    } else if (!crossed && ptrDetentFired) {
-                        ptrDetentFired = false
+                val density = LocalDensity.current
+                val reducedMotion = LocalReducedMotion.current
+                val maxOverscrollPx = with(density) { 120.dp.toPx() }
+                val resistancePx = with(density) { 220.dp.toPx() }
+                val silentRefreshThresholdPx = with(density) { 64.dp.toPx() }
+                val overscrollOffset = remember { Animatable(0f) }
+                var rawPullPx by remember { mutableFloatStateOf(0f) }
+                var reboundJob by remember { mutableStateOf<Job?>(null) }
+                var lastSilentRefreshAtMs by remember { mutableLongStateOf(0L) }
+                var silentRefreshDetentFired by remember { mutableStateOf(false) }
+
+                fun releaseElasticOverscroll() {
+                    if (rawPullPx == 0f && overscrollOffset.value == 0f) return
+                    val pulledDownPx = overscrollOffset.value
+                    rawPullPx = 0f
+                    silentRefreshDetentFired = false
+                    if (pulledDownPx >= silentRefreshThresholdPx) {
+                        val now = System.currentTimeMillis()
+                        if (now - lastSilentRefreshAtMs >= 3_000L) {
+                            lastSilentRefreshAtMs = now
+                            scope.launch { runCatching { repository.refreshHomeFromHost() } }
+                        }
+                    }
+                    reboundJob?.cancel()
+                    reboundJob = scope.launch {
+                        if (reducedMotion) {
+                            overscrollOffset.snapTo(0f)
+                        } else {
+                            overscrollOffset.animateTo(0f, HomeElasticReboundSpring)
+                        }
                     }
                 }
 
-                PullToRefreshBox(
-                    state = ptrState,
-                    isRefreshing = isPullRefreshing,
-                    onRefresh = {
-                        rbHaptics.selection()
-                        isPullRefreshing = true
-                        scope.launch {
-                            runCatching { repository.refreshHomeFromHost() }
-                                .onSuccess { rbHaptics.confirm() }
-                                .onFailure { rbHaptics.reject() }
-                            isPullRefreshing = false
+                val elasticNestedScroll = remember(maxOverscrollPx, resistancePx, silentRefreshThresholdPx, reducedMotion) {
+                    object : NestedScrollConnection {
+                        override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                            if (source != NestedScrollSource.UserInput || rawPullPx == 0f || available.y == 0f) {
+                                return Offset.Zero
+                            }
+                            // Only unwind active stretch when dragging back toward 0
+                            if ((rawPullPx > 0f && available.y < 0f) || (rawPullPx < 0f && available.y > 0f)) {
+                                reboundJob?.cancel()
+                                val prevRaw = rawPullPx
+                                val nextRaw = prevRaw + available.y
+                                val crossedZero = (prevRaw > 0f && nextRaw <= 0f) || (prevRaw < 0f && nextRaw >= 0f)
+                                val consumedY = if (crossedZero) -prevRaw else available.y
+                                rawPullPx = if (crossedZero) 0f else nextRaw
+                                val rubber = computeHomeElasticOverscrollPx(rawPullPx, maxOverscrollPx, resistancePx)
+                                scope.launch { overscrollOffset.snapTo(rubber) }
+                                return Offset(0f, consumedY)
+                            }
+                            return Offset.Zero
                         }
-                    },
-                    indicator = {
-                        PullToRefreshDefaults.Indicator(
-                            state = ptrState,
-                            isRefreshing = isPullRefreshing,
-                            modifier = Modifier
-                                .align(Alignment.TopCenter)
-                                .padding(top = headerTopInset)
-                        )
-                    },
-                    modifier = Modifier.fillMaxSize()
+
+                        override fun onPostScroll(
+                            consumed: Offset,
+                            available: Offset,
+                            source: NestedScrollSource
+                        ): Offset {
+                            if (source != NestedScrollSource.UserInput || available.y == 0f) {
+                                return Offset.Zero
+                            }
+                            reboundJob?.cancel()
+                            rawPullPx += available.y
+                            val rubber = computeHomeElasticOverscrollPx(rawPullPx, maxOverscrollPx, resistancePx)
+                            if (rubber >= silentRefreshThresholdPx && !silentRefreshDetentFired) {
+                                silentRefreshDetentFired = true
+                                rbHaptics.tick()
+                            } else if (rubber < silentRefreshThresholdPx && silentRefreshDetentFired) {
+                                silentRefreshDetentFired = false
+                            }
+                            scope.launch { overscrollOffset.snapTo(rubber) }
+                            return Offset(0f, available.y)
+                        }
+
+                        override suspend fun onPreFling(available: Velocity): Velocity {
+                            if (rawPullPx != 0f || overscrollOffset.value != 0f) {
+                                releaseElasticOverscroll()
+                                return available
+                            }
+                            return Velocity.Zero
+                        }
+                    }
+                }
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .nestedScroll(elasticNestedScroll)
+                        .pointerInput(Unit) {
+                            awaitEachGesture {
+                                awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Final)
+                                while (true) {
+                                    val event = awaitPointerEvent(PointerEventPass.Final)
+                                    if (event.changes.none { it.pressed }) {
+                                        releaseElasticOverscroll()
+                                        break
+                                    }
+                                }
+                            }
+                        }
                 ) {
-                    val visibleCount = computeHomeVisibleCount(pinnedAgents.size, grouped)
-                    when {
+                    val dy = overscrollOffset.value
+                    val elasticStretch = 1f + (abs(dy) / 2200f).coerceIn(0f, 0.055f)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                translationY = dy
+                                scaleY = elasticStretch
+                                transformOrigin = TransformOrigin(0.5f, if (dy >= 0f) 0f else 1f)
+                            }
+                    ) {
+                        val visibleCount = computeHomeVisibleCount(pinnedAgents.size, grouped)
+                        when {
                         visibleCount == 0 && isFiltered -> {
                             Column(
                                 modifier = Modifier
@@ -675,6 +770,7 @@ fun HomeScreen(
 
                         else -> {
                             Box(modifier = Modifier.fillMaxSize()) {
+                                CompositionLocalProvider(LocalOverscrollFactory provides null) {
                                 LazyColumn(
                                     state = listState,
                                     modifier = Modifier.fillMaxSize(),
@@ -1024,6 +1120,7 @@ fun HomeScreen(
                                         }
                                     }
                                 }
+                                }
 
                                 // Floating offscreen unread/attention jump pills
                                 UnreadJumpOverlay(
@@ -1040,6 +1137,7 @@ fun HomeScreen(
                                 )
                             }
                         }
+                    }
                     }
                 }
 

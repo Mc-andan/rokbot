@@ -320,6 +320,12 @@ export class HostServer {
     return `${proto}://${host}`;
   }
 
+  private getPublicOrigin(req: IncomingMessage): string {
+    const configured = process.env.ROKBOT_PUBLIC_URL?.trim().replace(/\/+$/, '');
+    if (configured) return configured;
+    return this.getOrigin(req);
+  }
+
   private applyCors(req: IncomingMessage, res: ServerResponse): void {
     const globalSettings = this.db.getJsonScope<Record<string, unknown>>('global', {});
     const extraAllowlist = Array.isArray(globalSettings.corsAllowedOrigins)
@@ -351,6 +357,7 @@ export class HostServer {
     }
 
     const origin = this.getOrigin(req);
+    const publicOrigin = this.getPublicOrigin(req);
     const url = new URL(req.url || '/', origin);
     const pathname = url.pathname;
 
@@ -393,7 +400,7 @@ export class HostServer {
           scheduler: this.scheduler,
           connectors: this.connectors,
           cuaRelay: this.cuaRelay,
-          origin,
+          origin: publicOrigin,
           webDistDir: this.webDistDir,
         });
         if (!handled) throw notFound('unknown admin endpoint');
@@ -417,7 +424,7 @@ export class HostServer {
             password: typeof body.password === 'string' ? body.password : undefined,
             username: typeof body.username === 'string' ? body.username : undefined,
           },
-          origin,
+          publicOrigin,
           remoteIp,
         );
         this.db.recordSecurityAudit({
@@ -1027,7 +1034,7 @@ export class HostServer {
             rpc: this.rpc,
             fetchImpl: this.fetchImpl,
           },
-          origin,
+          publicOrigin,
         );
         if (!handled) throw notFound(`unknown local route: ${pathname}`);
         return;

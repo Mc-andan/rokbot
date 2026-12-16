@@ -315,7 +315,7 @@ export const RoutinesSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
       activeAccount?.gatewayUrl?.replace(/\/+$/, '') ||
       (typeof window !== 'undefined' && window.location.protocol.startsWith('http')
         ? window.location.origin
-        : 'http://127.0.0.1:18081');
+        : 'http://192.168.31.169:18990');
     return `${base}${pathOrUrl.startsWith('/') ? pathOrUrl : `/${pathOrUrl}`}`;
   };
 

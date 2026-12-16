@@ -77,7 +77,7 @@ export class BrowserTransport implements RokBotTransport {
     if (typeof window !== 'undefined' && window.location.origin.startsWith('http')) {
       return window.location.origin;
     }
-    return 'http://127.0.0.1:18081';
+    return 'http://192.168.31.169:18990';
   }
 
   private resolveUrl(path: string, baseOverride?: string): string {

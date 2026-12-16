@@ -26,10 +26,12 @@ import androidx.compose.animation.core.keyframes
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -93,6 +95,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -175,7 +178,9 @@ private const val STALE_OPEN_TASK_MS = 24L * 60L * 60L * 1000L
 private const val STALE_IN_PROGRESS_TASK_MS = 6L * 60L * 60L * 1000L
 private const val RECENT_SENT_TTL_MS = 10L * 60L * 1000L
 private const val MESSAGE_GROUP_WINDOW_MS = 5L * 60L * 1000L
-private const val MESSAGE_ACTIONS_LONG_PRESS_MS = 320L
+private const val MESSAGE_ACTIONS_LONG_PRESS_MS = 460L
+private const val MESSAGE_PRESS_HIGHLIGHT_DELAY_MS = 180L
+private const val LIVING_ACTIVITY_OPTIMISTIC_GRACE_MS = 220L
 
 enum class ChatScrollMode {
     PINNED_BOTTOM,
@@ -579,6 +584,33 @@ internal object ChatTranscriptLayoutRules {
         is NormalizedChatItem.UserAttachmentTile -> item.localStatus == "queued"
         else -> false
     }
+
+    /**
+     * Stable LazyColumn key across optimistic local outbox entry -> server-confirmed entry reconciliation,
+     * preventing unmount/remount layout jumps on fast replies.
+     */
+    fun stableTranscriptRowKey(item: NormalizedChatItem): String = when (item) {
+        is NormalizedChatItem.MessageBubble ->
+            if (item.isUser && !item.clientNonce.isNullOrBlank()) "msg-nonce:${item.clientNonce}" else item.key
+        is NormalizedChatItem.UserAttachmentTile ->
+            if (!item.clientNonce.isNullOrBlank()) "uatt-nonce:${item.clientNonce}:${item.fileName}" else item.key
+        else -> item.key
+    }
+
+    fun shouldCancelLongPress(
+        localDisplacementPx: Float,
+        windowDisplacementPx: Float,
+        moveSlopPx: Float,
+        isListScrolling: Boolean,
+        anchorBefore: Pair<Int, Int>,
+        anchorNow: Pair<Int, Int>,
+        isPointerConsumed: Boolean,
+        isSwipeActive: Boolean
+    ): Boolean {
+        if (isListScrolling || isPointerConsumed || isSwipeActive) return true
+        if (anchorNow.first != anchorBefore.first || abs(anchorNow.second - anchorBefore.second) > 4) return true
+        return localDisplacementPx > moveSlopPx || windowDisplacementPx > moveSlopPx
+    }
 }
 
 private sealed interface ChatRowModel {
@@ -599,7 +631,7 @@ private sealed interface ChatRowModel {
         val attributionPeersOverride: List<AgentCommPeer>? = null,
         val suppressAttribution: Boolean = false
     ) : ChatRowModel {
-        override val key: String get() = item.key
+        override val key: String get() = ChatTranscriptLayoutRules.stableTranscriptRowKey(item)
     }
 }
 
@@ -657,7 +689,12 @@ private fun ImePinToBottomEffect(
     val density = LocalDensity.current
     val imeBottomPx = WindowInsets.ime.getBottom(density)
     LaunchedEffect(imeBottomPx, scrollMode) {
-        if (scrollMode == ChatScrollMode.PINNED_BOTTOM && !isRowPointerActive() && !listState.isScrollInProgress && hasRows) {
+        if (scrollMode == ChatScrollMode.PINNED_BOTTOM &&
+            !isRowPointerActive() &&
+            !listState.isScrollInProgress &&
+            hasRows &&
+            (listState.firstVisibleItemIndex != 0 || listState.firstVisibleItemScrollOffset != 0)
+        ) {
             listState.scrollToItem(0, 0)
         }
     }
@@ -731,14 +768,14 @@ private fun ChatLivingActivityFooterSlot(
     val showActivityIndicator = pacingOutput.visible && !isMultiSelect
     androidx.compose.animation.AnimatedVisibility(
         visible = showActivityIndicator,
-        enter = fadeIn(tween(260)) + scaleIn(
-            initialScale = 0.90f,
-            animationSpec = spring(dampingRatio = 0.82f, stiffness = 260f)
-        ),
-        exit = fadeOut(tween(260)) + scaleOut(
-            targetScale = 0.92f,
-            animationSpec = tween(260)
-        )
+        enter = expandVertically(
+            expandFrom = Alignment.Top,
+            animationSpec = tween(180, easing = CubicBezierEasing(0.2f, 0f, 0f, 1f))
+        ) + fadeIn(tween(180)),
+        exit = shrinkVertically(
+            shrinkTowards = Alignment.Top,
+            animationSpec = tween(180, easing = CubicBezierEasing(0.4f, 0f, 1f, 1f))
+        ) + fadeOut(tween(150))
     ) {
         LivingBotActivityRow(
             agent = agent,
@@ -1000,6 +1037,7 @@ fun ChatScreen(
     // Unified dual-direction swipe controller + explicit non-snapshot scroll pinning ref
     val swipeController = remember { TranscriptSwipeController() }
     val rowPointerActiveRef = remember { AtomicBoolean(false) }
+    var optimisticPendingSinceMs by remember(agentId) { mutableLongStateOf(0L) }
     var optimisticAwaitingReply by remember(agentId) { mutableStateOf(false) }
     var optimisticBaselineCount by remember(agentId) { mutableIntStateOf(0) }
     val effectiveIsRunning = isRunning || optimisticAwaitingReply
@@ -1012,6 +1050,7 @@ fun ChatScreen(
     var scrollMode by remember(agentId) { mutableStateOf(ChatScrollMode.PINNED_BOTTOM) }
     val unviewedArrivalIds = remember(agentId) { mutableStateListOf<String>() }
     val knownEntryIds = remember(agentId) { mutableSetOf<String>() }
+    val knownClientNonces = remember(agentId) { mutableSetOf<String>() }
     var seededKnownEntries by remember(agentId) { mutableStateOf(false) }
     var restoredScrollPosition by remember(agentId) { mutableStateOf(false) }
 
@@ -1281,7 +1320,7 @@ fun ChatScreen(
                 if (dayKey != lastDayKey || (lastTs > 0L && ts - lastTs > MESSAGE_GROUP_WINDOW_MS)) {
                     chronological.add(
                         ChatRowModel.TimestampHeader(
-                            key = "ts_${item.key}_$ts",
+                            key = "ts_${ChatTranscriptLayoutRules.stableTranscriptRowKey(item)}",
                             label = TimeFormatter.formatSeparatorTimestamp(ts, isZh, timeZone)
                         )
                     )
@@ -1901,7 +1940,7 @@ fun ChatScreen(
         unviewedArrivalIds.clear()
         if (!isVoiceSheetOpenHere) {
             optimisticBaselineCount = chatState.normalizedItems.size
-            optimisticAwaitingReply = true
+            optimisticPendingSinceMs = System.currentTimeMillis()
         }
         scope.launch {
             val sentOverVoice = isVoiceSheetOpenHere && sentAtts.isEmpty() && (
@@ -1915,11 +1954,17 @@ fun ChatScreen(
                     attachments = sentAtts,
                     replyTo = replyToEntryId,
                     onOptimisticInserted = {
-                        scope.launch { listState.scrollToItem(0, 0) }
+                        scope.launch {
+                            if (listState.firstVisibleItemIndex != 0 || listState.firstVisibleItemScrollOffset != 0) {
+                                listState.scrollToItem(0, 0)
+                            }
+                        }
                     }
                 )
             }
-            listState.scrollToItem(0, 0)
+            if (listState.firstVisibleItemIndex != 0 || listState.firstVisibleItemScrollOffset != 0) {
+                listState.scrollToItem(0, 0)
+            }
         }
     }
 
@@ -2228,23 +2273,34 @@ fun ChatScreen(
         runningItem?.name
     }
 
-    LaunchedEffect(agentId, isRunning, tailUserFailed, hasTurnErrorTail, hasPendingAction, chatState.normalizedItems.size) {
-        if (isRunning) {
-            optimisticAwaitingReply = false
-        } else if (optimisticAwaitingReply) {
-            val hasNewBotReply = chatState.normalizedItems.size > optimisticBaselineCount &&
-                chatState.normalizedItems.drop(optimisticBaselineCount).any { item ->
-                    item is NormalizedChatItem.MessageBubble && !item.isUser && !item.isStreaming
-                }
-            if (tailUserFailed || hasTurnErrorTail || hasPendingAction || hasNewBotReply) {
-                optimisticAwaitingReply = false
+    LaunchedEffect(
+        agentId,
+        isRunning,
+        hasStreamingEntry,
+        tailUserFailed,
+        hasTurnErrorTail,
+        hasPendingAction,
+        chatState.normalizedItems.size,
+        optimisticPendingSinceMs
+    ) {
+        val hasNewBotReply = chatState.normalizedItems.size > optimisticBaselineCount &&
+            chatState.normalizedItems.drop(optimisticBaselineCount).any { item ->
+                item is NormalizedChatItem.MessageBubble && !item.isUser
             }
+        if (isRunning || hasStreamingEntry || tailUserFailed || hasTurnErrorTail || hasPendingAction || hasNewBotReply) {
+            optimisticPendingSinceMs = 0L
+            optimisticAwaitingReply = false
+        } else if (optimisticPendingSinceMs > 0L && !optimisticAwaitingReply) {
+            val remaining = LIVING_ACTIVITY_OPTIMISTIC_GRACE_MS - (System.currentTimeMillis() - optimisticPendingSinceMs)
+            if (remaining > 0L) delay(remaining)
+            optimisticAwaitingReply = true
         }
     }
     LaunchedEffect(agentId, optimisticAwaitingReply) {
         if (optimisticAwaitingReply) {
             delay(12_000L)
             optimisticAwaitingReply = false
+            optimisticPendingSinceMs = 0L
         }
     }
 
@@ -2328,15 +2384,30 @@ fun ChatScreen(
         if (chatState.agentId != agentId || chatState.isLoadingInitial) return@LaunchedEffect
         val items = chatState.normalizedItems
         if (!seededKnownEntries) {
-            items.forEach { knownEntryIds.add(it.entryId) }
+            items.forEach {
+                knownEntryIds.add(it.entryId)
+                val nonce = (it as? NormalizedChatItem.MessageBubble)?.clientNonce
+                    ?: (it as? NormalizedChatItem.UserAttachmentTile)?.clientNonce
+                if (!nonce.isNullOrBlank()) knownClientNonces.add(nonce)
+            }
             seededKnownEntries = true
             return@LaunchedEffect
         }
         val newlyArrived = items.filter { it.entryId !in knownEntryIds }
         if (newlyArrived.isNotEmpty()) {
-            newlyArrived.forEach {
-                knownEntryIds.add(it.entryId)
-                animatedArrivalIds[it.entryId] = true
+            newlyArrived.forEach { arrival ->
+                knownEntryIds.add(arrival.entryId)
+                val nonce = (arrival as? NormalizedChatItem.MessageBubble)?.clientNonce
+                    ?: (arrival as? NormalizedChatItem.UserAttachmentTile)?.clientNonce
+                val alreadyAnimatedByNonce = !nonce.isNullOrBlank() && nonce in knownClientNonces
+                if (!nonce.isNullOrBlank()) knownClientNonces.add(nonce)
+                val isReconciledUserCopy = arrival is NormalizedChatItem.MessageBubble &&
+                    arrival.isUser &&
+                    !arrival.entryId.startsWith("local-") &&
+                    recentSentMap.containsKey(arrival.content.trim())
+                if (!alreadyAnimatedByNonce && !isReconciledUserCopy) {
+                    animatedArrivalIds[arrival.entryId] = true
+                }
             }
             val hasAssistantOrPeerArrival = newlyArrived.any { arrival ->
                 arrival is NormalizedChatItem.MessageBubble &&
@@ -2377,7 +2448,8 @@ fun ChatScreen(
         if (scrollMode == ChatScrollMode.PINNED_BOTTOM &&
             !rowPointerActiveRef.get() &&
             !listState.isScrollInProgress &&
-            (displayRowsReversed.isNotEmpty() || effectiveIsRunning)
+            (displayRowsReversed.isNotEmpty() || effectiveIsRunning) &&
+            (listState.firstVisibleItemIndex != 0 || listState.firstVisibleItemScrollOffset != 0)
         ) {
             listState.scrollToItem(0, 0)
         }
@@ -2877,15 +2949,15 @@ fun ChatScreen(
                                             }
                                             val shouldAnimateArrival = animatedArrivalIds[row.item.entryId] == true
                                             val reducedMotion = LocalReducedMotion.current
-                                            val entranceProgress = remember(row.item.entryId, shouldAnimateArrival) {
+                                            val entranceProgress = remember(row.key) {
                                                 Animatable(if (shouldAnimateArrival && !reducedMotion) 0f else 1f)
                                             }
-                                            LaunchedEffect(row.item.entryId, shouldAnimateArrival) {
+                                            LaunchedEffect(row.key, shouldAnimateArrival) {
                                                 if (shouldAnimateArrival && !reducedMotion && entranceProgress.value < 1f) {
                                                     entranceProgress.animateTo(
                                                         targetValue = 1f,
                                                         animationSpec = tween(
-                                                            durationMillis = 260,
+                                                            durationMillis = 220,
                                                             easing = CubicBezierEasing(0f, 0f, 0.2f, 1f)
                                                         )
                                                     )
@@ -2963,6 +3035,8 @@ fun ChatScreen(
                                                     peekThresholdPx = peekThresholdPx,
                                                     swipeController = swipeController,
                                                     onPointerActiveChange = { active -> rowPointerActiveRef.set(active) },
+                                                    isListScrolling = { listState.isScrollInProgress },
+                                                    listScrollAnchor = { listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset },
                                                     timeZone = timeZone,
                                                     edgeExclusionPx = edgeExclusionPx,
                                                     hapticsEnabled = homeState.hapticsEnabled,
@@ -5610,6 +5684,8 @@ private fun TranscriptEntryRowWrapper(
     peekThresholdPx: Float,
     swipeController: TranscriptSwipeController? = null,
     onPointerActiveChange: (Boolean) -> Unit = {},
+    isListScrolling: () -> Boolean = { false },
+    listScrollAnchor: () -> Pair<Int, Int> = { 0 to 0 },
     timeZone: String?,
     edgeExclusionPx: Float,
     hapticsEnabled: Boolean,
@@ -5631,6 +5707,7 @@ private fun TranscriptEntryRowWrapper(
     val scope = rememberCoroutineScope()
     val view = LocalView.current
     val density = LocalDensity.current
+    val viewConfiguration = LocalViewConfiguration.current
     val tableDragLock = LocalTableHorizontalDragLock.current
     var localQuoteDragPx by remember { mutableFloatStateOf(0f) }
     val localQuoteSettleAnim = remember { Animatable(0f) }
@@ -5654,6 +5731,8 @@ private fun TranscriptEntryRowWrapper(
     val latestOnDoubleTapLike by rememberUpdatedState(onDoubleTapLike)
     val latestOnSwipeQuote by rememberUpdatedState(onSwipeQuote)
     val latestOnPointerActiveChange by rememberUpdatedState(onPointerActiveChange)
+    val latestIsListScrolling by rememberUpdatedState(isListScrolling)
+    val latestListScrollAnchor by rememberUpdatedState(listScrollAnchor)
     val isUserDirection = (item as? NormalizedChatItem.MessageBubble)?.isUser
         ?: (item is NormalizedChatItem.UserAttachmentTile)
 
@@ -5871,21 +5950,61 @@ private fun TranscriptEntryRowWrapper(
                                 }
                             }
                             .pointerInput(item.key) {
-                                val moveSlopPx = with(density) { 8.dp.toPx() }
+                                val moveSlopPx = maxOf(viewConfiguration.touchSlop, with(density) { 10.dp.toPx() })
                                 val doubleTapSlopPx = with(density) { 40.dp.toPx() }
                                 awaitEachGesture {
                                     val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
                                     val downPos = down.position
+                                    val downWinPos = coordsHolder.row?.takeIf { it.isAttached }?.localToWindow(downPos)
+                                    val downScrollAnchor = latestListScrollAnchor()
+                                    val startedWhileScrolling = latestIsListScrolling()
                                     var lastLocalPos = downPos
                                     val downTime = down.uptimeMillis
                                     latestOnPointerActiveChange(true)
                                     var longPressFired = false
-                                    var movedOrCancelled = false
+                                    var movedOrCancelled = startedWhileScrolling
                                     val holdJob = scope.launch {
-                                        if (latestCanLongPress) {
-                                            delay(90L)
+                                        if (latestCanLongPress && !startedWhileScrolling) {
+                                            delay(MESSAGE_PRESS_HIGHLIGHT_DELAY_MS)
+                                            val swipeActiveBeforePress = swipeController != null &&
+                                                swipeController.activeMode != TranscriptSwipeMode.NONE
+                                            val curAnchorBeforePress = latestListScrollAnchor()
+                                            if (movedOrCancelled || ChatTranscriptLayoutRules.shouldCancelLongPress(
+                                                    localDisplacementPx = hypot(lastLocalPos.x - downPos.x, lastLocalPos.y - downPos.y),
+                                                    windowDisplacementPx = coordsHolder.row?.takeIf { it.isAttached }?.localToWindow(lastLocalPos)
+                                                        ?.let { curW -> downWinPos?.let { (curW - it).getDistance() } ?: 0f } ?: 0f,
+                                                    moveSlopPx = moveSlopPx,
+                                                    isListScrolling = latestIsListScrolling(),
+                                                    anchorBefore = downScrollAnchor,
+                                                    anchorNow = curAnchorBeforePress,
+                                                    isPointerConsumed = false,
+                                                    isSwipeActive = swipeActiveBeforePress
+                                                )
+                                            ) {
+                                                movedOrCancelled = true
+                                                return@launch
+                                            }
                                             pressed = true
-                                            delay(MESSAGE_ACTIONS_LONG_PRESS_MS - 90L)
+                                            delay(MESSAGE_ACTIONS_LONG_PRESS_MS - MESSAGE_PRESS_HIGHLIGHT_DELAY_MS)
+                                            val swipeActiveBeforeFire = swipeController != null &&
+                                                swipeController.activeMode != TranscriptSwipeMode.NONE
+                                            val curAnchorBeforeFire = latestListScrollAnchor()
+                                            if (movedOrCancelled || ChatTranscriptLayoutRules.shouldCancelLongPress(
+                                                    localDisplacementPx = hypot(lastLocalPos.x - downPos.x, lastLocalPos.y - downPos.y),
+                                                    windowDisplacementPx = coordsHolder.row?.takeIf { it.isAttached }?.localToWindow(lastLocalPos)
+                                                        ?.let { curW -> downWinPos?.let { (curW - it).getDistance() } ?: 0f } ?: 0f,
+                                                    moveSlopPx = moveSlopPx,
+                                                    isListScrolling = latestIsListScrolling(),
+                                                    anchorBefore = downScrollAnchor,
+                                                    anchorNow = curAnchorBeforeFire,
+                                                    isPointerConsumed = false,
+                                                    isSwipeActive = swipeActiveBeforeFire
+                                                )
+                                            ) {
+                                                movedOrCancelled = true
+                                                pressed = false
+                                                return@launch
+                                            }
                                             if (latestCanLongPress) {
                                                 pressed = false
                                                 val coords = coordsHolder.bubble?.takeIf { it.isAttached }
@@ -5932,6 +6051,13 @@ private fun TranscriptEntryRowWrapper(
                                                 }
                                                 continue
                                             }
+                                            if (event.changes.count { it.pressed } > 1) {
+                                                movedOrCancelled = true
+                                                holdJob.cancel()
+                                                pressed = false
+                                                latestOnPointerActiveChange(false)
+                                                break
+                                            }
                                             val ch = event.changes.firstOrNull { it.id == down.id }
                                             if (ch == null || !ch.pressed) {
                                                 val upTime = ch?.uptimeMillis ?: downTime
@@ -5952,7 +6078,20 @@ private fun TranscriptEntryRowWrapper(
                                             lastLocalPos = ch.position
                                             val dx = ch.position.x - downPos.x
                                             val dy = ch.position.y - downPos.y
-                                            if (hypot(dx, dy) > moveSlopPx || ch.isConsumed || (tableDragLock?.value == true)) {
+                                            val curWinPos = coordsHolder.row?.takeIf { it.isAttached }?.localToWindow(ch.position)
+                                            val winDist = if (downWinPos != null && curWinPos != null) (curWinPos - downWinPos).getDistance() else 0f
+                                            val swipeActive = swipeController != null && swipeController.activeMode != TranscriptSwipeMode.NONE
+                                            if (ChatTranscriptLayoutRules.shouldCancelLongPress(
+                                                    localDisplacementPx = hypot(dx, dy),
+                                                    windowDisplacementPx = winDist,
+                                                    moveSlopPx = moveSlopPx,
+                                                    isListScrolling = latestIsListScrolling(),
+                                                    anchorBefore = downScrollAnchor,
+                                                    anchorNow = latestListScrollAnchor(),
+                                                    isPointerConsumed = ch.isConsumed || (tableDragLock?.value == true),
+                                                    isSwipeActive = swipeActive
+                                                )
+                                            ) {
                                                 movedOrCancelled = true
                                                 holdJob.cancel()
                                                 pressed = false

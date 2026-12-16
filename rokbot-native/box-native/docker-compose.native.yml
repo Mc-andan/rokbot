@@ -51,6 +51,8 @@ services:
       TZ: ${TZ:-Asia/Shanghai}
       ROKBOT_DATA_DIR: /data
       ROKBOT_WEB_DIST: /app/web-dist
+      ROKBOT_PUBLIC_URL: ${ROKBOT_PUBLIC_URL:-http://192.168.31.169:18990}
+      ROKBOT_WEB_PUBLIC_URL: ${ROKBOT_WEB_PUBLIC_URL:-http://192.168.31.169:18990/web/}
       ROKBOT_DEMO_LLM: ${ROKBOT_DEMO_LLM:-0}
       ROKBOT_ADMIN_PASSWORD: ${ROKBOT_ADMIN_PASSWORD:-rokbot-mbp-2026}
       ROKBOT_BOX_EXEC_URL: http://box-native:1337

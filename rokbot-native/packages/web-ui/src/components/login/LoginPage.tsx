@@ -76,7 +76,7 @@ function defaultHostUrl(): string {
   if (typeof window !== 'undefined' && window.location.protocol.startsWith('http')) {
     return window.location.origin;
   }
-  return 'http://127.0.0.1:18081';
+  return 'http://192.168.31.169:18990';
 }
 
 function hasAutoOrDeepLinkInUrl(): boolean {
@@ -637,7 +637,7 @@ export const LoginPage: React.FC = () => {
                 type="url"
                 value={hostUrl}
                 onChange={(e) => setHostUrl(e.target.value)}
-                placeholder="http://127.0.0.1:18081"
+                placeholder="http://192.168.31.169:18990"
                 className="flex-1 h-10 px-3.5 rounded-[12px] bg-[var(--rok-bg-surface-2)] border border-[var(--rok-border-subtle)] text-[14px] outline-none focus:ring-2 focus:ring-[var(--rok-blue-accent)]"
               />
               <button

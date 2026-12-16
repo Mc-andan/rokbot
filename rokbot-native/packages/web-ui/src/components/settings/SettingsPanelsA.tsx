@@ -201,7 +201,7 @@ export const AccountSettingsPanel: React.FC = () => {
     activeAccount?.gatewayUrl ||
       (typeof window !== 'undefined' && window.location.protocol.startsWith('http')
         ? window.location.origin
-        : 'http://127.0.0.1:18081'),
+        : 'http://192.168.31.169:18990'),
   );
   const [addUsername, setAddUsername] = useState('');
   const [addPassword, setAddPassword] = useState('');
@@ -1308,7 +1308,7 @@ export const AccountSettingsPanel: React.FC = () => {
               data-testid="add-account-url-input"
               value={addHostUrl}
               onChange={(e) => setAddHostUrl(e.target.value)}
-              placeholder="http://127.0.0.1:18081"
+              placeholder="http://192.168.31.169:18990"
               className="w-full h-10 px-3 rounded-[10px] bg-[var(--rok-bg-surface-2)] text-sm outline-none"
             />
           </div>

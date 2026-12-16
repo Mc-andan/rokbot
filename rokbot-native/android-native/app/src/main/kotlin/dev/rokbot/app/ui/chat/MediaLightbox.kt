@@ -27,10 +27,10 @@ import androidx.compose.foundation.gestures.calculateCentroid
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
@@ -41,12 +41,12 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Forward
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
-import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.MicNone
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.Pause
@@ -57,6 +57,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -66,14 +67,17 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -222,6 +226,40 @@ private fun inferMimeFromFile(name: String, fallback: String): String {
     }
 }
 
+private suspend fun resolveItemUriForMarkup(
+    context: Context,
+    item: MediaLightboxItem
+): Uri? = withContext(Dispatchers.IO) {
+    runCatching {
+        val resolvedPair = if (item.source.isBlank() && item.lazyResolver != null) {
+            item.lazyResolver.invoke()
+        } else {
+            item.source to item.headers
+        }
+        val src = resolvedPair?.first?.takeIf { it.isNotBlank() } ?: return@runCatching null
+        val headers = resolvedPair.second
+        if (src.startsWith("content://", true) || src.startsWith("file://", true)) {
+            return@runCatching Uri.parse(src)
+        }
+        val local = prepareViewerImageSource(context, src)?.let { File(it.path) }
+            ?: if (src.startsWith("http://", true) || src.startsWith("https://", true)) {
+                resolveHttpImageToCache(context, src, headers)
+            } else {
+                File(src).takeIf { it.exists() && it.canRead() }
+            }
+        local?.let { Uri.fromFile(it) }
+    }.getOrNull()
+}
+
+internal fun cleanLightboxCaption(rawCaption: String?, fileName: String): String? {
+    val c = rawCaption?.trim()?.takeIf { it.isNotBlank() } ?: return null
+    val base = fileName.substringBeforeLast('.').trim()
+    if (c == fileName.trim() || c == base) return null
+    if (Regex("^(?:image|img|photo|screenshot|pasted)[_-]?[0-9a-f-]*$", RegexOption.IGNORE_CASE).matches(c)) return null
+    if (Regex("^\\d{10,16}(?:-[0-9a-f]+)*$", RegexOption.IGNORE_CASE).matches(c)) return null
+    return c
+}
+
 @Composable
 fun MediaLightboxDialog(
     images: List<MediaLightboxItem>,
@@ -251,35 +289,60 @@ fun MediaLightboxDialog(
     val currentOnDismiss by rememberUpdatedState(onDismiss)
     val clampedInitial = initialIndex.coerceIn(0, images.lastIndex)
     val pagerState = rememberPagerState(initialPage = clampedInitial, pageCount = { images.size })
+    val rackListState = rememberLazyListState()
+    var rackViewportWidthPx by remember { mutableIntStateOf(0) }
     var chromeVisible by remember { mutableStateOf(true) }
     var isCurrentZoomed by remember { mutableStateOf(false) }
+    val enterProgress = remember { Animatable(0f) }
+    LaunchedEffect(Unit) {
+        enterProgress.animateTo(1f, tween(220, easing = FastOutSlowInEasing))
+    }
     val dismissDragY = remember { Animatable(0f) }
     var isDismissing by remember { mutableStateOf(false) }
     var busyAction by remember { mutableStateOf(false) }
     var showMoreMenu by remember { mutableStateOf(false) }
-    var showCaptionDialog by remember { mutableStateOf(false) }
-    var captionDraft by remember { mutableStateOf("") }
+    var markupTargetUri by remember { mutableStateOf<Uri?>(null) }
+    var markupTargetPage by remember { mutableIntStateOf(0) }
     var messageDraft by remember { mutableStateOf("") }
-    val editedCaptions = remember(images) { mutableStateMapOf<Int, String>() }
+    val editedImageUris = remember(images) { mutableStateMapOf<Int, String>() }
     val messageFocusRequester = remember { FocusRequester() }
+    val viewConfig = LocalViewConfiguration.current
 
     val activePage = pagerState.currentPage.coerceIn(0, images.lastIndex)
-    val activeItem = images[activePage]
-    val activeDisplayName = remember(activeItem, editedCaptions[activePage]) {
-        editedCaptions[activePage]?.takeIf { it.isNotBlank() }
-            ?: activeItem.caption?.takeIf { it.isNotBlank() }
-            ?: activeItem.name.substringBeforeLast('.').ifBlank { activeItem.name }.ifBlank { "image" }
+    val rawActiveItem = images[activePage]
+    val activeItem = remember(rawActiveItem, editedImageUris[activePage]) {
+        val edited = editedImageUris[activePage]
+        if (!edited.isNullOrBlank()) {
+            rawActiveItem.copy(source = edited, headers = emptyMap(), lazyResolver = null)
+        } else {
+            rawActiveItem
+        }
     }
-    val dismissDistThresholdPx = with(density) { 150.dp.toPx() }
-    val dismissVelThresholdPx = with(density) { 950.dp.toPx() }
-    val fullDragRangePx = with(density) { 320.dp.toPx() }
+    val cleanCaption = remember(activeItem) {
+        cleanLightboxCaption(activeItem.caption, activeItem.name)
+    }
+
+    LaunchedEffect(activePage, rackViewportWidthPx, images.size) {
+        if (images.size > 1 && rackViewportWidthPx > 0) {
+            val slotPx = with(density) { 52.dp.roundToPx() }
+            val centerOffset = -((rackViewportWidthPx - slotPx) / 2).coerceAtLeast(0)
+            rackListState.animateScrollToItem(activePage, scrollOffset = centerOffset)
+        }
+    }
+
+    // Upstream ImageViewerHero drag-to-dismiss curves
+    val dragBandPx = with(density) { 420.dp.toPx() }.coerceAtLeast(1f)
+    val dismissDistThresholdPx = with(density) { 55.dp.toPx() }
+    val dismissVelThresholdPx = with(density) { 480.dp.toPx() }
+    val shrinkReachPx = with(density) { 210.dp.toPx() }.coerceAtLeast(1f)
     val backdropFadePx = with(density) { 55.dp.toPx() }.coerceAtLeast(1f)
     val chromeFadePx = with(density) { 110.dp.toPx() }.coerceAtLeast(1f)
-    val dragProgress = (abs(dismissDragY.value) / fullDragRangePx).coerceIn(0f, 1f)
-    val imageScale = 1f - 0.14f * dragProgress
-    val imageCornerRadius = 16.dp + (8.dp * dragProgress)
-    val backdropAlpha = (1f - (abs(dismissDragY.value) / backdropFadePx).coerceIn(0f, 1f) * 0.88f).coerceIn(0.12f, 1f)
-    val dragChromeAlpha = (1f - (abs(dismissDragY.value) / chromeFadePx).coerceIn(0f, 1f))
+    val dragTravelAbs = abs(dismissDragY.value)
+    val shrinkFrac = (dragTravelAbs / shrinkReachPx).coerceIn(0f, 1f)
+    val imageScale = (1f - 0.14f * shrinkFrac) * (0.94f + 0.06f * enterProgress.value)
+    val imageCornerRadius = if (dragTravelAbs > 2f) (18.dp * shrinkFrac) else 0.dp
+    val backdropAlpha = (1f - (dragTravelAbs / backdropFadePx).coerceIn(0f, 1f) * 0.88f) * enterProgress.value
+    val dragChromeAlpha = (1f - (dragTravelAbs / chromeFadePx).coerceIn(0f, 1f)) * enterProgress.value
 
     suspend fun shareActiveImage() {
         val shareChooserTitle = context.getString(android.R.string.ok).let {
@@ -314,7 +377,7 @@ fun MediaLightboxDialog(
     fun submitMessageAboutImage() {
         val trimmed = messageDraft.trim()
         if (trimmed.isEmpty()) return
-        val itemToSend = activeItem.copy(caption = editedCaptions[activePage] ?: activeItem.caption)
+        val itemToSend = activeItem
         messageDraft = ""
         keyboardController?.hide()
         effectiveSend?.invoke(itemToSend, trimmed)
@@ -347,11 +410,11 @@ fun MediaLightboxDialog(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color.Black.copy(alpha = backdropAlpha))
+                .background(Color.Black.copy(alpha = backdropAlpha.coerceIn(0f, 1f)))
         ) {
             HorizontalPager(
                 state = pagerState,
-                userScrollEnabled = !isCurrentZoomed && abs(dismissDragY.value) < 8f && !isDismissing,
+                userScrollEnabled = !isCurrentZoomed && abs(dismissDragY.value) < 6f && !isDismissing,
                 modifier = Modifier
                     .fillMaxSize()
                     .holdBackSwipeWhileDragging()
@@ -359,24 +422,70 @@ fun MediaLightboxDialog(
                         translationY = dismissDragY.value
                         scaleX = imageScale
                         scaleY = imageScale
+                        alpha = enterProgress.value
                     }
+                    .then(
+                        if (imageCornerRadius > 0.dp) Modifier.clip(RoundedCornerShape(imageCornerRadius))
+                        else Modifier
+                    )
                     .pointerInput(isCurrentZoomed, isDismissing) {
                         if (!isCurrentZoomed && !isDismissing) {
+                            val touchSlop = viewConfig.touchSlop
                             val velocityTracker = VelocityTracker()
-                            detectVerticalDragGestures(
-                                onDragStart = {
-                                    velocityTracker.resetTracking()
-                                },
-                                onDragEnd = {
+                            awaitEachGesture {
+                                val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                                var totalDx = 0f
+                                var totalDy = 0f
+                                var rawY = 0f
+                                var dragging = false
+                                var cancelled = false
+                                velocityTracker.resetTracking()
+                                velocityTracker.addPosition(down.uptimeMillis, down.position)
+                                while (true) {
+                                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                                    val pressedCount = event.changes.count { it.pressed }
+                                    if (pressedCount > 1) {
+                                        cancelled = true
+                                        break
+                                    }
+                                    val change = event.changes.firstOrNull { it.id == down.id }
+                                    if (change == null || !change.pressed) break
+                                    val dx = change.position.x - change.previousPosition.x
+                                    val dy = change.position.y - change.previousPosition.y
+                                    if (!dragging) {
+                                        totalDx += dx
+                                        totalDy += dy
+                                        if (abs(totalDx) > touchSlop && abs(totalDx) >= abs(totalDy)) {
+                                            cancelled = true
+                                            break
+                                        }
+                                        if (abs(totalDy) > touchSlop && abs(totalDy) > abs(totalDx) * 1.3f) {
+                                            dragging = true
+                                            rawY = totalDy
+                                            change.consume()
+                                            velocityTracker.addPosition(change.uptimeMillis, change.position)
+                                            val travel = 0.5f * rawY * dragBandPx / (dragBandPx + abs(rawY))
+                                            scope.launch { dismissDragY.snapTo(travel) }
+                                        }
+                                    } else {
+                                        change.consume()
+                                        rawY += dy
+                                        velocityTracker.addPosition(change.uptimeMillis, change.position)
+                                        val travel = 0.5f * rawY * dragBandPx / (dragBandPx + abs(rawY))
+                                        scope.launch { dismissDragY.snapTo(travel) }
+                                    }
+                                }
+                                if (dragging && !cancelled) {
                                     val vy = velocityTracker.calculateVelocity().y
-                                    velocityTracker.resetTracking()
+                                    val slope = dragBandPx / (dragBandPx + abs(rawY))
+                                    val travelVel = 0.5f * slope * slope * vy
                                     val curY = dismissDragY.value
-                                    if (abs(curY) > dismissDistThresholdPx || abs(vy) > dismissVelThresholdPx) {
+                                    if (abs(curY) > dismissDistThresholdPx || abs(travelVel) > dismissVelThresholdPx) {
                                         isDismissing = true
                                         haptics.lightTap()
                                         val dir = when {
-                                            abs(curY) > 12f -> sign(curY)
-                                            vy != 0f -> sign(vy)
+                                            abs(curY) > 10f -> sign(curY)
+                                            travelVel != 0f -> sign(travelVel)
                                             else -> 1f
                                         }
                                         val targetY = dir * with(density) { 640.dp.toPx() }
@@ -384,32 +493,28 @@ fun MediaLightboxDialog(
                                             dismissDragY.animateTo(
                                                 targetValue = targetY,
                                                 animationSpec = tween(180, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)),
-                                                initialVelocity = vy
+                                                initialVelocity = travelVel
                                             )
                                             currentOnDismiss()
                                         }
                                     } else {
                                         scope.launch {
-                                            dismissDragY.animateTo(0f, RokBotMotion.SheetSpring, initialVelocity = vy)
+                                            dismissDragY.animateTo(0f, RokBotMotion.SheetSpring, initialVelocity = travelVel)
                                         }
                                     }
-                                },
-                                onDragCancel = {
-                                    velocityTracker.resetTracking()
+                                } else if (dismissDragY.value != 0f) {
                                     scope.launch {
                                         dismissDragY.animateTo(0f, RokBotMotion.SheetSpring)
                                     }
-                                },
-                                onVerticalDrag = { change, dragAmount ->
-                                    velocityTracker.addPosition(change.uptimeMillis, change.position)
-                                    val next = dismissDragY.value + dragAmount * 0.5f
-                                    scope.launch { dismissDragY.snapTo(next) }
                                 }
-                            )
+                            }
                         }
                     }
             ) { page ->
-                val item = images[page]
+                val rawPageItem = images[page]
+                val item = editedImageUris[page]?.let { editedUri ->
+                    rawPageItem.copy(source = editedUri, headers = emptyMap(), lazyResolver = null)
+                } ?: rawPageItem
                 if (item.isVideo) {
                     LightboxVideoPageContent(
                         item = item,
@@ -421,7 +526,6 @@ fun MediaLightboxDialog(
                 } else {
                     LightboxPageContent(
                         item = item,
-                        imageCornerRadius = imageCornerRadius,
                         onToggleChrome = { chromeVisible = !chromeVisible },
                         onZoomChanged = { zoomed ->
                             if (page == pagerState.currentPage) isCurrentZoomed = zoomed
@@ -436,7 +540,7 @@ fun MediaLightboxDialog(
                 }
             }
 
-            // Top Chrome Bar (Close, Edit/Caption, More -> Forward / Share / Save) matching e_image_viewer.png 1:1
+            // Top Chrome Bar matching upstream SandImageViewer / SandBarItems: [X] on left, [Pencil, ...] grouped on right
             AnimatedVisibility(
                 visible = chromeVisible,
                 enter = fadeIn(),
@@ -445,127 +549,201 @@ fun MediaLightboxDialog(
                     .align(Alignment.TopCenter)
                     .graphicsLayer { alpha = dragChromeAlpha }
             ) {
+                val pillFill = Color(0xFF1C1C1E).copy(alpha = 0.72f)
+                val pillBorder = BorderStroke(0.5.dp, Color.White.copy(alpha = 0.14f))
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .statusBarsPadding()
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    IconButton(
+                    Surface(
                         onClick = { currentOnDismiss() },
-                        modifier = Modifier
-                            .size(40.dp)
-                            .clip(CircleShape)
-                            .background(Color.White.copy(alpha = 0.16f))
+                        shape = CircleShape,
+                        color = pillFill,
+                        border = pillBorder,
+                        modifier = Modifier.size(40.dp)
                     ) {
-                        Icon(Icons.Rounded.Close, contentDescription = tr("关闭", "Close"), tint = Color.White, modifier = Modifier.size(20.dp))
-                    }
-
-                    if (!activeItem.isVideo) {
-                        IconButton(
-                            onClick = {
-                                captionDraft = editedCaptions[activePage] ?: activeItem.caption ?: activeDisplayName
-                                showCaptionDialog = true
-                            },
-                            modifier = Modifier
-                                .size(40.dp)
-                                .clip(CircleShape)
-                                .background(Color.White.copy(alpha = 0.16f))
-                        ) {
-                            Icon(Icons.Outlined.Edit, contentDescription = tr("编辑说明", "Edit caption"), tint = Color.White, modifier = Modifier.size(19.dp))
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                Icons.Rounded.Close,
+                                contentDescription = tr("关闭", "Close"),
+                                tint = Color.White,
+                                modifier = Modifier.size(19.dp)
+                            )
                         }
-                    } else {
-                        Spacer(Modifier.size(40.dp))
                     }
 
                     val savedToastMsg = tr("已保存到相册", "Saved to Photos")
                     val saveFailedToastMsg = tr("保存失败", "Save failed")
-                    Box {
-                        IconButton(
-                            enabled = !busyAction,
-                            onClick = { showMoreMenu = true },
-                            modifier = Modifier
-                                .size(40.dp)
-                                .clip(CircleShape)
-                                .background(Color.White.copy(alpha = 0.16f))
-                        ) {
-                            Icon(Icons.Rounded.MoreHoriz, contentDescription = tr("更多", "More"), tint = Color.White, modifier = Modifier.size(20.dp))
+                    val markupUnavailableMsg = tr("图片尚未就绪", "Image not ready")
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (!activeItem.isVideo) {
+                            Surface(
+                                onClick = {
+                                    scope.launch {
+                                        busyAction = true
+                                        val uri = resolveItemUriForMarkup(context, activeItem)
+                                        busyAction = false
+                                        if (uri != null) {
+                                            markupTargetPage = activePage
+                                            markupTargetUri = uri
+                                        } else {
+                                            Toast.makeText(context, markupUnavailableMsg, Toast.LENGTH_SHORT).show()
+                                        }
+                                    }
+                                },
+                                enabled = !busyAction,
+                                shape = CircleShape,
+                                color = pillFill,
+                                border = pillBorder,
+                                modifier = Modifier.size(40.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        Icons.Rounded.Edit,
+                                        contentDescription = tr("标注", "Edit"),
+                                        tint = Color.White,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
                         }
 
-                        DropdownMenu(
-                            expanded = showMoreMenu,
-                            onDismissRequest = { showMoreMenu = false },
-                            shape = RoundedCornerShape(16.dp),
-                            containerColor = Color.White
-                        ) {
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        tr("转发", "Forward"),
-                                        color = Color(0xFF141414),
-                                        fontSize = 15.sp,
-                                        fontWeight = FontWeight.Normal
-                                    )
-                                },
-                                leadingIcon = {
+                        Box {
+                            Surface(
+                                onClick = { showMoreMenu = true },
+                                enabled = !busyAction,
+                                shape = CircleShape,
+                                color = pillFill,
+                                border = pillBorder,
+                                modifier = Modifier.size(40.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
                                     Icon(
-                                        Icons.AutoMirrored.Rounded.Forward,
-                                        contentDescription = null,
-                                        tint = Color(0xFF6E6E73),
+                                        Icons.Rounded.MoreHoriz,
+                                        contentDescription = tr("更多", "More"),
+                                        tint = Color.White,
                                         modifier = Modifier.size(20.dp)
                                     )
-                                },
-                                onClick = {
-                                    showMoreMenu = false
-                                    if (effectiveForward != null) {
-                                        effectiveForward.invoke(activeItem.copy(caption = editedCaptions[activePage] ?: activeItem.caption))
-                                    } else {
-                                        scope.launch { shareActiveImage() }
-                                    }
                                 }
-                            )
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        tr("分享", "Share"),
-                                        color = Color(0xFF141414),
-                                        fontSize = 15.sp,
-                                        fontWeight = FontWeight.Normal
-                                    )
-                                },
-                                leadingIcon = {
-                                    Icon(
-                                        Icons.Rounded.Share,
-                                        contentDescription = null,
-                                        tint = Color(0xFF6E6E73),
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                },
-                                onClick = {
-                                    showMoreMenu = false
-                                    scope.launch { shareActiveImage() }
-                                }
-                            )
-                            if (!activeItem.isVideo) {
-                                val copiedImageMsg = tr("已复制图片", "Copied image")
-                                val copyFailedMsg = tr("复制失败", "Copy failed")
+                            }
+
+                            DropdownMenu(
+                                expanded = showMoreMenu,
+                                onDismissRequest = { showMoreMenu = false },
+                                shape = RoundedCornerShape(16.dp),
+                                containerColor = Color(0xFF1F1F22),
+                                border = BorderStroke(0.5.dp, Color.White.copy(alpha = 0.12f))
+                            ) {
                                 DropdownMenuItem(
                                     text = {
                                         Text(
-                                            tr("复制图片", "Copy Image"),
-                                            color = Color(0xFF141414),
+                                            tr("转发", "Forward"),
+                                            color = Color.White,
                                             fontSize = 15.sp,
                                             fontWeight = FontWeight.Normal
                                         )
                                     },
                                     leadingIcon = {
                                         Icon(
-                                            Icons.Rounded.ContentCopy,
+                                            Icons.AutoMirrored.Rounded.Forward,
                                             contentDescription = null,
-                                            tint = Color(0xFF6E6E73),
-                                            modifier = Modifier.size(20.dp)
+                                            tint = Color.White.copy(alpha = 0.78f),
+                                            modifier = Modifier.size(19.dp)
+                                        )
+                                    },
+                                    onClick = {
+                                        showMoreMenu = false
+                                        if (effectiveForward != null) {
+                                            effectiveForward.invoke(activeItem)
+                                        } else {
+                                            scope.launch { shareActiveImage() }
+                                        }
+                                    }
+                                )
+                                if (!activeItem.isVideo) {
+                                    val copiedImageMsg = tr("已复制图片", "Copied image")
+                                    val copyFailedMsg = tr("复制失败", "Copy failed")
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                tr("复制", "Copy"),
+                                                color = Color.White,
+                                                fontSize = 15.sp,
+                                                fontWeight = FontWeight.Normal
+                                            )
+                                        },
+                                        leadingIcon = {
+                                            Icon(
+                                                Icons.Rounded.ContentCopy,
+                                                contentDescription = null,
+                                                tint = Color.White.copy(alpha = 0.78f),
+                                                modifier = Modifier.size(19.dp)
+                                            )
+                                        },
+                                        onClick = {
+                                            showMoreMenu = false
+                                            scope.launch {
+                                                busyAction = true
+                                                val exported = readItemBytesForExport(context, activeItem)
+                                                val ok = exported != null && copyImageBytesToClipboard(
+                                                    context = context,
+                                                    bytes = exported.first,
+                                                    fileName = activeItem.name.ifBlank { "rokbot_${System.currentTimeMillis()}.png" }
+                                                )
+                                                busyAction = false
+                                                Toast.makeText(
+                                                    context,
+                                                    if (ok) copiedImageMsg else copyFailedMsg,
+                                                    Toast.LENGTH_SHORT
+                                                ).show()
+                                            }
+                                        }
+                                    )
+                                }
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            tr("分享", "Share"),
+                                            color = Color.White,
+                                            fontSize = 15.sp,
+                                            fontWeight = FontWeight.Normal
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            Icons.Rounded.Share,
+                                            contentDescription = null,
+                                            tint = Color.White.copy(alpha = 0.78f),
+                                            modifier = Modifier.size(19.dp)
+                                        )
+                                    },
+                                    onClick = {
+                                        showMoreMenu = false
+                                        scope.launch { shareActiveImage() }
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            tr("保存", "Save"),
+                                            color = Color.White,
+                                            fontSize = 15.sp,
+                                            fontWeight = FontWeight.Normal
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            Icons.Rounded.Download,
+                                            contentDescription = null,
+                                            tint = Color.White.copy(alpha = 0.78f),
+                                            modifier = Modifier.size(19.dp)
                                         )
                                     },
                                     onClick = {
@@ -573,64 +751,28 @@ fun MediaLightboxDialog(
                                         scope.launch {
                                             busyAction = true
                                             val exported = readItemBytesForExport(context, activeItem)
-                                            val ok = exported != null && copyImageBytesToClipboard(
+                                            val ok = exported != null && saveMediaBytesToDevice(
                                                 context = context,
                                                 bytes = exported.first,
-                                                fileName = activeItem.name.ifBlank { "rokbot_${System.currentTimeMillis()}.png" }
+                                                fileName = activeItem.name.ifBlank { "rokbot_${System.currentTimeMillis()}.png" },
+                                                mimeType = exported.second
                                             )
                                             busyAction = false
                                             Toast.makeText(
                                                 context,
-                                                if (ok) copiedImageMsg else copyFailedMsg,
+                                                if (ok) savedToastMsg else saveFailedToastMsg,
                                                 Toast.LENGTH_SHORT
                                             ).show()
                                         }
                                     }
                                 )
                             }
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        tr("保存", "Save"),
-                                        color = Color(0xFF141414),
-                                        fontSize = 15.sp,
-                                        fontWeight = FontWeight.Normal
-                                    )
-                                },
-                                leadingIcon = {
-                                    Icon(
-                                        Icons.Rounded.Download,
-                                        contentDescription = null,
-                                        tint = Color(0xFF6E6E73),
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                },
-                                onClick = {
-                                    showMoreMenu = false
-                                    scope.launch {
-                                        busyAction = true
-                                        val exported = readItemBytesForExport(context, activeItem)
-                                        val ok = exported != null && saveMediaBytesToDevice(
-                                            context = context,
-                                            bytes = exported.first,
-                                            fileName = activeItem.name.ifBlank { "rokbot_${System.currentTimeMillis()}.png" },
-                                            mimeType = exported.second
-                                        )
-                                        busyAction = false
-                                        Toast.makeText(
-                                            context,
-                                            if (ok) savedToastMsg else saveFailedToastMsg,
-                                            Toast.LENGTH_SHORT
-                                        ).show()
-                                    }
-                                }
-                            )
                         }
                     }
                 }
             }
 
-            // Bottom Caption + 48dp Thumbnail Strip + "Message about <name>" Dark Composer Pill
+            // Bottom scrim + optional caption + centered ImageViewerRack + floating dark composer pill
             AnimatedVisibility(
                 visible = chromeVisible,
                 enter = fadeIn(),
@@ -646,8 +788,8 @@ fun MediaLightboxDialog(
                             Brush.verticalGradient(
                                 colors = listOf(
                                     Color.Transparent,
-                                    Color.Black.copy(alpha = 0.72f),
-                                    Color.Black.copy(alpha = 0.94f)
+                                    Color.Black.copy(alpha = 0.50f),
+                                    Color.Black.copy(alpha = 0.65f)
                                 )
                             )
                         )
@@ -656,65 +798,116 @@ fun MediaLightboxDialog(
                         .padding(horizontal = 14.dp, vertical = 10.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    Text(
-                        text = activeDisplayName,
-                        color = Color.White.copy(alpha = 0.92f),
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Normal,
-                        textAlign = TextAlign.Center,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(bottom = 12.dp)
-                    )
+                    if (cleanCaption != null) {
+                        Text(
+                            text = cleanCaption,
+                            color = Color.White.copy(alpha = 0.72f),
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Normal,
+                            textAlign = TextAlign.Center,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(start = 24.dp, end = 24.dp, bottom = 10.dp)
+                        )
+                    }
                     if (images.size > 1) {
-                        LazyRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            contentPadding = PaddingValues(horizontal = 4.dp),
+                        Box(
                             modifier = Modifier
-                                .holdBackSwipeWhileDragging()
+                                .fillMaxWidth()
+                                .onSizeChanged { rackViewportWidthPx = it.width }
                                 .padding(bottom = 12.dp)
                         ) {
-                            itemsIndexed(images) { idx, thumb ->
-                                val selected = idx == pagerState.currentPage
-                                val model = remember(thumb.source, thumb.headers) {
-                                    if (thumb.headers.isNotEmpty() && thumb.source.startsWith("http", true)) {
-                                        val nh = NetworkHeaders.Builder().apply {
-                                            thumb.headers.forEach { (k, v) -> set(k, v) }
-                                        }.build()
-                                        ImageRequest.Builder(context).data(thumb.source).httpHeaders(nh).build()
-                                    } else {
-                                        thumb.source
+                            LazyRow(
+                                state = rackListState,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                contentPadding = PaddingValues(horizontal = 8.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .holdBackSwipeWhileDragging()
+                            ) {
+                                itemsIndexed(images) { idx, thumbRaw ->
+                                    val thumb = editedImageUris[idx]?.let {
+                                        thumbRaw.copy(source = it, headers = emptyMap(), lazyResolver = null)
+                                    } ?: thumbRaw
+                                    val selected = idx == pagerState.currentPage
+                                    val model = remember(thumb.source, thumb.headers) {
+                                        if (thumb.headers.isNotEmpty() && thumb.source.startsWith("http", true)) {
+                                            val nh = NetworkHeaders.Builder().apply {
+                                                thumb.headers.forEach { (k, v) -> set(k, v) }
+                                            }.build()
+                                            ImageRequest.Builder(context).data(thumb.source).httpHeaders(nh).build()
+                                        } else {
+                                            thumb.source
+                                        }
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .size(52.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .then(
+                                                if (selected) {
+                                                    Modifier.border(
+                                                        width = 2.dp,
+                                                        color = Color.White.copy(alpha = 0.95f),
+                                                        shape = RoundedCornerShape(10.dp)
+                                                    )
+                                                } else {
+                                                    Modifier
+                                                }
+                                            )
+                                            .clickable {
+                                                scope.launch { pagerState.animateScrollToPage(idx) }
+                                            },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        AsyncImage(
+                                            model = model,
+                                            contentDescription = thumb.name,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier
+                                                .size(48.dp)
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .background(Color.White.copy(alpha = 0.08f))
+                                                .alpha(if (selected) 1f else 0.55f)
+                                        )
                                     }
                                 }
-                                Box(
-                                    modifier = Modifier
-                                        .size(48.dp)
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .border(
-                                            width = if (selected) 2.dp else 1.dp,
-                                            color = if (selected) Color.White else Color.White.copy(alpha = 0.22f),
-                                            shape = RoundedCornerShape(10.dp)
-                                        )
-                                        .clickable {
-                                            scope.launch { pagerState.animateScrollToPage(idx) }
-                                        }
-                                ) {
-                                    AsyncImage(
-                                        model = model,
-                                        contentDescription = thumb.name,
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier.fillMaxSize()
-                                    )
-                                }
                             }
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.CenterStart)
+                                    .width(24.dp)
+                                    .height(52.dp)
+                                    .background(
+                                        Brush.horizontalGradient(
+                                            listOf(Color.Black.copy(alpha = 0.65f), Color.Transparent)
+                                        )
+                                    )
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.CenterEnd)
+                                    .width(24.dp)
+                                    .height(52.dp)
+                                    .background(
+                                        Brush.horizontalGradient(
+                                            listOf(Color.Transparent, Color.Black.copy(alpha = 0.65f))
+                                        )
+                                    )
+                            )
                         }
                     }
 
-                    // Bottom dark "Message about \"<name>\"" pill matching e_image_viewer.png
+                    // Bottom dark composer pill matching ImageViewerComposer
+                    val composerPlaceholder = if (cleanCaption != null) {
+                        tr("关于「$cleanCaption」发消息", "Message about \"$cleanCaption\"")
+                    } else {
+                        tr("关于图片发消息", "Message about image")
+                    }
                     Surface(
                         shape = RoundedCornerShape(22.dp),
-                        color = Color(0xFF1C1C1E),
-                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f)),
+                        color = Color(0xFF1C1C1E).copy(alpha = 0.92f),
+                        border = BorderStroke(0.5.dp, Color.White.copy(alpha = 0.14f)),
                         modifier = Modifier
                             .fillMaxWidth()
                             .defaultMinSize(minHeight = 44.dp)
@@ -733,7 +926,7 @@ fun MediaLightboxDialog(
                             ) {
                                 if (messageDraft.isEmpty()) {
                                     Text(
-                                        text = tr("关于「$activeDisplayName」发消息", "Message about \"$activeDisplayName\""),
+                                        text = composerPlaceholder,
                                         color = Color.White.copy(alpha = 0.45f),
                                         fontSize = 15.sp,
                                         maxLines = 1,
@@ -805,40 +998,14 @@ fun MediaLightboxDialog(
                 }
             }
 
-            if (showCaptionDialog) {
-                AlertDialog(
-                    onDismissRequest = { showCaptionDialog = false },
-                    containerColor = Color(0xFF1C1C1E),
-                    title = {
-                        Text(tr("编辑图片说明", "Edit caption"), color = Color.White, fontWeight = FontWeight.SemiBold)
-                    },
-                    text = {
-                        OutlinedTextField(
-                            value = captionDraft,
-                            onValueChange = { captionDraft = it },
-                            singleLine = true,
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedTextColor = Color.White,
-                                unfocusedTextColor = Color.White,
-                                focusedBorderColor = Color.White.copy(alpha = 0.6f),
-                                unfocusedBorderColor = Color.White.copy(alpha = 0.25f),
-                                cursorColor = Color.White
-                            ),
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    },
-                    confirmButton = {
-                        TextButton(onClick = {
-                            editedCaptions[activePage] = captionDraft.trim()
-                            showCaptionDialog = false
-                        }) {
-                            Text(tr("保存", "Save"), color = Color.White)
-                        }
-                    },
-                    dismissButton = {
-                        TextButton(onClick = { showCaptionDialog = false }) {
-                            Text(tr("取消", "Cancel"), color = Color.White.copy(alpha = 0.7f))
-                        }
+            val pendingMarkupUri = markupTargetUri
+            if (pendingMarkupUri != null) {
+                ImageMarkupSheet(
+                    sourceUri = pendingMarkupUri,
+                    onDismiss = { markupTargetUri = null },
+                    onApply = { exportedUri ->
+                        editedImageUris[markupTargetPage] = exportedUri.toString()
+                        markupTargetUri = null
                     }
                 )
             }
@@ -1077,7 +1244,6 @@ private fun LightboxVideoPageContent(
 @Composable
 private fun LightboxPageContent(
     item: MediaLightboxItem,
-    imageCornerRadius: Dp,
     onToggleChrome: () -> Unit,
     onZoomChanged: (Boolean) -> Unit,
     onPageStep: (Int) -> Unit
@@ -1119,48 +1285,27 @@ private fun LightboxPageContent(
     val activeSource = prepared
     when {
         activeSource != null -> {
-            BoxWithConstraints(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .pointerInput(activeSource.key) {
-                        detectTapGestures(onTap = { onToggleChrome() })
-                    },
-                contentAlignment = Alignment.Center
-            ) {
-                val density = LocalDensity.current
-                val ow = (if (activeSource.rotation % 180 == 0) activeSource.width else activeSource.height).coerceAtLeast(1)
-                val oh = (if (activeSource.rotation % 180 == 0) activeSource.height else activeSource.width).coerceAtLeast(1)
-                val vw = constraints.maxWidth.toFloat().coerceAtLeast(1f)
-                val vh = constraints.maxHeight.toFloat().coerceAtLeast(1f)
-                val contain = minOf(vw / ow, vh / oh)
-                val isTall = ow * contain < vw * 0.6f
-                val fitScale = if (isTall) vw / ow else contain
-                val fitW = with(density) { (ow * fitScale).coerceAtMost(vw).toDp() }
-                val fitH = with(density) { (oh * fitScale).coerceAtMost(vh).toDp() }
-                AndroidView(
-                    factory = { ctx ->
-                        ZoomImageView(ctx).apply {
-                            setListener(object : ZoomImageView.Listener {
-                                override fun onSingleTap() = onToggleChrome()
-                                override fun onPage(direction: Int) = onPageStep(direction)
-                                override fun onZoomChanged(isZoomed: Boolean) = onZoomChanged(isZoomed)
-                            })
-                            tag = activeSource.key
-                            setSource(activeSource)
-                        }
-                    },
-                    update = { view ->
-                        if (view.tag != activeSource.key) {
-                            view.tag = activeSource.key
-                            view.setSource(activeSource)
-                        }
-                    },
-                    onRelease = { view -> view.release() },
-                    modifier = Modifier
-                        .size(fitW, fitH)
-                        .clip(RoundedCornerShape(imageCornerRadius))
-                )
-            }
+            AndroidView(
+                factory = { ctx ->
+                    ZoomImageView(ctx).apply {
+                        setListener(object : ZoomImageView.Listener {
+                            override fun onSingleTap() = onToggleChrome()
+                            override fun onPage(direction: Int) = onPageStep(direction)
+                            override fun onZoomChanged(isZoomed: Boolean) = onZoomChanged(isZoomed)
+                        })
+                        tag = activeSource.key
+                        setSource(activeSource)
+                    }
+                },
+                update = { view ->
+                    if (view.tag != activeSource.key) {
+                        view.tag = activeSource.key
+                        view.setSource(activeSource)
+                    }
+                },
+                onRelease = { view -> view.release() },
+                modifier = Modifier.fillMaxSize()
+            )
         }
         !prepareDone -> {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -1171,7 +1316,6 @@ private fun LightboxPageContent(
             ComposePinchZoomImage(
                 source = resolvedSrc,
                 headers = resolvedHeaders,
-                imageCornerRadius = imageCornerRadius,
                 onTap = onToggleChrome,
                 onZoomChanged = onZoomChanged
             )
@@ -1183,7 +1327,6 @@ private fun LightboxPageContent(
 private fun ComposePinchZoomImage(
     source: String,
     headers: Map<String, String>,
-    imageCornerRadius: Dp,
     onTap: () -> Unit,
     onZoomChanged: (Boolean) -> Unit
 ) {
@@ -1192,7 +1335,6 @@ private fun ComposePinchZoomImage(
     val scaleAnim = remember(source) { Animatable(1f) }
     val offsetXAnim = remember(source) { Animatable(0f) }
     val offsetYAnim = remember(source) { Animatable(0f) }
-    var intrinsicSize by remember(source) { mutableStateOf(Size.Unspecified) }
     val scale = scaleAnim.value
     val offsetX = offsetXAnim.value
     val offsetY = offsetYAnim.value
@@ -1212,7 +1354,7 @@ private fun ComposePinchZoomImage(
         }
     }
 
-    BoxWithConstraints(
+    Box(
         modifier = Modifier
             .fillMaxSize()
             .pointerInput(source) {
@@ -1280,30 +1422,18 @@ private fun ComposePinchZoomImage(
             },
         contentAlignment = Alignment.Center
     ) {
-        val density = LocalDensity.current
-        val vw = constraints.maxWidth.toFloat().coerceAtLeast(1f)
-        val vh = constraints.maxHeight.toFloat().coerceAtLeast(1f)
-        val photoModifier = if (intrinsicSize.width > 0f && intrinsicSize.height > 0f) {
-            val fitScale = minOf(vw / intrinsicSize.width, vh / intrinsicSize.height)
-            val fitW = with(density) { (intrinsicSize.width * fitScale).coerceAtMost(vw).toDp() }
-            val fitH = with(density) { (intrinsicSize.height * fitScale).coerceAtMost(vh).toDp() }
-            Modifier.size(fitW, fitH)
-        } else {
-            Modifier.fillMaxSize()
-        }
         AsyncImage(
             model = model,
             contentDescription = null,
             contentScale = ContentScale.Fit,
-            onSuccess = { state -> intrinsicSize = state.painter.intrinsicSize },
-            modifier = photoModifier
+            modifier = Modifier
+                .fillMaxSize()
                 .graphicsLayer {
                     scaleX = scale
                     scaleY = scale
                     translationX = offsetX
                     translationY = offsetY
                 }
-                .clip(if (scale <= 1.01f) RoundedCornerShape(imageCornerRadius) else RectangleShape)
         )
     }
 }

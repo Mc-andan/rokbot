@@ -11,7 +11,7 @@ function defaultHostUrl(): string {
   if (typeof window !== 'undefined' && window.location.protocol.startsWith('http')) {
     return window.location.origin;
   }
-  return 'http://127.0.0.1:18081';
+  return 'http://192.168.31.169:18990';
 }
 
 export const AccountSwitcherModal: React.FC = () => {
@@ -145,7 +145,7 @@ export const AccountSwitcherModal: React.FC = () => {
               data-testid="switcher-add-host-input"
               value={hostUrl}
               onChange={(e) => setHostUrl(e.target.value)}
-              placeholder="http://127.0.0.1:18081"
+              placeholder="http://192.168.31.169:18990"
               className="w-full h-9 px-3 rounded-[10px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] text-sm outline-none"
             />
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">

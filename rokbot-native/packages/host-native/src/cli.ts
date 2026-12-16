@@ -59,8 +59,9 @@ async function main() {
   await server.start(true);
 
   const adminUser = server.db.getFirstAdminUser();
-  console.log(`[rokbot-host] Listening on ${server.url} (data=${server.db.dataDir})`);
-  console.log(`[rokbot-host] Web UI: ${server.url}/web/ | Admin Console: ${server.url}/admin/`);
+  const publicUrl = (process.env.ROKBOT_PUBLIC_URL?.trim() || server.url).replace(/\/+$/, '');
+  console.log(`[rokbot-host] Listening on ${server.url} (public=${publicUrl}, data=${server.db.dataDir})`);
+  console.log(`[rokbot-host] Web UI: ${publicUrl}/web/ | Admin Console: ${publicUrl}/admin/`);
   console.log(
     `[rokbot-host] Demo LLM: ${server.router.isDemoForced() || !server.router.hasRealConfiguredKey() ? 'ON' : 'OFF'}`,
   );

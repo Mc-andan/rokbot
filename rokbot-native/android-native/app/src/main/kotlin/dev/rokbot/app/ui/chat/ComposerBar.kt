@@ -1432,40 +1432,6 @@ fun ComposerBar(
             }
         }
 
-        // Staged attachment tray (88.dp tiles, FileKindIcon, VideoDurationPill, tap any staged item to preview)
-        if (attachments.isNotEmpty() && editingState == null) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .holdBackSwipeWhileDragging()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(bottom = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                attachments.forEach { att ->
-                    val isImage = att.mimeType?.startsWith("image/", ignoreCase = true) == true ||
-                        Regex("\\.(png|jpe?g|webp|gif|heic|bmp)$", RegexOption.IGNORE_CASE).containsMatchIn(att.name)
-                    StagedAttachmentCard(
-                        att = att,
-                        onRemove = { onRemoveAttachment(att.id) },
-                        onRetry = { onRetryAttachment(att.id) },
-                        onMarkup = if (isImage && !att.isVideo && att.localUri.isNotBlank() && onMarkupAttachment != null) {
-                            { onMarkupAttachment(att) }
-                        } else null,
-                        onPreview = {
-                            if (onPreviewAttachment != null) {
-                                onPreviewAttachment(att)
-                            } else {
-                                if (isImage && att.localUri.isNotBlank()) {
-                                    onPreviewImage(att.localUri)
-                                }
-                            }
-                        }
-                    )
-                }
-            }
-        }
-
         // Permanent parent Box wrapping normal composer & DictationPillBar overlay
         // so the mic pointerInput gesture host NEVER unmounts on startDictation(holdMode = true)!
         val hasContent = textValue.text.isNotBlank() || attachments.isNotEmpty()
@@ -1546,6 +1512,53 @@ fun ComposerBar(
                                     onClearQuote()
                                 }
                             )
+                        }
+                    }
+
+                    // Staged attachment tray placed directly inside the glass composer box
+                    AnimatedVisibility(
+                        visible = attachments.isNotEmpty() && editingState == null,
+                        enter = expandVertically(
+                            animationSpec = tween(220, easing = CubicBezierEasing(0.33f, 1f, 0.68f, 1f))
+                        ) + fadeIn(tween(160)),
+                        exit = shrinkVertically(
+                            animationSpec = tween(180, easing = CubicBezierEasing(0.33f, 1f, 0.68f, 1f))
+                        ) + fadeOut(tween(120))
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .holdBackSwipeWhileDragging()
+                                .horizontalScroll(rememberScrollState())
+                                .padding(
+                                    start = 10.dp,
+                                    end = 10.dp,
+                                    top = if (quote != null) 4.dp else 10.dp,
+                                    bottom = 4.dp
+                                ),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            attachments.forEach { att ->
+                                val isImage = att.mimeType?.startsWith("image/", ignoreCase = true) == true ||
+                                    Regex("\\.(png|jpe?g|webp|gif|heic|bmp)$", RegexOption.IGNORE_CASE).containsMatchIn(att.name)
+                                StagedAttachmentCard(
+                                    att = att,
+                                    onRemove = { onRemoveAttachment(att.id) },
+                                    onRetry = { onRetryAttachment(att.id) },
+                                    onMarkup = if (isImage && !att.isVideo && att.localUri.isNotBlank() && onMarkupAttachment != null) {
+                                        { onMarkupAttachment(att) }
+                                    } else null,
+                                    onPreview = {
+                                        if (onPreviewAttachment != null) {
+                                            onPreviewAttachment(att)
+                                        } else {
+                                            if (isImage && att.localUri.isNotBlank()) {
+                                                onPreviewImage(att.localUri)
+                                            }
+                                        }
+                                    }
+                                )
+                            }
                         }
                     }
 
@@ -2572,8 +2585,8 @@ private fun StagedAttachmentCard(
         }
         Box(
             modifier = Modifier
-                .size(88.dp)
-                .clip(SquircleShape(14.dp))
+                .size(74.dp)
+                .clip(SquircleShape(13.dp))
                 .background(colors.bgSurface2)
                 .clickable { if (hasError) onRetry() else onPreview() }
         ) {
@@ -2680,15 +2693,15 @@ private fun StagedAttachmentCard(
             }
         }
     } else {
-        // Non-media file card (`88.dp` height, `FileKindIcon`, tap to preview)
+        // Non-media file card (`74.dp` height, concentric `13.dp` squircle, `FileKindIcon`, tap to preview)
         Box(
             modifier = Modifier
-                .widthIn(min = 160.dp, max = 216.dp)
-                .height(88.dp)
+                .widthIn(min = 152.dp, max = 208.dp)
+                .height(74.dp)
         ) {
             Surface(
                 onClick = { if (hasError) onRetry() else onPreview() },
-                shape = SquircleShape(14.dp),
+                shape = SquircleShape(13.dp),
                 color = if (hasError) colors.danger.copy(alpha = 0.12f) else colors.bgCard,
                 border = BorderStroke(RokBotSize.border, if (hasError) colors.danger else colors.border),
                 modifier = Modifier.fillMaxSize()
@@ -2696,37 +2709,38 @@ private fun StagedAttachmentCard(
                 Row(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(start = 11.dp, end = 24.dp, top = 10.dp, bottom = 10.dp),
+                        .padding(start = 10.dp, end = 22.dp, top = 8.dp, bottom = 8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(44.dp)
+                            .size(40.dp)
                             .clip(RoundedCornerShape(10.dp))
                             .background(if (hasError) colors.danger.copy(alpha = 0.16f) else colors.bgSurface2),
                         contentAlignment = Alignment.Center
                     ) {
                         when {
-                            hasError -> Icon(Icons.Rounded.Refresh, contentDescription = null, tint = colors.danger, modifier = Modifier.size(20.dp))
+                            hasError -> Icon(Icons.Rounded.Refresh, contentDescription = null, tint = colors.danger, modifier = Modifier.size(18.dp))
                             att.committedPath == null -> CircularProgressIndicator(
                                 progress = { att.progress.coerceIn(0.05f, 1f) },
-                                modifier = Modifier.size(22.dp),
-                                strokeWidth = 2.2.dp,
+                                modifier = Modifier.size(20.dp),
+                                strokeWidth = 2.dp,
                                 color = colors.blueAccent
                             )
                             else -> FileKindIcon(
                                 fileName = att.name,
                                 mimeType = att.mimeType,
-                                size = 38.dp
+                                size = 34.dp
                             )
                         }
                     }
-                    Spacer(Modifier.width(10.dp))
+                    Spacer(Modifier.width(9.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = att.name,
                             color = colors.textPrimary,
-                            fontSize = 12.5.sp,
+                            fontSize = 12.sp,
+                            lineHeight = 15.sp,
                             fontWeight = FontWeight.Medium,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis
@@ -2740,7 +2754,7 @@ private fun StagedAttachmentCard(
                                 else -> tr("已就绪", "Ready")
                             },
                             color = if (hasError) colors.danger else colors.textMuted,
-                            fontSize = 11.sp,
+                            fontSize = 10.5.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -3686,15 +3700,15 @@ private fun ComposerInlineQuotePill(
     onDismiss: () -> Unit
 ) {
     val colors = RokBotPalette
-    val quoteText = remember(quote.authorName, quote.excerpt, colors.textPrimary, colors.textSecondary) {
+    val quoteText = remember(quote.authorName, quote.excerpt, colors.textSecondary, colors.textMuted) {
         buildAnnotatedString {
             val author = quote.authorName?.takeIf { it.isNotBlank() }
             if (author != null) {
-                withStyle(SpanStyle(color = colors.textPrimary, fontWeight = FontWeight.Medium)) {
+                withStyle(SpanStyle(color = colors.textSecondary, fontWeight = FontWeight.Medium)) {
                     append("$author: ")
                 }
             }
-            withStyle(SpanStyle(color = colors.textSecondary)) {
+            withStyle(SpanStyle(color = colors.textMuted)) {
                 append(quote.excerpt)
             }
         }
@@ -3703,53 +3717,45 @@ private fun ComposerInlineQuotePill(
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 10.dp, end = 10.dp, top = 10.dp, bottom = 4.dp)
+            .padding(start = 14.dp, end = 10.dp, top = 8.dp, bottom = 2.dp)
     ) {
-        Surface(
-            shape = CircleShape,
-            color = Color.Transparent,
-            border = BorderStroke(RokBotSize.border, colors.border),
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .defaultMinSize(minHeight = 28.dp)
-                .clip(CircleShape)
+                .clip(RoundedCornerShape(8.dp))
                 .clickable(onClick = onClick)
+                .padding(vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(
+            Icon(
+                imageVector = Icons.AutoMirrored.Rounded.Reply,
+                contentDescription = null,
+                tint = colors.textMuted,
+                modifier = Modifier.size(12.dp)
+            )
+            Spacer(Modifier.width(5.dp))
+            Text(
+                text = quoteText,
+                fontSize = 11.5.sp,
+                lineHeight = 15.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            Spacer(Modifier.width(4.dp))
+            Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
-                verticalAlignment = Alignment.CenterVertically
+                    .size(20.dp)
+                    .clip(CircleShape)
+                    .clickable(onClick = onDismiss),
+                contentAlignment = Alignment.Center
             ) {
                 Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.Reply,
-                    contentDescription = null,
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = tr("取消引用", "Clear quote"),
                     tint = colors.textMuted,
-                    modifier = Modifier.size(14.dp)
+                    modifier = Modifier.size(13.dp)
                 )
-                Spacer(Modifier.width(6.dp))
-                Text(
-                    text = quoteText,
-                    fontSize = 13.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
-                Spacer(Modifier.width(6.dp))
-                Box(
-                    modifier = Modifier
-                        .size(22.dp)
-                        .clip(CircleShape)
-                        .clickable(onClick = onDismiss),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Close,
-                        contentDescription = tr("取消引用", "Clear quote"),
-                        tint = colors.textMuted,
-                        modifier = Modifier.size(14.dp)
-                    )
-                }
             }
         }
     }

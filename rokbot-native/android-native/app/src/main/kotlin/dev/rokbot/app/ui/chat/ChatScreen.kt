@@ -611,6 +611,15 @@ internal object ChatTranscriptLayoutRules {
         if (anchorNow.first != anchorBefore.first || abs(anchorNow.second - anchorBefore.second) > 4) return true
         return localDisplacementPx > moveSlopPx || windowDisplacementPx > moveSlopPx
     }
+
+    fun computeExtraBottomClearanceDp(
+        hasFloatingOverlay: Boolean,
+        isSendingOrReceiving: Boolean
+    ): Float = when {
+        isSendingOrReceiving -> 6f
+        hasFloatingOverlay -> 48f
+        else -> 12f
+    }
 }
 
 private sealed interface ChatRowModel {
@@ -684,11 +693,12 @@ private fun ImePinToBottomEffect(
     scrollMode: ChatScrollMode,
     isRowPointerActive: () -> Boolean,
     hasRows: Boolean,
+    composerDockHeightPx: Int = 0,
     listState: androidx.compose.foundation.lazy.LazyListState
 ) {
     val density = LocalDensity.current
     val imeBottomPx = WindowInsets.ime.getBottom(density)
-    LaunchedEffect(imeBottomPx, scrollMode) {
+    LaunchedEffect(imeBottomPx, composerDockHeightPx, scrollMode) {
         if (scrollMode == ChatScrollMode.PINNED_BOTTOM &&
             !isRowPointerActive() &&
             !listState.isScrollInProgress &&
@@ -2702,13 +2712,35 @@ fun ChatScreen(
                         )
                     }
 
-                    // Transcript area (unified dual-direction TranscriptSwipeController)
+                    // Transcript area (full-bleed immersive bottom behind transparent floating composer dock)
                     val tableDragLock = LocalTableHorizontalDragLock.current
+                    val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+                    var composerDockHeightPx by remember { mutableIntStateOf(0) }
+                    val isSendingOrReceiving = effectiveIsRunning ||
+                        hasStreamingEntry ||
+                        chatState.normalizedItems.any { (it as? NormalizedChatItem.MessageBubble)?.localStatus == "sending" }
+                    val composerDockHeightDp = if (composerDockHeightPx > 0) {
+                        with(density) { composerDockHeightPx.toDp() }
+                    } else {
+                        navBarBottom + 64.dp
+                    }
+                    val extraBottomClearanceDp by animateDpAsState(
+                        targetValue = ChatTranscriptLayoutRules.computeExtraBottomClearanceDp(
+                            hasFloatingOverlay = composerFloatingOverlayState.hasVisibleOverlay,
+                            isSendingOrReceiving = isSendingOrReceiving
+                        ).dp,
+                        animationSpec = tween(160),
+                        label = "chat_extra_bottom_clearance"
+                    )
                     Box(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxWidth()
-                            .pointerInput(isMultiSelect, edgeExclusionPx, swipeController) {
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .pointerInput(isMultiSelect, edgeExclusionPx, swipeController) {
                                 if (!isMultiSelect) {
                                     val activationPx = with(density) { 12.dp.toPx() }
                                     val verticalFailPx = with(density) { 12.dp.toPx() }
@@ -2798,7 +2830,7 @@ fun ChatScreen(
                                     start = 14.dp,
                                     end = 14.dp,
                                     top = floatingTopInset + 10.dp,
-                                    bottom = if (isMultiSelect) 78.dp else 56.dp
+                                    bottom = if (isMultiSelect) navBarBottom + 78.dp else composerDockHeightDp + extraBottomClearanceDp
                                 ),
                                 verticalArrangement = Arrangement.spacedBy(0.dp)
                             ) {
@@ -3130,31 +3162,15 @@ fun ChatScreen(
                                 }
                             }
                         }
+                        }
 
                         ImePinToBottomEffect(
                             scrollMode = scrollMode,
                             isRowPointerActive = { rowPointerActiveRef.get() },
                             hasRows = displayRowsReversed.isNotEmpty() || effectiveIsRunning,
+                            composerDockHeightPx = composerDockHeightPx,
                             listState = listState
                         )
-
-                        // Subtle 20.dp bottom transcript scroll fade
-                        if (!isMultiSelect) {
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.BottomCenter)
-                                    .fillMaxWidth()
-                                    .height(20.dp)
-                                    .background(
-                                        Brush.verticalGradient(
-                                            colors = listOf(
-                                                Color.Transparent,
-                                                colors.bgPaper
-                                            )
-                                        )
-                                    )
-                            )
-                        }
 
                         // Floating Multi-Select Bottom Pill (`N selected | Copy | Forward | Select All / Clear | Cancel | Delete`)
                         androidx.compose.animation.AnimatedVisibility(
@@ -3300,7 +3316,7 @@ fun ChatScreen(
                             }
                         }
 
-                        // Centered jump-to-bottom FAB stacked cleanly above suggestion/mention overlay (`zIndex = 4f`)
+                        // Centered jump-to-bottom FAB + overlay + transparent floating composer dock (`zIndex = 4f`)
                         Column(
                             modifier = Modifier
                                 .align(Alignment.BottomCenter)
@@ -3337,217 +3353,219 @@ fun ChatScreen(
                                         .padding(horizontal = 12.dp)
                                         .padding(bottom = 2.dp)
                                 )
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .onSizeChanged { composerDockHeightPx = it.height }
+                                ) {
+                                    PluginSlotHost(
+                                        slotName = "chat.composer.actions",
+                                        repository = repository,
+                                        agentId = agentId,
+                                        onInsertText = ::insertTextIntoComposer
+                                    )
+                                    ComposerBar(
+                                        agent = agent,
+                                        allAgents = homeState.agents,
+                                        gatewayUrl = gatewayUrl,
+                                        isRunning = effectiveIsRunning || hasStreamingEntry,
+                                        textValue = textValue,
+                                        onTextChange = ::onComposerTextChanged,
+                                        quote = quoteState,
+                                        onClearQuote = {
+                                            quoteState = null
+                                            triggerDraftSave()
+                                        },
+                                        onClickQuote = {
+                                            quoteState?.entryId?.let { targetId ->
+                                                scope.launch { jumpToEntry(targetId) }
+                                            }
+                                        },
+                                        connectionState = homeState.connectionState,
+                                        onReconnect = { repository.reconnectNow() },
+                                        floatingOverlayState = composerFloatingOverlayState,
+                                        editingState = editingState,
+                                        onCancelEdit = {
+                                            editingState = null
+                                            textValue = TextFieldValue("")
+                                        },
+                                        onConfirmEdit = {
+                                            val ed = editingState ?: return@ComposerBar
+                                            val updatedContent = textValue.text.trim()
+                                            if (updatedContent.isEmpty()) return@ComposerBar
+                                            editingState = null
+                                            textValue = TextFieldValue("")
+                                            scope.launch {
+                                                runCatching {
+                                                    repository.api.editMessage(agentId, ed.entryId, updatedContent, rerun = true)
+                                                }.onSuccess {
+                                                    RokBotHaptics.confirm(hostView)
+                                                    Toast.makeText(context, trZh(isZh, "消息已更新", "Message updated"), Toast.LENGTH_SHORT).show()
+                                                    repository.openChat(agentId)
+                                                }.onFailure { err ->
+                                                    RokBotHaptics.reject(hostView)
+                                                    Toast.makeText(context, err.message ?: trZh(isZh, "编辑失败", "Edit failed"), Toast.LENGTH_SHORT).show()
+                                                }
+                                            }
+                                        },
+                                        failedSends = failedSendsSummary,
+                                        onRetryAllFailed = {
+                                            val ids = chatState.normalizedItems
+                                                .filterIsInstance<NormalizedChatItem.MessageBubble>()
+                                                .filter { it.localStatus == "failed" }
+                                                .map { it.entryId }
+                                            scope.launch {
+                                                ids.forEach { repository.retryFailedMessage(it) }
+                                            }
+                                        },
+                                        onDiscardAllFailed = {
+                                            val ids = chatState.normalizedItems
+                                                .filterIsInstance<NormalizedChatItem.MessageBubble>()
+                                                .filter { it.localStatus == "failed" }
+                                                .map { it.entryId }
+                                            scope.launch {
+                                                ids.forEach { repository.discardFailedMessage(it) }
+                                            }
+                                        },
+                                        onJumpToFailed = { entryId ->
+                                            scope.launch { jumpToEntry(entryId) }
+                                        },
+                                        attachments = composerAttachments,
+                                        onAddAttachment = { uri ->
+                                            val itemId = UUID.randomUUID().toString()
+                                            val initial = ComposerAttachmentItem(
+                                                id = itemId,
+                                                localUri = uri.toString(),
+                                                name = resolveAttachmentDisplayName(context, uri),
+                                                mimeType = runCatching { context.contentResolver.getType(uri) }.getOrNull()
+                                            )
+                                            composerAttachments.add(initial)
+                                            startAttachmentUpload(itemId, uri)
+                                        },
+                                        onRemoveAttachment = { id ->
+                                            uploadJobs.remove(id)?.cancel()
+                                            composerAttachments.removeAll { it.id == id }
+                                            triggerDraftSave()
+                                        },
+                                        onRetryAttachment = { id ->
+                                            val idx = composerAttachments.indexOfFirst { it.id == id }
+                                            if (idx >= 0) {
+                                                val att = composerAttachments[idx]
+                                                composerAttachments[idx] = att.copy(error = null, progress = 0f, committedPath = null)
+                                                startAttachmentUpload(id, Uri.parse(att.localUri))
+                                            }
+                                        },
+                                        onPreviewImage = { src -> openGalleryAtSource(src) },
+                                        onMarkupAttachment = { att ->
+                                            markupTargetItem = att
+                                        },
+                                        onPreviewAttachment = { att ->
+                                            if (att.isImageOrVideo) {
+                                                openGalleryFromItems(
+                                                    listOf(
+                                                        MediaLightboxItem(
+                                                            source = att.localUri,
+                                                            name = att.name,
+                                                            mimeType = att.mimeType ?: if (att.isVideo) "video/mp4" else "image/png",
+                                                            isVideo = att.isVideo,
+                                                            durationMs = att.durationMs
+                                                        )
+                                                    ),
+                                                    0
+                                                )
+                                            } else {
+                                                stagedPreviewRef = AttachmentRef(
+                                                    path = att.committedPath ?: att.localUri,
+                                                    fileName = att.name,
+                                                    mimeType = att.mimeType,
+                                                    sizeBytes = att.size
+                                                )
+                                            }
+                                        },
+                                        suggestions = chatState.suggestions,
+                                        suggestionSettings = homeState.suggestionSettings,
+                                        recentSentTexts = recentSentTexts,
+                                        isSuggestionsLoading = chatState.isSuggestionsLoading,
+                                        suggestionsDismissed = chatState.suggestionsDismissed,
+                                        onDismissSuggestions = {
+                                            repository.dismissSuggestions(agentId)
+                                            scope.launch { repository.api.postSuggestionFeedback(agentId, "dismiss", "", emptyList()) }
+                                        },
+                                        onTapSuggestionSend = { chip, isPhrase, shown ->
+                                            inlineCompletion = ""
+                                            activeCompletionFull = null
+                                            val q = quoteState
+                                            quoteState = null
+                                            if (!isPhrase) {
+                                                scope.launch { repository.api.postSuggestionFeedback(agentId, "tap", chip, shown) }
+                                            }
+                                            sendTextAndAttachments(chip, emptyList(), q?.entryId)
+                                        },
+                                        onLongPressSuggestionInsert = { chip ->
+                                            textValue = TextFieldValue(chip, TextRange(chip.length))
+                                            triggerDraftSave()
+                                            focusComposerIme()
+                                        },
+                                        onTapLocalMatchFill = { chip ->
+                                            inlineCompletion = ""
+                                            activeCompletionFull = null
+                                            textValue = TextFieldValue(chip, TextRange(chip.length))
+                                            triggerDraftSave()
+                                        },
+                                        inlineCompletion = inlineCompletion,
+                                        onAcceptInlineCompletion = {
+                                            if (inlineCompletion.isNotBlank()) {
+                                                val combined = textValue.text + inlineCompletion
+                                                acceptedCompletionFull = combined
+                                                inlineCompletion = ""
+                                                activeCompletionFull = null
+                                                textValue = TextFieldValue(combined, TextRange(combined.length))
+                                                triggerDraftSave()
+                                            }
+                                        },
+                                        onDismissInlineCompletion = {
+                                            dismissedCompletionDraft = textValue.text
+                                            inlineCompletion = ""
+                                            activeCompletionFull = null
+                                            repository.api.cancelInlineCompletion()
+                                        },
+                                        onSend = {
+                                            val rawText = textValue.text.trim()
+                                            val q = quoteState
+                                            val sentAtts = currentDraftAttachments()
+                                            textValue = TextFieldValue("")
+                                            quoteState = null
+                                            inlineCompletion = ""
+                                            activeCompletionFull = null
+                                            composerAttachments.clear()
+                                            uploadJobs.values.forEach { it.cancel() }
+                                            uploadJobs.clear()
+                                            sendTextAndAttachments(rawText, sentAtts, q?.entryId)
+                                        },
+                                        onDirectSendText = { directText ->
+                                            val q = quoteState
+                                            textValue = TextFieldValue("")
+                                            quoteState = null
+                                            inlineCompletion = ""
+                                            activeCompletionFull = null
+                                            sendTextAndAttachments(directText, emptyList(), q?.entryId)
+                                        },
+                                        onStopRun = {
+                                            scope.launch {
+                                                runCatching { repository.api.interruptAgentRun(agentId) }
+                                                    .onFailure { err ->
+                                                        Toast.makeText(context, err.message ?: trZh(isZh, "停止失败", "Stop failed"), Toast.LENGTH_SHORT).show()
+                                                    }
+                                            }
+                                        },
+                                        onOpenVoiceCall = openVoiceCall,
+                                        focusRequester = focusRequester,
+                                        repository = repository,
+                                        imePaddingEnabled = !showFindBar
+                                    )
+                                }
                             }
                         }
-                    }
-
-                    // Composer Bar + Plugin Composer Actions (activity row lives inside LazyColumn index 0!)
-                    if (!isMultiSelect) {
-                        PluginSlotHost(
-                            slotName = "chat.composer.actions",
-                            repository = repository,
-                            agentId = agentId,
-                            onInsertText = ::insertTextIntoComposer
-                        )
-                        ComposerBar(
-                            agent = agent,
-                            allAgents = homeState.agents,
-                            gatewayUrl = gatewayUrl,
-                            isRunning = isRunning,
-                            textValue = textValue,
-                            onTextChange = ::onComposerTextChanged,
-                            quote = quoteState,
-                            onClearQuote = {
-                                quoteState = null
-                                triggerDraftSave()
-                            },
-                            onClickQuote = {
-                                quoteState?.entryId?.let { targetId ->
-                                    scope.launch { jumpToEntry(targetId) }
-                                }
-                            },
-                            connectionState = homeState.connectionState,
-                            onReconnect = { repository.reconnectNow() },
-                            floatingOverlayState = composerFloatingOverlayState,
-                            editingState = editingState,
-                            onCancelEdit = {
-                                editingState = null
-                                textValue = TextFieldValue("")
-                            },
-                            onConfirmEdit = {
-                                val ed = editingState ?: return@ComposerBar
-                                val updatedContent = textValue.text.trim()
-                                if (updatedContent.isEmpty()) return@ComposerBar
-                                editingState = null
-                                textValue = TextFieldValue("")
-                                scope.launch {
-                                    runCatching {
-                                        repository.api.editMessage(agentId, ed.entryId, updatedContent, rerun = true)
-                                    }.onSuccess {
-                                        RokBotHaptics.confirm(hostView)
-                                        Toast.makeText(context, trZh(isZh, "消息已更新", "Message updated"), Toast.LENGTH_SHORT).show()
-                                        repository.openChat(agentId)
-                                    }.onFailure { err ->
-                                        RokBotHaptics.reject(hostView)
-                                        Toast.makeText(context, err.message ?: trZh(isZh, "编辑失败", "Edit failed"), Toast.LENGTH_SHORT).show()
-                                    }
-                                }
-                            },
-                            failedSends = failedSendsSummary,
-                            onRetryAllFailed = {
-                                val ids = chatState.normalizedItems
-                                    .filterIsInstance<NormalizedChatItem.MessageBubble>()
-                                    .filter { it.localStatus == "failed" }
-                                    .map { it.entryId }
-                                scope.launch {
-                                    ids.forEach { repository.retryFailedMessage(it) }
-                                }
-                            },
-                            onDiscardAllFailed = {
-                                val ids = chatState.normalizedItems
-                                    .filterIsInstance<NormalizedChatItem.MessageBubble>()
-                                    .filter { it.localStatus == "failed" }
-                                    .map { it.entryId }
-                                scope.launch {
-                                    ids.forEach { repository.discardFailedMessage(it) }
-                                }
-                            },
-                            onJumpToFailed = { entryId ->
-                                scope.launch { jumpToEntry(entryId) }
-                            },
-                            attachments = composerAttachments,
-                            onAddAttachment = { uri ->
-                                val itemId = UUID.randomUUID().toString()
-                                val initial = ComposerAttachmentItem(
-                                    id = itemId,
-                                    localUri = uri.toString(),
-                                    name = resolveAttachmentDisplayName(context, uri),
-                                    mimeType = runCatching { context.contentResolver.getType(uri) }.getOrNull()
-                                )
-                                composerAttachments.add(initial)
-                                startAttachmentUpload(itemId, uri)
-                            },
-                            onRemoveAttachment = { id ->
-                                uploadJobs.remove(id)?.cancel()
-                                composerAttachments.removeAll { it.id == id }
-                                triggerDraftSave()
-                            },
-                            onRetryAttachment = { id ->
-                                val idx = composerAttachments.indexOfFirst { it.id == id }
-                                if (idx >= 0) {
-                                    val att = composerAttachments[idx]
-                                    composerAttachments[idx] = att.copy(error = null, progress = 0f, committedPath = null)
-                                    startAttachmentUpload(id, Uri.parse(att.localUri))
-                                }
-                            },
-                            onPreviewImage = { src -> openGalleryAtSource(src) },
-                            onMarkupAttachment = { att ->
-                                markupTargetItem = att
-                            },
-                            onPreviewAttachment = { att ->
-                                if (att.isImageOrVideo) {
-                                    openGalleryFromItems(
-                                        listOf(
-                                            MediaLightboxItem(
-                                                source = att.localUri,
-                                                name = att.name,
-                                                mimeType = att.mimeType ?: if (att.isVideo) "video/mp4" else "image/png",
-                                                isVideo = att.isVideo,
-                                                durationMs = att.durationMs
-                                            )
-                                        ),
-                                        0
-                                    )
-                                } else {
-                                    stagedPreviewRef = AttachmentRef(
-                                        path = att.committedPath ?: att.localUri,
-                                        fileName = att.name,
-                                        mimeType = att.mimeType,
-                                        sizeBytes = att.size
-                                    )
-                                }
-                            },
-                            suggestions = chatState.suggestions,
-                            suggestionSettings = homeState.suggestionSettings,
-                            recentSentTexts = recentSentTexts,
-                            isSuggestionsLoading = chatState.isSuggestionsLoading,
-                            suggestionsDismissed = chatState.suggestionsDismissed,
-                            onDismissSuggestions = {
-                                repository.dismissSuggestions(agentId)
-                                scope.launch { repository.api.postSuggestionFeedback(agentId, "dismiss", "", emptyList()) }
-                            },
-                            onTapSuggestionSend = { chip, isPhrase, shown ->
-                                inlineCompletion = ""
-                                activeCompletionFull = null
-                                val q = quoteState
-                                quoteState = null
-                                if (!isPhrase) {
-                                    scope.launch { repository.api.postSuggestionFeedback(agentId, "tap", chip, shown) }
-                                }
-                                sendTextAndAttachments(chip, emptyList(), q?.entryId)
-                            },
-                            onLongPressSuggestionInsert = { chip ->
-                                textValue = TextFieldValue(chip, TextRange(chip.length))
-                                triggerDraftSave()
-                                focusComposerIme()
-                            },
-                            onTapLocalMatchFill = { chip ->
-                                inlineCompletion = ""
-                                activeCompletionFull = null
-                                textValue = TextFieldValue(chip, TextRange(chip.length))
-                                triggerDraftSave()
-                            },
-                            inlineCompletion = inlineCompletion,
-                            onAcceptInlineCompletion = {
-                                if (inlineCompletion.isNotBlank()) {
-                                    val combined = textValue.text + inlineCompletion
-                                    acceptedCompletionFull = combined
-                                    inlineCompletion = ""
-                                    activeCompletionFull = null
-                                    textValue = TextFieldValue(combined, TextRange(combined.length))
-                                    triggerDraftSave()
-                                }
-                            },
-                            onDismissInlineCompletion = {
-                                dismissedCompletionDraft = textValue.text
-                                inlineCompletion = ""
-                                activeCompletionFull = null
-                                repository.api.cancelInlineCompletion()
-                            },
-                            onSend = {
-                                val rawText = textValue.text.trim()
-                                val q = quoteState
-                                val sentAtts = currentDraftAttachments()
-                                textValue = TextFieldValue("")
-                                quoteState = null
-                                inlineCompletion = ""
-                                activeCompletionFull = null
-                                composerAttachments.clear()
-                                uploadJobs.values.forEach { it.cancel() }
-                                uploadJobs.clear()
-                                sendTextAndAttachments(rawText, sentAtts, q?.entryId)
-                            },
-                            onDirectSendText = { directText ->
-                                val q = quoteState
-                                textValue = TextFieldValue("")
-                                quoteState = null
-                                inlineCompletion = ""
-                                activeCompletionFull = null
-                                sendTextAndAttachments(directText, emptyList(), q?.entryId)
-                            },
-                            onStopRun = {
-                                scope.launch {
-                                    runCatching { repository.api.interruptAgentRun(agentId) }
-                                        .onFailure { err ->
-                                            Toast.makeText(context, err.message ?: trZh(isZh, "停止失败", "Stop failed"), Toast.LENGTH_SHORT).show()
-                                        }
-                                }
-                            },
-                            onOpenVoiceCall = openVoiceCall,
-                            focusRequester = focusRequester,
-                            repository = repository,
-                            imePaddingEnabled = !showFindBar
-                        )
                     }
                 }
                 }
@@ -5178,7 +5196,7 @@ private fun LivingBotActivityRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(top = 8.dp, bottom = 4.dp),
+            .padding(top = 4.dp, bottom = 2.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(

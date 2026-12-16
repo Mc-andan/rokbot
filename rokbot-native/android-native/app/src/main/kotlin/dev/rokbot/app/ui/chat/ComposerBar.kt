@@ -582,6 +582,7 @@ private fun isOrderedFuzzyMatch(query: String, target: String): Boolean {
 
 class ComposerFloatingOverlayState {
     var content by mutableStateOf<(@Composable () -> Unit)?>(null)
+    var hasVisibleOverlay by mutableStateOf(false)
 }
 
 @Composable
@@ -1083,13 +1084,14 @@ fun ComposerBar(
     }
 
     val showEmptySuggestionsStrip = isComposerFocused &&
+        !isRunning &&
         !suppressSuggestionsUntilRefocus &&
         editingState == null &&
         textValue.text.isEmpty() &&
         !suggestionsDismissed &&
         suggestionSettings.enabled &&
         suggestions?.enabled != false &&
-        ((isSuggestionsLoading && !isRunning && suggestionSettings.aiEnabled) || emptyModeChips.isNotEmpty())
+        ((isSuggestionsLoading && suggestionSettings.aiEnabled) || emptyModeChips.isNotEmpty())
 
     val showLocalMatchStrip = isComposerFocused &&
         editingState == null &&
@@ -1310,10 +1312,12 @@ fun ComposerBar(
     if (floatingOverlayState != null) {
         SideEffect {
             floatingOverlayState.content = overlayComposable
+            floatingOverlayState.hasVisibleOverlay = hasFloatingOverlay
         }
         DisposableEffect(floatingOverlayState) {
             onDispose {
                 floatingOverlayState.content = null
+                floatingOverlayState.hasVisibleOverlay = false
             }
         }
     }
@@ -1321,7 +1325,6 @@ fun ComposerBar(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(colors.bgPaper)
             .windowInsetsPadding(bottomInsets)
             .padding(horizontal = 12.dp, vertical = 8.dp)
     ) {

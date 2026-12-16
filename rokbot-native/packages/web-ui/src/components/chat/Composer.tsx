@@ -1052,6 +1052,7 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
         setDraftText(agent.id, merged);
         if (autoSend && merged.trim()) {
           recordRecentSent(agent.id, merged);
+          window.dispatchEvent(new CustomEvent('rokbot:user-sent', { detail: { agentId: agent.id } }));
           void sendMessage(agent.id);
         }
       }

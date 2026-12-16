@@ -203,9 +203,12 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
 
   const virtuosoRef = useRef<VirtuosoHandle>(null);
   const listRootRef = useRef<HTMLDivElement>(null);
+  const [scrollerEl, setScrollerEl] = useState<HTMLElement | null>(null);
   const scrollerElRef = useRef<HTMLElement | null>(null);
   const lastScrollTopRef = useRef(0);
   const lastUserUpIntentAtRef = useRef(0);
+  const forcePinUntilRef = useRef(0);
+  const pointerDownOnScrollbarRef = useRef(false);
   const renderItemsLengthRef = useRef(0);
   const prevRenderLengthRef = useRef(0);
 
@@ -570,6 +573,8 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
     seenRowIdsRef.current.clear();
     enteringAnimMapRef.current.clear();
     animatedNoncesRef.current.clear();
+    lastUserUpIntentAtRef.current = 0;
+    forcePinUntilRef.current = Date.now() + 700;
     updateScrollMode('pinned-bottom');
     setUnviewedArrivalIds([]);
   }, [agentId, updateScrollMode]);
@@ -646,7 +651,7 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
     wasActivityVisibleRef.current = showActivityRow;
   }, [agentId, transcriptRows, loadingInitial, showActivityRow]);
 
-  const pinScrollToBottomSync = useCallback(() => {
+  const scrollToBottom = useCallback(() => {
     const count = renderItemsLengthRef.current;
     if (count > 0) {
       virtuosoRef.current?.scrollToIndex({
@@ -655,8 +660,14 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
         behavior: 'auto',
       });
     }
+  }, []);
+
+  const syncScrollerBottom = useCallback(() => {
     const el = scrollerElRef.current;
-    if (el) {
+    if (!el) return;
+    if (Date.now() - lastUserUpIntentAtRef.current < 450) return;
+    const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    if (distFromBottom > 2) {
       el.scrollTop = el.scrollHeight;
       lastScrollTopRef.current = el.scrollTop;
     }
@@ -665,18 +676,28 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
   // Force-scroll synchronously on user send even if scrolled up
   useLayoutEffect(() => {
     if (userSentSeq === 0) return;
+    lastUserUpIntentAtRef.current = 0;
+    forcePinUntilRef.current = Date.now() + 900;
     updateScrollMode('pinned-bottom');
     setUnviewedArrivalIds([]);
-    pinScrollToBottomSync();
-    const rafId = requestAnimationFrame(pinScrollToBottomSync);
+    scrollToBottom();
+    const rafId = requestAnimationFrame(() => {
+      if (scrollModeRef.current === 'pinned-bottom') {
+        scrollToBottom();
+        syncScrollerBottom();
+      }
+    });
     const tId = setTimeout(() => {
-      if (scrollModeRef.current === 'pinned-bottom') pinScrollToBottomSync();
-    }, 60);
+      if (scrollModeRef.current === 'pinned-bottom' && Date.now() - lastUserUpIntentAtRef.current > 450) {
+        scrollToBottom();
+        syncScrollerBottom();
+      }
+    }, 90);
     return () => {
       cancelAnimationFrame(rafId);
       clearTimeout(tId);
     };
-  }, [userSentSeq, updateScrollMode, pinScrollToBottomSync]);
+  }, [userSentSeq, updateScrollMode, scrollToBottom, syncScrollerBottom]);
 
   // Keep pinned cleanly on new tail rows & when suggestions bar opens above composer
   useLayoutEffect(() => {
@@ -685,34 +706,52 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
     const suggestionsOpened = !prevComposerSuggestionsRef.current && composerSuggestionsVisible;
     prevComposerSuggestionsRef.current = composerSuggestionsVisible;
 
-    if ((grew || suggestionsOpened) && scrollModeRef.current === 'pinned-bottom') {
-      pinScrollToBottomSync();
-      const rafId = requestAnimationFrame(pinScrollToBottomSync);
+    if (
+      (grew || suggestionsOpened) &&
+      scrollModeRef.current === 'pinned-bottom' &&
+      Date.now() - lastUserUpIntentAtRef.current > 450
+    ) {
+      scrollToBottom();
+      const rafId = requestAnimationFrame(() => {
+        if (scrollModeRef.current === 'pinned-bottom') {
+          syncScrollerBottom();
+        }
+      });
       return () => cancelAnimationFrame(rafId);
     }
     return undefined;
-  }, [renderItems.length, composerSuggestionsVisible, pinScrollToBottomSync]);
+  }, [renderItems.length, composerSuggestionsVisible, scrollToBottom, syncScrollerBottom]);
 
   useEffect(() => {
     let settleTimer: ReturnType<typeof setTimeout> | null = null;
     const onUserSent = (ev: Event) => {
       const detail = (ev as CustomEvent<{ agentId?: string }>).detail;
       if (detail?.agentId && detail.agentId !== agentId) return;
+      lastUserUpIntentAtRef.current = 0;
+      forcePinUntilRef.current = Date.now() + 900;
       updateScrollMode('pinned-bottom');
       setUnviewedArrivalIds([]);
-      pinScrollToBottomSync();
-      requestAnimationFrame(pinScrollToBottomSync);
+      scrollToBottom();
+      requestAnimationFrame(() => {
+        if (scrollModeRef.current === 'pinned-bottom') {
+          scrollToBottom();
+          syncScrollerBottom();
+        }
+      });
       if (settleTimer) clearTimeout(settleTimer);
       settleTimer = setTimeout(() => {
-        if (scrollModeRef.current === 'pinned-bottom') pinScrollToBottomSync();
-      }, 60);
+        if (scrollModeRef.current === 'pinned-bottom' && Date.now() - lastUserUpIntentAtRef.current > 450) {
+          scrollToBottom();
+          syncScrollerBottom();
+        }
+      }, 90);
     };
     window.addEventListener('rokbot:user-sent', onUserSent);
     return () => {
       window.removeEventListener('rokbot:user-sent', onUserSent);
       if (settleTimer) clearTimeout(settleTimer);
     };
-  }, [agentId, updateScrollMode, pinScrollToBottomSync]);
+  }, [agentId, updateScrollMode, scrollToBottom, syncScrollerBottom]);
 
   // Attach user-scroll detection & ResizeObserver re-pinning to Virtuoso scroller
   const attachScroller = useCallback(
@@ -720,12 +759,13 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
       const htmlEl = el instanceof HTMLElement ? el : null;
       if (scrollerElRef.current === htmlEl) return;
       scrollerElRef.current = htmlEl;
+      setScrollerEl(htmlEl);
     },
     [],
   );
 
   useEffect(() => {
-    const el = scrollerElRef.current;
+    const el = scrollerEl;
     if (!el) return;
 
     lastScrollTopRef.current = el.scrollTop;
@@ -734,6 +774,12 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
     const onWheel = (e: WheelEvent) => {
       if (e.deltaY < -1) {
         lastUserUpIntentAtRef.current = Date.now();
+        forcePinUntilRef.current = 0;
+      } else if (e.deltaY > 1) {
+        const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+        if (distFromBottom <= 28) {
+          lastUserUpIntentAtRef.current = 0;
+        }
       }
     };
     const onTouchStart = (e: TouchEvent) => {
@@ -744,24 +790,43 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
       // Dragging finger downward scrolls up toward older messages
       if (typeof y === 'number' && y - touchStartYRef.current > 4) {
         lastUserUpIntentAtRef.current = Date.now();
+        forcePinUntilRef.current = 0;
       }
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'PageUp' || e.key === 'Home' || e.key === 'ArrowUp') {
         lastUserUpIntentAtRef.current = Date.now();
+        forcePinUntilRef.current = 0;
       }
+    };
+    const onPointerDown = (e: PointerEvent) => {
+      const rect = el.getBoundingClientRect();
+      if (el.clientWidth - (e.clientX - rect.left) < 20) {
+        pointerDownOnScrollbarRef.current = true;
+      }
+    };
+    const onPointerUp = () => {
+      pointerDownOnScrollbarRef.current = false;
     };
     const onScroll = () => {
       const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+      const now = Date.now();
       const scrolledUp = el.scrollTop < lastScrollTopRef.current - 2;
       lastScrollTopRef.current = el.scrollTop;
 
-      if (distFromBottom <= 16) {
+      if (pointerDownOnScrollbarRef.current && scrolledUp) {
+        lastUserUpIntentAtRef.current = now;
+        forcePinUntilRef.current = 0;
+      }
+
+      const recentUpIntent = now - lastUserUpIntentAtRef.current < 450 || pointerDownOnScrollbarRef.current;
+
+      if (distFromBottom <= 20 && now - lastUserUpIntentAtRef.current > 180) {
         if (scrollModeRef.current !== 'pinned-bottom') {
           updateScrollMode('pinned-bottom');
         }
         setUnviewedArrivalIds([]);
-      } else if (scrolledUp && distFromBottom > 24) {
+      } else if (scrollModeRef.current === 'pinned-bottom' && recentUpIntent && distFromBottom > 36) {
         updateScrollMode('free');
       }
     };
@@ -770,20 +835,28 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
     el.addEventListener('touchstart', onTouchStart, { passive: true });
     el.addEventListener('touchmove', onTouchMove, { passive: true });
     el.addEventListener('keydown', onKeyDown);
+    el.addEventListener('pointerdown', onPointerDown, { passive: true });
+    window.addEventListener('pointerup', onPointerUp, { passive: true });
     el.addEventListener('scroll', onScroll, { passive: true });
 
     let ro: ResizeObserver | null = null;
     if (typeof ResizeObserver !== 'undefined') {
       ro = new ResizeObserver(() => {
-        if (scrollModeRef.current === 'pinned-bottom') {
+        if (scrollModeRef.current !== 'pinned-bottom') return;
+        const now = Date.now();
+        if (now - lastUserUpIntentAtRef.current < 450 || pointerDownOnScrollbarRef.current) return;
+        const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+        if (distFromBottom > 2 && (distFromBottom <= 600 || now < forcePinUntilRef.current)) {
           el.scrollTop = el.scrollHeight;
           lastScrollTopRef.current = el.scrollTop;
         }
       });
-      ro.observe(el);
-      const listContainer = el.firstElementChild;
+      const listContainer =
+        el.querySelector('[data-testid="virtuoso-item-list"]') ?? el.firstElementChild;
       if (listContainer instanceof HTMLElement) {
         ro.observe(listContainer);
+      } else {
+        ro.observe(el);
       }
     }
 
@@ -792,10 +865,12 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
       el.removeEventListener('touchstart', onTouchStart);
       el.removeEventListener('touchmove', onTouchMove);
       el.removeEventListener('keydown', onKeyDown);
+      el.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('pointerup', onPointerUp);
       el.removeEventListener('scroll', onScroll);
       ro?.disconnect();
     };
-  }, [renderItems.length > 0, updateScrollMode]);
+  }, [scrollerEl, updateScrollMode]);
 
   // Trigger a 1.5s highlight pulse on a jumped entry
   const triggerHighlight = useCallback((entryId: string) => {
@@ -901,28 +976,31 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
         <Virtuoso
           ref={virtuosoRef}
           scrollerRef={attachScroller}
-          className="flex-1 rok-transcript-fade"
+          className="flex-1 rok-transcript-fade rok-transcript-scroller"
           data={renderItems}
           firstItemIndex={firstItemIndex}
           initialTopMostItemIndex={Math.max(0, renderItems.length - 1)}
+          increaseViewportBy={{ top: 240, bottom: 320 }}
           alignToBottom
-          followOutput={() => (scrollModeRef.current === 'pinned-bottom' ? 'auto' : false)}
+          followOutput={() =>
+            scrollModeRef.current === 'pinned-bottom' &&
+            Date.now() - lastUserUpIntentAtRef.current > 450
+              ? 'auto'
+              : false
+          }
           atBottomThreshold={20}
           atBottomStateChange={(bottom) => {
             if (bottom) {
-              updateScrollMode('pinned-bottom');
-              setUnviewedArrivalIds([]);
+              if (Date.now() - lastUserUpIntentAtRef.current > 180) {
+                updateScrollMode('pinned-bottom');
+                setUnviewedArrivalIds([]);
+              }
             } else if (scrollModeRef.current === 'pinned-bottom') {
-              const recentUserUp = Date.now() - lastUserUpIntentAtRef.current < 350;
+              const recentUserUp =
+                Date.now() - lastUserUpIntentAtRef.current < 450 ||
+                pointerDownOnScrollbarRef.current;
               if (recentUserUp) {
                 updateScrollMode('free');
-              } else {
-                // Height growth while pinned-bottom -> keep pinned synchronously
-                const el = scrollerElRef.current;
-                if (el) {
-                  el.scrollTop = el.scrollHeight;
-                  lastScrollTopRef.current = el.scrollTop;
-                }
               }
             }
           }}
@@ -944,9 +1022,7 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
             Footer: () => (
               <div
                 data-testid="transcript-bottom-clearance"
-                className={`transition-[height] duration-150 ${
-                  composerSuggestionsVisible ? 'h-[68px]' : 'h-8'
-                }`}
+                className={composerSuggestionsVisible ? 'h-[68px]' : 'h-8'}
               />
             ),
           }}
@@ -1243,7 +1319,7 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
               behavior: 'smooth',
             });
           }}
-          className={`absolute ${
+          className={`rok-jump-btn-in absolute ${
             composerSuggestionsVisible ? 'bottom-[64px]' : 'bottom-3'
           } left-1/2 -translate-x-1/2 z-30 rounded-full bg-[var(--rok-bg-card)]/95 backdrop-blur-md border border-[var(--rok-border-subtle)] shadow-[0_6px_20px_rgba(0,0,0,0.08)] flex items-center justify-center text-[13px] font-semibold cursor-pointer hover:bg-[var(--rok-bg-surface-2)] transition-[bottom,opacity,transform,background-color] duration-200 ${
             unviewedArrivalIds.length > 0 ? 'h-9 px-3.5 gap-1.5' : 'w-9 h-9 p-0'

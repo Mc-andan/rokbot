@@ -1764,20 +1764,6 @@ export class VoiceGateway {
     };
     setActiveResponse?.(respState);
 
-    const userEntry = this.db.appendTranscriptEntry(session.agentId, {
-      kind: 'message',
-      id: `voice-u-${uuid().slice(0, 12)}`,
-      role: 'user',
-      content: resolvedUserText,
-      isStreaming: false,
-      timestampMs: now,
-    });
-    this.bus?.publish(
-      'transcript',
-      { type: 'appended', agentId: session.agentId, entry: userEntry },
-      { ownerUserId, agentId: session.agentId },
-    );
-
     if (respState.cancelled || respState.abortController.signal.aborted) {
       return;
     }
@@ -1861,6 +1847,7 @@ export class VoiceGateway {
         resolvedUserText,
         (delta) => feedTextDelta(delta),
         respState.abortController.signal,
+        callTurns,
       );
       if (llmRes.ok && llmRes.text) {
         replyText = llmRes.text;
@@ -1909,14 +1896,6 @@ export class VoiceGateway {
       botTurnRecord.hasCachedAudio = this.cacheTurnWav(session.agentId, 'assistant', replyText, combinedWav);
     }
 
-    const botEntry = this.db.appendTranscriptEntry(session.agentId, {
-      kind: 'send-message',
-      id: `voice-a-${uuid().slice(0, 12)}`,
-      streaming: false,
-      message: { type: 'text', content: replyText },
-      timestampMs: now + 5,
-    });
-
     callTurns.push(
       { speaker: 'user', text: resolvedUserText, timestampMs: now, hasCachedAudio: userCached },
       botTurnRecord,
@@ -1926,11 +1905,6 @@ export class VoiceGateway {
       lastActivityAtMs: now + 5,
     });
 
-    this.bus?.publish(
-      'transcript',
-      { type: 'appended', agentId: session.agentId, entry: botEntry },
-      { ownerUserId, agentId: session.agentId },
-    );
     if (updated) {
       this.bus?.publish(
         'agent-upserted',

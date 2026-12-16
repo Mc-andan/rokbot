@@ -214,7 +214,7 @@ export const SettingsModal: React.FC = () => {
   return (
     <div
       data-testid="settings-modal"
-      className="fixed inset-0 z-50 bg-black/40 backdrop-blur-[2px] flex items-end sm:items-center justify-center sm:p-4"
+      className="rok-modal-backdrop fixed inset-0 z-50 bg-black/40 backdrop-blur-[2px] flex items-end sm:items-center justify-center sm:p-4"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) closeSettings();
       }}
@@ -222,7 +222,7 @@ export const SettingsModal: React.FC = () => {
       <div
         role="dialog"
         aria-modal="true"
-        className="w-full sm:w-[860px] max-w-[94vw] h-[90vh] sm:h-[660px] max-h-[88vh] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] rounded-t-[24px] sm:rounded-[22px] shadow-2xl flex flex-col sm:flex-row overflow-hidden"
+        className="rok-modal-pop w-full sm:w-[860px] max-w-[94vw] h-[90vh] sm:h-[660px] max-h-[88vh] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] rounded-t-[24px] sm:rounded-[22px] shadow-2xl flex flex-col sm:flex-row overflow-hidden"
       >
         {/* Left Sidebar — 232px 4-group navigation */}
         <nav

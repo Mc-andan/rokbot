@@ -123,8 +123,8 @@ internal fun DeviceToolsBannerCard(
         shape = RoundedCornerShape(RokBotRadius.card),
         color = colors.bgCard,
         border = BorderStroke(
-            if (status.connected) 1.2.dp else RokBotSize.border,
-            if (status.connected) colors.blueAccent.copy(alpha = 0.55f) else colors.border
+            if (status.connected) 1.dp else 0.5.dp,
+            if (status.connected) colors.blueAccent.copy(alpha = 0.45f) else colors.border.copy(alpha = 0.65f)
         ),
         modifier = Modifier.fillMaxWidth()
     ) {
@@ -134,20 +134,11 @@ internal fun DeviceToolsBannerCard(
                 .padding(horizontal = 14.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = colors.blueAccent.copy(alpha = 0.14f),
-                modifier = Modifier.size(44.dp)
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = Icons.Rounded.DesktopMac,
-                        contentDescription = null,
-                        tint = colors.blueAccent,
-                        modifier = Modifier.size(22.dp)
-                    )
-                }
-            }
+            ConnectorBrandTile(
+                id = "cua-driver",
+                name = "Desktop CUA",
+                size = 44.dp
+            )
             Spacer(Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -267,6 +258,7 @@ internal fun ConnectorSheet(
 
 @Composable
 private fun SandSheetHero(
+    brandId: String = "",
     icon: ImageVector,
     tint: Color,
     title: String,
@@ -281,15 +273,13 @@ private fun SandSheetHero(
             .padding(top = 6.dp, bottom = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Surface(
-            shape = RoundedCornerShape(18.dp),
-            color = tint.copy(alpha = 0.14f),
-            modifier = Modifier.size(64.dp)
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(30.dp))
-            }
-        }
+        ConnectorBrandTile(
+            id = brandId.ifBlank { title },
+            name = title,
+            size = 64.dp,
+            fallbackIcon = icon,
+            fallbackTint = tint
+        )
         Spacer(Modifier.height(12.dp))
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -451,6 +441,7 @@ private fun ConnectorDetailSheetContent(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         SandSheetHero(
+            brandId = connector.id,
             icon = iconForConnector(connector.id, connector.transport),
             tint = if (connector.connected) colors.blueAccent else colors.textPrimary,
             title = connector.name.ifBlank { connector.id },
@@ -897,6 +888,7 @@ private fun PluginSheetContent(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         SandSheetHero(
+            brandId = plugin.id,
             icon = resolvePluginIcon(plugin.icon),
             tint = accentHint ?: colors.blueAccent,
             title = plugin.name.resolve(isZh),
@@ -1148,6 +1140,7 @@ private fun DeviceCuaSheetContent(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         SandSheetHero(
+            brandId = "cua-driver",
             icon = Icons.Rounded.DesktopMac,
             tint = colors.blueAccent,
             title = "Desktop CUA (cua-driver)",

@@ -2073,7 +2073,6 @@ class ChatRepository(
     ) {
         val cleanCallId = callId.ifBlank { UUID.randomUUID().toString() }
         val resolvedSummary = summary?.takeIf { it.isNotBlank() }
-            ?: turns.lastOrNull { it.text.isNotBlank() }?.text?.take(120)
         val record = VoiceCallRecord(
             callId = cleanCallId,
             durationMs = durationMs.coerceAtLeast(0L),

@@ -2,14 +2,15 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertOctagon,
   Camera,
+  Check,
   ChevronDown,
   FileJson,
   History,
   Loader2,
   Monitor,
-  Plug,
   Plus,
   RefreshCw,
+  Search,
   Shield,
   ShieldCheck,
   Trash2,
@@ -32,6 +33,7 @@ import { useUiStore } from '@/stores/ui-store';
 import { api, type ComputerNodeInfo } from '@/transport';
 import { getDesktopBridge, type CuaActionLogEntry } from '@/transport/desktop-bridge';
 import { RokBotSwitch } from '@/components/common/RokBotSwitch';
+import { ConnectorIconTile } from './ConnectorIconTile';
 
 const CATEGORIES: Array<{ id: 'all' | ConnectorCategory; zh: string; en: string }> = [
   { id: 'all', zh: '全部', en: 'All' },
@@ -509,7 +511,7 @@ export const ConnectorsModal: React.FC = () => {
   return (
     <div
       data-testid="connectors-modal"
-      className="fixed inset-0 z-50 bg-black/45 backdrop-blur-[2px] flex items-end sm:items-center justify-center sm:p-4"
+      className="rok-modal-backdrop fixed inset-0 z-50 bg-black/45 backdrop-blur-[2px] flex items-end sm:items-center justify-center sm:p-4"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) closeConnectors();
       }}
@@ -517,48 +519,52 @@ export const ConnectorsModal: React.FC = () => {
       <div
         role="dialog"
         aria-modal="true"
-        className="w-full max-w-[860px] h-[92vh] sm:h-[680px] bg-[var(--rok-bg-paper)] border border-[var(--rok-border)] rounded-t-[28px] sm:rounded-[22px] shadow-2xl flex flex-col overflow-hidden"
+        className="rok-modal-pop w-full max-w-[840px] h-[92vh] sm:h-[672px] bg-[var(--rok-bg-paper)] border border-black/[0.08] dark:border-white/[0.10] rounded-t-[28px] sm:rounded-[22px] shadow-2xl flex flex-col overflow-hidden"
       >
-        {/* Header */}
-        <div className="h-14 px-4 sm:px-5 border-b border-[var(--rok-border)] bg-[var(--rok-bg-header)] flex items-center justify-between gap-3 shrink-0">
-          <div className="flex items-center gap-2.5">
-            <Plug className="w-4 h-4 text-[var(--rok-blue-accent)]" />
-            <div>
-              <h2 className="text-[16px] font-bold">
-                {bi('连接应用与桌面操控', 'Connectors (MCP / OAuth) & CUA', lang)}
-              </h2>
-              <p className="text-[11px] text-[var(--rok-text-muted)]">
-                {bi(
-                  '管理外部 MCP 服务、OAuth 授权与 CUA 图形驱动；UI/主题插件请前往设置 → 插件扩展',
-                  'External MCP, OAuth apps & CUA driver; manage UI/workflow plugins in Settings → Plugins',
-                  lang,
-                )}
-              </p>
-            </div>
+        {/* Clean single-line Header */}
+        <div className="h-14 px-4 sm:px-5 border-b border-[var(--rok-border-subtle)] bg-[var(--rok-bg-paper)] flex items-center justify-between gap-3 shrink-0">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <h2 className="text-[16px] font-semibold tracking-[-0.01em] truncate">
+              {bi('连接应用', 'Connect Apps', lang)}
+            </h2>
+            {installed.length > 0 && (
+              <span className="px-2 py-0.5 rounded-full bg-[var(--rok-bg-surface-2)] text-[11px] font-medium text-[var(--rok-text-secondary)] tabular-nums">
+                {installed.length}
+              </span>
+            )}
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1.5 shrink-0">
             <button
               type="button"
               onClick={() => {
                 closeConnectors();
                 openSettings('connectors');
               }}
-              className="h-8 px-3 rounded-full bg-[var(--rok-bg-surface-2)] text-xs font-semibold hidden md:inline-flex items-center gap-1 cursor-pointer"
+              className="h-8 px-3 rounded-full text-[12px] font-medium text-[var(--rok-text-secondary)] hover:bg-[var(--rok-bg-surface-2)] hover:text-[var(--rok-text-primary)] hidden md:inline-flex items-center cursor-pointer transition"
             >
               <span>{bi('插件市场', 'Plugins', lang)}</span>
             </button>
             <button
               type="button"
               onClick={() => setImportOpen((o) => !o)}
-              className="h-8 px-3 rounded-full bg-[var(--rok-bg-surface-2)] text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+              title={bi('导入 rokbot-app', 'Import rokbot-app', lang)}
+              className={`h-8 px-2.5 rounded-full text-[12px] font-medium inline-flex items-center gap-1.5 cursor-pointer transition ${
+                importOpen
+                  ? 'bg-[var(--rok-accent)] text-[var(--rok-accent-text)]'
+                  : 'bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-secondary)] hover:text-[var(--rok-text-primary)]'
+              }`}
             >
               <FileJson className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">{bi('导入 rokbot-app', 'Import rokbot-app', lang)}</span>
+              <span className="hidden sm:inline">{bi('导入', 'Import', lang)}</span>
             </button>
             <button
               type="button"
               onClick={() => setCustomOpen((o) => !o)}
-              className="h-8 px-3 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-xs font-semibold flex items-center gap-1 cursor-pointer"
+              className={`h-8 px-3 rounded-full text-[12px] font-semibold inline-flex items-center gap-1 cursor-pointer transition ${
+                customOpen
+                  ? 'bg-[var(--rok-accent)] text-[var(--rok-accent-text)]'
+                  : 'bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-primary)] hover:bg-[var(--rok-border)]'
+              }`}
             >
               <Plus className="w-3.5 h-3.5" />
               <span>{bi('自定义 MCP', 'Custom MCP', lang)}</span>
@@ -575,30 +581,45 @@ export const ConnectorsModal: React.FC = () => {
           </div>
         </div>
 
-        {/* Sub-tabs */}
-        <div className="px-4 sm:px-5 py-2 border-b border-[var(--rok-border)] flex items-center gap-1.5 overflow-x-auto rok-no-scrollbar shrink-0">
-          {(
-            [
-              { id: 'catalog', zh: '应用与 MCP 目录', en: 'Catalog & MCP' },
-              { id: 'cua', zh: 'CUA 图形驱动', en: 'Desktop CUA' },
-              { id: 'accounts', zh: '已授权账号', en: 'Accounts' },
-              { id: 'permissions', zh: 'Bot 工具权限', en: 'Bot Permissions' },
-            ] as const
-          ).map((t) => (
-            <button
-              key={t.id}
-              type="button"
-              data-testid={`connectors-tab-${t.id}`}
-              onClick={() => openConnectors(t.id)}
-              className={`h-8 px-3.5 rounded-full text-[12.5px] font-semibold shrink-0 cursor-pointer transition ${
-                tab === t.id
-                  ? 'bg-[var(--rok-accent)] text-[var(--rok-accent-text)]'
-                  : 'bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-secondary)]'
-              }`}
-            >
-              {bi(t.zh, t.en, lang)}
-            </button>
-          ))}
+        {/* Segmented Tabs + Search Bar */}
+        <div className="px-4 sm:px-5 pt-2.5 pb-2 border-b border-[var(--rok-border-subtle)] flex items-center justify-between gap-2 overflow-x-auto rok-no-scrollbar shrink-0">
+          <div className="inline-flex items-center gap-1 p-1 rounded-full bg-[var(--rok-bg-surface-2)]">
+            {(
+              [
+                { id: 'catalog', zh: '全部应用', en: 'Apps' },
+                { id: 'cua', zh: '桌面操控', en: 'Desktop CUA' },
+                { id: 'accounts', zh: '已授权', en: 'Accounts' },
+                { id: 'permissions', zh: 'Bot 权限', en: 'Permissions' },
+              ] as const
+            ).map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                data-testid={`connectors-tab-${t.id}`}
+                onClick={() => openConnectors(t.id)}
+                className={`h-7 px-3 rounded-full text-[12px] font-medium shrink-0 cursor-pointer transition ${
+                  tab === t.id
+                    ? 'bg-[var(--rok-bg-card)] text-[var(--rok-text-primary)] shadow-[0_1px_3px_rgba(0,0,0,0.08)]'
+                    : 'text-[var(--rok-text-secondary)] hover:text-[var(--rok-text-primary)]'
+                }`}
+              >
+                {bi(t.zh, t.en, lang)}
+              </button>
+            ))}
+          </div>
+
+          {tab === 'catalog' && (
+            <div className="hidden sm:flex items-center gap-2 h-8 px-3 rounded-full bg-[var(--rok-bg-surface-2)] w-[220px] shrink-0 focus-within:ring-1 focus-within:ring-black/15 dark:focus-within:ring-white/20 transition">
+              <Search className="w-3.5 h-3.5 text-[var(--rok-text-muted)] shrink-0" />
+              <input
+                type="search"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder={bi('搜索应用或 MCP…', 'Search apps & MCP…', lang)}
+                className="w-full bg-transparent text-[12.5px] outline-none placeholder:text-[var(--rok-text-muted)]"
+              />
+            </div>
+          )}
         </div>
 
         <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-4">
@@ -606,7 +627,7 @@ export const ConnectorsModal: React.FC = () => {
           {importOpen && (
             <form
               onSubmit={handleImportPackage}
-              className="p-4 rounded-[16px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] space-y-2.5"
+              className="rok-enter-inline-card p-4 rounded-[16px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] space-y-2.5"
             >
               <div className="text-xs font-bold uppercase text-[var(--rok-text-secondary)]">
                 {bi('导入 rokbot-app 清单 JSON', 'Import rokbot-app JSON', lang)}
@@ -637,7 +658,7 @@ export const ConnectorsModal: React.FC = () => {
             <form
               data-testid="custom-mcp-editor"
               onSubmit={handleCreateCustom}
-              className="p-4 rounded-[16px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] space-y-3"
+              className="rok-enter-inline-card p-4 rounded-[16px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] space-y-3"
             >
               <div className="flex items-center justify-between gap-2">
                 <div className="text-xs font-bold uppercase text-[var(--rok-text-secondary)]">
@@ -745,144 +766,172 @@ export const ConnectorsModal: React.FC = () => {
             </form>
           )}
 
-          {/* Featured CUA Driver Card (shown in both 'catalog' and 'cua' tabs) */}
+          {/* Featured CUA Driver Card (compact on catalog tab, rich inspector on cua tab) */}
           {(tab === 'catalog' || tab === 'cua') && (
             <div
               data-testid="connectors-cua-card"
-              className="p-4 rounded-[20px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] shadow-xs space-y-3"
+              className="p-3.5 rounded-[18px] bg-[var(--rok-bg-card)] border border-black/[0.06] dark:border-white/[0.08] shadow-[0_1px_3px_rgba(0,0,0,0.03)] space-y-3"
             >
-              <div className="flex items-start justify-between gap-3">
-                <div className="flex items-start gap-3">
-                  <div className="w-10 h-10 rounded-[12px] bg-[var(--rok-blue-accent)]/12 text-[var(--rok-blue-accent)] flex items-center justify-center shrink-0">
-                    <Monitor className="w-5 h-5" />
-                  </div>
-                  <div>
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-3 min-w-0">
+                  <ConnectorIconTile id="cua-driver" name="Desktop CUA" size="md" />
+                  <div className="min-w-0">
                     <div className="flex items-center gap-2 flex-wrap">
-                      <span className="text-[15px] font-bold">
-                        {bi('CUA 图形驱动 (cua-driver)', 'CUA GUI Driver (cua-driver)', lang)}
+                      <span className="text-[14.5px] font-semibold">
+                        {bi('桌面操控 CUA', 'Desktop CUA', lang)}
                       </span>
-                      <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-[var(--rok-success)]/12 text-[var(--rok-success)]">
-                        {bi('默认已开启', 'Enabled by default', lang)}
-                      </span>
+                      {bridge?.cua ? (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium bg-[var(--rok-success)]/12 text-[var(--rok-success)]">
+                          <span className="w-1.5 h-1.5 rounded-full bg-current" />
+                          {cuaComputer?.label || cuaComputer?.hostname || bi('本机已就绪', 'Ready', lang)}
+                        </span>
+                      ) : (
+                        <span
+                          data-testid="cua-browser-runtime-badge"
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-secondary)]"
+                        >
+                          <Monitor className="w-3 h-3" />
+                          <span>{bi('Relay 调度', 'Relay ready', lang)}</span>
+                        </span>
+                      )}
                       {cuaStatus?.emergencyStopped && (
                         <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-[var(--rok-danger)]/15 text-[var(--rok-danger)]">
                           {bi('紧急停止中', 'Emergency Stopped', lang)}
                         </span>
                       )}
                     </div>
-                    <p className="text-[12.5px] text-[var(--rok-text-secondary)] mt-0.5">
+                    <p className="text-[12px] text-[var(--rok-text-secondary)] truncate mt-0.5">
                       {bi(
-                        '原生桌面屏幕采集、辅助功能 UI 树、键鼠操作与剪贴板控制（CmdOrCtrl+Shift+. 一键急停）',
-                        'Native screen capture, accessibility UI tree, pointer/keyboard & clipboard control (CmdOrCtrl+Shift+. emergency stop)',
+                        '屏幕采集、UI 树与键鼠操控（CmdOrCtrl+Shift+. 一键急停）',
+                        'Screen capture, UI tree & input control (CmdOrCtrl+Shift+. to stop)',
                         lang,
                       )}
                     </p>
                   </div>
                 </div>
-                <RokBotSwitch
-                  checked={cuaEnabled}
-                  onChange={(next) => void handleToggleCua(next)}
-                  ariaLabel="Toggle CUA Driver"
-                  testId="cua-driver-switch"
-                />
-              </div>
-
-              {/* Permission badges + Actions */}
-              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                <div className="flex flex-wrap items-center gap-2 text-[11.5px]">
-                  {bridge?.cua ? (
+                <div className="flex items-center gap-2 shrink-0">
+                  {tab === 'catalog' && (
                     <>
                       <button
                         type="button"
-                        onClick={() => void bridge.cua!.openPermissionSettings('screenRecording')}
-                        className={`px-2.5 py-1 rounded-full border flex items-center gap-1 cursor-pointer ${
-                          cuaStatus?.permissions.screenRecording === 'granted'
-                            ? 'border-[var(--rok-success)]/30 bg-[var(--rok-success)]/10 text-[var(--rok-success)]'
-                            : 'border-[var(--rok-warning)]/30 bg-[var(--rok-warning)]/10 text-[var(--rok-warning)]'
-                        }`}
+                        data-testid="cua-test-screenshot-btn"
+                        disabled={cuaBusy}
+                        onClick={() => void handleTestScreenshot()}
+                        title={bi('测试截屏', 'Test Screenshot', lang)}
+                        className="h-8 px-2.5 rounded-full bg-[var(--rok-bg-surface-2)] hover:bg-[var(--rok-border)] text-[12px] font-medium hidden sm:inline-flex items-center gap-1.5 cursor-pointer transition"
                       >
-                        <ShieldCheck className="w-3.5 h-3.5" />
-                        <span>
-                          {bi('屏幕录制', 'Screen Recording', lang)}:{' '}
-                          {cuaStatus?.permissions.screenRecording ?? 'not-determined'}
-                        </span>
+                        <Camera className="w-3.5 h-3.5" />
+                        <span>{bi('截屏', 'Shot', lang)}</span>
                       </button>
                       <button
                         type="button"
-                        onClick={() => void bridge.cua!.openPermissionSettings('accessibility')}
-                        className={`px-2.5 py-1 rounded-full border flex items-center gap-1 cursor-pointer ${
-                          cuaStatus?.permissions.accessibility === 'granted'
-                            ? 'border-[var(--rok-success)]/30 bg-[var(--rok-success)]/10 text-[var(--rok-success)]'
-                            : 'border-[var(--rok-warning)]/30 bg-[var(--rok-warning)]/10 text-[var(--rok-warning)]'
-                        }`}
+                        data-testid="cua-ui-tree-btn"
+                        disabled={cuaBusy}
+                        onClick={() => void handleInspectUiTree()}
+                        title={bi('UI 树', 'UI Tree', lang)}
+                        className="h-8 w-8 rounded-full bg-[var(--rok-bg-surface-2)] hover:bg-[var(--rok-border)] hidden sm:inline-flex items-center justify-center cursor-pointer transition"
                       >
-                        <Shield className="w-3.5 h-3.5" />
-                        <span>
-                          {bi('辅助功能', 'Accessibility', lang)}:{' '}
-                          {cuaStatus?.permissions.accessibility ?? 'not-determined'}
-                        </span>
+                        <TreePine className="w-3.5 h-3.5" />
                       </button>
                     </>
-                  ) : (
-                    <span
-                      data-testid="cua-browser-runtime-badge"
-                      className="px-2.5 py-1 rounded-full border border-[var(--rok-border)] bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-secondary)] flex items-center gap-1.5"
-                    >
-                      <Monitor className="w-3.5 h-3.5" />
-                      <span>
-                        {bi('桌面客户端运行时检测 · 支持 Relay 调度', 'Detected in Desktop runtime · Relay supported', lang)}
-                      </span>
-                    </span>
                   )}
-                </div>
-
-                <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    data-testid="cua-test-screenshot-btn"
-                    disabled={cuaBusy}
-                    onClick={() => void handleTestScreenshot()}
-                    className="h-8 px-3 rounded-full bg-[var(--rok-bg-surface-2)] text-xs font-semibold flex items-center gap-1.5 hover:opacity-85 cursor-pointer"
-                  >
-                    <Camera className="w-3.5 h-3.5" />
-                    <span>{bi('测试截屏', 'Test Screenshot', lang)}</span>
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="cua-ui-tree-btn"
-                    disabled={cuaBusy}
-                    onClick={() => void handleInspectUiTree()}
-                    className="h-8 px-3 rounded-full bg-[var(--rok-bg-surface-2)] text-xs font-semibold flex items-center gap-1.5 hover:opacity-85 cursor-pointer"
-                  >
-                    <TreePine className="w-3.5 h-3.5" />
-                    <span>{bi('UI 树', 'UI Tree', lang)}</span>
-                  </button>
-                  {bridge?.cua && (
-                    cuaStatus?.emergencyStopped ? (
-                      <button
-                        type="button"
-                        onClick={() => void bridge.cua!.resetEmergencyStop().then(setCuaStatus)}
-                        className="h-8 px-3 rounded-full bg-[var(--rok-success)] text-white text-xs font-semibold cursor-pointer"
-                      >
-                        {bi('恢复运行', 'Resume CUA', lang)}
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        data-testid="cua-emergency-stop-btn"
-                        onClick={() => void bridge.cua!.emergencyStop('ui').then(setCuaStatus)}
-                        className="h-8 px-3 rounded-full bg-[var(--rok-danger)]/15 text-[var(--rok-danger)] text-xs font-semibold flex items-center gap-1 cursor-pointer"
-                      >
-                        <AlertOctagon className="w-3.5 h-3.5" />
-                        <span>{bi('紧急停止', 'Emergency Stop', lang)}</span>
-                      </button>
-                    )
-                  )}
+                  <RokBotSwitch
+                    checked={cuaEnabled}
+                    onChange={(next) => void handleToggleCua(next)}
+                    ariaLabel="Toggle CUA Driver"
+                    testId="cua-driver-switch"
+                  />
                 </div>
               </div>
 
+              {/* Extended CUA Controls shown in Desktop CUA tab (or when previews/permissions active) */}
+              {tab === 'cua' && (
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--rok-border-subtle)]">
+                  <div className="flex flex-wrap items-center gap-2 text-[11.5px]">
+                    {bridge?.cua ? (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => void bridge.cua!.openPermissionSettings('screenRecording')}
+                          className={`px-2.5 py-1 rounded-full border flex items-center gap-1 cursor-pointer ${
+                            cuaStatus?.permissions.screenRecording === 'granted'
+                              ? 'border-[var(--rok-success)]/30 bg-[var(--rok-success)]/10 text-[var(--rok-success)]'
+                              : 'border-[var(--rok-warning)]/30 bg-[var(--rok-warning)]/10 text-[var(--rok-warning)]'
+                          }`}
+                        >
+                          <ShieldCheck className="w-3.5 h-3.5" />
+                          <span>
+                            {bi('屏幕录制', 'Screen Recording', lang)}:{' '}
+                            {cuaStatus?.permissions.screenRecording ?? 'not-determined'}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void bridge.cua!.openPermissionSettings('accessibility')}
+                          className={`px-2.5 py-1 rounded-full border flex items-center gap-1 cursor-pointer ${
+                            cuaStatus?.permissions.accessibility === 'granted'
+                              ? 'border-[var(--rok-success)]/30 bg-[var(--rok-success)]/10 text-[var(--rok-success)]'
+                              : 'border-[var(--rok-warning)]/30 bg-[var(--rok-warning)]/10 text-[var(--rok-warning)]'
+                          }`}
+                        >
+                          <Shield className="w-3.5 h-3.5" />
+                          <span>
+                            {bi('辅助功能', 'Accessibility', lang)}:{' '}
+                            {cuaStatus?.permissions.accessibility ?? 'not-determined'}
+                          </span>
+                        </button>
+                      </>
+                    ) : null}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      data-testid="cua-test-screenshot-btn"
+                      disabled={cuaBusy}
+                      onClick={() => void handleTestScreenshot()}
+                      className="h-8 px-3 rounded-full bg-[var(--rok-bg-surface-2)] text-xs font-semibold flex items-center gap-1.5 hover:opacity-85 cursor-pointer"
+                    >
+                      <Camera className="w-3.5 h-3.5" />
+                      <span>{bi('测试截屏', 'Test Screenshot', lang)}</span>
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="cua-ui-tree-btn"
+                      disabled={cuaBusy}
+                      onClick={() => void handleInspectUiTree()}
+                      className="h-8 px-3 rounded-full bg-[var(--rok-bg-surface-2)] text-xs font-semibold flex items-center gap-1.5 hover:opacity-85 cursor-pointer"
+                    >
+                      <TreePine className="w-3.5 h-3.5" />
+                      <span>{bi('UI 树', 'UI Tree', lang)}</span>
+                    </button>
+                    {bridge?.cua && (
+                      cuaStatus?.emergencyStopped ? (
+                        <button
+                          type="button"
+                          onClick={() => void bridge.cua!.resetEmergencyStop().then(setCuaStatus)}
+                          className="h-8 px-3 rounded-full bg-[var(--rok-success)] text-white text-xs font-semibold cursor-pointer"
+                        >
+                          {bi('恢复运行', 'Resume CUA', lang)}
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          data-testid="cua-emergency-stop-btn"
+                          onClick={() => void bridge.cua!.emergencyStop('ui').then(setCuaStatus)}
+                          className="h-8 px-3 rounded-full bg-[var(--rok-danger)]/15 text-[var(--rok-danger)] text-xs font-semibold flex items-center gap-1 cursor-pointer"
+                        >
+                          <AlertOctagon className="w-3.5 h-3.5" />
+                          <span>{bi('紧急停止', 'Emergency Stop', lang)}</span>
+                        </button>
+                      )
+                    )}
+                  </div>
+                </div>
+              )}
+
               {/* CUA Multi-Monitor Display Selector */}
-              {(cuaStatus?.displays?.length ?? 0) > 0 && (
+              {(tab === 'cua' && (cuaStatus?.displays?.length ?? 0) > 0) && (
                 <div className="flex items-center justify-between gap-2 pt-2 border-t border-[var(--rok-border-subtle)] text-xs">
                   <label
                     htmlFor="cua-display-select"
@@ -926,7 +975,7 @@ export const ConnectorsModal: React.FC = () => {
               )}
 
               {/* Collapsible Recent CUA Action Log */}
-              {(bridge?.cua || cuaActionLog.length > 0 || tab === 'cua') && (
+              {(tab === 'cua' && (bridge?.cua || cuaActionLog.length > 0 || tab === 'cua')) && (
                 <div
                   data-testid="cua-action-log"
                   className="pt-2 border-t border-[var(--rok-border-subtle)] space-y-2"
@@ -948,7 +997,7 @@ export const ConnectorsModal: React.FC = () => {
                         {cuaActionLog.length || cuaStatus?.actionLogCount || 0})
                       </span>
                       <ChevronDown
-                        className={`w-3.5 h-3.5 transition-transform ${
+                        className={`w-3.5 h-3.5 transition-transform duration-200 ${
                           actionLogOpen ? '' : '-rotate-90'
                         }`}
                       />
@@ -968,7 +1017,7 @@ export const ConnectorsModal: React.FC = () => {
                   </div>
 
                   {actionLogOpen && (
-                    <div className="rounded-[12px] border border-[var(--rok-border-subtle)] bg-[var(--rok-bg-surface-2)]/50 max-h-44 overflow-y-auto divide-y divide-[var(--rok-border-subtle)] text-[11.5px]">
+                    <div className="rok-enter-inline-card rounded-[12px] border border-[var(--rok-border-subtle)] bg-[var(--rok-bg-surface-2)]/50 max-h-44 overflow-y-auto divide-y divide-[var(--rok-border-subtle)] text-[11.5px]">
                       {cuaActionLog.length === 0 ? (
                         <div className="py-4 text-center text-[var(--rok-text-muted)]">
                           {bi('暂无 CUA 操作记录', 'No CUA actions recorded yet', lang)}
@@ -1021,34 +1070,35 @@ export const ConnectorsModal: React.FC = () => {
             <>
               {/* Installed Connectors */}
               {installed.length > 0 && (
-                <div className="p-4 rounded-[18px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] space-y-2.5">
-                  <div className="text-xs font-bold uppercase text-[var(--rok-text-secondary)]">
-                    {bi('已配置连接器', 'Installed Connectors', lang)} ({installed.length})
+                <div className="p-3.5 rounded-[18px] bg-[var(--rok-bg-card)] border border-black/[0.06] dark:border-white/[0.08] space-y-2">
+                  <div className="text-[11.5px] font-semibold text-[var(--rok-text-muted)] px-0.5">
+                    {bi('已添加应用与 MCP', 'Installed Apps & MCP', lang)} ({installed.length})
                   </div>
                   <div className="divide-y divide-[var(--rok-border-subtle)]">
                     {installed.map((conn) => (
-                      <div key={conn.id} className="py-2.5 flex items-center justify-between gap-2">
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-2">
-                            <span className="text-sm font-semibold truncate">{conn.name}</span>
-                            <span className="text-[11px] px-2 py-0.5 rounded-full bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-muted)]">
-                              {conn.kind}
-                            </span>
-                            <span
-                              className={`text-[11px] font-medium ${
-                                conn.status === 'connected'
-                                  ? 'text-[var(--rok-success)]'
-                                  : conn.status === 'error'
-                                    ? 'text-[var(--rok-danger)]'
-                                    : 'text-[var(--rok-text-muted)]'
-                              }`}
-                            >
-                              {conn.status}
-                            </span>
+                      <div key={conn.id} className="py-2.5 flex items-center justify-between gap-2.5">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <ConnectorIconTile id={conn.catalogId || conn.id} name={conn.name} size="sm" />
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2">
+                              <span className="text-[13.5px] font-semibold truncate">{conn.name}</span>
+                              <span
+                                className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                                  conn.status === 'connected'
+                                    ? 'bg-[var(--rok-success)]'
+                                    : conn.status === 'error'
+                                      ? 'bg-[var(--rok-danger)]'
+                                      : 'bg-[var(--rok-text-muted)]/50'
+                                }`}
+                              />
+                              <span className="text-[11px] text-[var(--rok-text-muted)] truncate">
+                                {conn.kind}
+                              </span>
+                            </div>
+                            {conn.url && (
+                              <div className="text-[11.5px] text-[var(--rok-text-muted)] truncate">{conn.url}</div>
+                            )}
                           </div>
-                          {conn.url && (
-                            <div className="text-xs text-[var(--rok-text-muted)] truncate">{conn.url}</div>
-                          )}
                         </div>
                         <div className="flex items-center gap-2 shrink-0">
                           <button
@@ -1068,9 +1118,9 @@ export const ConnectorsModal: React.FC = () => {
                                   pushToast(err instanceof Error ? err.message : 'Test failed', 'danger'),
                                 )
                             }
-                            className="h-7 px-2.5 rounded-full bg-[var(--rok-bg-surface-2)] text-xs font-medium cursor-pointer"
+                            className="h-7 px-2.5 rounded-full bg-[var(--rok-bg-surface-2)] hover:bg-[var(--rok-border)] text-xs font-medium cursor-pointer transition"
                           >
-                            {bi('测试连接', 'Test', lang)}
+                            {bi('测试', 'Test', lang)}
                           </button>
                           <RokBotSwitch
                             size="sm"
@@ -1082,7 +1132,7 @@ export const ConnectorsModal: React.FC = () => {
                           <button
                             type="button"
                             onClick={() => void api.deleteConnector(conn.id).then(() => loadAll())}
-                            className="p-1 text-[var(--rok-text-muted)] hover:text-[var(--rok-danger)] cursor-pointer"
+                            className="p-1.5 rounded-full text-[var(--rok-text-muted)] hover:text-[var(--rok-danger)] hover:bg-[var(--rok-danger)]/10 cursor-pointer transition"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                           </button>
@@ -1093,15 +1143,18 @@ export const ConnectorsModal: React.FC = () => {
                 </div>
               )}
 
-              {/* Search + 7 Category pills */}
-              <div className="space-y-2.5">
-                <input
-                  type="search"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder={bi('搜索 25+ 官方应用与本地 MCP…', 'Search 25+ apps & local MCP…', lang)}
-                  className="w-full h-9 px-3.5 rounded-full bg-[var(--rok-bg-card)] border border-[var(--rok-border)] text-sm outline-none"
-                />
+              {/* Mobile search + Category pills */}
+              <div className="space-y-2">
+                <div className="sm:hidden flex items-center gap-2 h-9 px-3.5 rounded-full bg-[var(--rok-bg-surface-2)]">
+                  <Search className="w-3.5 h-3.5 text-[var(--rok-text-muted)] shrink-0" />
+                  <input
+                    type="search"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder={bi('搜索 25+ 官方应用与本地 MCP…', 'Search 25+ apps & local MCP…', lang)}
+                    className="w-full bg-transparent text-sm outline-none placeholder:text-[var(--rok-text-muted)]"
+                  />
+                </div>
                 <div className="flex items-center gap-1.5 overflow-x-auto rok-no-scrollbar pb-0.5">
                   {CATEGORIES.map((c) => (
                     <button
@@ -1109,10 +1162,10 @@ export const ConnectorsModal: React.FC = () => {
                       type="button"
                       data-testid={`connector-cat-${c.id}`}
                       onClick={() => setCategory(c.id)}
-                      className={`h-7 px-3 rounded-full text-xs font-semibold shrink-0 cursor-pointer transition ${
+                      className={`h-7 px-3 rounded-full text-[12px] font-medium shrink-0 cursor-pointer transition ${
                         category === c.id
-                          ? 'bg-[var(--rok-accent)] text-[var(--rok-accent-text)]'
-                          : 'bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-secondary)]'
+                          ? 'bg-[var(--rok-accent)] text-[var(--rok-accent-text)] shadow-xs'
+                          : 'bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-secondary)] hover:text-[var(--rok-text-primary)]'
                       }`}
                     >
                       {bi(c.zh, c.en, lang)}
@@ -1121,8 +1174,8 @@ export const ConnectorsModal: React.FC = () => {
                 </div>
               </div>
 
-              {/* Catalog grid */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              {/* Icon-first App Catalog Grid */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
                 {filteredCatalog.map((item) => {
                   const isInstalled = installed.some(
                     (c) => c.catalogId === item.id || c.id === item.id,
@@ -1131,27 +1184,25 @@ export const ConnectorsModal: React.FC = () => {
                     <div
                       key={item.id}
                       data-testid={`connector-card-${item.id}`}
-                      className="p-3.5 rounded-[16px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] flex items-center justify-between gap-3"
+                      className="group p-3 rounded-[16px] bg-[var(--rok-bg-card)] hover:bg-[var(--rok-bg-surface-2)]/65 border border-black/[0.06] dark:border-white/[0.08] flex items-center gap-3 transition"
                     >
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-1.5">
-                          <span className="text-[14px] font-semibold truncate">{item.name}</span>
-                          <span className="text-[10.5px] px-1.5 py-0.5 rounded-full bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-muted)]">
-                            {item.category}
-                          </span>
+                      <ConnectorIconTile id={item.id} name={item.name} category={item.category} size="md" />
+                      <div className="flex-1 min-w-0">
+                        <div className="text-[13.5px] font-semibold truncate text-[var(--rok-text-primary)]">
+                          {item.name}
                         </div>
-                        <p className="text-[12px] text-[var(--rok-text-secondary)] truncate mt-0.5">
+                        <p className="text-[11.5px] text-[var(--rok-text-secondary)] truncate mt-0.5">
                           {item.description}
                         </p>
                       </div>
-                      <div className="flex items-center gap-1.5 shrink-0">
+                      <div className="flex items-center gap-1 shrink-0">
                         {item.authType === 'oauth' && (
                           <button
                             type="button"
                             data-testid={`connector-connect-${item.id}`}
                             disabled={busyConnId === item.id}
                             onClick={() => void handleConnectOAuthAccount(item.id, item.name)}
-                            className="h-7 px-2.5 rounded-full bg-[var(--rok-bg-surface-2)] text-xs font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                            className="h-7 px-2.5 rounded-full bg-[var(--rok-bg-surface-2)] hover:bg-[var(--rok-border)] text-[11.5px] font-medium inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 transition"
                           >
                             {busyConnId === item.id && <Loader2 className="w-3 h-3 animate-spin" />}
                             <span>{bi('授权', 'Connect', lang)}</span>
@@ -1162,15 +1213,18 @@ export const ConnectorsModal: React.FC = () => {
                           data-testid={`connector-install-${item.id}`}
                           disabled={isInstalled || busyConnId === item.id}
                           onClick={() => void handleInstallCatalog(item)}
-                          className={`h-7 px-3 rounded-full text-xs font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-70 ${
+                          title={isInstalled ? bi('已添加', 'Added', lang) : bi('添加', 'Add', lang)}
+                          className={`h-7 px-2.5 rounded-full text-[11.5px] font-medium inline-flex items-center gap-1 cursor-pointer disabled:cursor-default transition ${
                             isInstalled
                               ? 'bg-[var(--rok-success)]/12 text-[var(--rok-success)]'
-                              : 'bg-[var(--rok-accent)] text-[var(--rok-accent-text)]'
+                              : 'bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-primary)] hover:bg-[var(--rok-accent)] hover:text-[var(--rok-accent-text)]'
                           }`}
                         >
-                          {!isInstalled && busyConnId === item.id && (
+                          {isInstalled ? (
+                            <Check className="w-3 h-3" />
+                          ) : busyConnId === item.id ? (
                             <Loader2 className="w-3 h-3 animate-spin" />
-                          )}
+                          ) : null}
                           <span>{isInstalled ? bi('已添加', 'Added', lang) : bi('添加', 'Add', lang)}</span>
                         </button>
                       </div>
@@ -1183,9 +1237,9 @@ export const ConnectorsModal: React.FC = () => {
 
           {/* Accounts Tab */}
           {tab === 'accounts' && (
-            <div className="p-4 rounded-[18px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] space-y-3">
+            <div className="p-4 rounded-[18px] bg-[var(--rok-bg-card)] border border-black/[0.06] dark:border-white/[0.08] space-y-3">
               <div className="flex items-center justify-between">
-                <span className="text-xs font-bold uppercase text-[var(--rok-text-secondary)]">
+                <span className="text-xs font-semibold text-[var(--rok-text-secondary)]">
                   {bi('OAuth 账号管理', 'OAuth Accounts', lang)} ({accounts.length})
                 </span>
                 <button
@@ -1204,13 +1258,16 @@ export const ConnectorsModal: React.FC = () => {
               ) : (
                 <div className="divide-y divide-[var(--rok-border-subtle)]">
                   {accounts.map((acc) => (
-                    <div key={acc.id} className="py-2.5 flex items-center justify-between gap-2">
-                      <div className="min-w-0">
-                        <div className="text-sm font-medium truncate">
-                          {acc.label || acc.email || acc.connectorId}
-                        </div>
-                        <div className="text-xs text-[var(--rok-text-muted)]">
-                          {acc.connectorId} · {acc.status}
+                    <div key={acc.id} className="py-2.5 flex items-center justify-between gap-2.5">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <ConnectorIconTile id={acc.connectorId} size="sm" />
+                        <div className="min-w-0">
+                          <div className="text-sm font-medium truncate">
+                            {acc.label || acc.email || acc.connectorId}
+                          </div>
+                          <div className="text-xs text-[var(--rok-text-muted)]">
+                            {acc.connectorId} · {acc.status}
+                          </div>
                         </div>
                       </div>
                       <button
@@ -1306,7 +1363,7 @@ export const ConnectorsModal: React.FC = () => {
             <form
               data-testid="connector-manual-oauth-form"
               onSubmit={handleManualOAuthConnect}
-              className="p-4 rounded-[16px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] space-y-2.5"
+              className="rok-enter-inline-card p-4 rounded-[16px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] space-y-2.5"
             >
               <div className="text-xs font-bold text-[var(--rok-text-secondary)]">
                 {bi(`手动完成 ${manualOAuth.name} 授权`, `Complete ${manualOAuth.name} authorization`, lang)}

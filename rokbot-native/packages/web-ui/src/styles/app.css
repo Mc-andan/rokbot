@@ -11,6 +11,7 @@
   color: var(--rok-text-primary);
   --rok-ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
   --rok-ease-spring-bouncy: cubic-bezier(0.22, 1.28, 0.36, 1);
+  --rok-ease-receipt: cubic-bezier(0.22, 1, 0.36, 1);
   --rok-dur-spring: 280ms;
 
   /* SandPalette light overrides */
@@ -801,6 +802,104 @@ body,
   animation: rok-spring-pop-in 200ms var(--rok-ease-spring-bouncy, cubic-bezier(0.22, 1.28, 0.36, 1)) both;
 }
 
+/* Smooth accordion expand/collapse (0fr <-> 1fr), modal, drawer, find bar & transcript scroller */
+.rok-transcript-scroller {
+  overscroll-behavior-y: contain;
+  overflow-anchor: none;
+}
+
+.rok-accordion {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition:
+    grid-template-rows 340ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 200ms ease;
+}
+
+.rok-accordion[data-open="true"] {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+
+.rok-accordion-inner {
+  min-height: 0;
+  overflow: hidden;
+}
+
+@keyframes rok-modal-backdrop-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.rok-modal-backdrop {
+  animation: rok-modal-backdrop-in 180ms ease-out both;
+}
+
+@keyframes rok-modal-pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.965);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.rok-modal-pop {
+  animation: rok-modal-pop-in 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes rok-drawer-right-in {
+  from {
+    opacity: 0;
+    transform: translateX(28px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+.rok-drawer-right {
+  animation: rok-drawer-right-in 250ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes rok-findbar-in {
+  from {
+    opacity: 0;
+    transform: translateY(-10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.rok-findbar-in {
+  animation: rok-findbar-in 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes rok-jump-btn-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.92);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.rok-jump-btn-in {
+  animation: rok-jump-btn-in 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
 @keyframes rok-acoustic-ring {
   0% {
     opacity: 0.52;
@@ -826,8 +925,16 @@ body,
   .rok-pop-spring-exit,
   .rok-spring-sheet,
   .rok-spring-pop,
+  .rok-modal-backdrop,
+  .rok-modal-pop,
+  .rok-drawer-right,
+  .rok-findbar-in,
+  .rok-jump-btn-in,
   .rok-acoustic-ring {
     animation: none !important;
+  }
+  .rok-accordion {
+    transition: none !important;
   }
   .rok-reaction-btn:hover,
   .rok-reaction-pill:hover {

@@ -491,37 +491,21 @@ fun VoiceCallTranscriptSheet(
                 }
             }
 
-            if (!receipt.summary.isNullOrBlank()) {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = colors.bgCard,
-                    border = BorderStroke(RokBotSize.border, colors.border),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(bottom = 10.dp)
-                ) {
-                    Text(
-                        text = receipt.summary,
-                        color = colors.textSecondary,
-                        fontSize = 13.sp,
-                        lineHeight = 18.sp,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)
-                    )
-                }
-            }
-
             HorizontalDivider(thickness = RokBotSize.divider, color = colors.border)
 
             if (activeTurns.isEmpty()) {
+                val fallbackSummary = receipt.summary?.trim()?.takeIf { s ->
+                    s.isNotBlank() && !s.startsWith("Voice call (", ignoreCase = true)
+                }
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(vertical = 36.dp),
+                        .padding(vertical = 36.dp, horizontal = 12.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        text = tr("本次通话未记录对话文本", "No transcript turns recorded for this call"),
-                        color = colors.textMuted,
+                        text = fallbackSummary ?: tr("本次通话未记录对话文本", "No transcript turns recorded for this call"),
+                        color = if (fallbackSummary != null) colors.textSecondary else colors.textMuted,
                         fontSize = 14.sp
                     )
                 }

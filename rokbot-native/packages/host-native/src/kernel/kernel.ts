@@ -2376,6 +2376,7 @@ export class AgentKernel {
     userText: string,
     onTextDelta: (delta: string) => void,
     signal?: AbortSignal,
+    priorCallTurns?: Array<{ speaker: 'user' | 'assistant'; text: string }>,
   ): Promise<{ text: string; ok: boolean }> {
     const agent = this.db.getAgentRecord(agentId);
     if (!agent) return { text: '', ok: false };
@@ -2384,6 +2385,16 @@ export class AgentKernel {
       userId,
       voiceCallMode: true,
     });
+    if (Array.isArray(priorCallTurns) && priorCallTurns.length > 0) {
+      for (const turn of priorCallTurns.slice(-16)) {
+        const text = typeof turn.text === 'string' ? turn.text.trim() : '';
+        if (!text) continue;
+        messages.push({
+          role: turn.speaker === 'user' ? 'user' : 'assistant',
+          content: text,
+        });
+      }
+    }
     const voicePrompt = [
       '[Voice call]',
       "This is the user's active voice call request while the caller is on the line.",

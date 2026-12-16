@@ -21,6 +21,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
@@ -31,10 +32,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -54,6 +58,7 @@ import dev.rokbot.app.ui.components.rememberRokBotHaptics
 import dev.rokbot.app.ui.connectors.AddConnectorAccountDialog
 import dev.rokbot.app.ui.connectors.BUILTIN_CONNECTOR_CATALOG
 import dev.rokbot.app.ui.connectors.ConnectorAuthLaunchResult
+import dev.rokbot.app.ui.connectors.ConnectorBrandTile
 import dev.rokbot.app.ui.connectors.ConnectorSheet
 import dev.rokbot.app.ui.connectors.CustomMcpInstallSheet
 import dev.rokbot.app.ui.connectors.DeviceToolsBannerCard
@@ -557,45 +562,96 @@ internal fun UnifiedMarketplaceScreen(
                             )
                         }
 
-                        // Search bar
-                        OutlinedTextField(
-                            value = searchQuery,
-                            onValueChange = { searchQuery = it },
-                            placeholder = { Text(tr("搜索应用、MCP、设备或扩展…", "Search apps, MCP, device or extensions…")) },
-                            leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
-                            trailingIcon = {
+                        // Sleek borderless filled search pill
+                        Surface(
+                            shape = RoundedCornerShape(RokBotRadius.pill),
+                            color = colors.bgSurface2,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(42.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(horizontal = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Search,
+                                    contentDescription = null,
+                                    tint = colors.textMuted,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Box(
+                                    modifier = Modifier.weight(1f),
+                                    contentAlignment = Alignment.CenterStart
+                                ) {
+                                    if (searchQuery.isEmpty()) {
+                                        Text(
+                                            text = tr("搜索应用、MCP 或插件…", "Search apps, MCP or extensions…"),
+                                            color = colors.textMuted,
+                                            fontSize = 14.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    BasicTextField(
+                                        value = searchQuery,
+                                        onValueChange = { searchQuery = it },
+                                        singleLine = true,
+                                        textStyle = TextStyle(
+                                            color = colors.textPrimary,
+                                            fontSize = 14.sp
+                                        ),
+                                        cursorBrush = SolidColor(colors.blueAccent),
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                }
                                 if (searchQuery.isNotEmpty()) {
-                                    IconButton(onClick = { searchQuery = "" }) {
-                                        Icon(Icons.Rounded.Close, contentDescription = tr("清除", "Clear"))
+                                    IconButton(
+                                        onClick = { searchQuery = "" },
+                                        modifier = Modifier.size(28.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Close,
+                                            contentDescription = tr("清除", "Clear"),
+                                            tint = colors.textMuted,
+                                            modifier = Modifier.size(16.dp)
+                                        )
                                     }
                                 }
-                            },
-                            singleLine = true,
-                            shape = RoundedCornerShape(RokBotRadius.pill),
-                            modifier = Modifier.fillMaxWidth()
-                        )
+                            }
+                        }
 
                         Spacer(Modifier.height(10.dp))
 
-                        // Horizontal category chips (All / Device / Extensions + categories)
+                        // Sleek capsule category pills (All / Device / Extensions + categories)
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .holdBackSwipeWhileDragging()
                                 .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.spacedBy(7.dp)
                         ) {
                             categoryChips.forEach { (id, labels) ->
                                 val selected = selectedCategory == id
-                                FilterChip(
-                                    selected = selected,
+                                Surface(
                                     onClick = {
                                         haptics.tick()
                                         selectedCategory = id
                                     },
-                                    label = { Text(if (isZh) labels.first else labels.second, fontSize = 12.sp) },
-                                    shape = RoundedCornerShape(RokBotRadius.pill)
-                                )
+                                    shape = RoundedCornerShape(RokBotRadius.pill),
+                                    color = if (selected) colors.accent else colors.bgSurface2
+                                ) {
+                                    Text(
+                                        text = if (isZh) labels.first else labels.second,
+                                        color = if (selected) colors.accentText else colors.textSecondary,
+                                        fontSize = 12.5.sp,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                        modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp)
+                                    )
+                                }
                             }
                         }
 
@@ -1111,12 +1167,14 @@ private fun PluginsYoursScreen(
                     ) {
                         Surface(
                             shape = RoundedCornerShape(12.dp),
-                            color = colors.blueAccent.copy(alpha = 0.14f),
+                            color = Color.Transparent,
                             modifier = Modifier.size(44.dp)
                         ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(Icons.Rounded.DesktopMac, contentDescription = null, tint = colors.blueAccent, modifier = Modifier.size(22.dp))
-                            }
+                            ConnectorBrandTile(
+                                id = "cua-driver",
+                                name = "Desktop CUA",
+                                size = 44.dp
+                            )
                         }
                         Spacer(Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
@@ -1260,7 +1318,7 @@ private fun ShelfHeaderRow(
     }
 }
 
-/** Clean 72.dp `PluginRow` with inline `Install` / `Connect` action pill and busy spinner. */
+/** Clean icon-first `PluginRow` with squircle brand tile, inline pill badge and hairline chevron. */
 @Composable
 private fun PluginRow(
     row: UnifiedCatalogRow,
@@ -1270,37 +1328,36 @@ private fun PluginRow(
 ) {
     val colors = RokBotPalette
     val (icon, tint) = resolveRowIconAndTint(row, colors)
+    val rawId = row.rowKey.substringAfter(':')
 
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(RokBotRadius.card),
         color = colors.bgCard,
-        border = BorderStroke(RokBotSize.border, colors.border),
+        border = BorderStroke(0.5.dp, colors.border.copy(alpha = if (colors.isDark) 0.55f else 0.7f)),
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = 72.dp)
+            .heightIn(min = 68.dp)
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 12.dp),
+                .padding(horizontal = 14.dp, vertical = 11.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = tint.copy(alpha = 0.12f),
-                modifier = Modifier.size(44.dp)
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(22.dp))
-                }
-            }
+            ConnectorBrandTile(
+                id = rawId,
+                name = row.title,
+                size = 44.dp,
+                fallbackIcon = icon,
+                fallbackTint = tint
+            )
             Spacer(Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = row.title,
                     color = colors.textPrimary,
-                    fontSize = 15.5.sp,
+                    fontSize = 15.sp,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -1322,17 +1379,18 @@ private fun PluginRow(
                 isBusy = isBusy,
                 onAction = onAction
             )
-            Spacer(Modifier.width(4.dp))
+            Spacer(Modifier.width(2.dp))
             Icon(
                 imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
                 contentDescription = null,
-                tint = colors.textMuted,
+                tint = colors.textMuted.copy(alpha = 0.7f),
                 modifier = Modifier.size(18.dp)
             )
         }
     }
 }
 
+/** Icon-first vertical app tile matching upstream Grok Bot / App Store shelves. */
 @Composable
 private fun ShelfPluginCard(
     row: UnifiedCatalogRow,
@@ -1342,70 +1400,44 @@ private fun ShelfPluginCard(
 ) {
     val colors = RokBotPalette
     val (icon, tint) = resolveRowIconAndTint(row, colors)
+    val rawId = row.rowKey.substringAfter(':')
 
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(RokBotRadius.card),
         color = colors.bgCard,
-        border = BorderStroke(RokBotSize.border, colors.border),
+        border = BorderStroke(0.5.dp, colors.border.copy(alpha = if (colors.isDark) 0.55f else 0.7f)),
         modifier = Modifier
-            .width(284.dp)
-            .heightIn(min = 96.dp)
+            .width(114.dp)
     ) {
         Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 14.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = tint.copy(alpha = 0.12f),
-                    modifier = Modifier.size(40.dp)
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(20.dp))
-                    }
-                }
-                Spacer(Modifier.width(10.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = row.title,
-                        color = colors.textPrimary,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    if (row.subtitle.isNotBlank()) {
-                        Text(
-                            text = row.subtitle,
-                            color = colors.textSecondary,
-                            fontSize = 12.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = row.categoryId.replaceFirstChar { it.uppercase() },
-                    color = colors.textMuted,
-                    fontSize = 11.5.sp
-                )
-                InlineRowActionBadge(
-                    row = row,
-                    isBusy = isBusy,
-                    onAction = onAction
-                )
-            }
+            ConnectorBrandTile(
+                id = rawId,
+                name = row.title,
+                size = 54.dp,
+                fallbackIcon = icon,
+                fallbackTint = tint
+            )
+            Text(
+                text = row.title,
+                color = colors.textPrimary,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center
+            )
+            InlineRowActionBadge(
+                row = row,
+                isBusy = isBusy,
+                onAction = onAction
+            )
         }
     }
 }
@@ -1424,11 +1456,11 @@ private fun InlineRowActionBadge(
             color = colors.bgSurface2
         ) {
             Box(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
                 contentAlignment = Alignment.Center
             ) {
                 CircularProgressIndicator(
-                    modifier = Modifier.size(14.dp),
+                    modifier = Modifier.size(13.dp),
                     strokeWidth = 2.dp,
                     color = colors.blueAccent
                 )
@@ -1436,23 +1468,19 @@ private fun InlineRowActionBadge(
         }
     } else if (canAction) {
         val isConnect = row.needsAuth || (row is UnifiedCatalogRow.ConnectorRow && row.connector.requiresAuth)
-        val label = if (isConnect) tr("连接", "Connect") else tr("安装", "Install")
+        val label = if (isConnect) tr("连接", "Connect") else tr("添加", "Add")
         Surface(
             onClick = { onAction?.invoke() },
             shape = RoundedCornerShape(RokBotRadius.pill),
             color = if (row.needsAuth) colors.warning.copy(alpha = if (colors.isDark) 0.22f else 0.14f)
-            else colors.blueAccent.copy(alpha = if (colors.isDark) 0.22f else 0.12f),
-            border = BorderStroke(
-                RokBotSize.border,
-                if (row.needsAuth) colors.warning.copy(alpha = 0.45f) else colors.blueAccent.copy(alpha = 0.4f)
-            )
+            else colors.bgSurface2
         ) {
             Text(
                 text = label,
-                color = if (row.needsAuth) colors.warning else colors.blueAccent,
+                color = if (row.needsAuth) colors.warning else colors.textPrimary,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp)
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
             )
         }
     } else {
@@ -1464,14 +1492,20 @@ private fun InlineRowActionBadge(
             row.isInstalled ->
                 tr("已停用", "Disabled") to colors.textMuted
             else ->
-                tr("获取", "Get") to colors.blueAccent
+                tr("添加", "Add") to colors.textPrimary
         }
-        Text(
-            text = statusLabel,
-            color = statusColor,
-            fontSize = 12.5.sp,
-            fontWeight = FontWeight.SemiBold
-        )
+        Surface(
+            shape = RoundedCornerShape(RokBotRadius.pill),
+            color = statusColor.copy(alpha = 0.12f)
+        ) {
+            Text(
+                text = statusLabel,
+                color = statusColor,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+            )
+        }
     }
 }
 

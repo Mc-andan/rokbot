@@ -92,11 +92,11 @@ export const ToolDetailDrawer: React.FC<ToolDetailDrawerProps> = ({
   return (
     <div
       data-testid="tool-detail-drawer"
-      className="fixed inset-0 z-50 bg-black/40 flex justify-end"
+      className="rok-modal-backdrop fixed inset-0 z-50 bg-black/40 flex justify-end"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-lg h-full bg-[var(--rok-bg-card)] border-l border-[var(--rok-border)] flex flex-col shadow-2xl"
+        className="rok-drawer-right w-full max-w-lg h-full bg-[var(--rok-bg-card)] border-l border-[var(--rok-border)] flex flex-col shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="px-4 py-3 border-b border-[var(--rok-border)] bg-[var(--rok-bg-header)] flex items-center justify-between">
@@ -288,11 +288,11 @@ export const RunInspectorDrawer: React.FC<RunInspectorDrawerProps> = ({
   return (
     <div
       data-testid="run-inspector-drawer"
-      className="fixed inset-0 z-50 bg-black/40 flex justify-end"
+      className="rok-modal-backdrop fixed inset-0 z-50 bg-black/40 flex justify-end"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-md h-full bg-[var(--rok-bg-card)] border-l border-[var(--rok-border)] flex flex-col shadow-2xl rok-spring-sheet"
+        className="rok-drawer-right w-full max-w-md h-full bg-[var(--rok-bg-card)] border-l border-[var(--rok-border)] flex flex-col shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="px-4 py-3 border-b border-[var(--rok-border)] bg-[var(--rok-bg-header)] flex items-center justify-between gap-2">

@@ -149,7 +149,7 @@ describe('Round 6: /avatars/:id, artistic AI avatars, voice transcript persisten
     expect(a1.equals(a2)).toBe(true);
   });
 
-  it('Voice WebSocket persists user & bot entries to transcript and publishes SSE for conversation.item.create and input_audio_buffer.commit', async () => {
+  it('Voice WebSocket keeps turns encapsulated inside voice-call receipt without leaking chat messages', async () => {
     const created = await call('createAgent', { name: '小助手Nova' });
     const agentId = created.body.agent.id as string;
 
@@ -184,7 +184,7 @@ describe('Round 6: /avatars/:id, artistic AI avatars, voice transcript persisten
           ws.send(JSON.stringify({ type: 'input_audio_buffer.commit' }));
         } else if (msg.type === 'response.done' && turn === 2) {
           ws.close();
-          resolve();
+          setTimeout(resolve, 40);
         }
       });
     });
@@ -198,28 +198,39 @@ describe('Round 6: /avatars/:id, artistic AI avatars, voice transcript persisten
     expect(types).toContain('response.audio.done');
     expect(types).toContain('response.done');
 
-    // Verify BOTH turns persisted into transcript DB (2 user messages + 2 bot send-messages)
+    // Verify turns do NOT leak into formal chat transcript messages and are saved on the single voice-call receipt
     const tail = server.db.getTranscriptTail(agentId, undefined, 50).entries;
-    const userMsgs = tail.filter((e) => e.kind === 'message' && (e as any).role === 'user') as any[];
-    const botMsgs = tail.filter((e) => e.kind === 'send-message') as any[];
-    expect(userMsgs).toHaveLength(2);
-    expect(userMsgs[0].content).toBe('请帮我总结今天的项目进度');
-    expect(userMsgs[1].content).toBe('语音对话输入');
+    const userMsgs = tail.filter((e) => e.kind === 'message' && (e as any).role === 'user');
+    const botMsgs = tail.filter((e) => e.kind === 'send-message');
+    expect(userMsgs).toHaveLength(0);
+    expect(botMsgs).toHaveLength(0);
 
-    expect(botMsgs).toHaveLength(2);
-    expect(botMsgs[0].message.content).toContain('小助手Nova');
-    expect(botMsgs[0].message.content).toContain('项目进度');
-    expect(botMsgs[1].message.content).toContain('小助手Nova');
+    const receipts = tail.filter((e) => e.kind === 'voice-call') as any[];
+    expect(receipts).toHaveLength(1);
+    expect(receipts[0].turns).toHaveLength(4);
+    expect(receipts[0].turns[0].speaker).toBe('user');
+    expect(receipts[0].turns[0].text).toBe('请帮我总结今天的项目进度');
+    expect(receipts[0].turns[1].speaker).toBe('assistant');
+    expect(receipts[0].turns[1].text).toContain('小助手Nova');
+    expect(receipts[0].turns[1].text).toContain('项目进度');
+    expect(receipts[0].turns[2].speaker).toBe('user');
+    expect(receipts[0].turns[2].text).toBe('语音对话输入');
+    expect(receipts[0].turns[3].speaker).toBe('assistant');
+    expect(receipts[0].turns[3].text).toContain('小助手Nova');
 
-    // Verify SSE transcript + agent-upserted published
+    // Verify SSE transcript receipt event + agent-upserted published
     const transcriptEvents = spy.mock.calls.filter(
-      (c) => c[0] === 'transcript' && (c[1] as any)?.type === 'appended' && (c[1] as any)?.agentId === agentId,
+      (c) =>
+        c[0] === 'transcript' &&
+        (c[1] as any)?.type === 'appended' &&
+        (c[1] as any)?.agentId === agentId &&
+        (c[1] as any)?.entry?.kind === 'voice-call',
     );
-    expect(transcriptEvents.length).toBe(4);
+    expect(transcriptEvents.length).toBe(1);
     const upsertEvents = spy.mock.calls.filter(
       (c) => c[0] === 'agent-upserted' && (c[1] as any)?.activeAgentId === agentId,
     );
-    expect(upsertEvents.length).toBe(2);
+    expect(upsertEvents.length).toBeGreaterThanOrEqual(2);
   });
 
   it('Group chat validates 2..6 non-group members, handles @mention + multi-bot reply with author and lastMessageAuthorId', async () => {

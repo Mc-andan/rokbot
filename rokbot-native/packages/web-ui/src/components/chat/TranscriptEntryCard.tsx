@@ -1098,7 +1098,7 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
           {commPeerMenuOpen && peerList.length > 1 && (
             <div
               data-testid={`agent-comm-peer-menu-${item.id}`}
-              className="mt-1.5 z-20 min-w-[180px] rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] shadow-lg p-1"
+              className="rok-pop-spring mt-1.5 z-20 min-w-[180px] rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] shadow-lg p-1"
             >
               {peerList.map((p) => (
                 <button
@@ -1160,17 +1160,21 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
                   : bi('思考过程', 'Thinking', lang)}
             </span>
             <ChevronDown
-              className={`w-3.5 h-3.5 transition-transform ${thinkingOpen ? 'rotate-180' : ''}`}
+              className={`w-3.5 h-3.5 transition-transform duration-200 ${thinkingOpen ? 'rotate-180' : ''}`}
             />
           </button>
-          {thinkingOpen && (
-            <div
-              data-testid={`reasoning-body-${entry.id}`}
-              className="px-3 py-2 border-t border-[var(--rok-border)] text-[13px] text-[var(--rok-text-secondary)] [&_.rok-prose]:text-[13px] [&_.rok-prose]:leading-[1.55]"
-            >
-              <MarkdownContent content={text} streaming={Boolean(r.isStreaming)} />
+          <div className="rok-accordion" data-open={thinkingOpen ? 'true' : 'false'}>
+            <div className="rok-accordion-inner">
+              {thinkingOpen && (
+                <div
+                  data-testid={`reasoning-body-${entry.id}`}
+                  className="px-3 py-2 border-t border-[var(--rok-border)] text-[13px] text-[var(--rok-text-secondary)] [&_.rok-prose]:text-[13px] [&_.rok-prose]:leading-[1.55]"
+                >
+                  <MarkdownContent content={text} streaming={Boolean(r.isStreaming)} />
+                </div>
+              )}
             </div>
-          )}
+          </div>
         </div>
       </div>
     );

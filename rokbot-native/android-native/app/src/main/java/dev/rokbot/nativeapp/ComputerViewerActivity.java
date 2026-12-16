@@ -14,12 +14,18 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.ColorFilter;
 import android.graphics.LinearGradient;
 import android.graphics.Matrix;
 import android.graphics.Paint;
+import android.graphics.Path;
+import android.graphics.PixelFormat;
+import android.graphics.Rect;
+import android.graphics.RectF;
 import android.graphics.Shader;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.os.Bundle;
@@ -160,15 +166,16 @@ public class ComputerViewerActivity extends Activity {
     }
 
     private static final int COLOR_BG_ROOT = 0xFF000000;
-    private static final int COLOR_CIRCLE_BTN_FILL = 0x26FFFFFF;
-    private static final int COLOR_CIRCLE_BTN_STROKE = 0x2EFFFFFF;
-    private static final int COLOR_PILL_FILL = 0xEB262629;
-    private static final int COLOR_PILL_STROKE = 0x33FFFFFF;
-    private static final int COLOR_PILL_PRIMARY_FILL = 0xFFFFFFFF;
+    private static final int COLOR_CIRCLE_BTN_FILL = 0xE6222226;
+    private static final int COLOR_CIRCLE_BTN_STROKE = 0x24FFFFFF;
+    private static final int COLOR_PILL_FILL = 0xE6222226;
+    private static final int COLOR_PILL_STROKE = 0x24FFFFFF;
+    private static final int COLOR_PILL_PRIMARY_FILL = 0xFFFDFDFD;
     private static final int COLOR_PILL_PRIMARY_TEXT = 0xFF141414;
-    private static final int COLOR_PILL_ACTIVE_FILL = 0xFF2563EB;
+    private static final int COLOR_PILL_ACTIVE_FILL = 0xFFFFFFFF;
+    private static final int COLOR_PILL_ACTIVE_TEXT = 0xFF141414;
     private static final int COLOR_TEXT_PRIMARY = 0xFFFFFFFF;
-    private static final int COLOR_TEXT_SECONDARY = 0xB3FFFFFF;
+    private static final int COLOR_TEXT_SECONDARY = 0xB8FFFFFF;
 
     private static final Pattern SECURE_ATTR_PATTERN = Pattern.compile(";\\s*secure\\b", Pattern.CASE_INSENSITIVE);
     private static final Pattern DOMAIN_ATTR_PATTERN = Pattern.compile(";\\s*domain=[^;]*", Pattern.CASE_INSENSITIVE);
@@ -186,7 +193,7 @@ public class ComputerViewerActivity extends Activity {
     private boolean mHasActiveHandoff = false;
     private String mHandoffRequestId = null;
     private final String mResizeMode = "scale";
-    private String mPointerMode = "trackpad";
+    private String mPointerMode = "direct";
     private boolean mLandscapeForced = false;
     private double mZoomScale = 1.0;
     private String mRemoteClipboard = "";
@@ -213,9 +220,9 @@ public class ComputerViewerActivity extends Activity {
     private FrameLayout mAvatarSlot;
     private TextView mTitleLabel;
     private LinearLayout mHeaderTitleRow;
-    private TextView mRotateButton;
-    private TextView mMoreButton;
-    private TextView mHelpButton;
+    private ImageView mRotateButton;
+    private ImageView mMoreButton;
+    private ImageView mHelpButton;
 
     private LinearLayout mCenterLoadingView;
     private BoxScreensaverView mScreensaverView;
@@ -237,17 +244,19 @@ public class ComputerViewerActivity extends Activity {
     private HorizontalScrollView mKeyStripScroll;
     private LinearLayout mKeyStripRow;
     private LinearLayout mActionRow;
-    private TextView mZoomResetBtn;
-    private TextView mWatchTakeControlBtn;
+    private LinearLayout mZoomResetBtn;
+    private LinearLayout mWatchTakeControlBtn;
     private TextView mPointerModeBtn;
     private TextView mCopyBtn;
     private TextView mPasteBtn;
-    private TextView mClipboardBtn;
+    private ImageView mClipboardBtn;
     private TextView mControlStopOrDoneBtn;
     private TextView mCtrlKeyBtn;
     private TextView mAltKeyBtn;
     private TextView mCmdKeyBtn;
-    private TextView mKeyboardBtn;
+    private ImageView mKeyboardBtn;
+    private TextView mZoomResetText;
+    private VectorIconDrawable mKeyboardIconDrawable;
     private EditText mHiddenImeInput;
 
     private WebView mWebView;
@@ -311,10 +320,10 @@ public class ComputerViewerActivity extends Activity {
     private String loadPointerModePref() {
         try {
             SharedPreferences sp = getSharedPreferences(PREFS_VNC, Context.MODE_PRIVATE);
-            String saved = sp.getString(KEY_POINTER_MODE, "trackpad");
-            return "direct".equals(saved) ? "direct" : "trackpad";
+            String saved = sp.getString(KEY_POINTER_MODE, "direct");
+            return "trackpad".equals(saved) ? "trackpad" : "direct";
         } catch (Throwable ignored) {
-            return "trackpad";
+            return "direct";
         }
     }
 
@@ -579,7 +588,7 @@ public class ComputerViewerActivity extends Activity {
         topBar.setGravity(Gravity.CENTER_VERTICAL);
         topBar.setPadding(dp(16), dp(10), dp(16), dp(10));
 
-        TextView backBtn = makeCircleGlyphButton("‹", "back_computer_button", v -> finishWithTransition());
+        ImageView backBtn = makeCircleIconButton("chevron_left", "back_computer_button", v -> finishWithTransition());
         topBar.addView(backBtn);
 
         mHeaderTitleRow = new LinearLayout(this);
@@ -607,7 +616,7 @@ public class ComputerViewerActivity extends Activity {
         mHeaderTitleRow.addView(mTitleLabel, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         topBar.addView(mHeaderTitleRow);
 
-        mRotateButton = makeCircleGlyphButton("⤢", "rotate_computer_button", v -> {
+        mRotateButton = makeCircleIconButton("rotate", "rotate_computer_button", v -> {
             RokBotHaptics.INSTANCE.tick(v);
             toggleOrientation();
         });
@@ -615,13 +624,13 @@ public class ComputerViewerActivity extends Activity {
         rotLp.rightMargin = dp(10);
         topBar.addView(mRotateButton, rotLp);
 
-        mMoreButton = makeCircleGlyphButton("⋯", "more_computer_button", v -> showOverflowMenu());
+        mMoreButton = makeCircleIconButton("more_horizontal", "more_computer_button", v -> showOverflowMenu());
         mMoreButton.setVisibility(View.GONE);
         LinearLayout.LayoutParams moreLp = new LinearLayout.LayoutParams(dp(38), dp(38));
         moreLp.rightMargin = dp(10);
         topBar.addView(mMoreButton, moreLp);
 
-        mHelpButton = makeCircleGlyphButton("?", "help_computer_button", v -> showUsingComputerHelpSheet());
+        mHelpButton = makeCircleIconButton("help_circle", "help_computer_button", v -> showUsingComputerHelpSheet());
         topBar.addView(mHelpButton);
 
         FrameLayout.LayoutParams topLp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -710,18 +719,28 @@ public class ComputerViewerActivity extends Activity {
         mBottomBarsStack.setGravity(Gravity.CENTER_HORIZONTAL);
 
         // 5.0 Floating Reset Zoom pill (visible only when zoomScale > 1.05)
-        mZoomResetBtn = makePillButton(
-                "100%",
-                COLOR_PILL_FILL,
-                COLOR_PILL_STROKE,
-                COLOR_TEXT_PRIMARY,
-                v -> {
-                    RokBotHaptics.INSTANCE.tick(v);
-                    resetRemoteZoom();
-                }
-        );
+        mZoomResetBtn = new LinearLayout(this);
+        mZoomResetBtn.setOrientation(LinearLayout.HORIZONTAL);
+        mZoomResetBtn.setGravity(Gravity.CENTER_VERTICAL);
+        mZoomResetBtn.setPadding(dp(12), dp(6), dp(12), dp(6));
+        mZoomResetBtn.setBackground(roundRect(COLOR_PILL_FILL, dp(17), COLOR_PILL_STROKE, Math.max(1, dp(0.75f))));
         mZoomResetBtn.setContentDescription("reset_zoom_computer_button");
         mZoomResetBtn.setVisibility(View.GONE);
+        mZoomResetBtn.setOnClickListener(v -> {
+            RokBotHaptics.INSTANCE.tick(v);
+            resetRemoteZoom();
+        });
+        ImageView zoomResetIcon = new ImageView(this);
+        zoomResetIcon.setImageDrawable(new VectorIconDrawable("rotate_ccw", COLOR_TEXT_PRIMARY, dp(1.75f)));
+        LinearLayout.LayoutParams zrIconLp = new LinearLayout.LayoutParams(dp(14), dp(14));
+        zrIconLp.rightMargin = dp(6);
+        mZoomResetBtn.addView(zoomResetIcon, zrIconLp);
+        mZoomResetText = new TextView(this);
+        mZoomResetText.setText("100%");
+        mZoomResetText.setTextColor(COLOR_TEXT_PRIMARY);
+        mZoomResetText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        mZoomResetText.setTypeface(Typeface.DEFAULT_BOLD);
+        mZoomResetBtn.addView(mZoomResetText);
         LinearLayout.LayoutParams zoomResetLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(34));
         zoomResetLp.bottomMargin = dp(8);
         zoomResetLp.gravity = Gravity.CENTER_HORIZONTAL;
@@ -759,17 +778,41 @@ public class ComputerViewerActivity extends Activity {
         mActionRow.setOrientation(LinearLayout.HORIZONTAL);
         mActionRow.setGravity(Gravity.CENTER);
 
-        mWatchTakeControlBtn = makePillButton(
-                Localize.t(this, "👁 仅观看 · 取得控制权", "👁 Watch only · Take control"),
-                COLOR_PILL_FILL,
-                COLOR_PILL_STROKE,
-                COLOR_TEXT_PRIMARY,
-                v -> {
-                    RokBotHaptics.INSTANCE.lightClick(v);
-                    setInteractiveMode(true, false);
-                }
-        );
+        mWatchTakeControlBtn = new LinearLayout(this);
+        mWatchTakeControlBtn.setOrientation(LinearLayout.HORIZONTAL);
+        mWatchTakeControlBtn.setGravity(Gravity.CENTER_VERTICAL);
+        mWatchTakeControlBtn.setMinimumHeight(dp(40));
+        mWatchTakeControlBtn.setPadding(dp(14), dp(4), dp(5), dp(4));
+        mWatchTakeControlBtn.setBackground(roundRect(COLOR_PILL_FILL, dp(20), COLOR_PILL_STROKE, Math.max(1, dp(0.75f))));
         mWatchTakeControlBtn.setContentDescription("toggle_control_button");
+        mWatchTakeControlBtn.setOnClickListener(v -> {
+            RokBotHaptics.INSTANCE.lightClick(v);
+            setInteractiveMode(true, false);
+        });
+        ImageView watchEyeIcon = new ImageView(this);
+        watchEyeIcon.setImageDrawable(new VectorIconDrawable("eye", COLOR_TEXT_SECONDARY, dp(1.75f)));
+        LinearLayout.LayoutParams eyeLp = new LinearLayout.LayoutParams(dp(16), dp(16));
+        eyeLp.rightMargin = dp(6);
+        mWatchTakeControlBtn.addView(watchEyeIcon, eyeLp);
+        TextView watchLabel = new TextView(this);
+        watchLabel.setText(Localize.t(this, "仅观看", "Watching"));
+        watchLabel.setTextColor(COLOR_TEXT_SECONDARY);
+        watchLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        watchLabel.setSingleLine(true);
+        LinearLayout.LayoutParams watchLabelLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        watchLabelLp.rightMargin = dp(10);
+        mWatchTakeControlBtn.addView(watchLabel, watchLabelLp);
+        TextView takeControlChip = new TextView(this);
+        takeControlChip.setText(Localize.t(this, "取得控制权", "Take control"));
+        takeControlChip.setTextColor(COLOR_PILL_PRIMARY_TEXT);
+        takeControlChip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        takeControlChip.setTypeface(Typeface.DEFAULT_BOLD);
+        takeControlChip.setSingleLine(true);
+        takeControlChip.setGravity(Gravity.CENTER);
+        takeControlChip.setMinHeight(dp(30));
+        takeControlChip.setPadding(dp(12), dp(5), dp(12), dp(5));
+        takeControlChip.setBackground(roundRect(COLOR_PILL_PRIMARY_FILL, dp(15), COLOR_PILL_PRIMARY_FILL, 0));
+        mWatchTakeControlBtn.addView(takeControlChip);
         mActionRow.addView(mWatchTakeControlBtn);
 
         mPointerModeBtn = makePillButton(
@@ -783,6 +826,7 @@ public class ComputerViewerActivity extends Activity {
                 }
         );
         mPointerModeBtn.setContentDescription("pointer_mode_computer_button");
+        mPointerModeBtn.setVisibility(View.GONE);
         mActionRow.addView(mPointerModeBtn, makeActionGapLp());
 
         mCopyBtn = makePillButton(
@@ -813,18 +857,12 @@ public class ComputerViewerActivity extends Activity {
         mPasteBtn.setVisibility(View.GONE);
         mActionRow.addView(mPasteBtn, makeActionGapLp());
 
-        mClipboardBtn = makePillButton(
-                "⎘",
-                COLOR_PILL_FILL,
-                COLOR_PILL_STROKE,
-                COLOR_TEXT_PRIMARY,
-                v -> {
-                    RokBotHaptics.INSTANCE.tick(v);
-                    showClipboardMenu();
-                }
-        );
-        mClipboardBtn.setContentDescription("clipboard_computer_button");
-        mActionRow.addView(mClipboardBtn, makeActionGapLp());
+        mClipboardBtn = makeCircleIconButton("clipboard", "clipboard_computer_button", v -> {
+            RokBotHaptics.INSTANCE.tick(v);
+            showClipboardMenu();
+        });
+        mClipboardBtn.setBackground(roundRect(COLOR_PILL_FILL, dp(19), COLOR_PILL_STROKE, Math.max(1, dp(0.75f))));
+        mActionRow.addView(mClipboardBtn, makeActionGapLp(dp(42), dp(38)));
 
         mControlStopOrDoneBtn = makePillButton(
                 Localize.t(this, "停止", "Stop"),
@@ -839,18 +877,19 @@ public class ComputerViewerActivity extends Activity {
         mControlStopOrDoneBtn.setContentDescription("stop_or_done_computer_button");
         mActionRow.addView(mControlStopOrDoneBtn, makeActionGapLp());
 
-        mKeyboardBtn = makePillButton(
-                "⌨",
-                COLOR_PILL_FILL,
-                COLOR_PILL_STROKE,
-                COLOR_TEXT_PRIMARY,
-                v -> {
-                    RokBotHaptics.INSTANCE.tick(v);
-                    setKeyboardVisible(!mKeyboardVisible);
-                }
-        );
+        mKeyboardIconDrawable = new VectorIconDrawable("keyboard", COLOR_TEXT_PRIMARY, dp(1.75f));
+        mKeyboardBtn = new ImageView(this);
+        mKeyboardBtn.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        int kPad = dp(9);
+        mKeyboardBtn.setPadding(kPad, kPad, kPad, kPad);
+        mKeyboardBtn.setImageDrawable(mKeyboardIconDrawable);
         mKeyboardBtn.setContentDescription("keyboard_computer_button");
-        mActionRow.addView(mKeyboardBtn);
+        mKeyboardBtn.setBackground(roundRect(COLOR_PILL_FILL, dp(19), COLOR_PILL_STROKE, Math.max(1, dp(0.75f))));
+        mKeyboardBtn.setOnClickListener(v -> {
+            RokBotHaptics.INSTANCE.tick(v);
+            setKeyboardVisible(!mKeyboardVisible);
+        });
+        mActionRow.addView(mKeyboardBtn, new LinearLayout.LayoutParams(dp(42), dp(38)));
 
         LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         rowLp.gravity = Gravity.CENTER_HORIZONTAL;
@@ -945,6 +984,7 @@ public class ComputerViewerActivity extends Activity {
 
     private void applyModifierChipStyle(TextView chip, boolean active) {
         if (chip == null) return;
+        chip.setTextColor(active ? COLOR_PILL_ACTIVE_TEXT : COLOR_TEXT_PRIMARY);
         chip.setBackground(roundRect(
                 active ? COLOR_PILL_ACTIVE_FILL : COLOR_PILL_FILL,
                 dp(16),
@@ -1039,13 +1079,18 @@ public class ComputerViewerActivity extends Activity {
         refreshStatus();
     }
 
-    private TextView makeCircleGlyphButton(String glyph, String contentDesc, View.OnClickListener onClick) {
-        TextView btn = new TextView(this);
-        btn.setText(glyph);
-        btn.setTextColor(COLOR_TEXT_PRIMARY);
-        btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f);
-        btn.setTypeface(Typeface.DEFAULT_BOLD);
-        btn.setGravity(Gravity.CENTER);
+    private LinearLayout.LayoutParams makeActionGapLp(int widthPx, int heightPx) {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(widthPx, heightPx);
+        lp.rightMargin = dp(8);
+        return lp;
+    }
+
+    private ImageView makeCircleIconButton(String iconName, String contentDesc, View.OnClickListener onClick) {
+        ImageView btn = new ImageView(this);
+        btn.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        int pad = dp(9);
+        btn.setPadding(pad, pad, pad, pad);
+        btn.setImageDrawable(new VectorIconDrawable(iconName, COLOR_TEXT_PRIMARY, dp(1.75f)));
         btn.setContentDescription(contentDesc);
         int size = dp(38);
         btn.setLayoutParams(new LinearLayout.LayoutParams(size, size));
@@ -1186,8 +1231,8 @@ public class ComputerViewerActivity extends Activity {
         if (mZoomResetBtn != null) {
             boolean showZoomReset = isLive && mZoomScale > 1.05;
             mZoomResetBtn.setVisibility(showZoomReset ? View.VISIBLE : View.GONE);
-            if (showZoomReset) {
-                mZoomResetBtn.setText(Math.round(mZoomScale * 100) + "% ↺");
+            if (showZoomReset && mZoomResetText != null) {
+                mZoomResetText.setText(Math.round(mZoomScale * 100) + "%");
             }
         }
         if (isLive) {
@@ -1201,18 +1246,9 @@ public class ComputerViewerActivity extends Activity {
                 mKeyStripScroll.setVisibility(View.GONE);
                 mKeyboardBtn.setVisibility(View.GONE);
             } else {
-                boolean isTrackpad = "trackpad".equals(mPointerMode);
                 mWatchTakeControlBtn.setVisibility(View.GONE);
-                mPointerModeBtn.setVisibility(View.VISIBLE);
-                mPointerModeBtn.setText(isTrackpad
-                        ? Localize.t(this, "触控板", "Trackpad")
-                        : Localize.t(this, "直触", "Direct"));
-                mPointerModeBtn.setBackground(roundRect(
-                        isTrackpad ? COLOR_PILL_ACTIVE_FILL : COLOR_PILL_FILL,
-                        dp(19),
-                        isTrackpad ? COLOR_PILL_ACTIVE_FILL : COLOR_PILL_STROKE,
-                        Math.max(1, dp(0.75f))
-                ));
+                // Keep Trackpad toggle, Recenter & Reset Zoom cleanly in [⋯] overflow menu (matching upstream DesktopActionBar)
+                mPointerModeBtn.setVisibility(View.GONE);
                 mCopyBtn.setVisibility(View.GONE);
                 mPasteBtn.setVisibility(View.GONE);
                 mClipboardBtn.setVisibility(View.VISIBLE);
@@ -1229,6 +1265,9 @@ public class ComputerViewerActivity extends Activity {
                 mKeyStripScroll.setVisibility(mKeyboardVisible ? View.VISIBLE : View.GONE);
                 updateModifierHighlights();
                 mKeyboardBtn.setVisibility(View.VISIBLE);
+                if (mKeyboardIconDrawable != null) {
+                    mKeyboardIconDrawable.setColor(mKeyboardVisible ? COLOR_PILL_ACTIVE_TEXT : COLOR_TEXT_PRIMARY);
+                }
                 mKeyboardBtn.setBackground(roundRect(
                         mKeyboardVisible ? COLOR_PILL_ACTIVE_FILL : COLOR_PILL_FILL,
                         dp(19),
@@ -1352,6 +1391,7 @@ public class ComputerViewerActivity extends Activity {
         sw.setOnCheckedChangeListener((btn, checked) -> {
             mPointerMode = checked ? "trackpad" : "direct";
             savePointerModePref(mPointerMode);
+            updateStageAndChrome();
             try {
                 execVncCommand(new JSONObject()
                         .put("rokbotVncCmd", "setPointerMode")
@@ -1580,12 +1620,12 @@ public class ComputerViewerActivity extends Activity {
         LinearLayout header = new LinearLayout(this);
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
-        TextView closeBtn = new TextView(this);
-        closeBtn.setText("✕");
-        closeBtn.setTextColor(0xFF141414);
-        closeBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f);
-        closeBtn.setTypeface(Typeface.DEFAULT_BOLD);
-        closeBtn.setGravity(Gravity.CENTER);
+        ImageView closeBtn = new ImageView(this);
+        closeBtn.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        int cPad = dp(10);
+        closeBtn.setPadding(cPad, cPad, cPad, cPad);
+        closeBtn.setImageDrawable(new VectorIconDrawable("close", 0xFF141414, dp(1.8f)));
+        closeBtn.setContentDescription("close_help_button");
         GradientDrawable closeBg = new GradientDrawable();
         closeBg.setShape(GradientDrawable.OVAL);
         closeBg.setColor(0xFFFFFFFF);
@@ -1611,27 +1651,27 @@ public class ComputerViewerActivity extends Activity {
 
         body.addView(makeHelpSectionHeader(Localize.t(this, "操作方式", "Moving around")));
         LinearLayout movingGroup = makeHelpGroupCard();
-        movingGroup.addView(makeHelpRow("◉",
+        movingGroup.addView(makeHelpRow("eye",
                 Localize.t(this, "接管控制", "Take control"),
                 Localize.t(this, "默认处于观看模式，点击底部「取得控制权」即可点击与输入；Bot 请求协助时将自动进入控制模式。",
                         "You start out watching. Tap Take control in the bottom bar to click and type. When the Bot asks for help, you start in control.")));
         movingGroup.addView(makeHelpDivider());
-        movingGroup.addView(makeHelpRow("⇅",
+        movingGroup.addView(makeHelpRow("arrows_up_down",
                 Localize.t(this, "滚动", "Scroll"),
                 Localize.t(this, "双指滑动即可滚动。",
                         "Drag with two fingers.")));
         movingGroup.addView(makeHelpDivider());
-        movingGroup.addView(makeHelpRow("◹",
+        movingGroup.addView(makeHelpRow("mouse_pointer",
                 Localize.t(this, "点击与拖拽", "Click and drag"),
                 Localize.t(this, "轻点即可点击所指位置，单指拖动即可拖拽。",
                         "Tap to click where you tapped. One finger drags.")));
         movingGroup.addView(makeHelpDivider());
-        movingGroup.addView(makeHelpRow("☰",
+        movingGroup.addView(makeHelpRow("right_click",
                 Localize.t(this, "右键点击", "Right-click"),
                 Localize.t(this, "双指轻点，或长按触发右键。",
                         "Tap with two fingers, or press and hold.")));
         movingGroup.addView(makeHelpDivider());
-        movingGroup.addView(makeHelpRow("⊕",
+        movingGroup.addView(makeHelpRow("zoom_in",
                 Localize.t(this, "双指缩放", "Zoom in"),
                 Localize.t(this, "双指捏合放大画面；放大后双指滑动变为平移画布。",
                         "Pinch to zoom. Zoomed in, two fingers pan instead of scrolling.")));
@@ -1639,12 +1679,12 @@ public class ComputerViewerActivity extends Activity {
 
         body.addView(makeHelpSectionHeader(Localize.t(this, "输入与剪贴板", "Typing and the clipboard")));
         LinearLayout typingGroup = makeHelpGroupCard();
-        typingGroup.addView(makeHelpRow("⌨",
+        typingGroup.addView(makeHelpRow("keyboard",
                 Localize.t(this, "键盘", "Keyboard"),
                 Localize.t(this, "点击底部栏中的键盘按钮即可输入。",
                         "Tap the keyboard button in the bottom bar.")));
         typingGroup.addView(makeHelpDivider());
-        typingGroup.addView(makeHelpRow("⎘",
+        typingGroup.addView(makeHelpRow("clipboard",
                 Localize.t(this, "复制和粘贴", "Copy and paste"),
                 Localize.t(this, "点击底部栏中的剪贴板按钮可使用「复制到手机」和「从手机粘贴」。",
                         "Tap the clipboard button in the bottom bar for Copy to phone and Paste from phone.")));
@@ -1652,13 +1692,13 @@ public class ComputerViewerActivity extends Activity {
 
         body.addView(makeHelpSectionHeader(Localize.t(this, "使用指针更顺手时", "When a pointer is easier")));
         LinearLayout pointerGroup = makeHelpGroupCard();
-        pointerGroup.addView(makeHelpRow("⊡",
+        pointerGroup.addView(makeHelpRow("touchpad",
                 Localize.t(this, "触控板模式", "Trackpad mode"),
                 Localize.t(this, "在 ⋯ 菜单中开启。单指移动指针，轻点点击，双击并按住拖拽；指针偏移时可点击指针回中。",
                         "Turn on from the ⋯ menu. Your finger moves the pointer; tap to click there, double-tap and hold to drag. Recenter pointer if it drifts.")));
         if (mHasActiveHandoff) {
             pointerGroup.addView(makeHelpDivider());
-            pointerGroup.addView(makeHelpRow("↩",
+            pointerGroup.addView(makeHelpRow("corner_down_left",
                     Localize.t(this, "我完成了", "I'm done"),
                     Localize.t(this, "Bot 等待你操作时点击「我完成了」交还控制权；直接返回会让它继续等待。",
                             "Tap I'm done when the Bot is waiting. Going back leaves it waiting.")));
@@ -1699,19 +1739,18 @@ public class ComputerViewerActivity extends Activity {
         return card;
     }
 
-    private LinearLayout makeHelpRow(String glyph, String title, String desc) {
+    private LinearLayout makeHelpRow(String iconName, String title, String desc) {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.TOP);
         row.setPadding(dp(14), dp(13), dp(14), dp(13));
 
-        TextView icon = new TextView(this);
-        icon.setText(glyph);
-        icon.setTextColor(0xFF52525B);
-        icon.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f);
-        icon.setGravity(Gravity.CENTER);
-        LinearLayout.LayoutParams iconLp = new LinearLayout.LayoutParams(dp(28), dp(24));
-        iconLp.rightMargin = dp(12);
+        ImageView icon = new ImageView(this);
+        icon.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        icon.setImageDrawable(new VectorIconDrawable(iconName, 0xFF52525B, dp(1.75f)));
+        LinearLayout.LayoutParams iconLp = new LinearLayout.LayoutParams(dp(22), dp(22));
+        iconLp.topMargin = dp(2);
+        iconLp.rightMargin = dp(14);
         row.addView(icon, iconLp);
 
         LinearLayout textCol = new LinearLayout(this);
@@ -2682,5 +2721,201 @@ public class ComputerViewerActivity extends Activity {
                 dst.flush();
             }
         } catch (Throwable ignored) {}
+    }
+
+    /** Crisp 24x24 viewport monochrome vector icon matching Lucide / Sand icons across Web, Desktop & Android. */
+    private static final class VectorIconDrawable extends Drawable {
+        private final String mName;
+        private final Paint mStrokePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint mFillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Path mPath = new Path();
+        private final RectF mRectF = new RectF();
+
+        VectorIconDrawable(String name, int color, float strokeWidthPx) {
+            mName = name != null ? name : "";
+            mStrokePaint.setStyle(Paint.Style.STROKE);
+            mStrokePaint.setStrokeCap(Paint.Cap.ROUND);
+            mStrokePaint.setStrokeJoin(Paint.Join.ROUND);
+            mStrokePaint.setColor(color);
+            mStrokePaint.setStrokeWidth(Math.max(2f, strokeWidthPx));
+            mFillPaint.setStyle(Paint.Style.FILL);
+            mFillPaint.setColor(color);
+        }
+
+        void setColor(int color) {
+            mStrokePaint.setColor(color);
+            mFillPaint.setColor(color);
+            invalidateSelf();
+        }
+
+        @Override
+        public void draw(Canvas canvas) {
+            Rect b = getBounds();
+            int w = b.width();
+            int h = b.height();
+            if (w <= 0 || h <= 0) return;
+            float size = Math.min(w, h);
+            float scale = size / 24f;
+            float dx = b.left + (w - size) * 0.5f;
+            float dy = b.top + (h - size) * 0.5f;
+            float baseStroke = mStrokePaint.getStrokeWidth();
+            mStrokePaint.setStrokeWidth(1.85f);
+
+            canvas.save();
+            canvas.translate(dx, dy);
+            canvas.scale(scale, scale);
+            mPath.reset();
+
+            switch (mName) {
+                case "chevron_left":
+                    mPath.moveTo(15f, 18f);
+                    mPath.lineTo(9f, 12f);
+                    mPath.lineTo(15f, 6f);
+                    canvas.drawPath(mPath, mStrokePaint);
+                    break;
+                case "rotate":
+                    mPath.moveTo(15f, 3f);
+                    mPath.lineTo(21f, 3f);
+                    mPath.lineTo(21f, 9f);
+                    mPath.moveTo(21f, 3f);
+                    mPath.lineTo(14f, 10f);
+                    mPath.moveTo(9f, 21f);
+                    mPath.lineTo(3f, 21f);
+                    mPath.lineTo(3f, 15f);
+                    mPath.moveTo(3f, 21f);
+                    mPath.lineTo(10f, 14f);
+                    canvas.drawPath(mPath, mStrokePaint);
+                    break;
+                case "more_horizontal":
+                    canvas.drawCircle(5.5f, 12f, 1.5f, mFillPaint);
+                    canvas.drawCircle(12f, 12f, 1.5f, mFillPaint);
+                    canvas.drawCircle(18.5f, 12f, 1.5f, mFillPaint);
+                    break;
+                case "help_circle":
+                    canvas.drawCircle(12f, 12f, 9.2f, mStrokePaint);
+                    mRectF.set(9.1f, 7.2f, 14.9f, 12.6f);
+                    mPath.arcTo(mRectF, 200f, 195f, true);
+                    mPath.lineTo(12f, 13.8f);
+                    canvas.drawPath(mPath, mStrokePaint);
+                    canvas.drawCircle(12f, 17f, 1.0f, mFillPaint);
+                    break;
+                case "eye":
+                    mPath.moveTo(2.2f, 12f);
+                    mPath.cubicTo(4.8f, 7.2f, 8.2f, 5.5f, 12f, 5.5f);
+                    mPath.cubicTo(15.8f, 5.5f, 19.2f, 7.2f, 21.8f, 12f);
+                    mPath.cubicTo(19.2f, 16.8f, 15.8f, 18.5f, 12f, 18.5f);
+                    mPath.cubicTo(8.2f, 18.5f, 4.8f, 16.8f, 2.2f, 12f);
+                    mPath.close();
+                    canvas.drawPath(mPath, mStrokePaint);
+                    canvas.drawCircle(12f, 12f, 2.75f, mStrokePaint);
+                    break;
+                case "mouse_pointer":
+                    mPath.moveTo(4.5f, 4.5f);
+                    mPath.lineTo(10.8f, 19.8f);
+                    mPath.lineTo(13.3f, 13.3f);
+                    mPath.lineTo(19.8f, 10.8f);
+                    mPath.close();
+                    canvas.drawPath(mPath, mStrokePaint);
+                    break;
+                case "clipboard":
+                    mRectF.set(5.5f, 4.5f, 18.5f, 20.5f);
+                    canvas.drawRoundRect(mRectF, 2.2f, 2.2f, mStrokePaint);
+                    mRectF.set(9f, 2.5f, 15f, 5.8f);
+                    canvas.drawRoundRect(mRectF, 1.1f, 1.1f, mStrokePaint);
+                    canvas.drawLine(9f, 10.5f, 15f, 10.5f, mStrokePaint);
+                    canvas.drawLine(9f, 14.5f, 13.5f, 14.5f, mStrokePaint);
+                    break;
+                case "keyboard":
+                    mRectF.set(2.5f, 5.5f, 21.5f, 18.5f);
+                    canvas.drawRoundRect(mRectF, 2.5f, 2.5f, mStrokePaint);
+                    canvas.drawLine(6.5f, 9.5f, 7.5f, 9.5f, mStrokePaint);
+                    canvas.drawLine(10.5f, 9.5f, 11.5f, 9.5f, mStrokePaint);
+                    canvas.drawLine(14.5f, 9.5f, 15.5f, 9.5f, mStrokePaint);
+                    canvas.drawLine(17.5f, 9.5f, 18f, 9.5f, mStrokePaint);
+                    canvas.drawLine(7.5f, 12.5f, 8.5f, 12.5f, mStrokePaint);
+                    canvas.drawLine(11.5f, 12.5f, 12.5f, 12.5f, mStrokePaint);
+                    canvas.drawLine(15.5f, 12.5f, 16.5f, 12.5f, mStrokePaint);
+                    canvas.drawLine(7.5f, 15.5f, 16.5f, 15.5f, mStrokePaint);
+                    break;
+                case "close":
+                    canvas.drawLine(6.5f, 6.5f, 17.5f, 17.5f, mStrokePaint);
+                    canvas.drawLine(17.5f, 6.5f, 6.5f, 17.5f, mStrokePaint);
+                    break;
+                case "touchpad":
+                    mRectF.set(2.5f, 4.5f, 21.5f, 19.5f);
+                    canvas.drawRoundRect(mRectF, 2.5f, 2.5f, mStrokePaint);
+                    canvas.drawLine(2.5f, 14.5f, 21.5f, 14.5f, mStrokePaint);
+                    canvas.drawLine(12f, 14.5f, 12f, 19.5f, mStrokePaint);
+                    break;
+                case "rotate_ccw":
+                    mRectF.set(4.5f, 4.5f, 19.5f, 19.5f);
+                    mPath.arcTo(mRectF, -145f, 285f, true);
+                    canvas.drawPath(mPath, mStrokePaint);
+                    mPath.reset();
+                    mPath.moveTo(4f, 4.5f);
+                    mPath.lineTo(4.5f, 9.5f);
+                    mPath.lineTo(9.5f, 9f);
+                    canvas.drawPath(mPath, mStrokePaint);
+                    break;
+                case "arrows_up_down":
+                    canvas.drawLine(8f, 4.5f, 8f, 19.5f, mStrokePaint);
+                    mPath.moveTo(5f, 7.5f);
+                    mPath.lineTo(8f, 4.5f);
+                    mPath.lineTo(11f, 7.5f);
+                    canvas.drawPath(mPath, mStrokePaint);
+                    mPath.reset();
+                    canvas.drawLine(16f, 4.5f, 16f, 19.5f, mStrokePaint);
+                    mPath.moveTo(13f, 16.5f);
+                    mPath.lineTo(16f, 19.5f);
+                    mPath.lineTo(19f, 16.5f);
+                    canvas.drawPath(mPath, mStrokePaint);
+                    break;
+                case "right_click":
+                    mRectF.set(6f, 3f, 18f, 21f);
+                    canvas.drawRoundRect(mRectF, 6f, 6f, mStrokePaint);
+                    canvas.drawLine(12f, 3f, 12f, 11f, mStrokePaint);
+                    canvas.drawLine(6f, 11f, 18f, 11f, mStrokePaint);
+                    break;
+                case "zoom_in":
+                    canvas.drawCircle(10.5f, 10.5f, 6.5f, mStrokePaint);
+                    canvas.drawLine(15.2f, 15.2f, 20.2f, 20.2f, mStrokePaint);
+                    canvas.drawLine(10.5f, 7.8f, 10.5f, 13.2f, mStrokePaint);
+                    canvas.drawLine(7.8f, 10.5f, 13.2f, 10.5f, mStrokePaint);
+                    break;
+                case "corner_down_left":
+                    mPath.moveTo(9f, 10f);
+                    mPath.lineTo(4.5f, 14.5f);
+                    mPath.lineTo(9f, 19f);
+                    mPath.moveTo(19.5f, 5f);
+                    mPath.lineTo(19.5f, 11.5f);
+                    mPath.quadTo(19.5f, 14.5f, 16f, 14.5f);
+                    mPath.lineTo(4.5f, 14.5f);
+                    canvas.drawPath(mPath, mStrokePaint);
+                    break;
+                default:
+                    canvas.drawCircle(12f, 12f, 6f, mStrokePaint);
+                    break;
+            }
+            canvas.restore();
+            mStrokePaint.setStrokeWidth(baseStroke);
+        }
+
+        @Override
+        public void setAlpha(int alpha) {
+            mStrokePaint.setAlpha(alpha);
+            mFillPaint.setAlpha(alpha);
+        }
+
+        @Override
+        public void setColorFilter(ColorFilter colorFilter) {
+            mStrokePaint.setColorFilter(colorFilter);
+            mFillPaint.setColorFilter(colorFilter);
+        }
+
+        @Override
+        @SuppressWarnings("deprecation")
+        public int getOpacity() {
+            return PixelFormat.TRANSLUCENT;
+        }
     }
 }

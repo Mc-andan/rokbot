@@ -178,12 +178,17 @@ describe('Phase C: Voice Server-Side Silence VAD', () => {
     // First turn stopped at 200ms + 140ms + 900ms = 1240ms
     expect(stoppedEvents[0]!.audio_end_ms).toBe(1240);
 
-    // Strictly 2 user turns + 2 assistant turns (explicit commit was deduplicated!)
+    // Strictly 2 user turns + 2 assistant turns inside voice-call receipt without leaking chat messages
     const tail = server.db.getTranscriptTail(bot.id, undefined, 50).entries;
     const userMsgs = tail.filter((e) => e.kind === 'message' && (e as any).role === 'user');
     const botMsgs = tail.filter((e) => e.kind === 'send-message');
-    expect(userMsgs).toHaveLength(2);
-    expect(botMsgs).toHaveLength(2);
+    expect(userMsgs).toHaveLength(0);
+    expect(botMsgs).toHaveLength(0);
+    const receipts = tail.filter((e) => e.kind === 'voice-call') as any[];
+    expect(receipts).toHaveLength(1);
+    expect(receipts[0].turns).toHaveLength(4);
+    expect(receipts[0].turns.filter((t: any) => t.speaker === 'user')).toHaveLength(2);
+    expect(receipts[0].turns.filter((t: any) => t.speaker === 'assistant')).toHaveLength(2);
   });
 
   it('cancels in-flight TTS response on barge-in and supports vadEnabled=false with explicit commit/cancel/truncate', async () => {

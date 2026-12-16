@@ -830,13 +830,12 @@ export const CloudComputerModal: React.FC = () => {
           {/* 16:10 Stage Frame (1280/800) reserving 52px vertically below for control bar */}
           <div
             data-testid="computer-stage-frame"
-            className="relative rounded-[6px] overflow-hidden bg-[#f5f5f5]/[0.04] max-w-full max-h-full"
+            className="relative rounded-[10px] overflow-hidden bg-[#f5f5f5]/[0.04] ring-1 ring-white/[0.10] max-w-full max-h-full"
             style={{
               aspectRatio: '1280 / 800',
               width: showControlBar
                 ? 'min(100cqw, calc((100cqh - 52px) * 1280 / 800))'
                 : 'min(100cqw, calc(100cqh * 1280 / 800))',
-              boxShadow: 'inset 0 0 0 0.5px rgba(252, 252, 252, 0.10)',
             }}
           >
             {isLive ? (
@@ -967,12 +966,12 @@ export const CloudComputerModal: React.FC = () => {
             <div className="h-[52px] shrink-0 flex items-center justify-center gap-2 relative z-20">
               <div
                 data-testid="computer-control-bar"
-                className="h-[36px] rounded-full pl-3 pr-1 flex items-center gap-2.5 bg-white text-[#141414] border border-black/10 shadow-[0_8px_24px_rgba(0,0,0,0.38)]"
+                className="h-[36px] rounded-full pl-3.5 pr-1 flex items-center gap-2.5 bg-[#222226]/92 backdrop-blur-md text-white border border-white/[0.13] shadow-[0_8px_24px_rgba(0,0,0,0.45)]"
               >
                 {interactive ? (
                   <>
-                    <div className="flex items-center gap-1.5 text-[13px] font-medium text-[#141414] whitespace-nowrap">
-                      <MousePointer className="w-3.5 h-3.5 shrink-0" />
+                    <div className="flex items-center gap-1.5 text-[13px] font-medium text-white whitespace-nowrap">
+                      <MousePointer className="w-3.5 h-3.5 shrink-0 text-white/90" />
                       <span data-testid="computer-control-status">
                         {bi('你正在控制', "You're in control", lang)}
                       </span>
@@ -982,7 +981,7 @@ export const CloudComputerModal: React.FC = () => {
                         type="button"
                         data-testid="computer-handback-btn"
                         onClick={() => void handleHandBack()}
-                        className="h-[28px] px-3 rounded-full bg-[#141414] hover:bg-[#27272a] text-white text-[12.5px] font-semibold cursor-pointer transition whitespace-nowrap"
+                        className="h-[28px] px-3 rounded-full bg-[#fdfdfd] hover:bg-white/90 text-[#141414] text-[12.5px] font-semibold cursor-pointer transition whitespace-nowrap"
                       >
                         {bi('我完成了', "I'm done", lang)}
                       </button>
@@ -991,7 +990,7 @@ export const CloudComputerModal: React.FC = () => {
                         type="button"
                         data-testid="computer-stop-control-btn"
                         onClick={handleStopControl}
-                        className="h-[28px] px-3 rounded-full bg-[#f4f4f5] hover:bg-[#e4e4e7] text-[#141414] text-[12.5px] font-semibold cursor-pointer transition whitespace-nowrap"
+                        className="h-[28px] px-3 rounded-full bg-white/[0.13] hover:bg-white/[0.22] text-white text-[12.5px] font-semibold cursor-pointer transition whitespace-nowrap"
                       >
                         {bi('停止', 'Stop', lang)}
                       </button>
@@ -999,15 +998,15 @@ export const CloudComputerModal: React.FC = () => {
                   </>
                 ) : (
                   <>
-                    <div className="flex items-center gap-1.5 text-[13px] font-medium text-[#52525b] whitespace-nowrap">
-                      <Eye className="w-4 h-4 shrink-0" />
+                    <div className="flex items-center gap-1.5 text-[13px] font-medium text-white/75 whitespace-nowrap">
+                      <Eye className="w-4 h-4 shrink-0 text-white/70" />
                       <span data-testid="computer-control-status">
                         {bi('仅观看', 'Watching', lang)}
                       </span>
                       {watchHintActive && (
                         <span
                           data-testid="computer-watch-click-hint"
-                          className="text-[12px] text-[#71717a] pl-0.5"
+                          className="text-[12px] text-white/60 pl-0.5"
                         >
                           · {bi('取得控制权后即可点击和输入', 'Take control to click and type', lang)}
                         </span>
@@ -1018,9 +1017,9 @@ export const CloudComputerModal: React.FC = () => {
                       data-testid="computer-take-control-btn"
                       data-halo={watchHintActive ? 'true' : 'false'}
                       onClick={handleTakeControl}
-                      className={`h-[28px] px-3 rounded-full bg-[#141414] hover:bg-[#27272a] text-white text-[12.5px] font-semibold cursor-pointer transition whitespace-nowrap ${
+                      className={`h-[28px] px-3 rounded-full bg-[#fdfdfd] hover:bg-white/90 text-[#141414] text-[12.5px] font-semibold cursor-pointer transition whitespace-nowrap ${
                         watchHintActive
-                          ? 'ring-2 ring-sky-400/90 ring-offset-2 ring-offset-white animate-pulse'
+                          ? 'ring-2 ring-sky-400/90 ring-offset-2 ring-offset-[#222226] animate-pulse'
                           : ''
                       }`}
                     >
@@ -1039,7 +1038,7 @@ export const CloudComputerModal: React.FC = () => {
                     onClick={handleCopySelection}
                     title={bi('复制选中内容 (Ctrl+C)', 'Copy selection (Ctrl+C)', lang)}
                     aria-label={bi('复制选中内容', 'Copy selection', lang)}
-                    className="h-[36px] px-2.5 rounded-full bg-white hover:bg-[#f4f4f5] text-[#141414] border border-black/10 shadow-[0_8px_24px_rgba(0,0,0,0.38)] inline-flex items-center gap-1 text-[12px] font-medium cursor-pointer transition"
+                    className="h-[36px] px-2.5 rounded-full bg-[#222226]/92 hover:bg-white/[0.18] text-white border border-white/[0.13] backdrop-blur-md shadow-[0_8px_24px_rgba(0,0,0,0.45)] inline-flex items-center gap-1.5 text-[12px] font-medium cursor-pointer transition"
                   >
                     <Copy className="w-3.5 h-3.5" />
                     <span className="hidden md:inline">{bi('复制', 'Copy', lang)}</span>
@@ -1051,7 +1050,7 @@ export const CloudComputerModal: React.FC = () => {
                     onClick={() => void handlePasteToRemote()}
                     title={bi('粘贴到云电脑 (Ctrl+V)', 'Paste to remote (Ctrl+V)', lang)}
                     aria-label={bi('粘贴到云电脑', 'Paste to remote', lang)}
-                    className="h-[36px] px-2.5 rounded-full bg-white hover:bg-[#f4f4f5] text-[#141414] border border-black/10 shadow-[0_8px_24px_rgba(0,0,0,0.38)] inline-flex items-center gap-1 text-[12px] font-medium cursor-pointer transition"
+                    className="h-[36px] px-2.5 rounded-full bg-[#222226]/92 hover:bg-white/[0.18] text-white border border-white/[0.13] backdrop-blur-md shadow-[0_8px_24px_rgba(0,0,0,0.45)] inline-flex items-center gap-1.5 text-[12px] font-medium cursor-pointer transition"
                   >
                     <ClipboardPaste className="w-3.5 h-3.5" />
                     <span className="hidden md:inline">{bi('粘贴', 'Paste', lang)}</span>
@@ -1069,8 +1068,10 @@ export const CloudComputerModal: React.FC = () => {
                     }}
                     title={bi('快捷按键栏', 'Quick keys strip', lang)}
                     aria-label={bi('快捷按键栏', 'Quick keys strip', lang)}
-                    className={`h-[36px] w-[36px] rounded-full border border-black/10 shadow-[0_8px_24px_rgba(0,0,0,0.38)] flex items-center justify-center cursor-pointer transition ${
-                      keysOpen ? 'bg-[#141414] text-white' : 'bg-white hover:bg-[#f4f4f5] text-[#141414]'
+                    className={`h-[36px] w-[36px] rounded-full border backdrop-blur-md shadow-[0_8px_24px_rgba(0,0,0,0.45)] flex items-center justify-center cursor-pointer transition ${
+                      keysOpen
+                        ? 'bg-[#fdfdfd] text-[#141414] border-white'
+                        : 'bg-[#222226]/92 hover:bg-white/[0.18] text-white border-white/[0.13]'
                     }`}
                   >
                     <Keyboard className="w-4 h-4" />
@@ -1087,10 +1088,10 @@ export const CloudComputerModal: React.FC = () => {
                         : bi('直触模式（点击切为触控板）', 'Direct mode (click for Trackpad)', lang)
                     }
                     aria-label={bi('切换触控板模式', 'Toggle trackpad mode', lang)}
-                    className={`h-[36px] px-2.5 rounded-full border border-black/10 shadow-[0_8px_24px_rgba(0,0,0,0.38)] inline-flex items-center gap-1 text-[12px] font-medium cursor-pointer transition ${
+                    className={`h-[36px] px-2.5 rounded-full border backdrop-blur-md shadow-[0_8px_24px_rgba(0,0,0,0.45)] inline-flex items-center gap-1.5 text-[12px] font-medium cursor-pointer transition ${
                       pointerMode === 'trackpad'
-                        ? 'bg-[#141414] text-white'
-                        : 'bg-white hover:bg-[#f4f4f5] text-[#141414]'
+                        ? 'bg-[#fdfdfd] text-[#141414] border-white'
+                        : 'bg-[#222226]/92 hover:bg-white/[0.18] text-white border-white/[0.13]'
                     }`}
                   >
                     <Touchpad className="w-3.5 h-3.5" />
@@ -1105,7 +1106,7 @@ export const CloudComputerModal: React.FC = () => {
                     onClick={handleRecenter}
                     title={bi('居中光标并重置视图', 'Recenter cursor & view', lang)}
                     aria-label={bi('居中', 'Recenter', lang)}
-                    className="h-[36px] w-[36px] rounded-full bg-white hover:bg-[#f4f4f5] text-[#141414] border border-black/10 shadow-[0_8px_24px_rgba(0,0,0,0.38)] flex items-center justify-center cursor-pointer transition"
+                    className="h-[36px] w-[36px] rounded-full bg-[#222226]/92 hover:bg-white/[0.18] text-white border border-white/[0.13] backdrop-blur-md shadow-[0_8px_24px_rgba(0,0,0,0.45)] flex items-center justify-center cursor-pointer transition"
                   >
                     <Crosshair className="w-4 h-4" />
                   </button>
@@ -1121,7 +1122,7 @@ export const CloudComputerModal: React.FC = () => {
                     }}
                     title={bi('更多操作', 'More actions', lang)}
                     aria-label={bi('更多操作', 'More actions', lang)}
-                    className="h-[36px] w-[36px] rounded-full bg-white hover:bg-[#f4f4f5] text-[#141414] border border-black/10 shadow-[0_8px_24px_rgba(0,0,0,0.38)] flex items-center justify-center cursor-pointer transition"
+                    className="h-[36px] w-[36px] rounded-full bg-[#222226]/92 hover:bg-white/[0.18] text-white border border-white/[0.13] backdrop-blur-md shadow-[0_8px_24px_rgba(0,0,0,0.45)] flex items-center justify-center cursor-pointer transition"
                   >
                     <MoreHorizontal className="w-4 h-4" />
                   </button>
@@ -1427,8 +1428,10 @@ export const CloudComputerModal: React.FC = () => {
                 }}
                 title={bi('快捷键与手势说明', 'Shortcuts & Gestures Help', lang)}
                 aria-label={bi('快捷键与手势说明', 'Shortcuts & Gestures Help', lang)}
-                className={`h-[36px] w-[36px] rounded-full border border-black/10 shadow-[0_8px_24px_rgba(0,0,0,0.38)] flex items-center justify-center cursor-pointer transition ${
-                  helpOpen ? 'bg-[#141414] text-white' : 'bg-white hover:bg-[#f4f4f5] text-[#141414]'
+                className={`h-[36px] w-[36px] rounded-full border backdrop-blur-md shadow-[0_8px_24px_rgba(0,0,0,0.45)] flex items-center justify-center cursor-pointer transition ${
+                  helpOpen
+                    ? 'bg-[#fdfdfd] text-[#141414] border-white'
+                    : 'bg-[#222226]/92 hover:bg-white/[0.18] text-white border-white/[0.13]'
                 }`}
               >
                 <HelpCircle className="w-4 h-4" />

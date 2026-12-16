@@ -86,11 +86,11 @@ export const AgentExchangeDrawer: React.FC<{
   return (
     <div
       data-testid="agent-exchange-drawer"
-      className="fixed inset-0 z-50 bg-black/35 flex justify-end"
+      className="rok-modal-backdrop fixed inset-0 z-50 bg-black/35 flex justify-end"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-md h-full bg-[var(--rok-bg-card)] border-l border-[var(--rok-border)] shadow-2xl flex flex-col rok-spring-sheet"
+        className="rok-drawer-right w-full max-w-md h-full bg-[var(--rok-bg-card)] border-l border-[var(--rok-border)] shadow-2xl flex flex-col"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="px-4 py-3 border-b border-[var(--rok-border)] flex items-center justify-between gap-2">

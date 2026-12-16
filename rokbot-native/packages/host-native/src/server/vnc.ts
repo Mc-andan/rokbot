@@ -1320,6 +1320,13 @@ const VNC_EMBED_SCRIPT = `<script id="rokbot-vnc-embed-bridge">
     return out;
   }
 
+  function clearCaptureElem() {
+    var cap = document.getElementById('noVNC_mouse_capture_elem');
+    if (cap && cap.style) {
+      cap.style.display = 'none';
+    }
+  }
+
   function dispatchCanvasMouse(type, fbX, fbY, button, buttons) {
     var canvas = getCanvas();
     if (!canvas || typeof MouseEvent !== 'function') return;
@@ -1336,6 +1343,9 @@ const VNC_EMBED_SCRIPT = `<script id="rokbot-vnc-embed-bridge">
       buttons: buttons != null ? buttons : (type === 'mouseup' || type === 'mousemove' ? 0 : (button === 2 ? 2 : 1)),
     });
     canvas.dispatchEvent(evt);
+    if (type === 'mouseup') {
+      clearCaptureElem();
+    }
   }
 
   function dispatchCanvasWheel(fbX, fbY, deltaX, deltaY) {
@@ -1428,6 +1438,8 @@ const VNC_EMBED_SCRIPT = `<script id="rokbot-vnc-embed-bridge">
       twoStartDist: 0,
       twoLastDist: 0,
       twoStartZoom: 1,
+      twoStartPanX: 0,
+      twoStartPanY: 0,
       twoStartMidX: 0,
       twoStartMidY: 0,
       twoLastMidX: 0,
@@ -1569,6 +1581,8 @@ const VNC_EMBED_SCRIPT = `<script id="rokbot-vnc-embed-bridge">
         g.twoStartDist = pair.dist;
         g.twoLastDist = pair.dist;
         g.twoStartZoom = zoomScale;
+        g.twoStartPanX = panX;
+        g.twoStartPanY = panY;
         g.twoStartMidX = pair.midX;
         g.twoStartMidY = pair.midY;
         g.twoLastMidX = pair.midX;
@@ -1617,10 +1631,8 @@ const VNC_EMBED_SCRIPT = `<script id="rokbot-vnc-embed-bridge">
           }
         } else if (pointerMode === 'trackpad') {
           var effScale = m.baseScale * zoomScale;
-          var speed = Math.hypot(dx, dy) / dt;
-          var accel = MOVE_SENSITIVITY + Math.min(1.2, speed * 0.8);
-          var dfbX = (dx / effScale) * accel;
-          var dfbY = (dy / effScale) * accel;
+          var dfbX = (dx / effScale) * MOVE_SENSITIVITY;
+          var dfbY = (dy / effScale) * MOVE_SENSITIVITY;
           cursorFbX = Math.max(0, Math.min(m.fbWidth - 1, cursorFbX + dfbX));
           cursorFbY = Math.max(0, Math.min(m.fbHeight - 1, cursorFbY + dfbY));
           if (zoomScale > 1.01) {
@@ -1680,10 +1692,17 @@ const VNC_EMBED_SCRIPT = `<script id="rokbot-vnc-embed-bridge">
 
         if (g.twoPinching) {
           var ratio = pair.dist / g.twoStartDist;
-          var targetZoom = g.twoStartZoom * ratio;
-          panX += dMidX;
-          panY += dMidY;
-          setZoomAt(targetZoom, pair.midX, pair.midY, { allowOverscroll: true, silent: true });
+          var z0 = Math.max(0.01, g.twoStartZoom);
+          var nextZoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, Math.round(z0 * ratio * 1000) / 1000));
+          var anchorX = (g.twoStartMidX - m.canvasCenterX - g.twoStartPanX) / z0;
+          var anchorY = (g.twoStartMidY - m.canvasCenterY - g.twoStartPanY) / z0;
+          var rawPanX = (pair.midX - m.canvasCenterX) - anchorX * nextZoom;
+          var rawPanY = (pair.midY - m.canvasCenterY) - anchorY * nextZoom;
+          var clampedPinch = clampPan(rawPanX, rawPanY, nextZoom, true);
+          zoomScale = nextZoom;
+          panX = clampedPinch.x;
+          panY = clampedPinch.y;
+          applyViewportTransform();
           g.velX = dMidX / dt;
           g.velY = dMidY / dt;
         } else if (g.twoMoved) {
@@ -1766,9 +1785,20 @@ const VNC_EMBED_SCRIPT = `<script id="rokbot-vnc-embed-bridge">
               g.directDownSent = false;
             } else if (!g.moved && (now - g.startTime) < LONG_PRESS_MS) {
               var tapFb = clientToFb(g.startX, g.startY);
+              var isDirectDblTap =
+                (now - g.lastTapTime) <= DOUBLE_TAP_MS &&
+                Math.hypot(g.startX - g.lastTapX, g.startY - g.lastTapY) <= DOUBLE_TAP_SLOP_PX;
               dispatchCanvasMouse('mousemove', tapFb.x, tapFb.y, 0, 0);
               dispatchCanvasMouse('mousedown', tapFb.x, tapFb.y, 0, 1);
               dispatchCanvasMouse('mouseup', tapFb.x, tapFb.y, 0, 0);
+              if (isDirectDblTap) {
+                dispatchCanvasMouse('dblclick', tapFb.x, tapFb.y, 0, 0);
+                g.lastTapTime = 0;
+              } else {
+                g.lastTapTime = now;
+                g.lastTapX = g.startX;
+                g.lastTapY = g.startY;
+              }
               showTapRipple(g.startX, g.startY, 'interactive');
               emitHaptic('tap');
             }

@@ -52,6 +52,45 @@ import { Modal } from '@/components/common/Modal';
 
 const MAX_SECTION_TITLE_LEN = 32;
 
+const SidebarCollapsible: React.FC<{ open: boolean; children: React.ReactNode }> = ({ open, children }) => {
+  const [mounted, setMounted] = useState(open);
+  const [animOpen, setAnimOpen] = useState(open);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    if (timerRef.current) {
+      clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+    if (open) {
+      setMounted(true);
+      const rId = requestAnimationFrame(() => {
+        requestAnimationFrame(() => setAnimOpen(true));
+      });
+      return () => cancelAnimationFrame(rId);
+    }
+    setAnimOpen(false);
+    timerRef.current = setTimeout(() => {
+      setMounted(false);
+      timerRef.current = null;
+    }, 340);
+    return () => {
+      if (timerRef.current) {
+        clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
+    };
+  }, [open]);
+
+  if (!open && !mounted) return null;
+
+  return (
+    <div className="rok-accordion" data-open={open && animOpen ? 'true' : 'false'}>
+      <div className="rok-accordion-inner">{children}</div>
+    </div>
+  );
+};
+
 const GROUP_TITLES: Record<RosterGroupKey, { zh: string; en: string }> = {
   pending: { zh: '待处理', en: 'Needs attention' },
   running: { zh: '进行中', en: 'In progress' },
@@ -1306,7 +1345,7 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
                         )}
                       </button>
 
-                      {!collapsed && (
+                      <SidebarCollapsible open={!collapsed}>
                         <div className="space-y-0.5">
                           {items.length > 0 ? (
                             items.map((agent) => renderAgentRow(agent, groupKey))
@@ -1321,7 +1360,7 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
                             </div>
                           )}
                         </div>
-                      )}
+                      </SidebarCollapsible>
                     </section>
                   );
                 })}
@@ -1516,7 +1555,7 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
                     </div>
                   )}
 
-                  {!secCollapsed && (
+                  <SidebarCollapsible open={!secCollapsed}>
                     <div className="space-y-0.5">
                       {items.length > 0 ? (
                         items.map((agent) =>
@@ -1533,7 +1572,7 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
                         </button>
                       )}
                     </div>
-                  )}
+                  </SidebarCollapsible>
                 </section>
               );
             })}
@@ -1570,13 +1609,13 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
                       }`}
                     />
                   </button>
-                  {!othersCollapsed && (
+                  <SidebarCollapsible open={!othersCollapsed}>
                     <div className="space-y-0.5">
                       {officialSections.others.map((agent) =>
                         renderAgentRow(agent, classifyAgentGroup(agent)),
                       )}
                     </div>
-                  )}
+                  </SidebarCollapsible>
                 </section>
               );
             })()}

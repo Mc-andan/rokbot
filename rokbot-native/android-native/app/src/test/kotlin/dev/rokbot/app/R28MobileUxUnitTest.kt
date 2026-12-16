@@ -107,4 +107,12 @@ class R28MobileUxUnitTest {
         assertNull(cleanLightboxCaption("img_12345", "photo.png"))
         assertEquals("Sunset at the beach", cleanLightboxCaption("  Sunset at the beach  ", "IMG_001.jpg"))
     }
+
+    @Test
+    fun computeExtraBottomClearanceDp_compactsDuringSendReceiveAndPreservesFinishedClearance() {
+        assertEquals(6f, ChatTranscriptLayoutRules.computeExtraBottomClearanceDp(hasFloatingOverlay = true, isSendingOrReceiving = true))
+        assertEquals(6f, ChatTranscriptLayoutRules.computeExtraBottomClearanceDp(hasFloatingOverlay = false, isSendingOrReceiving = true))
+        assertEquals(48f, ChatTranscriptLayoutRules.computeExtraBottomClearanceDp(hasFloatingOverlay = true, isSendingOrReceiving = false))
+        assertEquals(12f, ChatTranscriptLayoutRules.computeExtraBottomClearanceDp(hasFloatingOverlay = false, isSendingOrReceiving = false))
+    }
 }

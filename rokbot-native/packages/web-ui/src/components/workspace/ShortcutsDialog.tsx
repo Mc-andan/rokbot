@@ -45,7 +45,7 @@ export const ShortcutsDialog: React.FC = () => {
   return (
     <div
       data-testid="shortcuts-dialog-backdrop"
-      className="fixed inset-0 z-50 bg-black/45 backdrop-blur-xs flex items-center justify-center p-4"
+      className="rok-modal-backdrop fixed inset-0 z-50 bg-black/45 backdrop-blur-xs flex items-center justify-center p-4"
       onClick={() => setOpen(false)}
     >
       <div
@@ -53,7 +53,7 @@ export const ShortcutsDialog: React.FC = () => {
         role="dialog"
         aria-modal="true"
         aria-label={bi('键盘快捷键', 'Keyboard Shortcuts', lang)}
-        className="w-full max-w-lg rounded-[20px] bg-[var(--rok-surface-elevated)] border border-[var(--rok-hairline-ring)] shadow-[var(--rok-shadow-floating)] overflow-hidden"
+        className="rok-modal-pop w-full max-w-lg rounded-[20px] bg-[var(--rok-surface-elevated)] border border-[var(--rok-hairline-ring)] shadow-[var(--rok-shadow-floating)] overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="px-5 py-3.5 border-b border-[var(--rok-border-subtle)] flex items-center justify-between">

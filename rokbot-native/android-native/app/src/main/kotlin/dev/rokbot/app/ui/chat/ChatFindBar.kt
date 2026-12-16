@@ -37,10 +37,13 @@ import dev.rokbot.app.data.model.SearchConversationHit
 import dev.rokbot.app.data.repo.NormalizedChatItem
 import dev.rokbot.app.ui.components.LocalBotTint
 import dev.rokbot.app.ui.components.rememberRokBotHaptics
+import dev.rokbot.app.ui.components.rokBotSoftShadow
 import dev.rokbot.app.ui.theme.RokBotPalette
 import dev.rokbot.app.ui.theme.tr
 import dev.rokbot.design.tokens.RokBotRadius
 import dev.rokbot.design.tokens.RokBotSize
+import dev.rokbot.design.tokens.glassStroke
+import dev.rokbot.design.tokens.glassSurface
 
 /**
  * Shared highlight state for inline in-chat search (`ChatFindBar`).
@@ -209,10 +212,13 @@ fun ChatFindBar(
     }
 
     Surface(
-        color = colors.bgHeader,
-        border = BorderStroke(RokBotSize.border, colors.border),
-        shadowElevation = 2.dp,
-        modifier = modifier.fillMaxWidth()
+        color = colors.glassSurface,
+        border = BorderStroke(1.dp, colors.glassStroke),
+        shadowElevation = 0.dp,
+        tonalElevation = 0.dp,
+        modifier = modifier
+            .fillMaxWidth()
+            .rokBotSoftShadow(shapeRadiusDp = 0.dp, offsetY = 2.dp, blurRadius = 12.dp, alpha = 0.05f)
     ) {
         Row(
             modifier = Modifier

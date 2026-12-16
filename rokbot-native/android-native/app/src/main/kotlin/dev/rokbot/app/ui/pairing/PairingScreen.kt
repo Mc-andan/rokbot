@@ -391,8 +391,9 @@ fun PairingScreen(
                     Surface(
                         shape = RoundedCornerShape(24.dp),
                         color = colors.bgCard,
-                        border = BorderStroke(RokBotSize.border, colors.border),
-                        shadowElevation = if (colors.isDark) 0.dp else 4.dp,
+                        border = BorderStroke(RokBotSize.border, colors.borderSubtle),
+                        shadowElevation = 0.dp,
+                        tonalElevation = 0.dp,
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(

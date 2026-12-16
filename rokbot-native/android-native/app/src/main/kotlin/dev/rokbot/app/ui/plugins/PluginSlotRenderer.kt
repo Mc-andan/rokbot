@@ -368,8 +368,9 @@ fun PluginSlotHost(
                         },
                         shape = CircleShape,
                         color = colors.bgCard,
-                        border = BorderStroke(RokBotSize.border, colors.border),
-                        shadowElevation = 2.dp,
+                        border = BorderStroke(RokBotSize.border, colors.borderSubtle),
+                        shadowElevation = 0.dp,
+                        tonalElevation = 0.dp,
                         modifier = Modifier.size(40.dp)
                     ) {
                         Box(contentAlignment = Alignment.Center) {

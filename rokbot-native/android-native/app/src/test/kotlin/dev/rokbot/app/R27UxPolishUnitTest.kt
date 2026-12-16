@@ -6,6 +6,8 @@ import dev.rokbot.app.data.repo.TranscriptNormalizer
 import dev.rokbot.app.data.repo.sanitizeAgentReadState
 import dev.rokbot.app.ui.chat.VoiceCallPhase
 import dev.rokbot.app.ui.chat.VoiceCallSessionController
+import dev.rokbot.app.ui.chat.formatVoiceCallReceiptLabel
+import dev.rokbot.app.ui.chat.humanizeApprovalTitle
 import dev.rokbot.app.ui.home.computeHomeElasticOverscrollPx
 import dev.rokbot.app.ui.home.computeHomeElasticStretchScale
 import org.junit.Assert.assertEquals
@@ -140,5 +142,25 @@ class R27UxPolishUnitTest {
 
         assertEquals(1f, computeHomeElasticStretchScale(120f, 0f), 0.0001f)
         assertEquals(1f, computeHomeElasticStretchScale(120f, 360f, maxExtraStretch = 0f), 0.0001f)
+    }
+
+    @Test
+    fun humanizeApprovalTitle_mapsInternalToolNamesAndPreservesReadableTitles() {
+        assertEquals("运行命令", humanizeApprovalTitle("Approve box_exec", "exec", isZh = true))
+        assertEquals("Run command", humanizeApprovalTitle("Approve box_exec", "exec", isZh = false))
+        assertEquals("浏览器操作", humanizeApprovalTitle("Approve box_browser", "browser", isZh = true))
+        assertEquals("Browser action", humanizeApprovalTitle("box_browser", "browser", isZh = false))
+        assertEquals("Read calendar events", humanizeApprovalTitle("Read calendar events", "connector", isZh = false))
+    }
+
+    @Test
+    fun formatVoiceCallReceiptLabel_stripsRedundantParenthesizedDuration() {
+        val (enLabel, enDur) = formatVoiceCallReceiptLabel("Voice call (35s)", null, 34_000L, isZh = false)
+        assertEquals("Voice call", enLabel)
+        assertEquals("34s", enDur)
+
+        val (zhLabel, zhDur) = formatVoiceCallReceiptLabel("Voice call (128s)", null, 128_000L, isZh = true)
+        assertEquals("语音通话", zhLabel)
+        assertEquals("2分8秒", zhDur)
     }
 }

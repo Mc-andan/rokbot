@@ -5,47 +5,69 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- RokBot organic asymmetric chassis scaled to 0.054 (68.7% of 72dp visible adaptive circle, matching dev.rokbot.local 1:1) -->
+    <!-- RokBot Option C ("Pebble Spark") centered inside 72dp adaptive safe zone -->
     <group
-        android:translateX="26.35"
-        android:translateY="26.68"
-        android:scaleX="0.054"
-        android:scaleY="0.054">
+        android:translateX="25.33"
+        android:translateY="25.33"
+        android:scaleX="0.056"
+        android:scaleY="0.056">
+        <!-- Soft contact shadow -->
         <path
-            android:pathData="M340,148 C408,148 476,144 540,144 C618,144 664,60 756,56 C836,52 892,104 884,176 C878,214 932,272 956,368 C964,464 960,564 948,656 C928,816 820,924 636,944 C532,956 424,960 324,952 C156,938 76,836 68,668 C62,548 64,424 72,336 C84,200 184,148 340,148 Z"
-            android:strokeColor="#FF303747"
-            android:strokeWidth="20"
+            android:fillColor="#1A000000"
+            android:pathData="M512,188 C744,188 866,310 866,542 C866,774 744,896 512,896 C280,896 158,774 158,542 C158,310 280,188 512,188 Z" />
+        <!-- Smooth matte obsidian pebble body -->
+        <path
+            android:pathData="M512,172 C740,172 862,294 862,522 C862,750 740,872 512,872 C284,872 162,750 162,522 C162,294 284,172 512,172 Z"
+            android:strokeColor="#FF3D4047"
+            android:strokeWidth="18"
             android:strokeLineJoin="round">
             <aapt:attr name="android:fillColor">
                 <gradient
                     android:type="linear"
                     android:startX="512"
-                    android:startY="56"
+                    android:startY="172"
                     android:endX="512"
-                    android:endY="960">
-                    <item android:offset="0.0" android:color="#FF242936" />
-                    <item android:offset="1.0" android:color="#FF12141B" />
+                    android:endY="872">
+                    <item android:offset="0.0" android:color="#FF34363C" />
+                    <item android:offset="1.0" android:color="#FF151619" />
                 </gradient>
             </aapt:attr>
         </path>
+        <!-- Left tilted warm-white glowing eye (+18 deg) -->
         <group
-            android:pivotX="376"
-            android:pivotY="564"
-            android:rotation="-26">
+            android:pivotX="392"
+            android:pivotY="522"
+            android:rotation="18">
             <path
-                android:fillColor="#FFF5F5F4"
-                android:pathData="M304,468 A72,72 0 1,1 448,468 L448,660 A72,72 0 1,1 304,660 Z" />
+                android:fillColor="#FFFFFAF0"
+                android:pathData="M332,450 A60,60 0 1,1 452,450 L452,594 A60,60 0 1,1 332,594 Z" />
         </group>
+        <!-- Right tilted warm-white glowing eye (+18 deg) -->
         <group
-            android:pivotX="648"
-            android:pivotY="504"
-            android:rotation="-26">
+            android:pivotX="632"
+            android:pivotY="522"
+            android:rotation="18">
             <path
-                android:fillColor="#FFF5F5F4"
-                android:pathData="M576,442 A72,72 0 1,1 720,442 L720,566 A72,72 0 1,1 576,566 Z" />
+                android:fillColor="#FFFFFAF0"
+                android:pathData="M572,450 A60,60 0 1,1 692,450 L692,594 A60,60 0 1,1 572,594 Z" />
         </group>
+        <!-- Floating cobalt-blue status spark at upper-right shoulder -->
         <path
-            android:fillColor="#FF38BDF8"
-            android:pathData="M768,102 A42,42 0 1,1 768,186 A42,42 0 1,1 768,102 Z" />
+            android:fillColor="#290A84FF"
+            android:pathData="M852,116 A66,66 0 1,1 852,248 A66,66 0 1,1 852,116 Z" />
+        <path
+            android:pathData="M852,136 A46,46 0 1,1 852,228 A46,46 0 1,1 852,136 Z">
+            <aapt:attr name="android:fillColor">
+                <gradient
+                    android:type="linear"
+                    android:startX="834"
+                    android:startY="138"
+                    android:endX="870"
+                    android:endY="224">
+                    <item android:offset="0.0" android:color="#FF5AC8FA" />
+                    <item android:offset="1.0" android:color="#FF0A84FF" />
+                </gradient>
+            </aapt:attr>
+        </path>
     </group>
 </vector>

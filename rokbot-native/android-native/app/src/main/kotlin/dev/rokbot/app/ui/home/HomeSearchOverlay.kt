@@ -66,6 +66,7 @@ import dev.rokbot.app.data.repo.TranscriptNormalizer
 import dev.rokbot.app.ui.components.AgentAvatar
 import dev.rokbot.app.ui.components.SingleAvatarCore
 import dev.rokbot.app.ui.components.rememberRokBotHaptics
+import dev.rokbot.app.ui.components.rokBotSoftShadow
 import dev.rokbot.app.ui.theme.LocalIsChinese
 import dev.rokbot.app.ui.theme.RokBotPalette
 import dev.rokbot.app.ui.theme.TimeFormatter
@@ -73,6 +74,8 @@ import dev.rokbot.app.ui.theme.tr
 import dev.rokbot.design.tokens.RokBotRadius
 import dev.rokbot.design.tokens.RokBotSize
 import dev.rokbot.design.tokens.RokBotType
+import dev.rokbot.design.tokens.glassStroke
+import dev.rokbot.design.tokens.glassSurface
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -926,12 +929,14 @@ internal fun HomeSearchOverlay(
         ) {
             Surface(
                 shape = RoundedCornerShape(RokBotRadius.pill),
-                color = colors.bgCard,
-                border = BorderStroke(RokBotSize.border, colors.border),
-                shadowElevation = 3.dp,
+                color = colors.glassSurface,
+                border = BorderStroke(1.dp, colors.glassStroke),
+                shadowElevation = 0.dp,
+                tonalElevation = 0.dp,
                 modifier = Modifier
                     .weight(1f)
                     .height(48.dp)
+                    .rokBotSoftShadow(shapeRadiusDp = 24.dp)
             ) {
                 Row(
                     modifier = Modifier
@@ -1047,11 +1052,13 @@ internal fun HomeSearchOverlay(
                     onClose()
                 },
                 shape = CircleShape,
-                color = colors.bgCard,
-                border = BorderStroke(RokBotSize.border, colors.border),
-                shadowElevation = 3.dp,
+                color = colors.glassSurface,
+                border = BorderStroke(1.dp, colors.glassStroke),
+                shadowElevation = 0.dp,
+                tonalElevation = 0.dp,
                 modifier = Modifier
                     .size(48.dp)
+                    .rokBotSoftShadow(isCircle = true)
                     .semantics { contentDescription = closeDesc }
             ) {
                 Box(contentAlignment = Alignment.Center) {

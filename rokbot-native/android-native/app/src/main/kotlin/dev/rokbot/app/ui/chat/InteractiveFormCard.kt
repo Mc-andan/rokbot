@@ -289,8 +289,9 @@ fun InteractiveFormCard(
     Surface(
         shape = SquircleShape(RokBotRadius.card),
         color = colors.bgCard,
-        border = BorderStroke(RokBotSize.border, colors.border),
-        shadowElevation = if (colors.isDark) 0.dp else 2.dp,
+        border = BorderStroke(RokBotSize.border, colors.borderSubtle),
+        shadowElevation = 0.dp,
+        tonalElevation = 0.dp,
         modifier = modifier
             .fillMaxWidth()
             .animateContentSize(animationSpec = tween(260, easing = FastOutSlowInEasing))

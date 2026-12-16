@@ -21,14 +21,14 @@ final class RokBotLogo {
     private RokBotLogo() {}
 
     static final float TILE_RADIUS = 308f;
-    static final int TILE_TOP = 0xFFF4FBFE;
-    static final int TILE_BOTTOM = 0xFFC9EEF7;
+    static final int TILE_TOP = 0xFFFDFBF6;
+    static final int TILE_BOTTOM = 0xFFF1ECE1;
     static final float GLYPH_SCALE = 0.84f;
-    static final float GLYPH_CENTER_Y = 506f;
+    static final float GLYPH_CENTER_Y = 512f;
 
     /** Parsed once; drawing only reads it. */
     private static final Path CHASSIS = buildChassis();
-    private static final Shader HEAD_FILL = new LinearGradient(512f, 56f, 512f, 960f, 0xFF242936, 0xFF12141B, Shader.TileMode.CLAMP);
+    private static final Shader HEAD_FILL = new LinearGradient(512f, 172f, 512f, 872f, 0xFF34363C, 0xFF151619, Shader.TileMode.CLAMP);
 
     /** A copy of the chassis outline (1024 design box) the caller may transform (notification icon). */
     static Path chassisPath() {
@@ -37,17 +37,11 @@ final class RokBotLogo {
 
     private static Path buildChassis() {
         Path head = new Path();
-        head.moveTo(340f, 148f);
-        head.cubicTo(408f, 148f, 476f, 144f, 540f, 144f);
-        head.cubicTo(618f, 144f, 664f, 60f, 756f, 56f);
-        head.cubicTo(836f, 52f, 892f, 104f, 884f, 176f);
-        head.cubicTo(878f, 214f, 932f, 272f, 956f, 368f);
-        head.cubicTo(964f, 464f, 960f, 564f, 948f, 656f);
-        head.cubicTo(928f, 816f, 820f, 924f, 636f, 944f);
-        head.cubicTo(532f, 956f, 424f, 960f, 324f, 952f);
-        head.cubicTo(156f, 938f, 76f, 836f, 68f, 668f);
-        head.cubicTo(62f, 548f, 64f, 424f, 72f, 336f);
-        head.cubicTo(84f, 200f, 184f, 148f, 340f, 148f);
+        head.moveTo(512f, 172f);
+        head.cubicTo(740f, 172f, 862f, 294f, 862f, 522f);
+        head.cubicTo(862f, 750f, 740f, 872f, 512f, 872f);
+        head.cubicTo(284f, 872f, 162f, 750f, 162f, 522f);
+        head.cubicTo(162f, 294f, 284f, 172f, 512f, 172f);
         head.close();
         return head;
     }
@@ -68,19 +62,19 @@ final class RokBotLogo {
         Paint rim = new Paint(Paint.ANTI_ALIAS_FLAG);
         rim.setStyle(Paint.Style.STROKE);
         rim.setStrokeWidth(8f);
-        rim.setColor(0xE6FFFFFF);
+        rim.setColor(0xEBFFFFFF);
         canvas.drawRoundRect(new RectF(12f, 12f, 1012f, 1012f), 296f, 296f, rim);
 
-        // Hairline edge: at least one device pixel so the near-white tile reads on light pages.
+        // Hairline edge: at least one device pixel so the warm porcelain tile reads on light pages.
         float edgeWidth = Math.max(4f, 1f / s);
         Paint edge = new Paint(Paint.ANTI_ALIAS_FLAG);
         edge.setStyle(Paint.Style.STROKE);
         edge.setStrokeWidth(edgeWidth);
-        edge.setColor(0x290E4A5C);
+        edge.setColor(0x1A1F1E1B);
         float e = edgeWidth / 2f;
         canvas.drawRoundRect(new RectF(e, e, 1024f - e, 1024f - e), TILE_RADIUS - e, TILE_RADIUS - e, edge);
 
-        // Head: translate(512 512) scale(0.84) translate(-512 -506), as in the master SVG.
+        // Head: translate(512 512) scale(0.84) translate(-512 -512), as in the master SVG.
         canvas.translate(512f, 512f);
         canvas.scale(GLYPH_SCALE, GLYPH_SCALE);
         canvas.translate(-512f, -GLYPH_CENTER_Y);
@@ -88,7 +82,7 @@ final class RokBotLogo {
         canvas.restore();
     }
 
-    /** The dark head alone, in master coordinates. */
+    /** The dark pebble head alone, in master coordinates. */
     static void drawHead(Canvas canvas) {
         Path head = CHASSIS;
         Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -96,23 +90,26 @@ final class RokBotLogo {
         canvas.drawPath(head, fill);
         Paint stroke = new Paint(Paint.ANTI_ALIAS_FLAG);
         stroke.setStyle(Paint.Style.STROKE);
-        stroke.setStrokeWidth(20f);
+        stroke.setStrokeWidth(18f);
         stroke.setStrokeJoin(Paint.Join.ROUND);
-        stroke.setColor(0xFF303747);
+        stroke.setColor(0xFF3D4047);
         canvas.drawPath(head, stroke);
         Paint eye = new Paint(Paint.ANTI_ALIAS_FLAG);
-        eye.setColor(0xFFF5F5F4);
+        eye.setColor(0xFFFFFAF0);
         canvas.save();
-        canvas.rotate(-26f, 376f, 564f);
-        canvas.drawRoundRect(new RectF(304f, 396f, 448f, 732f), 72f, 72f, eye);
+        canvas.rotate(18f, 392f, 522f);
+        canvas.drawRoundRect(new RectF(332f, 390f, 452f, 654f), 60f, 60f, eye);
         canvas.restore();
         canvas.save();
-        canvas.rotate(-26f, 648f, 504f);
-        canvas.drawRoundRect(new RectF(576f, 370f, 720f, 638f), 72f, 72f, eye);
+        canvas.rotate(18f, 632f, 522f);
+        canvas.drawRoundRect(new RectF(572f, 390f, 692f, 654f), 60f, 60f, eye);
         canvas.restore();
+        Paint accentGlow = new Paint(Paint.ANTI_ALIAS_FLAG);
+        accentGlow.setColor(0x2E0A84FF);
+        canvas.drawCircle(852f, 182f, 64f, accentGlow);
         Paint accent = new Paint(Paint.ANTI_ALIAS_FLAG);
-        accent.setColor(0xFF38BDF8);
-        canvas.drawCircle(768f, 144f, 42f, accent);
+        accent.setColor(0xFF0A84FF);
+        canvas.drawCircle(852f, 182f, 46f, accent);
     }
 
     /** The logo as a Drawable, centered in its bounds (native pages, React Native app-mark overlays). */

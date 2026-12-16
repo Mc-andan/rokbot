@@ -2962,10 +2962,10 @@ private fun DictationPillBar(
         colors.glassSurface
     }
     val pillBorderColor by animateColorAsState(
-        targetValue = when {
-            cancelMix > 0.35f -> colors.danger
-            lockMix > 0.5f || isLocked -> primaryAccent
-            else -> colors.glassStroke
+        targetValue = if (cancelMix > 0.35f) {
+            colors.danger.copy(alpha = 0.65f)
+        } else {
+            colors.glassStroke
         },
         label = "dictation_border"
     )
@@ -2987,11 +2987,15 @@ private fun DictationPillBar(
             verticalAlignment = Alignment.CenterVertically
         ) {
             // Left Delete / Cancel button
+            val cancelInteraction = remember { MutableInteractionSource() }
             Surface(
                 onClick = onCancel,
+                interactionSource = cancelInteraction,
                 shape = CircleShape,
                 color = cancelTint,
-                modifier = Modifier.size(36.dp)
+                modifier = Modifier
+                    .size(36.dp)
+                    .rokBotPressScale(pressedScale = 0.92f, interactionSource = cancelInteraction)
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
@@ -3026,7 +3030,7 @@ private fun DictationPillBar(
                 } else {
                     Box(
                         modifier = Modifier
-                            .size(8.dp)
+                            .size(6.dp)
                             .clip(CircleShape)
                             .background(
                                 if (isPaused) colors.textMuted else colors.danger.copy(alpha = pulseAlpha)
@@ -3034,9 +3038,9 @@ private fun DictationPillBar(
                     )
                     Text(
                         text = "%d:%02d".format(elapsedSec / 60, elapsedSec % 60),
-                        color = colors.textPrimary,
-                        fontSize = 13.5.sp,
-                        fontWeight = FontWeight.SemiBold,
+                        color = colors.textSecondary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
                         style = TextStyle(fontFeatureSettings = "tnum")
                     )
                     DictationWaveformBars(
@@ -3045,7 +3049,7 @@ private fun DictationPillBar(
                         accent = when {
                             cancelMix > 0.45f -> colors.danger
                             isPaused -> colors.textMuted
-                            else -> colors.danger
+                            else -> colors.textPrimary.copy(alpha = 0.72f)
                         }
                     )
                     if (isHoldMode && !isLocked) {
@@ -3074,11 +3078,15 @@ private fun DictationPillBar(
                 if (isLocked || !isHoldMode) {
                     Spacer(Modifier.width(6.dp))
                     // Pause / Resume toggle
+                    val pauseInteraction = remember { MutableInteractionSource() }
                     Surface(
                         onClick = onTogglePause,
+                        interactionSource = pauseInteraction,
                         shape = CircleShape,
                         color = colors.bgSurface2,
-                        modifier = Modifier.size(36.dp)
+                        modifier = Modifier
+                            .size(36.dp)
+                            .rokBotPressScale(pressedScale = 0.92f, interactionSource = pauseInteraction)
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
@@ -3092,11 +3100,15 @@ private fun DictationPillBar(
                 }
                 Spacer(Modifier.width(6.dp))
                 // Stop & Insert into input
+                val insertInteraction = remember { MutableInteractionSource() }
                 Surface(
                     onClick = onStopInsert,
+                    interactionSource = insertInteraction,
                     shape = CircleShape,
                     color = colors.bgSurface2,
-                    modifier = Modifier.size(36.dp)
+                    modifier = Modifier
+                        .size(36.dp)
+                        .rokBotPressScale(pressedScale = 0.92f, interactionSource = insertInteraction)
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
@@ -3109,11 +3121,15 @@ private fun DictationPillBar(
                 }
                 Spacer(Modifier.width(6.dp))
                 // Stop & Send immediately
+                val stopSendInteraction = remember { MutableInteractionSource() }
                 Surface(
                     onClick = onStopSend,
+                    interactionSource = stopSendInteraction,
                     shape = CircleShape,
                     color = primaryAccent,
-                    modifier = Modifier.size(36.dp)
+                    modifier = Modifier
+                        .size(36.dp)
+                        .rokBotPressScale(pressedScale = 0.92f, interactionSource = stopSendInteraction)
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(

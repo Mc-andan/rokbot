@@ -222,8 +222,10 @@ fun ApprovalStackCard(
         val firstMeta = resolveApprovalSourceMeta(firstCard.approvalType, firstCard.connectorName)
         Surface(
             shape = SquircleShape(RokBotRadius.card),
-            color = colors.bgCard,
-            border = BorderStroke(RokBotSize.border, colors.border),
+            color = colors.bgSurface2.copy(alpha = 0.55f),
+            border = BorderStroke(RokBotSize.border, colors.borderSubtle),
+            shadowElevation = 0.dp,
+            tonalElevation = 0.dp,
             modifier = modifier.fillMaxWidth()
         ) {
             CardSettledRow(
@@ -396,17 +398,26 @@ fun ApprovalCardView(
         }
     }
 
+    val isSettledNow = effectiveStatus != "pending"
+    val displayTitle = remember(item.title, item.approvalType, isZh) {
+        humanizeApprovalTitle(item.title, item.approvalType, isZh)
+    }
+
     Surface(
         shape = SquircleShape(RokBotRadius.card),
-        color = colors.bgCard,
-        border = BorderStroke(RokBotSize.border, if (isCaution && effectiveStatus == "pending") APPROVAL_CAUTION_AMBER.copy(alpha = 0.45f) else colors.border),
-        shadowElevation = if (colors.isDark) 0.dp else 3.dp,
+        color = if (isSettledNow) colors.bgSurface2.copy(alpha = 0.55f) else colors.bgCard,
+        border = BorderStroke(
+            RokBotSize.border,
+            if (isCaution && !isSettledNow) APPROVAL_CAUTION_AMBER.copy(alpha = 0.45f) else colors.borderSubtle
+        ),
+        shadowElevation = 0.dp,
+        tonalElevation = 0.dp,
         modifier = modifier
             .fillMaxWidth()
             .animateContentSize(animationSpec = tween(260, easing = FastOutSlowInEasing))
     ) {
         AnimatedContent(
-            targetState = effectiveStatus != "pending",
+            targetState = isSettledNow,
             transitionSpec = {
                 fadeIn(tween(260, easing = FastOutSlowInEasing)) togetherWith
                     fadeOut(tween(260, easing = FastOutSlowInEasing))
@@ -415,7 +426,7 @@ fun ApprovalCardView(
         ) { isSettled ->
             if (isSettled) {
                 CardSettledRow(
-                    title = item.title,
+                    title = displayTitle,
                     status = effectiveStatus,
                     decision = effectiveDecision,
                     icon = sourceMeta.icon,
@@ -467,7 +478,7 @@ fun ApprovalCardView(
 
                     Spacer(Modifier.height(10.dp))
                     Text(
-                        text = item.title,
+                        text = displayTitle,
                         color = colors.textPrimary,
                         fontSize = 17.sp,
                         fontWeight = FontWeight.Bold,
@@ -1119,6 +1130,43 @@ private fun StackPagerLeadingSlot(pager: ApprovalStackPagerState) {
     }
 }
 
+internal fun humanizeApprovalTitle(
+    rawTitle: String,
+    approvalType: String?,
+    isZh: Boolean
+): String {
+    val trimmed = rawTitle.trim()
+    val norm = trimmed.lowercase()
+    val mapped = when {
+        norm == "approve box_exec" || norm == "box_exec" || norm.endsWith(" box_exec") ->
+            if (isZh) "运行命令" else "Run command"
+        norm == "approve box_browser" || norm == "box_browser" || norm.endsWith(" box_browser") ->
+            if (isZh) "浏览器操作" else "Browser action"
+        norm == "approve box_file" || norm == "box_file" || norm.endsWith(" box_file") ->
+            if (isZh) "文件操作" else "File action"
+        norm == "approve box_computer" || norm == "box_computer" || norm.endsWith(" box_computer") ->
+            if (isZh) "操控电脑" else "Computer action"
+        norm.startsWith("approve ") && trimmed.substring(8).contains('_') -> {
+            val toolHuman = trimmed.substring(8)
+                .split('_')
+                .filter { it.isNotBlank() }
+                .joinToString(" ") { part -> part.replaceFirstChar { it.uppercase() } }
+            if (isZh) "允许 $toolHuman" else "Allow $toolHuman"
+        }
+        else -> null
+    }
+    if (mapped != null) return mapped
+    if (trimmed.isBlank()) {
+        return when (approvalType?.lowercase()) {
+            "computer" -> if (isZh) "操控电脑" else "Computer action"
+            "connector" -> if (isZh) "连接器权限" else "Connector permission"
+            "credential-request" -> if (isZh) "凭证授权" else "Credential request"
+            else -> if (isZh) "需要授权" else "Approval required"
+        }
+    }
+    return trimmed
+}
+
 @Composable
 fun CardSettledRow(
     title: String,
@@ -1145,20 +1193,28 @@ fun CardSettledRow(
                 indication = LocalIndication.current,
                 onClick = onClick
             )
-            .padding(9.dp),
+            .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Icon(
-            imageVector = icon ?: if (status == "approved") Icons.Rounded.CheckCircle else Icons.Rounded.Block,
-            contentDescription = null,
-            tint = if (status == "approved") colors.success else colors.textMuted,
-            modifier = Modifier.size(18.dp)
-        )
-        Spacer(Modifier.width(8.dp))
+        Box(
+            modifier = Modifier
+                .size(26.dp)
+                .clip(CircleShape)
+                .background(colors.bgPaper),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = icon ?: if (status == "approved") Icons.Rounded.CheckCircle else Icons.Rounded.Block,
+                contentDescription = null,
+                tint = if (status == "approved") colors.success else colors.textMuted,
+                modifier = Modifier.size(15.dp)
+            )
+        }
+        Spacer(Modifier.width(10.dp))
         Text(
             text = title,
             color = colors.textPrimary,
-            fontSize = 14.sp,
+            fontSize = 13.5.sp,
             fontWeight = FontWeight.Medium,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -1168,7 +1224,7 @@ fun CardSettledRow(
         Text(
             text = label,
             color = colors.textMuted,
-            fontSize = 12.5.sp,
+            fontSize = 12.sp,
             fontWeight = FontWeight.Medium
         )
         Spacer(Modifier.width(4.dp))
@@ -1176,7 +1232,7 @@ fun CardSettledRow(
             imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
             contentDescription = tr("查看详情", "Details"),
             tint = colors.textMuted,
-            modifier = Modifier.size(16.dp)
+            modifier = Modifier.size(15.dp)
         )
     }
 }

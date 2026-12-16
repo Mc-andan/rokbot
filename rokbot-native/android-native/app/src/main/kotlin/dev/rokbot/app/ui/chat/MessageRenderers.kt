@@ -1010,8 +1010,9 @@ fun CanvasPreviewCard(
         },
         shape = RoundedCornerShape(16.dp),
         color = colors.bgCard,
-        border = BorderStroke(RokBotSize.border, colors.border),
-        shadowElevation = if (colors.isDark) 0.dp else 1.5.dp,
+        border = BorderStroke(RokBotSize.border, colors.borderSubtle),
+        shadowElevation = 0.dp,
+        tonalElevation = 0.dp,
         modifier = modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
@@ -1315,9 +1316,10 @@ fun WorkingStepPill(
 
     Surface(
         shape = RoundedCornerShape(RokBotRadius.pill),
-        color = colors.bgCard,
-        border = BorderStroke(RokBotSize.border, colors.border),
-        shadowElevation = if (colors.isDark) 0.dp else 2.dp,
+        color = colors.bgSurface2,
+        border = BorderStroke(RokBotSize.border, colors.borderSubtle),
+        shadowElevation = 0.dp,
+        tonalElevation = 0.dp,
         modifier = modifier
     ) {
         Row(
@@ -1862,8 +1864,9 @@ fun FileAttachmentCardView(
     Surface(
         shape = RoundedCornerShape(24.dp),
         color = colors.bgCard,
-        border = BorderStroke(0.5.dp, colors.textPrimary.copy(alpha = 0.12f)),
-        shadowElevation = if (colors.isDark) 0.dp else 1.dp,
+        border = BorderStroke(RokBotSize.border, colors.borderSubtle),
+        shadowElevation = 0.dp,
+        tonalElevation = 0.dp,
         modifier = modifier
             .fillMaxWidth()
             .alpha(if (pressed) 0.70f else 1f)

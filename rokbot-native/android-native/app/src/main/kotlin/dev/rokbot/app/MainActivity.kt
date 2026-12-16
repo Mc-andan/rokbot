@@ -47,6 +47,7 @@ import dev.rokbot.app.ui.chat.VoiceCallSessionController
 import dev.rokbot.app.ui.chat.VoiceCallSessionHost
 import dev.rokbot.app.ui.chat.isInAppDeepLinkUrl
 import dev.rokbot.app.ui.components.LocalAvatarStyle
+import dev.rokbot.app.ui.components.LocalBackSwipeCompleting
 import dev.rokbot.app.ui.components.LocalToastController
 import dev.rokbot.app.ui.components.RokBotBackSwipeContainer
 import dev.rokbot.app.ui.components.RokBotToastController
@@ -611,6 +612,15 @@ private fun RokBotNavHost(
     val currentBackStackEntry by navController.currentBackStackEntryAsState()
     val currentRoutePattern = currentBackStackEntry?.destination?.route.orEmpty()
     val isOnChatOrDetailRoute = currentRoutePattern.startsWith("chat/") || currentRoutePattern.startsWith("detail/")
+    val quickOpenChatFromCompletingBack: (fromEntryId: String, tappedAgentId: String) -> Unit = { fromEntryId, tappedAgentId ->
+        if (navController.currentBackStackEntry?.id == fromEntryId) {
+            consumedInteractivePop = true
+            navController.popBackStack()
+        }
+        navController.navigate(buildChatNavRoute(tappedAgentId)) {
+            launchSingleTop = true
+        }
+    }
 
     Box(
         modifier = Modifier
@@ -701,21 +711,30 @@ private fun RokBotNavHost(
                 derivedStateOf { repository.homeState.value.hapticsEnabled }
             }
             val interactiveBack: () -> Unit = {
-                consumedInteractivePop = true
-                if (!navController.popBackStack()) {
-                    consumedInteractivePop = false
+                if (navController.currentBackStackEntry?.id == entry.id) {
+                    consumedInteractivePop = true
+                    if (!navController.popBackStack()) {
+                        consumedInteractivePop = false
+                    }
                 }
             }
             val buttonOrSystemBack: () -> Unit = {
-                consumedInteractivePop = false
-                navController.popBackStack()
+                if (navController.currentBackStackEntry?.id == entry.id) {
+                    consumedInteractivePop = false
+                    navController.popBackStack()
+                }
             }
             RokBotBackSwipeContainer(
                 onBack = interactiveBack,
                 onNonInteractiveBack = buttonOrSystemBack,
                 hapticsEnabled = hapticsEnabled,
                 underlyingContent = { _, _ ->
-                    UnderlyingRoutePreview(previousEntry, repository, gatewayUrl)
+                    UnderlyingRoutePreview(
+                        previousEntry = previousEntry,
+                        repository = repository,
+                        gatewayUrl = gatewayUrl,
+                        onQuickOpenChat = { tappedId -> quickOpenChatFromCompletingBack(entry.id, tappedId) }
+                    )
                 }
             ) {
                 ChatScreen(
@@ -749,21 +768,30 @@ private fun RokBotNavHost(
                 derivedStateOf { repository.homeState.value.hapticsEnabled }
             }
             val interactiveBack: () -> Unit = {
-                consumedInteractivePop = true
-                if (!navController.popBackStack()) {
-                    consumedInteractivePop = false
+                if (navController.currentBackStackEntry?.id == entry.id) {
+                    consumedInteractivePop = true
+                    if (!navController.popBackStack()) {
+                        consumedInteractivePop = false
+                    }
                 }
             }
             val buttonOrSystemBack: () -> Unit = {
-                consumedInteractivePop = false
-                navController.popBackStack()
+                if (navController.currentBackStackEntry?.id == entry.id) {
+                    consumedInteractivePop = false
+                    navController.popBackStack()
+                }
             }
             RokBotBackSwipeContainer(
                 onBack = interactiveBack,
                 onNonInteractiveBack = buttonOrSystemBack,
                 hapticsEnabled = hapticsEnabled,
                 underlyingContent = { _, _ ->
-                    UnderlyingRoutePreview(previousEntry, repository, gatewayUrl)
+                    UnderlyingRoutePreview(
+                        previousEntry = previousEntry,
+                        repository = repository,
+                        gatewayUrl = gatewayUrl,
+                        onQuickOpenChat = { tappedId -> quickOpenChatFromCompletingBack(entry.id, tappedId) }
+                    )
                 }
             ) {
                 BotDetailScreen(
@@ -817,21 +845,30 @@ private fun RokBotNavHost(
                 derivedStateOf { repository.homeState.value.hapticsEnabled }
             }
             val interactiveBack: () -> Unit = {
-                consumedInteractivePop = true
-                if (!navController.popBackStack()) {
-                    consumedInteractivePop = false
+                if (navController.currentBackStackEntry?.id == entry.id) {
+                    consumedInteractivePop = true
+                    if (!navController.popBackStack()) {
+                        consumedInteractivePop = false
+                    }
                 }
             }
             val buttonOrSystemBack: () -> Unit = {
-                consumedInteractivePop = false
-                navController.popBackStack()
+                if (navController.currentBackStackEntry?.id == entry.id) {
+                    consumedInteractivePop = false
+                    navController.popBackStack()
+                }
             }
             RokBotBackSwipeContainer(
                 onBack = interactiveBack,
                 onNonInteractiveBack = buttonOrSystemBack,
                 hapticsEnabled = hapticsEnabled,
                 underlyingContent = { _, _ ->
-                    UnderlyingRoutePreview(previousEntry, repository, gatewayUrl)
+                    UnderlyingRoutePreview(
+                        previousEntry = previousEntry,
+                        repository = repository,
+                        gatewayUrl = gatewayUrl,
+                        onQuickOpenChat = { tappedId -> quickOpenChatFromCompletingBack(entry.id, tappedId) }
+                    )
                 }
             ) {
                 SettingsHomeScreen(
@@ -1296,8 +1333,10 @@ private fun RokBotNavHost(
 private fun UnderlyingRoutePreview(
     previousEntry: NavBackStackEntry?,
     repository: ChatRepository,
-    gatewayUrl: String?
+    gatewayUrl: String?,
+    onQuickOpenChat: ((String) -> Unit)? = null
 ) {
+    val isBackCompleting = LocalBackSwipeCompleting.current
     val routePattern = previousEntry?.destination?.route.orEmpty()
     when {
         routePattern.startsWith("chat/") -> {
@@ -1402,7 +1441,11 @@ private fun UnderlyingRoutePreview(
             HomeScreen(
                 repository = repository,
                 gatewayUrl = gatewayUrl,
-                onOpenChat = {},
+                onOpenChat = { tappedAgentId ->
+                    if (isBackCompleting) {
+                        onQuickOpenChat?.invoke(tappedAgentId)
+                    }
+                },
                 onOpenSettings = {},
                 onOpenConnectors = {},
                 onOpenPairing = {}

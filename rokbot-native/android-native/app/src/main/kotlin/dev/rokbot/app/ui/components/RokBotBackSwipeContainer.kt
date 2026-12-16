@@ -2,8 +2,11 @@ package dev.rokbot.app.ui.components
 
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.SpringSpec
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -58,6 +61,12 @@ const val BackSwipeCommitVelocityDpPerSec = 500f
 val ChatCriticallyDampedSpring: SpringSpec<Float> = spring(
     dampingRatio = 34f / (2f * sqrt(300f)),
     stiffness = 300f
+)
+
+private val BackSwipeCommitSpring: SpringSpec<Float> = spring(
+    dampingRatio = Spring.DampingRatioNoBouncy,
+    stiffness = 800f,
+    visibilityThreshold = 2f
 )
 
 /**
@@ -120,6 +129,7 @@ class BackSwipeLockState {
 val LocalInsideBackSwipeContainer = staticCompositionLocalOf { false }
 val LocalBackSwipeLock = compositionLocalOf<BackSwipeLockState?> { null }
 val LocalIsBackSwipePreview = compositionLocalOf { false }
+val LocalBackSwipeCompleting = compositionLocalOf { false }
 
 /**
  * Acquires [LocalTableHorizontalDragLock] while the user drags horizontally inside a scrollable strip,
@@ -204,7 +214,7 @@ fun RokBotBackSwipeContainer(
     val velocityCommitPxPerSec = with(density) { BackSwipeCommitVelocityDpPerSec.dp.toPx() }
     var dragOffsetPx by remember { mutableFloatStateOf(0f) }
     var containerWidthPx by remember { mutableFloatStateOf(0f) }
-    val settleAnim = remember { Animatable(0f) }
+    val settleAnim = remember { Animatable(0f, visibilityThreshold = 2f) }
     var settleJob by remember { mutableStateOf<Job?>(null) }
     var isCompleting by remember { mutableStateOf(false) }
 
@@ -223,14 +233,20 @@ fun RokBotBackSwipeContainer(
             var invokedBack = false
             try {
                 settleAnim.snapTo(startOffset)
+                val spec = if (initialVelocityPx > 1f) {
+                    BackSwipeCommitSpring
+                } else {
+                    tween(durationMillis = 175, easing = FastOutSlowInEasing)
+                }
                 settleAnim.animateTo(
                     targetValue = widthPx,
-                    animationSpec = ChatCriticallyDampedSpring,
+                    animationSpec = spec,
                     initialVelocity = initialVelocityPx.coerceAtLeast(0f)
                 ) {
                     dragOffsetPx = value
                     lockState.activeProgress = (value / widthPx).coerceIn(0f, 1f)
                 }
+                dragOffsetPx = widthPx
                 lockState.activeProgress = 0f
                 invokedBack = true
                 currentOnBack()
@@ -420,7 +436,10 @@ fun RokBotBackSwipeContainer(
                         .background(colors.bgPaper)
                         .graphicsLayer { translationX = parallaxPx }
                 ) {
-                    CompositionLocalProvider(LocalIsBackSwipePreview provides true) {
+                    CompositionLocalProvider(
+                        LocalIsBackSwipePreview provides true,
+                        LocalBackSwipeCompleting provides isCompleting
+                    ) {
                         underlyingContent?.invoke(parallaxPx, progress)
                     }
                 }

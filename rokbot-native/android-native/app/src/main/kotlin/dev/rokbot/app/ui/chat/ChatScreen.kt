@@ -1091,7 +1091,7 @@ fun ChatScreen(
             uploadJobs.clear()
             ttsPlayer?.release()
             AppContextHolder.setViewingAgentId(null)
-            repository.closeChat()
+            repository.closeChat(agentId)
             flushDraftNowAsync()
         }
     }
@@ -3008,7 +3008,7 @@ fun ChatScreen(
                                                         )
                                                     },
                                                     onSwipeQuote = {
-                                                        val excerpt = extractItemCopyText(row.item).lineSequence().firstOrNull { it.isNotBlank() }.orEmpty().take(120)
+                                                        val excerpt = resolveReplyExcerpt(row.item, isZh)
                                                         if (excerpt.isNotBlank()) {
                                                             val b = row.item as? NormalizedChatItem.MessageBubble
                                                             val author = when {
@@ -3582,7 +3582,7 @@ fun ChatScreen(
                                     }
                                 }
                                 OverlayActions.Reply.id -> {
-                                    val excerpt = extractItemCopyText(liveItem).lineSequence().firstOrNull { it.isNotBlank() }.orEmpty().take(120)
+                                    val excerpt = resolveReplyExcerpt(liveItem, isZh)
                                     if (excerpt.isNotBlank()) {
                                         val author = when {
                                             bubble == null -> null
@@ -6441,5 +6441,23 @@ private fun resolveAttachmentDisplayName(context: Context, uri: Uri): String {
 }
 
 private fun trCtxToast(isZh: Boolean): String = if (isZh) "最多选择 500 条消息" else "Maximum 500 messages"
+
+private fun resolveReplyExcerpt(item: NormalizedChatItem, isZh: Boolean): String {
+    val text = extractItemCopyText(item).lineSequence().firstOrNull { it.isNotBlank() }.orEmpty().trim()
+    if (text.isNotBlank()) return text.take(120)
+    val bubble = item as? NormalizedChatItem.MessageBubble ?: return ""
+    val firstAtt = bubble.attachments.firstOrNull() ?: return ""
+    val name = firstAtt.name?.takeIf { it.isNotBlank() }
+        ?: firstAtt.fileName?.takeIf { it.isNotBlank() }
+        ?: firstAtt.fileNameSnake?.takeIf { it.isNotBlank() }
+    if (!name.isNullOrBlank()) return name.take(120)
+    val kind = (firstAtt.kind ?: firstAtt.mimeType ?: firstAtt.mimeTypeSnake ?: "").lowercase()
+    return when {
+        kind.startsWith("image") -> trZh(isZh, "[图片]", "Photo")
+        kind.startsWith("video") -> trZh(isZh, "[视频]", "Video")
+        kind.startsWith("audio") -> trZh(isZh, "[语音]", "Audio")
+        else -> trZh(isZh, "[文件]", "File")
+    }
+}
 
 private fun trZh(isZh: Boolean, zh: String, en: String): String = if (isZh) zh else en

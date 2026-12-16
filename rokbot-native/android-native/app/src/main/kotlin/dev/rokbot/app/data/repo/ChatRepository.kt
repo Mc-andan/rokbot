@@ -1445,12 +1445,16 @@ class ChatRepository(
             ?.id
     }
 
-    fun closeChat() {
-        val closingId = activeAgentId
-        activeAgentId = null
-        coalesceFlushJob?.cancel()
-        streamFlushPacer.reset()
-        api.cancelInlineCompletion()
+    fun closeChat(closingAgentId: String? = null) {
+        val currentActiveId = activeAgentId
+        val isClosingActive = closingAgentId == null || currentActiveId == closingAgentId
+        val closingId = closingAgentId ?: currentActiveId
+        if (isClosingActive) {
+            activeAgentId = null
+            coalesceFlushJob?.cancel()
+            streamFlushPacer.reset()
+            api.cancelInlineCompletion()
+        }
         if (!closingId.isNullOrBlank() && closingId !in explicitlyUnreadAgents) {
             val agentLastAt = _homeState.value.agents.find { it.id == closingId }?.lastMessageAt ?: 0L
             val tailTs = _chatState.value.entries.maxOfOrNull { it.effectiveTimestampMs } ?: 0L

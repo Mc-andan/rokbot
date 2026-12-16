@@ -34,10 +34,12 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
@@ -60,6 +62,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Reply
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
@@ -105,6 +108,7 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.input.TransformedText
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -1428,58 +1432,6 @@ fun ComposerBar(
             }
         }
 
-        // Quote preview strip (clickable to jump back to quoted message)
-        AnimatedVisibility(visible = quote != null && editingState == null) {
-            quote?.let { q ->
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = colors.bgSurface2,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(bottom = 6.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable {
-                            haptics.tick()
-                            onClickQuote()
-                        }
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .width(3.dp)
-                                .height(if (!q.authorName.isNullOrBlank()) 28.dp else 22.dp)
-                                .background(cursorColor, RoundedCornerShape(2.dp))
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            if (!q.authorName.isNullOrBlank()) {
-                                Text(
-                                    text = tr("回复 ${q.authorName}", "Replying to ${q.authorName}"),
-                                    color = cursorColor,
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1
-                                )
-                            }
-                            Text(
-                                text = q.excerpt,
-                                color = colors.textSecondary,
-                                fontSize = 13.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        IconButton(onClick = onClearQuote, modifier = Modifier.size(24.dp)) {
-                            Icon(Icons.Rounded.Close, contentDescription = tr("取消引用", "Clear quote"), tint = colors.textMuted, modifier = Modifier.size(16.dp))
-                        }
-                    }
-                }
-            }
-        }
-
         // Staged attachment tray (88.dp tiles, FileKindIcon, VideoDurationPill, tap any staged item to preview)
         if (attachments.isNotEmpty() && editingState == null) {
             Row(
@@ -1572,12 +1524,37 @@ fun ComposerBar(
                     .rokBotSoftShadow(shapeRadiusDp = 23.dp)
                     .graphicsLayer { alpha = if (showDictationOverlay) 0f else 1f }
             ) {
-                ComposerWrapHysteresisBox(
-                    lineHeightPx = lineHeightPx,
-                    minHysteresisPx = wrapHysteresisPx,
-                    resetKey = textValue.text.isEmpty(),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    AnimatedVisibility(
+                        visible = quote != null && editingState == null,
+                        enter = expandVertically(
+                            animationSpec = tween(240, easing = CubicBezierEasing(0.33f, 1f, 0.68f, 1f))
+                        ) + fadeIn(tween(180)),
+                        exit = shrinkVertically(
+                            animationSpec = tween(200, easing = CubicBezierEasing(0.33f, 1f, 0.68f, 1f))
+                        ) + fadeOut(tween(140))
+                    ) {
+                        quote?.let { q ->
+                            ComposerInlineQuotePill(
+                                quote = q,
+                                onClick = {
+                                    haptics.tick()
+                                    onClickQuote()
+                                },
+                                onDismiss = {
+                                    haptics.tick()
+                                    onClearQuote()
+                                }
+                            )
+                        }
+                    }
+
+                    ComposerWrapHysteresisBox(
+                        lineHeightPx = lineHeightPx,
+                        minHysteresisPx = wrapHysteresisPx,
+                        resetKey = textValue.text.isEmpty(),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
                     Row(
                         modifier = Modifier
                             .defaultMinSize(minHeight = 46.dp)
@@ -2058,6 +2035,7 @@ fun ComposerBar(
                                 }
                             }
                         }
+                    }
                     }
                 }
             }
@@ -3699,4 +3677,80 @@ private suspend fun extractLocalVideoDurationMs(
             runCatching { retriever.release() }
         }
     }.getOrNull()
+}
+
+@Composable
+private fun ComposerInlineQuotePill(
+    quote: QuoteState,
+    onClick: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val colors = RokBotPalette
+    val quoteText = remember(quote.authorName, quote.excerpt, colors.textPrimary, colors.textSecondary) {
+        buildAnnotatedString {
+            val author = quote.authorName?.takeIf { it.isNotBlank() }
+            if (author != null) {
+                withStyle(SpanStyle(color = colors.textPrimary, fontWeight = FontWeight.Medium)) {
+                    append("$author: ")
+                }
+            }
+            withStyle(SpanStyle(color = colors.textSecondary)) {
+                append(quote.excerpt)
+            }
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 10.dp, end = 10.dp, top = 10.dp, bottom = 4.dp)
+    ) {
+        Surface(
+            shape = CircleShape,
+            color = Color.Transparent,
+            border = BorderStroke(RokBotSize.border, colors.border),
+            modifier = Modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = 28.dp)
+                .clip(CircleShape)
+                .clickable(onClick = onClick)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.Reply,
+                    contentDescription = null,
+                    tint = colors.textMuted,
+                    modifier = Modifier.size(14.dp)
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = quoteText,
+                    fontSize = 13.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Spacer(Modifier.width(6.dp))
+                Box(
+                    modifier = Modifier
+                        .size(22.dp)
+                        .clip(CircleShape)
+                        .clickable(onClick = onDismiss),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = tr("取消引用", "Clear quote"),
+                        tint = colors.textMuted,
+                        modifier = Modifier.size(14.dp)
+                    )
+                }
+            }
+        }
+    }
 }

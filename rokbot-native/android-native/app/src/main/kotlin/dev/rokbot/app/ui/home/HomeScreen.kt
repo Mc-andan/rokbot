@@ -11,6 +11,7 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.StartOffset
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
@@ -139,8 +140,8 @@ private val HomeSwipeSpring = spring<Float>(
     stiffness = 300f
 )
 private val HomeElasticReboundSpring = spring<Float>(
-    dampingRatio = 0.72f,
-    stiffness = 340f
+    dampingRatio = Spring.DampingRatioNoBouncy,
+    stiffness = 420f
 )
 
 internal fun computeHomeElasticOverscrollPx(
@@ -152,6 +153,16 @@ internal fun computeHomeElasticOverscrollPx(
     val sign = if (rawPullPx > 0f) 1f else -1f
     val mag = abs(rawPullPx)
     return sign * maxOffsetPx * (1f - kotlin.math.exp((-mag / resistancePx).toDouble()).toFloat())
+}
+
+internal fun computeHomeElasticStretchScale(
+    overscrollPx: Float,
+    maxOverscrollPx: Float,
+    maxExtraStretch: Float = 0.12f
+): Float {
+    if (overscrollPx == 0f || maxOverscrollPx <= 0f || maxExtraStretch <= 0f) return 1f
+    val fraction = (abs(overscrollPx) / maxOverscrollPx).coerceIn(0f, 1f)
+    return 1f + fraction * maxExtraStretch
 }
 
 private val HOME_SWIPE_READ_BLUE = Color(0xFF0A84FF)
@@ -540,6 +551,8 @@ fun HomeScreen(
                 val maxOverscrollPx = with(density) { 120.dp.toPx() }
                 val resistancePx = with(density) { 220.dp.toPx() }
                 val silentRefreshThresholdPx = with(density) { 64.dp.toPx() }
+                var overscrollViewportHeightPx by remember { mutableIntStateOf(0) }
+                val headerTopContentPx = with(density) { (headerTopInset + 4.dp).toPx() }
                 val overscrollOffset = remember { Animatable(0f) }
                 var rawPullPx by remember { mutableFloatStateOf(0f) }
                 var reboundJob by remember { mutableStateOf<Job?>(null) }
@@ -623,6 +636,7 @@ fun HomeScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
+                        .onSizeChanged { overscrollViewportHeightPx = it.height }
                         .nestedScroll(elasticNestedScroll)
                         .pointerInput(Unit) {
                             awaitEachGesture {
@@ -638,14 +652,18 @@ fun HomeScreen(
                         }
                 ) {
                     val dy = overscrollOffset.value
-                    val elasticStretch = 1f + (abs(dy) / 2200f).coerceIn(0f, 0.055f)
+                    val elasticStretch = computeHomeElasticStretchScale(dy, maxOverscrollPx)
+                    val topAnchorFraction = if (overscrollViewportHeightPx > 0) {
+                        (headerTopContentPx / overscrollViewportHeightPx.toFloat()).coerceIn(0f, 0.35f)
+                    } else {
+                        0f
+                    }
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
                             .graphicsLayer {
-                                translationY = dy
                                 scaleY = elasticStretch
-                                transformOrigin = TransformOrigin(0.5f, if (dy >= 0f) 0f else 1f)
+                                transformOrigin = TransformOrigin(0.5f, if (dy >= 0f) topAnchorFraction else 1f)
                             }
                     ) {
                         val visibleCount = computeHomeVisibleCount(pinnedAgents.size, grouped)

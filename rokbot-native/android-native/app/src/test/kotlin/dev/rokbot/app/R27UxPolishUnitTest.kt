@@ -7,6 +7,7 @@ import dev.rokbot.app.data.repo.sanitizeAgentReadState
 import dev.rokbot.app.ui.chat.VoiceCallPhase
 import dev.rokbot.app.ui.chat.VoiceCallSessionController
 import dev.rokbot.app.ui.home.computeHomeElasticOverscrollPx
+import dev.rokbot.app.ui.home.computeHomeElasticStretchScale
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -119,5 +120,25 @@ class R27UxPolishUnitTest {
 
         val n1 = computeHomeElasticOverscrollPx(-120f, maxOffsetPx = 320f, resistancePx = 620f)
         assertEquals(-p1, n1, 0.001f)
+    }
+
+    @Test
+    fun computeHomeElasticStretchScale_isAnchoredAtOneMonotonicAndCapped() {
+        assertEquals(1f, computeHomeElasticStretchScale(0f, 360f), 0.0001f)
+
+        val s1 = computeHomeElasticStretchScale(60f, 360f)
+        val s2 = computeHomeElasticStretchScale(180f, 360f)
+        val s3 = computeHomeElasticStretchScale(360f, 360f)
+        val sOver = computeHomeElasticStretchScale(900f, 360f)
+
+        assertTrue(s1 > 1f && s1 < s2 && s2 < s3)
+        assertEquals(1.12f, s3, 0.0001f)
+        assertEquals(1.12f, sOver, 0.0001f)
+
+        val sNeg = computeHomeElasticStretchScale(-180f, 360f)
+        assertEquals(s2, sNeg, 0.0001f)
+
+        assertEquals(1f, computeHomeElasticStretchScale(120f, 0f), 0.0001f)
+        assertEquals(1f, computeHomeElasticStretchScale(120f, 360f, maxExtraStretch = 0f), 0.0001f)
     }
 }

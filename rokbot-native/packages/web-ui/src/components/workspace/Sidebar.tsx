@@ -226,7 +226,19 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
   const mainAgentId = hostSettings.mainAgentId ?? null;
   const hiddenAgents = useMemo(() => agents.filter((a) => a.isHiddenFromSidebar), [agents]);
   const visibleAgents = useMemo(() => agents.filter((a) => !a.isHiddenFromSidebar), [agents]);
-  const framelessMac = !isCompact && isMacDesktopFrameless();
+  const [framelessMacState, setFramelessMacState] = useState<boolean>(() => isMacDesktopFrameless());
+  useEffect(() => {
+    const bridge = getDesktopBridge();
+    if (!bridge?.window) return;
+    void bridge.window.getState?.()?.then((s) => setFramelessMacState(isMacDesktopFrameless(s)));
+    const unsub = bridge.window.onWindowStateChanged?.((s) => {
+      setFramelessMacState(isMacDesktopFrameless(s));
+    });
+    return () => {
+      unsub?.();
+    };
+  }, []);
+  const framelessMac = !isCompact && framelessMacState;
 
   const toggleBatchId = useCallback((id: string) => {
     setSelectedBatchIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
@@ -649,14 +661,14 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
             showPendingDot={groupKey === 'pending'}
             thinking={groupKey === 'running'}
             dimmed={offline}
-            size={80}
+            size={pinnedIds.length >= 4 ? 56 : 80}
             className="max-w-full h-auto"
           />
           {isAgentMain(agent) && (
             <span
               data-testid={`sidebar-main-badge-${agent.id}`}
               title={bi('主要 Bot', 'Main Bot', lang)}
-              className="absolute -top-0.5 -right-0.5 w-5 h-5 rounded-full bg-amber-400 text-[#0B0B0B] ring-2 ring-[#f5f5f5] dark:ring-[var(--rok-bg-sidebar)] flex items-center justify-center shadow-sm"
+              className="absolute -top-0.5 -right-0.5 w-5 h-5 rounded-full bg-amber-400 text-[#0B0B0B] ring-2 ring-[var(--rok-surface-sidebar)] flex items-center justify-center shadow-sm"
             >
               <Star className="w-2.5 h-2.5 fill-current" />
             </span>
@@ -664,7 +676,7 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
           {isUnread && groupKey !== 'running' && groupKey !== 'pending' && (
             <span
               data-testid={`sidebar-unread-dot-${agent.id}`}
-              className="absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full bg-[var(--rok-blue-accent)] ring-2 ring-[#f5f5f5] dark:ring-[var(--rok-bg-sidebar)]"
+              className="absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full bg-[var(--rok-blue-accent)] ring-2 ring-[var(--rok-surface-sidebar)]"
             />
           )}
         </div>
@@ -771,7 +783,7 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
             <span
               data-testid={`sidebar-main-badge-${agent.id}`}
               title={bi('主要 Bot', 'Main Bot', lang)}
-              className="absolute -top-0.5 -right-0.5 w-4 h-4 rounded-full bg-amber-400 text-[#0B0B0B] ring-2 ring-[#f5f5f5] dark:ring-[var(--rok-bg-sidebar)] flex items-center justify-center"
+              className="absolute -top-0.5 -right-0.5 w-4 h-4 rounded-full bg-amber-400 text-[#0B0B0B] ring-2 ring-[var(--rok-surface-sidebar)] flex items-center justify-center"
             >
               <Star className="w-2.5 h-2.5 fill-current" />
             </span>
@@ -826,8 +838,8 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
         className="w-[88px] h-full flex flex-col items-center rok-tier-sidebar border-r border-[#1c1c1c0f] dark:border-[var(--rok-border-subtle)] select-none relative"
       >
         <div
-          className={`w-full flex flex-col items-center gap-2 pt-3 pb-2 shrink-0 ${
-            framelessMac ? 'rok-titlebar-drag pt-8' : ''
+          className={`w-full flex flex-col items-center gap-2 pb-2 shrink-0 ${
+            framelessMac ? 'rok-titlebar-drag pt-[44px]' : 'pt-3'
           }`}
         >
           <button
@@ -836,7 +848,7 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
             onClick={toggleSidebarCollapsed}
             title={bi('展开侧边栏 (⌘B)', 'Expand sidebar (⌘B)', lang)}
             aria-label={bi('展开侧边栏', 'Expand sidebar', lang)}
-            className="rok-titlebar-no-drag w-9 h-9 rounded-full bg-[#1c1c1c0d] hover:bg-[#1c1c1c17] dark:bg-white/10 dark:hover:bg-white/15 flex items-center justify-center cursor-pointer"
+            className="rok-titlebar-no-drag w-9 h-9 rounded-full hover:bg-[#1c1c1c0f] dark:hover:bg-white/10 flex items-center justify-center cursor-pointer transition-colors"
           >
             <PanelLeft className="w-4 h-4 text-[var(--rok-text-primary)]" />
           </button>
@@ -943,14 +955,12 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
   return (
     <aside
       data-testid="sidebar"
-      className="h-full flex flex-col rok-tier-sidebar bg-[#f5f5f5] dark:bg-[var(--rok-bg-sidebar)] border-r border-[#1c1c1c0f] dark:border-[var(--rok-border-subtle)] select-none relative"
+      className="h-full flex flex-col rok-tier-sidebar bg-[var(--rok-surface-sidebar)] border-r border-[var(--rok-border-subtle)] select-none relative"
     >
-      {/* macOS frameless traffic-light drag strip sits cleanly above toolbar icons */}
-      {framelessMac && <div className="h-8 w-full shrink-0 rok-titlebar-drag" />}
-      {/* Clean top toolbar: Rail toggle, Bell (group toggle), Search (Cmd-K), + New, New Group */}
+      {/* Clean single-row 44px toolbar (shares macOS traffic-light row via pl-[78px]) */}
       <div
-        className={`h-11 px-3 flex items-center justify-between gap-1 shrink-0 relative ${
-          framelessMac ? 'rok-titlebar-drag' : ''
+        className={`h-11 pr-3 flex items-center justify-between gap-1 shrink-0 relative ${
+          framelessMac ? 'rok-titlebar-drag pl-[78px]' : 'pl-3'
         }`}
       >
         <div className="flex items-center gap-1">
@@ -961,21 +971,11 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
               onClick={toggleSidebarCollapsed}
               aria-label={bi('收起为图标栏 (⌘B)', 'Collapse to 88px rail (⌘B)', lang)}
               title={bi('收起为图标栏 (⌘B)', 'Collapse to 88px rail (⌘B)', lang)}
-              className="rok-titlebar-no-drag w-8 h-8 rounded-full bg-[#1c1c1c0d] hover:bg-[#1c1c1c17] dark:bg-white/10 dark:hover:bg-white/15 flex items-center justify-center transition cursor-pointer"
+              className="rok-titlebar-no-drag w-8 h-8 rounded-full hover:bg-[#1c1c1c0f] dark:hover:bg-white/10 flex items-center justify-center transition cursor-pointer"
             >
-              <PanelLeftClose className="w-4 h-4 text-[var(--rok-text-primary)]" />
+              <PanelLeftClose className="w-4 h-4 text-[var(--rok-text-secondary)]" />
             </button>
           )}
-          <button
-            type="button"
-            data-testid="sidebar-tasks-hub-btn"
-            onClick={() => setTasksHubOpen(true)}
-            aria-label={bi('任务与线程中心', 'Tasks & Threads Hub', lang)}
-            title={bi('任务与线程中心', 'Tasks & Threads Hub', lang)}
-            className="rok-titlebar-no-drag w-8 h-8 rounded-full bg-[#1c1c1c0d] hover:bg-[#1c1c1c17] dark:bg-white/10 dark:hover:bg-white/15 flex items-center justify-center transition cursor-pointer"
-          >
-            <ListChecks className="w-4 h-4 text-[var(--rok-text-primary)]" />
-          </button>
           {trays.length > 0 && (
             <button
               type="button"
@@ -983,7 +983,7 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
               onClick={() => setTraysOpen(true)}
               aria-label={bi('异常与托盘通知', 'Failures & Trays', lang)}
               title={bi('异常与托盘通知', 'Failures & Trays', lang)}
-              className="rok-titlebar-no-drag h-8 px-2 rounded-full bg-amber-500/15 hover:bg-amber-500/25 text-amber-700 dark:text-amber-300 flex items-center gap-1 text-[11px] font-semibold transition cursor-pointer"
+              className="rok-titlebar-no-drag h-7 px-2 rounded-full bg-amber-500/15 hover:bg-amber-500/25 text-amber-700 dark:text-amber-300 flex items-center gap-1 text-[11px] font-semibold transition cursor-pointer"
             >
               <AlertTriangle className="w-3.5 h-3.5" />
               <span>{trays.length}</span>
@@ -991,7 +991,7 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
           )}
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-0.5">
         <button
           type="button"
           data-testid="sidebar-notifications-btn"
@@ -1019,17 +1019,17 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
               ? bi('按状态分组 · 点击切回 BOT 分组 · 右键/Shift 打开通知中心', 'Grouped by status · Click for Bot groups · Right-click/Shift for Notifications', lang)
               : bi('默认 BOT 分组 · 点击按状态分组 · 右键/Shift 打开通知中心', 'Default Bot groups · Click to group by status · Right-click/Shift for Notifications', lang)
           }
-          className={`w-8 h-8 rounded-full flex items-center justify-center relative transition-colors cursor-pointer ${
+          className={`rok-titlebar-no-drag w-8 h-8 rounded-full flex items-center justify-center relative transition-colors cursor-pointer ${
             isGrouped
               ? 'bg-[#DBEAFE] dark:bg-[#1E3A8A]/45'
-              : 'bg-[#1c1c1c0d] hover:bg-[#1c1c1c17] dark:bg-white/10 dark:hover:bg-white/15'
+              : 'hover:bg-[#1c1c1c0f] dark:hover:bg-white/10'
           }`}
         >
           <Bell
             className={`w-4 h-4 ${
               isGrouped
                 ? 'text-[#1084FE] dark:text-[#60A5FA] fill-current'
-                : 'text-[var(--rok-text-primary)]'
+                : 'text-[var(--rok-text-secondary)]'
             }`}
           />
         </button>
@@ -1044,11 +1044,11 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
           }}
           aria-label={bi('搜索 (⌘K)', 'Search (⌘K)', lang)}
           title={bi('搜索 (⌘K)', 'Search (⌘K)', lang)}
-          className={`w-8 h-8 rounded-full bg-[#1c1c1c0d] hover:bg-[#1c1c1c17] dark:bg-white/10 dark:hover:bg-white/15 flex items-center justify-center transition cursor-pointer ${
+          className={`rok-titlebar-no-drag w-8 h-8 rounded-full hover:bg-[#1c1c1c0f] dark:hover:bg-white/10 flex items-center justify-center transition cursor-pointer ${
             filterOpen || sidebarFilter ? 'ring-1 ring-[var(--rok-blue-accent)]' : ''
           }`}
         >
-          <Search className="w-4 h-4 text-[var(--rok-text-primary)]" />
+          <Search className="w-4 h-4 text-[var(--rok-text-secondary)]" />
         </button>
 
         <div ref={newMenuContainerRef} className="relative">
@@ -1058,16 +1058,16 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
             onClick={() => setNewMenuOpen((o) => !o)}
             aria-label={bi('新建', 'New', lang)}
             aria-expanded={newMenuOpen}
-            className="w-8 h-8 rounded-full bg-[#1c1c1c0d] hover:bg-[#1c1c1c17] dark:bg-white/10 dark:hover:bg-white/15 flex items-center justify-center transition cursor-pointer"
+            className="rok-titlebar-no-drag w-8 h-8 rounded-full hover:bg-[#1c1c1c0f] dark:hover:bg-white/10 flex items-center justify-center transition cursor-pointer"
           >
-            <Plus className="w-4 h-4 text-[var(--rok-text-primary)]" />
+            <Plus className="w-4 h-4 text-[var(--rok-text-secondary)]" />
           </button>
 
           {!isCompact && newMenuOpen && (
             <div
               data-testid="sidebar-new-dropdown"
               style={{ '--rok-pop-origin': '100% 0%' } as React.CSSProperties}
-              className="rok-spring-pop origin-top-right absolute right-0 top-10 w-44 bg-[var(--rok-bg-card)] border border-[var(--rok-border)] rounded-[14px] shadow-xl py-1.5 z-40 text-[13.5px]"
+              className="rok-spring-pop origin-top-right absolute right-0 top-10 w-48 bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] rounded-[16px] shadow-[var(--rok-shadow-popover)] py-1.5 z-40 text-[13.5px]"
             >
               <button
                 type="button"
@@ -1106,20 +1106,21 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
                 <ListPlus className="w-4 h-4 text-[var(--rok-text-secondary)]" />
                 <span className="font-medium">{bi('新建分组', 'New Section', lang)}</span>
               </button>
+              <button
+                type="button"
+                data-testid="sidebar-tasks-hub-btn"
+                onClick={() => {
+                  setNewMenuOpen(false);
+                  setTasksHubOpen(true);
+                }}
+                className="w-full px-3.5 py-2 flex items-center gap-2.5 hover:bg-[var(--rok-bg-surface-2)] text-left cursor-pointer"
+              >
+                <ListChecks className="w-4 h-4 text-[var(--rok-text-secondary)]" />
+                <span className="font-medium">{bi('任务与线程中心', 'Tasks & Threads', lang)}</span>
+              </button>
             </div>
           )}
         </div>
-
-        <button
-          type="button"
-          data-testid="sidebar-new-group-quick-btn"
-          onClick={() => setNewGroupOpen(true)}
-          aria-label={bi('新建群组', 'New Group', lang)}
-          title={bi('新建群组', 'New Group', lang)}
-          className="w-8 h-8 rounded-full bg-[#1c1c1c0d] hover:bg-[#1c1c1c17] dark:bg-white/10 dark:hover:bg-white/15 flex items-center justify-center transition cursor-pointer"
-        >
-          <Users className="w-4 h-4 text-[var(--rok-text-primary)]" />
-        </button>
         </div>
       </div>
 
@@ -1656,7 +1657,7 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
       )}
 
       {/* Bottom footer: [32px User Avatar + Name -> AccountSwitcher] + [Settings] + [Apps icon] */}
-      <div className="h-[52px] px-3 bg-[#f5f5f5] dark:bg-[var(--rok-bg-sidebar)] flex items-center justify-between gap-2 shrink-0 relative">
+      <div className="h-[52px] px-3 bg-[var(--rok-surface-sidebar)] border-t border-[var(--rok-border-subtle)] flex items-center justify-between gap-2 shrink-0 relative">
         <button
           type="button"
           data-testid="sidebar-settings-btn"

@@ -38,7 +38,7 @@ export const PopoutChatShell: React.FC<{ agentId: string }> = ({ agentId }) => {
         className="h-full w-full flex flex-col bg-[var(--rok-surface-pane)] text-[var(--rok-text-primary)] overflow-hidden"
       >
         <div
-          className={`h-9 px-3 border-b border-[var(--rok-border-subtle)] rok-tier-chrome flex items-center justify-between text-[12px] shrink-0 ${
+          className={`h-11 px-3 border-b border-[var(--rok-border-subtle)] rok-tier-chrome flex items-center justify-between text-[12px] shrink-0 ${
             framelessMac ? 'rok-titlebar-drag rok-desktop-frameless-pad' : 'rok-titlebar-drag'
           }`}
         >

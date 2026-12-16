@@ -285,9 +285,9 @@ const CanvasPreviewCard: React.FC<{ target: CanvasPreviewTarget }> = ({ target }
         type="button"
         data-testid="canvas-preview-card"
         onClick={() => setModalOpen(true)}
-        className="mt-2 block w-full max-w-md rounded-[16px] border border-[var(--rok-border)] bg-[var(--rok-bg-card)] overflow-hidden text-left shadow-xs hover:border-[var(--rok-blue-accent)]/50 transition cursor-pointer group/canvas"
+        className="mt-2 block w-full max-w-md rounded-[24px] rok-squircle border border-[var(--rok-border-subtle)] bg-[var(--rok-bg-card)] overflow-hidden text-left shadow-[0_4px_22px_rgba(0,0,0,0.035)] dark:shadow-none hover:border-[var(--rok-blue-accent)]/45 transition cursor-pointer group/canvas"
       >
-        <div className="relative h-40 w-full overflow-hidden bg-white">
+        <div className="relative aspect-[708/372] w-full overflow-hidden bg-[var(--rok-bg-surface-2)]">
           {srcDoc ? (
             <iframe
               title={target.title}
@@ -397,11 +397,13 @@ const LinkPreviewCard: React.FC<{ url: string; fullWidth?: boolean }> = ({ url, 
     return (
       <div
         data-testid="link-preview-loading"
-        className={`mt-2 ${fullWidth ? 'w-full' : 'max-w-md'} rounded-[14px] border border-[var(--rok-border)] bg-[var(--rok-bg-card)] p-3 space-y-2`}
+        className={`mt-2 ${fullWidth ? 'w-full' : 'max-w-md'} rounded-[24px] rok-squircle border border-[var(--rok-border-subtle)] bg-[var(--rok-bg-card)] p-3.5 flex items-center gap-2.5 shadow-[0_4px_22px_rgba(0,0,0,0.035)] dark:shadow-none`}
       >
-        <div className="h-3 w-24 rounded rok-shimmer" />
-        <div className="h-4 w-48 rounded rok-shimmer" />
-        <div className="h-3 w-64 rounded rok-shimmer" />
+        <div className="w-11 h-11 rounded-[8px] rok-shimmer shrink-0" />
+        <div className="flex-1 min-w-0 space-y-2">
+          <div className="h-3.5 w-3/4 rounded rok-shimmer" />
+          <div className="h-3 w-1/2 rounded rok-shimmer" />
+        </div>
       </div>
     );
   }
@@ -410,7 +412,7 @@ const LinkPreviewCard: React.FC<{ url: string; fullWidth?: boolean }> = ({ url, 
     return (
       <div
         data-testid="link-preview-retry"
-        className={`mt-2 ${fullWidth ? 'w-full' : 'max-w-md'} rounded-[14px] border border-[var(--rok-border)] bg-[var(--rok-bg-card)] px-3 py-2 flex items-center justify-between gap-2 text-[12px]`}
+        className={`mt-2 ${fullWidth ? 'w-full' : 'max-w-md'} rounded-[24px] rok-squircle border border-[var(--rok-border-subtle)] bg-[var(--rok-bg-card)] px-3.5 py-2.5 flex items-center justify-between gap-2 text-[12.5px] shadow-[0_4px_22px_rgba(0,0,0,0.035)] dark:shadow-none`}
       >
         <span className="truncate text-[var(--rok-text-muted)]">{url}</span>
         <button
@@ -439,37 +441,32 @@ const LinkPreviewCard: React.FC<{ url: string; fullWidth?: boolean }> = ({ url, 
         rel="noopener noreferrer"
         data-testid="link-preview-card"
         data-rich-face="true"
-        className="mt-2 block w-full max-w-md rounded-[16px] border border-[var(--rok-border)] bg-[var(--rok-bg-card)] hover:bg-[var(--rok-bg-surface-2)]/70 active:opacity-60 transition overflow-hidden no-underline text-left shadow-xs"
+        className="mt-2 block w-full max-w-md rounded-[24px] rok-squircle border border-[var(--rok-border-subtle)] bg-[var(--rok-bg-card)] hover:bg-[var(--rok-bg-surface-2)]/60 active:opacity-60 transition overflow-hidden no-underline text-left shadow-[0_4px_22px_rgba(0,0,0,0.035)] dark:shadow-none"
       >
         <img
           src={preview.imageDataUrl}
           alt={preview.title || preview.hostname}
-          className="w-full max-h-48 object-cover block border-b border-[var(--rok-border-subtle)]"
+          className="w-full aspect-[708/372] object-cover block bg-[var(--rok-bg-surface-2)] border-b border-[var(--rok-border-subtle)]"
         />
-        <div className="p-3 space-y-1">
-          <div className="flex items-center gap-1.5 text-[11px] text-[var(--rok-text-muted)]">
+        <div className="px-4 py-2.5 space-y-1">
+          {preview.title && (
+            <div className="text-[15px] leading-[19px] font-semibold text-[var(--rok-text-primary)] line-clamp-2">
+              {preview.title}
+            </div>
+          )}
+          <div className="flex items-center gap-1.5 text-[13px] text-[var(--rok-text-secondary)]">
             {preview.faviconDataUrl ? (
               <img
                 src={preview.faviconDataUrl}
                 alt=""
-                className="w-3.5 h-3.5 rounded-xs shrink-0 object-contain"
+                className="w-3.5 h-3.5 rounded-[3px] shrink-0 object-contain"
               />
             ) : (
-              <Globe className="w-3 h-3 shrink-0" />
+              <Globe className="w-3.5 h-3.5 shrink-0 text-[var(--rok-text-muted)]" />
             )}
             <span className="truncate">{preview.siteName || preview.hostname}</span>
-            <ExternalLink className="w-2.5 h-2.5 shrink-0 opacity-70" />
+            <ExternalLink className="w-2.5 h-2.5 shrink-0 opacity-60" />
           </div>
-          {preview.title && (
-            <div className="text-[14px] font-semibold text-[var(--rok-text-primary)] line-clamp-1">
-              {preview.title}
-            </div>
-          )}
-          {preview.description && (
-            <div className="text-[12.5px] text-[var(--rok-text-secondary)] line-clamp-2">
-              {preview.description}
-            </div>
-          )}
         </div>
       </a>
     );
@@ -481,33 +478,30 @@ const LinkPreviewCard: React.FC<{ url: string; fullWidth?: boolean }> = ({ url, 
       target="_blank"
       rel="noopener noreferrer"
       data-testid="link-preview-card"
-      className="mt-2 block max-w-md rounded-[14px] border border-[var(--rok-border)] bg-[var(--rok-bg-card)] hover:bg-[var(--rok-bg-surface-2)]/70 active:opacity-60 transition overflow-hidden no-underline text-left"
+      className="mt-2 block max-w-md rounded-[24px] rok-squircle border border-[var(--rok-border-subtle)] bg-[var(--rok-bg-card)] hover:bg-[var(--rok-bg-surface-2)]/60 active:opacity-60 transition overflow-hidden no-underline text-left shadow-[0_4px_22px_rgba(0,0,0,0.035)] dark:shadow-none"
     >
-      <div className="flex items-stretch gap-2.5 p-2.5">
+      <div className="flex items-center gap-2.5 p-3.5">
+        <div className="w-11 h-11 rounded-[8px] bg-[var(--rok-bg-surface-2)] flex items-center justify-center shrink-0 overflow-hidden">
+          {preview.faviconDataUrl ? (
+            <img
+              src={preview.faviconDataUrl}
+              alt=""
+              className="w-full h-full object-cover"
+            />
+          ) : (
+            <Globe className="w-5 h-5 text-[var(--rok-text-muted)]" />
+          )}
+        </div>
         <div className="flex-1 min-w-0 space-y-0.5">
-          <div className="flex items-center gap-1.5 text-[11px] text-[var(--rok-text-muted)]">
-            {preview.faviconDataUrl ? (
-              <img
-                src={preview.faviconDataUrl}
-                alt=""
-                className="w-3.5 h-3.5 rounded-xs shrink-0 object-contain"
-              />
-            ) : (
-              <Globe className="w-3 h-3 shrink-0" />
-            )}
-            <span className="truncate">{preview.siteName || preview.hostname}</span>
-            <ExternalLink className="w-2.5 h-2.5 shrink-0 opacity-70" />
-          </div>
           {preview.title && (
-            <div className="text-[13px] font-semibold text-[var(--rok-text-primary)] line-clamp-1">
+            <div className="text-[15px] leading-[19px] font-semibold text-[var(--rok-text-primary)] line-clamp-2">
               {preview.title}
             </div>
           )}
-          {preview.description && (
-            <div className="text-[12px] text-[var(--rok-text-secondary)] line-clamp-2">
-              {preview.description}
-            </div>
-          )}
+          <div className="flex items-center gap-1 text-[13px] text-[var(--rok-text-muted)]">
+            <span className="truncate">{preview.siteName || preview.hostname}</span>
+            <ExternalLink className="w-2.5 h-2.5 shrink-0 opacity-60" />
+          </div>
         </div>
       </div>
     </a>

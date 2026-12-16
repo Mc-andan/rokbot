@@ -629,6 +629,9 @@ async function main(): Promise<void> {
 
   const preloadPath = path.join(__dirname, '..', 'preload', 'index.cjs');
   const windowIcon = nativeImage.createFromPath(resolveIconAsset(assetsDir, 'rokbot-icon-256.png'));
+  if (process.platform === 'darwin' && !windowIcon.isEmpty()) {
+    app.dock?.setIcon(windowIcon);
+  }
 
   const attachWindowNavigationAndState = (win: BrowserWindow) => {
     win.on('maximize', () => pushWindowState(win));

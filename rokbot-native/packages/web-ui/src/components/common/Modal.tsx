@@ -46,10 +46,10 @@ export const Modal: React.FC<ModalProps> = ({
         role="dialog"
         aria-modal="true"
         aria-label={title}
-        className={`w-full ${maxWidthClass} max-h-[92vh] flex flex-col bg-[var(--rok-bg-card)] border border-[var(--rok-border)] rounded-t-[28px] sm:rounded-[20px] shadow-2xl overflow-hidden`}
+        className={`w-full ${maxWidthClass} max-h-[92vh] flex flex-col bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] rounded-t-[28px] sm:rounded-[22px] shadow-[var(--rok-shadow-floating)] rok-squircle overflow-hidden`}
       >
         {title !== undefined && (
-          <div className="flex items-center justify-between px-4 py-3 border-b border-[var(--rok-border)] bg-[var(--rok-bg-header)]">
+          <div className="flex items-center justify-between px-4 py-3 border-b border-[var(--rok-border-subtle)] bg-[var(--rok-bg-header)]">
             <h2 className="text-[17px] font-semibold text-[var(--rok-text-primary)] truncate">
               {title}
             </h2>

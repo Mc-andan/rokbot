@@ -12,13 +12,14 @@ import {
   Loader2,
   Monitor,
   MoreHorizontal,
+  PanelRight,
+  PanelRightClose,
   Pause,
   Phone,
   Play,
   RefreshCw,
   RotateCcw,
   Search,
-  Share,
   Square,
   SquareCheck,
   Trash2,
@@ -37,7 +38,7 @@ import { useSessionStore } from '@/stores/session-store';
 import { isRealtimeSyncActive, startRealtimeSync } from '@/stores/sse-coordinator';
 import { useUiStore, type LightboxImageItem, type RightPanelTab } from '@/stores/ui-store';
 import { api, type SearchConversationItem } from '@/transport/api-client';
-import { getDesktopBridge } from '@/transport/desktop-bridge';
+import { getDesktopBridge, isWindowsDesktopOverlay } from '@/transport/desktop-bridge';
 import { RokBotLivingAvatar } from '@/components/common/LivingAvatar';
 import { Modal } from '@/components/common/Modal';
 import { PluginSlotRenderer } from '@/components/plugins/PluginSlotRenderer';
@@ -82,6 +83,7 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
   const stopTts = useTtsStore((s) => s.stop);
 
   const setMobileView = useUiStore((s) => s.setMobileView);
+  const rightPanelOpen = useUiStore((s) => s.rightPanelOpen);
   const toggleRightPanel = useUiStore((s) => s.toggleRightPanel);
   const setRightPanelTab = useUiStore((s) => s.setRightPanelTab);
   const setPendingJumpEntryId = useUiStore((s) => s.setPendingJumpEntryId);
@@ -532,7 +534,11 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
           </div>
         </div>
       ) : (
-        <header className="group/header absolute top-0 inset-x-0 h-[52px] px-3.5 grid grid-cols-[1fr_auto_1fr] items-center gap-2 pointer-events-none z-20">
+        <header
+          className={`group/header absolute top-0 inset-x-0 h-[52px] pl-3.5 grid grid-cols-[1fr_auto_1fr] items-center gap-2 pointer-events-none z-20 ${
+            !isCompact && getDesktopBridge() ? 'rok-titlebar-drag' : ''
+          } ${isWindowsDesktopOverlay() && !rightPanelOpen ? 'pr-[140px]' : 'pr-3.5'}`}
+        >
           <div className="flex items-center gap-2 min-w-0">
             {isCompact && (
               <button
@@ -675,10 +681,10 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
               aria-pressed={findOpen}
               aria-label={bi('搜索对话', 'Search', lang)}
               title={bi('搜索对话 (⌘F)', 'Search in chat (⌘F)', lang)}
-              className={`w-8 h-8 rounded-full hidden sm:inline-flex items-center justify-center text-[var(--rok-text-secondary)] hover:text-[var(--rok-text-primary)] hover:bg-black/5 dark:hover:bg-white/10 transition cursor-pointer ${
+              className={`w-8 h-8 rounded-full hidden sm:inline-flex items-center justify-center hover:text-[var(--rok-text-primary)] hover:bg-black/5 dark:hover:bg-white/10 transition cursor-pointer ${
                 findOpen
-                  ? 'opacity-100 bg-black/5 dark:bg-white/10 text-[var(--rok-text-primary)]'
-                  : 'opacity-0 group-hover/header:opacity-100 focus-visible:opacity-100'
+                  ? 'bg-black/5 dark:bg-white/10 text-[var(--rok-text-primary)]'
+                  : 'text-[var(--rok-text-muted)]'
               }`}
             >
               <Search className="w-4 h-4" />
@@ -691,7 +697,7 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
                 onClick={() => openComputerModal(agent.id, { initialInteractive: false })}
                 title={bi('独立云电脑', 'Cloud Computer', lang)}
                 aria-label={bi('独立云电脑', 'Cloud Computer', lang)}
-                className="w-8 h-8 rounded-full hidden sm:inline-flex items-center justify-center text-[var(--rok-text-secondary)] hover:text-[var(--rok-text-primary)] hover:bg-black/5 dark:hover:bg-white/10 opacity-0 group-hover/header:opacity-100 focus-visible:opacity-100 transition cursor-pointer"
+                className="w-8 h-8 rounded-full hidden sm:inline-flex items-center justify-center text-[var(--rok-text-muted)] hover:text-[var(--rok-text-primary)] hover:bg-black/5 dark:hover:bg-white/10 transition cursor-pointer"
               >
                 <Monitor className="w-4 h-4" />
               </button>
@@ -702,10 +708,10 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
               data-testid="chat-more-btn"
               onClick={() => setMenuOpen((o) => !o)}
               aria-label={bi('更多操作', 'More', lang)}
-              className={`w-8 h-8 rounded-full inline-flex items-center justify-center text-[var(--rok-text-secondary)] hover:text-[var(--rok-text-primary)] hover:bg-black/5 dark:hover:bg-white/10 transition cursor-pointer ${
+              className={`w-8 h-8 rounded-full inline-flex items-center justify-center hover:text-[var(--rok-text-primary)] hover:bg-black/5 dark:hover:bg-white/10 transition cursor-pointer ${
                 menuOpen
-                  ? 'opacity-100 bg-black/5 dark:bg-white/10 text-[var(--rok-text-primary)]'
-                  : 'opacity-0 group-hover/header:opacity-100 focus-visible:opacity-100'
+                  ? 'bg-black/5 dark:bg-white/10 text-[var(--rok-text-primary)]'
+                  : 'text-[var(--rok-text-muted)]'
               }`}
             >
               <MoreHorizontal className="w-4 h-4" />
@@ -742,9 +748,13 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
                 onClick={toggleRightPanel}
                 aria-label={bi('切换详情抽屉', 'Toggle detail drawer', lang)}
                 title={bi('Bot 详情', 'Bot details', lang)}
-                className="w-8 h-8 rounded-full inline-flex items-center justify-center text-[var(--rok-text-secondary)] hover:text-[var(--rok-text-primary)] hover:bg-black/5 dark:hover:bg-white/10 transition cursor-pointer"
+                className={`w-8 h-8 rounded-full inline-flex items-center justify-center hover:text-[var(--rok-text-primary)] hover:bg-black/5 dark:hover:bg-white/10 transition cursor-pointer ${
+                  rightPanelOpen
+                    ? 'text-[var(--rok-text-primary)]'
+                    : 'text-[var(--rok-text-muted)]'
+                }`}
               >
-                <Share className="w-4 h-4" />
+                {rightPanelOpen ? <PanelRightClose className="w-4 h-4" /> : <PanelRight className="w-4 h-4" />}
               </button>
             )}
 
@@ -901,7 +911,7 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
       {showConnectionBanner && (
         <div
           data-testid="chat-connection-banner"
-          className={`${findOpen ? 'mt-2' : 'mt-[56px]'} mx-3 sm:mx-5 px-3 py-2 rounded-[14px] bg-[var(--rok-warning)]/12 border border-[var(--rok-warning)]/35 text-[var(--rok-text-primary)] flex items-center justify-between gap-2 text-[12.5px] shrink-0 z-10`}
+          className={`${findOpen ? 'mt-2' : 'mt-[56px]'} mx-auto w-[calc(100%-32px)] sm:w-[calc(100%-48px)] max-w-[752px] px-3 py-2 rounded-[14px] bg-[var(--rok-warning)]/12 border border-[var(--rok-warning)]/35 text-[var(--rok-text-primary)] flex items-center justify-between gap-2 text-[12.5px] shrink-0 z-10`}
         >
           <div className="flex items-center gap-2 min-w-0">
             <WifiOff className="w-4 h-4 text-[var(--rok-warning)] shrink-0" />
@@ -928,7 +938,7 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
       {ttsStatus !== 'idle' && (
         <div
           data-testid="tts-mini-bar"
-          className={`${findOpen || showConnectionBanner ? 'mt-2' : 'mt-[56px]'} mx-3 sm:mx-5 px-3 py-1.5 rounded-full bg-[var(--rok-bg-card)] border border-[var(--rok-glass-stroke)] shadow-sm flex items-center justify-between gap-2.5 text-[12.5px] shrink-0 z-10`}
+          className={`${findOpen || showConnectionBanner ? 'mt-2' : 'mt-[56px]'} mx-auto w-[calc(100%-32px)] sm:w-[calc(100%-48px)] max-w-[752px] px-3 py-1.5 rounded-full bg-[var(--rok-bg-card)] border border-[var(--rok-glass-stroke)] shadow-sm flex items-center justify-between gap-2.5 text-[12.5px] shrink-0 z-10`}
         >
           <div className="flex items-center gap-2 min-w-0">
             {ttsStatus === 'loading' ? (

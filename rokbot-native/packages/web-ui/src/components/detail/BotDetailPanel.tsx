@@ -35,7 +35,7 @@ import { bi } from '@/lib/i18n';
 import { useRosterStore } from '@/stores/roster-store';
 import { useSessionStore } from '@/stores/session-store';
 import { useUiStore, type RightPanelTab } from '@/stores/ui-store';
-import { api, type ContextOverviewItem } from '@/transport';
+import { api, getDesktopBridge, isWindowsDesktopOverlay, type ContextOverviewItem } from '@/transport';
 import {
   RokBotLivingAvatar,
   resolveAvatarStyle,
@@ -727,20 +727,26 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
   return (
     <aside
       data-testid="bot-detail-panel"
-      className="h-full flex flex-col bg-[var(--rok-bg-paper)] border-l border-[var(--rok-border-subtle)] overflow-hidden"
+      className="h-full flex flex-col bg-[var(--rok-bg-chrome)] overflow-hidden"
     >
-      {/* Top bar matching orig-rokbot-desktop-bot-detail.png (h-12 px-3.5) */}
-      <div className="h-12 px-3.5 flex items-center justify-between shrink-0">
+      {/* Top bar matching 52px chat header height */}
+      <div
+        className={`h-[52px] pl-3.5 flex items-center justify-between shrink-0 ${
+          !isCompact && getDesktopBridge() ? 'rok-titlebar-drag' : ''
+        } ${isWindowsDesktopOverlay() ? 'pr-[140px]' : 'pr-3.5'}`}
+      >
         <div className="flex items-center gap-1.5 min-w-0">
-          <button
-            type="button"
-            data-testid={inSubView ? 'detail-subview-back-btn' : 'detail-back-btn'}
-            onClick={handleHeaderBack}
-            className="w-7 h-7 rounded-full flex items-center justify-center text-[var(--rok-text-primary)] hover:bg-[var(--rok-bg-surface-2)] cursor-pointer transition shrink-0"
-            aria-label={bi('返回', 'Back', lang)}
-          >
-            <ChevronLeft className="w-[18px] h-[18px]" />
-          </button>
+          {(isCompact || inSubView) && (
+            <button
+              type="button"
+              data-testid={inSubView ? 'detail-subview-back-btn' : 'detail-back-btn'}
+              onClick={handleHeaderBack}
+              className="w-7 h-7 rounded-full flex items-center justify-center text-[var(--rok-text-primary)] hover:bg-[var(--rok-bg-surface-2)] cursor-pointer transition shrink-0"
+              aria-label={bi('返回', 'Back', lang)}
+            >
+              <ChevronLeft className="w-[18px] h-[18px]" />
+            </button>
+          )}
           <span className="font-semibold text-[14.5px] truncate">
             {activeSubTitle ??
               (agent.isGroup ? bi('群组详情', 'Group Detail', lang) : bi('Bot 详情', 'Bot Detail', lang))}

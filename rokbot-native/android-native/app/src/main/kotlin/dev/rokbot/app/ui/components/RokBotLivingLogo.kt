@@ -245,37 +245,8 @@ fun RokBotLivingLogo(
                 style = Stroke(width = (tileSize * 0.022f).coerceAtLeast(1.2f))
             )
 
-            // Concave warm-porcelain dish recessed inside the tile
-            val dishRadius = tileSize * 0.39f
-            drawCircle(
-                brush = Brush.linearGradient(
-                    colors = listOf(
-                        Color(0xFFD4CBB8).copy(alpha = 0.85f),
-                        Color(0xFFEEE8DA),
-                        Color(0xFFFDFBF6)
-                    ),
-                    start = Offset(cx - dishRadius, cy - dishRadius),
-                    end = Offset(cx + dishRadius, cy + dishRadius)
-                ),
-                radius = dishRadius,
-                center = Offset(cx, cy)
-            )
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(
-                        Color(0xFFF8F4EA),
-                        Color(0xFFEDE6D8),
-                        Color(0xFFDCD3C1)
-                    ),
-                    center = Offset(cx + dishRadius * 0.14f, cy + dishRadius * 0.16f),
-                    radius = dishRadius * 0.96f
-                ),
-                radius = dishRadius * 0.92f,
-                center = Offset(cx, cy)
-            )
-
-            // High-relief 3D matte-obsidian pebble + cast shadow + deeply recessed eyes + sapphire bead
-            val chassisScale = (tileSize / 1024f) * 0.74f
+            // Fuller pure Option C matte-obsidian pebble + cast shadow + deeply recessed eyes + sapphire bead
+            val chassisScale = (tileSize / 1024f) * 0.82f
             val chassisOffX = cx - 512f * chassisScale
             val chassisOffY = cy - 504f * chassisScale
             val shadowPath = buildRokBotChassisPath(

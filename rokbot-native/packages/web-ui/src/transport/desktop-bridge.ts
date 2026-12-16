@@ -534,6 +534,15 @@ export function isMacDesktopFrameless(windowState?: WindowStateSnapshot | null):
   return platform === 'darwin' && !isFullscreen;
 }
 
+/** True when running inside Electron on Windows/Linux with native right-aligned titleBarOverlay controls. */
+export function isWindowsDesktopOverlay(windowState?: WindowStateSnapshot | null): boolean {
+  const bridge = getDesktopBridge();
+  if (!bridge) return false;
+  const platform = windowState?.platform ?? bridge.bootSnapshot?.platform ?? bridge.platform;
+  const isFullscreen = windowState?.isFullscreen ?? bridge.bootSnapshot?.windowState?.isFullscreen ?? false;
+  return platform === 'win32' && !isFullscreen;
+}
+
 /** Resolve OS local file path from a dropped File using preload `webUtils.getPathForFile`. */
 export function getDroppedFilePath(file: File): string {
   const bridge = getDesktopBridge();

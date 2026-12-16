@@ -227,7 +227,7 @@ export const VideoDurationPill: React.FC<{ durationSec?: number; className?: str
   return (
     <span
       data-testid="video-duration-pill"
-      className={`px-1.5 py-0.5 rounded-full bg-black/70 text-white text-[10.5px] font-mono tabular-nums font-semibold leading-none inline-flex items-center gap-1 ${className}`}
+      className={`px-1.5 py-0.5 rounded-full bg-black/60 backdrop-blur-xs text-white text-[10.5px] font-mono tabular-nums font-semibold leading-none inline-flex items-center gap-1 ${className}`}
     >
       <Play className="w-2.5 h-2.5 fill-current" />
       <span>{label}</span>
@@ -358,7 +358,7 @@ export const FileAttachmentCard: React.FC<{
     <div
       data-testid="file-attachment-card"
       data-file-category={visual.category}
-      className="flex items-center gap-2.5 px-3 py-2 rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] text-[var(--rok-text-primary)] text-[13px] shadow-xs hover:bg-[var(--rok-bg-surface-2)]/70 transition max-w-[320px]"
+      className="flex items-center gap-2.5 px-3 py-2.5 rounded-[16px] rok-squircle bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] text-[var(--rok-text-primary)] text-[13px] shadow-[0_2px_10px_rgba(0,0,0,0.03)] dark:shadow-none hover:bg-[var(--rok-bg-surface-2)]/70 transition max-w-[320px]"
     >
       <button
         type="button"
@@ -371,7 +371,7 @@ export const FileAttachmentCard: React.FC<{
             backgroundColor: `color-mix(in srgb, ${visual.color} 14%, transparent)`,
             color: visual.color,
           }}
-          className="w-8 h-8 rounded-[10px] flex items-center justify-center shrink-0"
+          className="w-9 h-9 rounded-[10px] flex items-center justify-center shrink-0"
         >
           <Icon className="w-4 h-4" />
         </span>

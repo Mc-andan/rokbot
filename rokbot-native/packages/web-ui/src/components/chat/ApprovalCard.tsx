@@ -213,6 +213,10 @@ export const ApprovalCard: React.FC<{
           ? bi('已拒绝', 'Denied', lang)
           : bi('已过期', 'Expired', lang);
 
+  const settledIconColor =
+    entry.status === 'denied' || entry.status === 'expired'
+      ? 'text-[var(--rok-text-muted)]'
+      : 'text-[var(--rok-success)]';
   if (entry.status !== 'pending' || isExpired) {
     return (
       <>
@@ -221,13 +225,21 @@ export const ApprovalCard: React.FC<{
           data-testid={`approval-card-${entry.id}`}
           data-settled="true"
           onClick={() => setDetailModalOpen(true)}
-          className="my-1.5 px-3.5 py-2 rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] hover:bg-[var(--rok-bg-surface-2)] inline-flex items-center gap-2 text-[13px] text-[var(--rok-text-secondary)] cursor-pointer transition-all duration-[260ms] ease-[cubic-bezier(0.22,1,0.36,1)] active:opacity-75"
+          className="my-1.5 px-3.5 py-2.5 rounded-[24px] rok-squircle bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] shadow-[0_4px_22px_rgba(0,0,0,0.035)] dark:shadow-none hover:bg-[var(--rok-bg-surface-2)]/70 inline-flex items-center gap-2 text-[13px] text-[var(--rok-text-secondary)] cursor-pointer transition-all duration-[260ms] ease-[cubic-bezier(0.22,1,0.36,1)] active:opacity-75"
         >
-          <ShieldAlert className="w-4 h-4 text-[var(--rok-text-muted)]" />
-          <span className="font-medium">{entry.title || entry.approvalType}</span>
+          <span className="w-5 h-5 rounded-[6px] bg-[var(--rok-bg-surface-2)] flex items-center justify-center shrink-0">
+            {entry.approvalType === 'credential-request' ? (
+              <KeyRound className={`w-3 h-3 ${settledIconColor}`} />
+            ) : (
+              <Monitor className={`w-3 h-3 ${settledIconColor}`} />
+            )}
+          </span>
+          <span className="font-medium text-[var(--rok-text-primary)] truncate max-w-[260px]">
+            {entry.title || entry.approvalType}
+          </span>
           <span>·</span>
-          <span className="font-semibold text-[var(--rok-text-primary)]">{settledLabel}</span>
-          <ChevronRight className="w-3.5 h-3.5 text-[var(--rok-text-muted)]" />
+          <span className="font-medium text-[var(--rok-text-muted)] shrink-0">{settledLabel}</span>
+          <ChevronRight className="w-3.5 h-3.5 text-[var(--rok-text-muted)] shrink-0" />
         </button>
 
         <ApprovalDetailModal
@@ -305,20 +317,24 @@ export const ApprovalCard: React.FC<{
     Boolean(entry.toolName && /^cua_|^computer_|^box_/i.test(entry.toolName));
   const hasCaution = Boolean(entry.caution && entry.caution.trim().length > 0);
 
+  const isLongCmd = Boolean(cmdText && (cmdText.split('\n').length > 3 || cmdText.length > 130));
+
   return (
+    <>
     <div
       data-testid={`approval-card-${entry.id}`}
       data-answer-locked={answerLocked ? 'true' : undefined}
-      className="my-2 max-w-md bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] rounded-[20px] p-4 space-y-3 transition-all duration-[260ms] ease-[cubic-bezier(0.22,1,0.36,1)]"
-      style={{ boxShadow: '0 2px 12px var(--rok-shadow-ambient)' }}
+      className={`my-2 max-w-md bg-[var(--rok-bg-card)] border rounded-[24px] rok-squircle p-3.5 space-y-2.5 shadow-[0_4px_22px_rgba(0,0,0,0.035)] dark:shadow-none transition-all duration-[260ms] ease-[cubic-bezier(0.22,1,0.36,1)] ${
+        hasCaution ? 'border-[#B77400]/45' : 'border-[var(--rok-border-subtle)]'
+      }`}
     >
       <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2 text-[13px] font-medium text-[var(--rok-text-primary)] min-w-0">
-          <span className="w-6 h-6 rounded-[7px] bg-[var(--rok-bg-surface-2)] flex items-center justify-center shrink-0">
+        <div className="flex items-center gap-2 text-[13px] font-medium text-[var(--rok-text-secondary)] min-w-0">
+          <span className="w-5 h-5 rounded-[6px] bg-[var(--rok-bg-surface-2)] border border-[var(--rok-border-subtle)] flex items-center justify-center shrink-0">
             {entry.approvalType === 'credential-request' ? (
-              <KeyRound className="w-3.5 h-3.5" />
+              <KeyRound className="w-3 h-3 text-[var(--rok-text-primary)]" />
             ) : (
-              <Monitor className="w-3.5 h-3.5" />
+              <Monitor className="w-3 h-3 text-[var(--rok-text-primary)]" />
             )}
           </span>
           <span className="truncate">{categoryLabel}</span>
@@ -340,11 +356,11 @@ export const ApprovalCard: React.FC<{
       </div>
 
       <div>
-        <div className="text-[17px] font-bold text-[var(--rok-text-primary)]">
+        <div className="text-[15.5px] font-semibold leading-[21px] text-[var(--rok-text-primary)] line-clamp-2">
           {entry.title || bi('需要你的确认', 'Approval required', lang)}
         </div>
         {(entry.subtitle || entry.reason) && (
-          <p className="text-[13.5px] text-[var(--rok-text-secondary)] mt-0.5 mb-0">
+          <p className="text-[13px] leading-[18px] text-[var(--rok-text-secondary)] mt-0.5 mb-0 line-clamp-2">
             {entry.subtitle || entry.reason}
           </p>
         )}
@@ -356,58 +372,67 @@ export const ApprovalCard: React.FC<{
           style={{
             color: '#B77400',
             borderColor: 'rgba(183, 116, 0, 0.35)',
-            backgroundColor: 'rgba(183, 116, 0, 0.10)',
+            backgroundColor: 'rgba(183, 116, 0, 0.08)',
           }}
-          className="px-3 py-2 rounded-[12px] border flex items-start gap-2 text-[12.5px] font-medium"
+          className="px-2.5 py-1.5 rounded-[12px] border flex items-start gap-2 text-[12px] font-medium"
         >
-          <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-          <span>{entry.caution}</span>
+          <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+          <span className="line-clamp-2">{entry.caution}</span>
         </div>
       )}
 
       {(cmdText || entry.rulePreview) && (
-        <div className="space-y-1.5">
-          <button
-            type="button"
-            data-testid={`approval-details-toggle-${entry.id}`}
-            aria-expanded={detailsExpanded}
-            onClick={() => setDetailsExpanded((v) => !v)}
-            className="inline-flex items-center gap-1 text-[11.5px] font-semibold text-[var(--rok-text-muted)] hover:text-[var(--rok-text-primary)] cursor-pointer"
-          >
-            <ChevronDown
-              className={`w-3.5 h-3.5 transition-transform ${detailsExpanded ? '' : '-rotate-90'}`}
-            />
-            <span>{bi('详情', 'Details', lang)}</span>
-          </button>
+        <div className="space-y-1">
+          {cmdText && (
+            <div className="relative group/cmd">
+              <button
+                type="button"
+                data-testid={`approval-copy-cmd-${entry.id}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void handleCopyCommand();
+                }}
+                aria-label={bi('复制命令', 'Copy command', lang)}
+                className="absolute top-1.5 right-1.5 z-10 w-7 h-7 rounded-[7px] bg-[var(--rok-bg-card)]/90 border border-[var(--rok-border-subtle)] text-[var(--rok-text-muted)] hover:text-[var(--rok-text-primary)] flex items-center justify-center cursor-pointer transition"
+              >
+                {cmdCopied ? <Check className="w-3.5 h-3.5 text-[var(--rok-success)]" /> : <Copy className="w-3.5 h-3.5" />}
+              </button>
+              <div
+                role="button"
+                tabIndex={0}
+                onClick={() => setDetailModalOpen(true)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    setDetailModalOpen(true);
+                  }
+                }}
+                className="px-3 py-2 pr-9 rounded-[12px] bg-[var(--rok-bg-surface-2)] border border-[var(--rok-border-subtle)] cursor-pointer hover:bg-[var(--rok-bg-surface-2)]/80 transition"
+              >
+                <pre className="line-clamp-3 font-mono text-[12.5px] leading-[18px] text-[#2E8B57] dark:text-[#4ADE80] whitespace-pre-wrap break-all m-0">
+                  {cmdText}
+                </pre>
+              </div>
+            </div>
+          )}
 
-          {detailsExpanded && (
-            <div className="space-y-1.5">
-              {cmdText && (
-                <div className="relative group/cmd">
-                  <button
-                    type="button"
-                    data-testid={`approval-copy-cmd-${entry.id}`}
-                    onClick={() => void handleCopyCommand()}
-                    aria-label={bi('复制命令', 'Copy command', lang)}
-                    className="absolute top-2 right-2 z-10 h-6 px-2 rounded-[6px] bg-[var(--rok-bg-card)]/90 border border-[var(--rok-border-subtle)] text-[11px] font-medium text-[var(--rok-text-secondary)] hover:text-[var(--rok-text-primary)] inline-flex items-center gap-1 cursor-pointer transition"
-                  >
-                    {cmdCopied ? <Check className="w-3 h-3 text-[var(--rok-success)]" /> : <Copy className="w-3 h-3" />}
-                    <span>{cmdCopied ? bi('已复制', 'Copied', lang) : bi('复制', 'Copy', lang)}</span>
-                  </button>
-                  <pre className="p-2.5 pr-16 rounded-[12px] bg-[var(--rok-bg-code-block)] border border-[var(--rok-border-subtle)] text-[12.5px] font-mono text-[var(--rok-code-command)] overflow-x-auto whitespace-pre-wrap break-all m-0">
-                    {cmdText}
-                  </pre>
-                </div>
-              )}
+          {isLongCmd && (
+            <button
+              type="button"
+              data-testid={`approval-expand-details-${entry.id}`}
+              onClick={() => setDetailModalOpen(true)}
+              className="text-[12px] font-medium text-[var(--rok-text-muted)] hover:text-[var(--rok-text-primary)] cursor-pointer"
+            >
+              {bi('查看完整内容 ›', 'Show full details ›', lang)}
+            </button>
+          )}
 
-              {entry.rulePreview && (
-                <div
-                  data-testid={`approval-rule-preview-${entry.id}`}
-                  className="px-2.5 py-1.5 rounded-[10px] bg-[var(--rok-bg-surface-2)]/70 text-[11.5px] text-[var(--rok-text-secondary)] font-mono truncate"
-                >
-                  {entry.rulePreview}
-                </div>
-              )}
+          {entry.rulePreview && (
+            <div
+              data-testid={`approval-rule-preview-${entry.id}`}
+              className="px-2.5 py-1 rounded-[10px] bg-[var(--rok-bg-surface-2)]/70 text-[11.5px] text-[var(--rok-text-secondary)] font-mono truncate"
+            >
+              {entry.rulePreview}
             </div>
           )}
         </div>
@@ -581,6 +606,14 @@ export const ApprovalCard: React.FC<{
         </div>
       )}
     </div>
+    <ApprovalDetailModal
+      open={detailModalOpen}
+      onClose={() => setDetailModalOpen(false)}
+      entry={entry}
+      statusLabel={bi('待处理', 'Pending', lang)}
+      lang={lang}
+    />
+    </>
   );
 };
 
@@ -605,7 +638,7 @@ export const ApprovalStackCard: React.FC<{
     return (
       <div
         data-testid="approval-batch-settled-row"
-        className="my-1.5 px-3.5 py-2 rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] inline-flex items-center gap-2 text-[13px] text-[var(--rok-text-secondary)] transition-all duration-[260ms] ease-[cubic-bezier(0.22,1,0.36,1)]"
+        className="my-1.5 px-3.5 py-2.5 rounded-[24px] rok-squircle bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] shadow-[0_4px_22px_rgba(0,0,0,0.035)] dark:shadow-none inline-flex items-center gap-2 text-[13px] text-[var(--rok-text-secondary)] transition-all duration-[260ms] ease-[cubic-bezier(0.22,1,0.36,1)]"
       >
         <ShieldAlert className="w-4 h-4 text-[var(--rok-success)]" />
         <span className="font-semibold text-[var(--rok-text-primary)]">

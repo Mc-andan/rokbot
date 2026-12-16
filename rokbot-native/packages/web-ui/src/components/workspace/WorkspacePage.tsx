@@ -317,11 +317,7 @@ export const WorkspacePage: React.FC = () => {
   }, [agents, openSettings, selectAgent, selectedAgentId, setNewBotOpen, setNewGroupOpen, setSearchOpen, setShortcutsOpen, toggleRightPanel, toggleSidebarCollapsed]);
 
   // Sidebar resize handle & Right Stage resize handle (enforcing min chat width 424px)
-  const effectiveSidebarWidth = sidebarCollapsed
-    ? 88
-    : sidebarWidth === 264
-      ? 272
-      : sidebarWidth;
+  const effectiveSidebarWidth = sidebarCollapsed ? 88 : sidebarWidth;
   const maxAllowedRightWidth = Math.max(300, width - effectiveSidebarWidth - 424);
   const clampedRightPanelWidth = Math.min(rightPanelWidth, maxAllowedRightWidth);
 
@@ -639,7 +635,7 @@ export const WorkspacePage: React.FC = () => {
           );
         })() : (
           <>
-            <div style={{ width: isExpanded ? effectiveSidebarWidth : sidebarCollapsed ? 88 : 272 }} className="h-full shrink-0">
+            <div style={{ width: isExpanded ? effectiveSidebarWidth : sidebarCollapsed ? 88 : 280 }} className="h-full shrink-0">
               <Sidebar />
             </div>
             {isExpanded && !sidebarCollapsed && (
@@ -680,7 +676,7 @@ export const WorkspacePage: React.FC = () => {
                 >
                   <div
                     data-testid="right-stage-pane"
-                    className="w-[360px] max-w-[90vw] h-full"
+                    className="w-[360px] max-w-[90vw] h-[calc(100%-16px)] m-2 rounded-[16px] border border-[var(--rok-border-subtle)] shadow-[var(--rok-shadow-popover)] overflow-hidden"
                     onClick={(e) => e.stopPropagation()}
                   >
                     {stageItem && rightPanelTab === 'stage' ? (

@@ -25,7 +25,7 @@
   --rok-glass-stroke: rgba(20, 20, 20, 0.09);
 }
 
-[data-theme="dark"] {
+:is([data-theme="dark"], .dark) {
   color-scheme: dark;
   --rok-bg-paper: #141414;
   --rok-bg-chrome: #1E1E1E;
@@ -52,7 +52,7 @@
 }
 
 [data-user-bubble="blue"],
-[data-theme="dark"][data-user-bubble="blue"] {
+:is([data-theme="dark"], .dark)[data-user-bubble="blue"] {
   --rok-user-bubble: #006CEB;
   --rok-user-bubble-text: #FFFFFF;
 }
@@ -88,7 +88,7 @@ body,
   box-shadow: 0 4px 20px rgba(28, 28, 28, 0.05);
 }
 
-[data-theme="dark"] .rok-header-pill {
+:is([data-theme="dark"], .dark) .rok-header-pill {
   background-color: rgba(30, 30, 36, 0.88);
   border: 1px solid rgba(255, 255, 255, 0.12);
   box-shadow: 0 4px 22px rgba(0, 0, 0, 0.07);
@@ -576,7 +576,7 @@ body,
   transition: background-color var(--rok-dur-fast) ease, transform var(--rok-dur-fast) ease;
 }
 
-[data-theme="dark"] .rok-circle-btn {
+:is([data-theme="dark"], .dark) .rok-circle-btn {
   box-shadow: 0 2px 10px rgba(0, 0, 0, 0.06);
 }
 
@@ -728,7 +728,7 @@ body,
   box-shadow: 0 8px 28px rgba(0, 0, 0, 0.08), 0 2px 8px rgba(0, 0, 0, 0.04);
 }
 
-[data-theme="dark"] .rok-pop-glass {
+:is([data-theme="dark"], .dark) .rok-pop-glass {
   box-shadow: 0 8px 28px rgba(0, 0, 0, 0.14), 0 2px 8px rgba(0, 0, 0, 0.07);
 }
 
@@ -1085,7 +1085,7 @@ body,
   --rok-radius-xxl: 28px;
 }
 
-[data-theme="dark"] {
+:is([data-theme="dark"], .dark) {
   --rok-surface-sidebar: #161618;
   --rok-surface-chrome: #1E1E20;
   --rok-surface-pane: #141416;
@@ -1156,7 +1156,7 @@ body,
   border-color: color-mix(in srgb, var(--rok-bot-accent, #5E5CE6) 24%, transparent);
 }
 
-[data-theme="dark"] .rok-bot-tint {
+:is([data-theme="dark"], .dark) .rok-bot-tint {
   background-color: color-mix(in srgb, var(--rok-bot-accent, #5E5CE6) 16%, var(--sand-transcript-bubble-agent-fill, #1E1E24));
   border-color: color-mix(in srgb, var(--rok-bot-accent, #5E5CE6) 30%, transparent);
 }

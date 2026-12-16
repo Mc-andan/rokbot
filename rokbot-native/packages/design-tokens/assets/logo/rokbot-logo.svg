@@ -1,22 +1,11 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
   <defs>
-    <!-- 3D High-Relief Pebble Spark warm porcelain ceramic tile -->
+    <!-- Pure Option C ("Pebble Spark") 3D warm porcelain ceramic tile (no concave ring) -->
     <linearGradient id="rokbot-tile" x1="220" y1="0" x2="820" y2="1024" gradientUnits="userSpaceOnUse">
       <stop offset="0%" stop-color="#faf7ef"/>
       <stop offset="55%" stop-color="#f3eee3"/>
       <stop offset="100%" stop-color="#e8e1d2"/>
     </linearGradient>
-    <!-- Concave porcelain dish shadow/catch-light -->
-    <linearGradient id="rokbot-dish" x1="260" y1="220" x2="780" y2="800" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#d8d0c0"/>
-      <stop offset="48%" stop-color="#eee8db"/>
-      <stop offset="100%" stop-color="#fbf9f2"/>
-    </linearGradient>
-    <radialGradient id="rokbot-dish-inner" cx="56%" cy="56%" r="54%">
-      <stop offset="0%" stop-color="#f7f3e9"/>
-      <stop offset="72%" stop-color="#ede7d9"/>
-      <stop offset="100%" stop-color="#dfd7c6"/>
-    </radialGradient>
     <!-- Directional pebble cast shadow -->
     <radialGradient id="rokbot-cast" cx="54%" cy="56%" r="50%">
       <stop offset="0%" stop-color="#171614" stop-opacity="0.34"/>
@@ -56,11 +45,7 @@
   <rect class="brand-tile-rim" x="10" y="10" width="1004" height="1004" rx="286" fill="none" stroke="#ffffff" stroke-opacity="0.88" stroke-width="10"/>
   <rect class="brand-tile-edge" x="2" y="2" width="1020" height="1020" rx="294" fill="none" stroke="#1f1e1b" stroke-opacity="0.11" stroke-width="4"/>
 
-  <!-- Concave recessed porcelain dish -->
-  <circle cx="512" cy="512" r="424" fill="url(#rokbot-dish)"/>
-  <circle cx="512" cy="512" r="392" fill="url(#rokbot-dish-inner)"/>
-
-  <g class="brand-glyph" transform="translate(512 516) scale(0.78) translate(-512 -512)">
+  <g class="brand-glyph" transform="translate(504 514) scale(0.86) translate(-512 -512)">
     <!-- Soft down-right cast shadow under obsidian pebble -->
     <ellipse cx="536" cy="552" rx="355" ry="355" fill="url(#rokbot-cast)"/>
     <!-- Raised sculpted obsidian pebble -->

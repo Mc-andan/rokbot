@@ -416,7 +416,7 @@ export const BotActivityRow: React.FC<BotActivityRowProps> = ({
         transform: fadingOut ? 'scale(0.92)' : 'scale(1)',
         transformOrigin: 'left center',
       }}
-      className="px-3 sm:px-5 py-1.5 flex items-center gap-2.5 select-none"
+      className="mx-auto w-full max-w-[800px] px-4 sm:px-6 py-1.5 flex items-center gap-2.5 select-none"
     >
       <button
         type="button"

@@ -21,7 +21,7 @@ import type { AppearanceMode } from '@/lib/theme';
 import { useRosterStore } from '@/stores/roster-store';
 import { dedupeAccountsByHostAndUser, useSessionStore } from '@/stores/session-store';
 import { navigateUrlForRoute, useUiStore } from '@/stores/ui-store';
-import { getDesktopBridge } from '@/transport/desktop-bridge';
+import { getDesktopBridge, isMacDesktopFrameless } from '@/transport/desktop-bridge';
 import { RokBotLivingAvatar } from '@/components/common/LivingAvatar';
 import { RokBotLivingLogo } from '@/components/common/LivingLogo';
 
@@ -311,13 +311,15 @@ export const LoginPage: React.FC = () => {
     { id: 'm-hero', shape: 'blob', color: '#1D7AFC', x: '74%', y: '67%', size: 136, rot: 6, dx: -7, dy: -5, dur: '7.4s', anim: 'rok-welcome-float-a', blur: 0, opacity: 1, hero: true },
   ] as const;
 
+  const framelessMac = isMacDesktopFrameless();
+
   return (
     <div
       data-testid="login-page"
       className={
         stage === 'welcome'
-          ? 'min-h-full w-full bg-[var(--rok-bg-paper)] text-[var(--rok-text-primary)] flex flex-col items-center justify-between px-6 py-6 relative overflow-hidden'
-          : 'min-h-full rok-login-backdrop text-[var(--rok-text-primary)] flex flex-col items-center justify-center px-4 py-8 relative'
+          ? `min-h-full w-full bg-[var(--rok-bg-paper)] text-[var(--rok-text-primary)] flex flex-col items-center justify-between px-6 pb-6 relative overflow-hidden ${framelessMac ? 'pt-11' : 'pt-6'}`
+          : `min-h-full rok-login-backdrop text-[var(--rok-text-primary)] flex flex-col items-center justify-center px-4 pb-8 relative ${framelessMac ? 'pt-12' : 'pt-8'}`
       }
     >
       {stage === 'welcome' && (
@@ -398,11 +400,11 @@ export const LoginPage: React.FC = () => {
 
       {/* Top utility bar */}
       <div
-        className={
+        className={`${framelessMac ? 'rok-titlebar-drag ' : ''}${
           stage === 'welcome'
             ? 'relative z-20 w-full max-w-[960px] flex items-center justify-between gap-2'
             : 'relative z-20 w-full max-w-[480px] flex items-center justify-between gap-2 mb-5'
-        }
+        }`}
       >
         <div className="flex items-center gap-2">
           {authenticated && activeAccount ? (

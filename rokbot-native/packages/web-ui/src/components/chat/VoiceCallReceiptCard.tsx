@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Loader2, Phone, Play, Square, X } from 'lucide-react';
+import { AudioLines, Loader2, Phone, Play, Square, X } from 'lucide-react';
 import type { TolerantTranscriptEntry, VoicePreference } from '@rokbot/protocol';
 import { bi, formatExactClock } from '@/lib/i18n';
 import {
@@ -332,30 +332,31 @@ export const VoiceCallReceiptCard: React.FC<{
 
   return (
     <>
-      {/* Compact centered VoiceCallReceiptBubble pill */}
+      {/* Compact centered VoiceCallReceiptBubble inline row (no border/shadow at rest) */}
       <div
         data-voice-call-receipt={receipt.callId}
         data-testid={`voice-call-receipt-${receipt.id}`}
-        className="my-2.5 flex justify-center"
+        className="my-2 flex justify-center"
       >
         <button
           type="button"
           data-testid={`voice-call-toggle-${receipt.id}`}
           onClick={() => setExpanded((v) => !v)}
           aria-expanded={expanded}
-          className={`inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-[var(--rok-bg-card)] border border-[var(--rok-border)] hover:bg-[var(--rok-bg-surface-2)]/70 shadow-xs text-[12.5px] cursor-pointer transition ${
+          className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[12px] bg-transparent hover:bg-[var(--rok-bg-surface-2)]/75 active:opacity-70 text-[13px] cursor-pointer transition ${
             isHighlighted ? 'ring-2 ring-[var(--rok-blue-accent)] rok-anchor-highlight' : ''
           }`}
         >
-          <span className="w-5 h-5 rounded-full bg-[var(--rok-success)]/15 text-[var(--rok-success)] flex items-center justify-center shrink-0">
-            <Phone className="w-3 h-3" />
+          <AudioLines className="w-3.5 h-3.5 text-[var(--rok-text-muted)] shrink-0" />
+          <span className="text-[var(--rok-text-secondary)]">
+            {receipt.durationMs > 0
+              ? bi('语音通话', 'Voice call', lang)
+              : bi('语音通话未接通', 'Voice call failed', lang)}
           </span>
-          <span className="font-semibold text-[var(--rok-text-primary)] tabular-nums">
-            {bi(`语音通话 · ${durationText}`, `Voice call · ${durationText}`, lang)}
-          </span>
-          {receipt.turns.length > 0 && (
-            <span className="text-[11.5px] text-[var(--rok-text-muted)] tabular-nums">
-              · {bi(`${receipt.turns.length} 条记录`, `${receipt.turns.length} turns`, lang)}
+          {receipt.durationMs > 0 && (
+            <span className="text-[var(--rok-text-muted)] tabular-nums">
+              {' · '}
+              {durationText}
             </span>
           )}
         </button>

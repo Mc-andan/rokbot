@@ -856,7 +856,7 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
           }}
           components={{
             Header: () => (
-              <div className="pt-[56px]">
+              <div className="pt-[64px]">
                 {loadingOlder && (
                   <div className="py-3 flex justify-center">
                     <Loader2 className="w-4 h-4 animate-spin text-[var(--rok-text-muted)]" />
@@ -864,14 +864,14 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
                 )}
               </div>
             ),
-            Footer: () => <div className="h-4" />,
+            Footer: () => <div className="h-8" />,
           }}
           itemContent={(virtIdx, item) => {
             const idx = virtIdx - firstItemIndex;
 
             if (item.kind === 'queued-divider') {
               return (
-                <div className="px-3 sm:px-5">
+                <div className="mx-auto w-full max-w-[800px] px-4 sm:px-6">
                   <div
                     data-testid="chat-queued-divider"
                     className="my-2.5 flex items-center gap-3 text-[11.5px] font-semibold uppercase tracking-wide text-[var(--rok-text-muted)]"
@@ -886,7 +886,7 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
 
             if (item.kind === 'approval-stack') {
               return (
-                <div className="px-3 sm:px-5">
+                <div className="mx-auto w-full max-w-[800px] px-4 sm:px-6">
                   <ApprovalStackCard agentId={agentId} approvals={item.approvals} />
                 </div>
               );
@@ -895,7 +895,7 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
             if (item.kind === 'optimistic') {
               const opt = item.message;
               return (
-                <div className="px-3 sm:px-5">
+                <div className="mx-auto w-full max-w-[800px] px-4 sm:px-6">
                   <div
                     data-testid={`optimistic-msg-${opt.clientNonce}`}
                     className="flex flex-col items-end my-1.5"
@@ -927,7 +927,7 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
             if (item.kind === 'outbox') {
               const outboxItem = item.item;
               return (
-                <div className="px-3 sm:px-5">
+                <div className="mx-auto w-full max-w-[800px] px-4 sm:px-6">
                   <div
                     data-testid={`outbox-msg-${outboxItem.clientNonce}`}
                     className="flex flex-col items-end my-1.5"
@@ -1058,7 +1058,7 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
             }
 
             return (
-              <div className="px-3 sm:px-5 mx-auto w-full max-w-[684px]">
+              <div className="mx-auto w-full max-w-[800px] px-4 sm:px-6">
                 {showTimeDivider && (
                   <div className="my-3 text-center text-[12.5px] text-[var(--rok-text-muted)]">
                     {formatChatDividerTime(curTs, lang, timeZone)}
@@ -1157,7 +1157,9 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
               behavior: 'smooth',
             });
           }}
-          className="absolute bottom-3 right-4 h-9 px-3.5 rounded-full bg-[var(--rok-bg-card)] border border-[var(--rok-border)] shadow-lg flex items-center gap-1.5 text-[13px] font-semibold cursor-pointer hover:bg-[var(--rok-bg-surface-2)] transition"
+          className={`absolute bottom-3 left-1/2 -translate-x-1/2 z-20 rounded-full bg-[var(--rok-bg-card)]/95 backdrop-blur-md border border-[var(--rok-border-subtle)] shadow-[0_6px_20px_rgba(0,0,0,0.08)] flex items-center justify-center text-[13px] font-semibold cursor-pointer hover:bg-[var(--rok-bg-surface-2)] transition ${
+            unviewedArrivalIds.length > 0 ? 'h-9 px-3.5 gap-1.5' : 'w-9 h-9 p-0'
+          }`}
         >
           <ArrowDown className="w-4 h-4 text-[var(--rok-blue-accent)]" />
           {unviewedArrivalIds.length > 0 && (

@@ -103,6 +103,9 @@ import dev.rokbot.app.data.repo.GroupedAgents
 import dev.rokbot.app.data.repo.HomeGroupKey
 import dev.rokbot.app.data.repo.HomeUiState
 import dev.rokbot.app.data.repo.TranscriptNormalizer
+import dev.rokbot.app.ui.chat.LocalVoiceCallController
+import dev.rokbot.app.ui.chat.MinimizedCallTopBarButton
+import dev.rokbot.app.ui.chat.VoiceCallSessionController
 import dev.rokbot.app.ui.components.*
 import dev.rokbot.app.ui.pairing.PairingScreen
 import dev.rokbot.app.ui.settings.ModelSettingsSubpage
@@ -346,6 +349,7 @@ fun HomeScreen(
     var isPullRefreshing by remember { mutableStateOf(false) }
     var snackbarMessage by remember { mutableStateOf<String?>(null) }
     var activeToast by remember { mutableStateOf<Toast?>(null) }
+    val voiceCallController = LocalVoiceCallController.current
 
     // Full-screen in-place Search state (rememberSaveable + hoisted scroll/snapshot so Back from Chat preserves query & scroll)
     var isSearchActive by rememberSaveable { mutableStateOf(false) }
@@ -1067,6 +1071,14 @@ fun HomeScreen(
                         state = state,
                         hasAppUpdate = hasAppUpdate,
                         failedSendsCount = totalFailedSends,
+                        voiceCallController = voiceCallController,
+                        onOpenActiveCall = {
+                            val callAgentId = voiceCallController?.activeAgent?.id
+                            if (!callAgentId.isNullOrBlank()) {
+                                onOpenChat(callAgentId)
+                            }
+                            voiceCallController?.expandSheet()
+                        },
                         onAvatarClick = {
                             rbHaptics.tick()
                             onOpenSettings()
@@ -1785,6 +1797,8 @@ private fun HomeTopBar(
     state: HomeUiState,
     hasAppUpdate: Boolean,
     failedSendsCount: Int,
+    voiceCallController: VoiceCallSessionController? = null,
+    onOpenActiveCall: () -> Unit = {},
     onAvatarClick: () -> Unit,
     onAvatarLongClick: () -> Unit,
     onFailuresClick: () -> Unit,
@@ -1860,6 +1874,16 @@ private fun HomeTopBar(
         }
 
         Spacer(Modifier.weight(1f))
+
+        if (voiceCallController != null && voiceCallController.shouldShowMinimizedButton()) {
+            MinimizedCallTopBarButton(
+                elapsedSec = voiceCallController.elapsedSec,
+                phase = voiceCallController.phase,
+                isMuted = voiceCallController.isMuted,
+                onClick = onOpenActiveCall
+            )
+            Spacer(Modifier.width(6.dp))
+        }
 
         if (failedSendsCount > 0) {
             CircleIconButton(

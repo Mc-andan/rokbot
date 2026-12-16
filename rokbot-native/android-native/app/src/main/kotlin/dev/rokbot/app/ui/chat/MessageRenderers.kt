@@ -285,7 +285,8 @@ fun MessageBubbleView(
     isSameRunAsNext: Boolean = false,
     showLinkPreviews: Boolean = true,
     attributionPeersOverride: List<AgentCommPeer>? = null,
-    suppressAttribution: Boolean = false
+    suppressAttribution: Boolean = false,
+    isLiftPreview: Boolean = false
 ) {
     val colors = RokBotPalette
     val sand = RokBotSandTokens
@@ -308,7 +309,7 @@ fun MessageBubbleView(
             ?: item.author?.name?.takeIf { it.isNotBlank() }
     }
 
-    val renderGroupAvatarGutter = (showGroupAuthor || isGroupChat) && !item.isUser
+    val renderGroupAvatarGutter = !isLiftPreview && (showGroupAuthor || isGroupChat) && !item.isUser
     val sendingAlpha = if (item.localStatus == "sending" || item.localStatus == "queued") 0.65f else 1f
     val bubbleShape = remember(item.isUser, isSameRunAsPrev, isSameRunAsNext) {
         computeBubbleShape(item.isUser, isSameRunAsPrev, isSameRunAsNext)
@@ -365,7 +366,7 @@ fun MessageBubbleView(
                     else -> emptyList()
                 }
             }
-            if (resolvedAttributionPeers.isNotEmpty()) {
+            if (!isLiftPreview && resolvedAttributionPeers.isNotEmpty()) {
                 AgentCommEventRow(
                     peers = resolvedAttributionPeers,
                     allAgents = allAgents,
@@ -380,7 +381,7 @@ fun MessageBubbleView(
             }
 
             // Muted / author-tinted sender name ONLY on first bubble of run (`!isSameRunAsPrev`)
-            val shouldRenderAuthorName = showGroupAuthor && !isSameRunAsPrev && !item.isUser && !authorDisplayName.isNullOrBlank()
+            val shouldRenderAuthorName = !isLiftPreview && showGroupAuthor && !isSameRunAsPrev && !item.isUser && !authorDisplayName.isNullOrBlank()
             if (shouldRenderAuthorName) {
                 Text(
                     text = authorDisplayName!!,
@@ -463,14 +464,14 @@ fun MessageBubbleView(
                 ) {
                     val gutterGatedMax = (maxWidth - 44.dp).coerceAtLeast(180.dp)
                     val ninetyPctMax = maxWidth * 0.90f
-                    val bubbleMaxWidth = minOf(gutterGatedMax, ninetyPctMax)
+                    val bubbleMaxWidth = if (isLiftPreview) maxWidth else minOf(gutterGatedMax, ninetyPctMax)
 
                     Column(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalAlignment = if (item.isUser) Alignment.End else Alignment.Start
                     ) {
                         // ReplyQuote OUTSIDE above bubble (4.dp gap, 252.dp maxWidth)
-                        if (hasQuote) {
+                        if (!isLiftPreview && hasQuote) {
                             ReplyQuotePill(
                                 author = quotedAuthor,
                                 excerpt = quotedPreview!!,
@@ -722,7 +723,7 @@ fun MessageBubbleView(
                             )
                         }
 
-                        if (item.reactions.isNotEmpty()) {
+                        if (!isLiftPreview && item.reactions.isNotEmpty()) {
                             MessageReactionBar(
                                 reactions = item.reactions,
                                 currentUserId = currentUserId,
@@ -732,7 +733,7 @@ fun MessageBubbleView(
                             )
                         }
 
-                        if (item.replyCount > 0) {
+                        if (!isLiftPreview && item.replyCount > 0) {
                             Spacer(Modifier.height(4.dp))
                             Surface(
                                 shape = RoundedCornerShape(RokBotRadius.pill),

@@ -49,6 +49,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -99,6 +100,8 @@ import dev.rokbot.app.ui.components.SquircleShape
 import dev.rokbot.app.ui.components.SquircleSheetShape
 import dev.rokbot.app.ui.components.dampedFloatSpring
 import dev.rokbot.app.ui.components.rememberRokBotHaptics
+import dev.rokbot.app.ui.components.rokBotPressScale
+import dev.rokbot.app.ui.components.rokBotSoftShadow
 import dev.rokbot.app.ui.theme.LocalIsChinese
 import dev.rokbot.app.ui.theme.RokBotPalette
 import dev.rokbot.app.ui.theme.tr
@@ -487,6 +490,9 @@ class VoiceCallSessionController {
     val hasActiveCall: Boolean
         get() = activeAgent != null
 
+    fun shouldShowMinimizedButton(): Boolean =
+        hasActiveCall && !isSheetVisible && phase != VoiceCallPhase.ENDING
+
     fun isCallActiveFor(agentId: String): Boolean =
         activeAgent?.id == agentId && phase != VoiceCallPhase.ENDING
 
@@ -762,6 +768,70 @@ fun VoiceCallIsland(
 }
 
 @Composable
+fun MinimizedCallTopBarButton(
+    elapsedSec: Int,
+    phase: VoiceCallPhase,
+    isMuted: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val haptics = rememberRokBotHaptics()
+    val interaction = remember { MutableInteractionSource() }
+    val bgColor = when (phase) {
+        VoiceCallPhase.FAILED -> Color(0xFFDC2626)
+        VoiceCallPhase.RECONNECTING -> Color(0xFFD97706)
+        else -> Color(0xFF16A34A)
+    }
+    val borderColor = when (phase) {
+        VoiceCallPhase.FAILED -> Color(0xFFF87171)
+        VoiceCallPhase.RECONNECTING -> Color(0xFFFBBF24)
+        else -> Color(0xFF4ADE80)
+    }
+    val labelText = if (phase == VoiceCallPhase.CONNECTING && elapsedSec <= 0) {
+        "…"
+    } else {
+        "%02d:%02d".format(elapsedSec / 60, elapsedSec % 60)
+    }
+    Surface(
+        onClick = {
+            haptics.tick()
+            onClick()
+        },
+        interactionSource = interaction,
+        shape = CircleShape,
+        color = bgColor,
+        border = BorderStroke(1.dp, borderColor),
+        shadowElevation = 0.dp,
+        tonalElevation = 0.dp,
+        modifier = modifier
+            .height(RokBotSize.circleButton)
+            .rokBotPressScale(pressedScale = 0.95f, interactionSource = interaction)
+            .rokBotSoftShadow(shapeRadiusDp = 20.dp)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 11.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Icon(
+                imageVector = if (isMuted) Icons.Rounded.MicOff else Icons.Rounded.Call,
+                contentDescription = tr("回到通话", "Return to call"),
+                tint = Color.White,
+                modifier = Modifier.size(15.dp)
+            )
+            Text(
+                text = labelText,
+                color = Color.White,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                style = TextStyle(fontFeatureSettings = "tnum")
+            )
+        }
+    }
+}
+
+@Composable
 fun HiddenCallButton(
     elapsedSec: Int,
     agentName: String?,
@@ -770,17 +840,11 @@ fun HiddenCallButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    VoiceCallIsland(
-        agent = AgentSummary(id = agentName ?: "bot", name = agentName ?: "Bot"),
-        allAgents = emptyList(),
-        gatewayUrl = null,
+    MinimizedCallTopBarButton(
         elapsedSec = elapsedSec,
         phase = VoiceCallPhase.LIVE,
-        activity = activity,
         isMuted = isMuted,
-        onToggleMute = onClick,
-        onExpand = onClick,
-        onHangup = onClick,
+        onClick = onClick,
         modifier = modifier
     )
 }
@@ -852,26 +916,6 @@ fun VoiceCallSessionHost(
                 onMinimize = { controller.minimizeSheet() },
                 onExpand = { controller.expandSheet() },
                 onDismiss = { controller.clearSession() }
-            )
-        }
-
-        if (!controller.isSheetVisible && controller.phase != VoiceCallPhase.ENDING) {
-            val topOffset = if (isOnChatOrDetailRoute) 58.dp else 10.dp
-            VoiceCallIsland(
-                agent = agent,
-                allAgents = controller.allAgents,
-                gatewayUrl = controller.gatewayUrl,
-                elapsedSec = controller.elapsedSec,
-                phase = controller.phase,
-                activity = controller.activity,
-                isMuted = controller.isMuted,
-                onToggleMute = { controller.toggleMute() },
-                onExpand = { controller.expandSheet() },
-                onHangup = { controller.hangup() },
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .statusBarsPadding()
-                    .padding(top = topOffset)
             )
         }
     }

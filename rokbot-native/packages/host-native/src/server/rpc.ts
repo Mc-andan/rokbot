@@ -515,9 +515,15 @@ export class RpcRouter {
         const rec = this.deps.auth.assertAgentAccess(auth, id);
         const unread = optBool(args, 'unread', method);
         if (unread === undefined) throw badRequest(`${method}: args.unread: must be boolean`);
+        const tailNewestTs = this.deps.db.getTranscriptTail(id, undefined, 24).entries.reduce(
+          (max, e) => Math.max(max, typeof e.timestampMs === 'number' ? e.timestampMs : 0),
+          0,
+        );
+        const safeViewedAt = Math.max(Date.now(), rec.lastActivityAtMs ?? 0, tailNewestTs);
         const updated = this.deps.db.updateAgentFields(id, {
           hasUnread: unread,
           unreadCount: unread ? Math.max(1, rec.unreadCount) : 0,
+          ...(!unread ? { lastViewedAtMs: safeViewedAt } : {}),
         })!;
         this.deps.bus.publish('agent-upserted', { activeAgentId: id, agent: this.deps.db.toAgentSummary(updated, slim) }, { ownerUserId: updated.ownerUserId, agentId: id });
         return null;
@@ -557,11 +563,16 @@ export class RpcRouter {
 
       case 'markAgentRead': {
         const id = str(args, 'id', method, { min: 1 });
-        this.deps.auth.assertAgentAccess(auth, id);
+        const rec = this.deps.auth.assertAgentAccess(auth, id);
+        const tailNewestTs = this.deps.db.getTranscriptTail(id, undefined, 24).entries.reduce(
+          (max, e) => Math.max(max, typeof e.timestampMs === 'number' ? e.timestampMs : 0),
+          0,
+        );
+        const safeViewedAt = Math.max(Date.now(), rec.lastActivityAtMs ?? 0, tailNewestTs);
         const updated = this.deps.db.updateAgentFields(id, {
           hasUnread: false,
           unreadCount: 0,
-          lastViewedAtMs: Date.now(),
+          lastViewedAtMs: safeViewedAt,
         })!;
         this.deps.bus.publish(
           'agent-upserted',
@@ -573,8 +584,13 @@ export class RpcRouter {
 
       case 'markAgentViewed': {
         const id = str(args, 'id', method, { min: 1 });
-        this.deps.auth.assertAgentAccess(auth, id);
-        this.deps.db.updateAgentFields(id, { lastViewedAtMs: Date.now() });
+        const rec = this.deps.auth.assertAgentAccess(auth, id);
+        const tailNewestTs = this.deps.db.getTranscriptTail(id, undefined, 24).entries.reduce(
+          (max, e) => Math.max(max, typeof e.timestampMs === 'number' ? e.timestampMs : 0),
+          0,
+        );
+        const safeViewedAt = Math.max(Date.now(), rec.lastActivityAtMs ?? 0, tailNewestTs);
+        this.deps.db.updateAgentFields(id, { lastViewedAtMs: safeViewedAt });
         return null;
       }
 

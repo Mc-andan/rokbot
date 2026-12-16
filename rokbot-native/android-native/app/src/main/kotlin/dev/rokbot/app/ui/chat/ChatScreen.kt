@@ -2517,7 +2517,6 @@ fun ChatScreen(
                     val isTopBarFloating = !isMultiSelect
                     val floatingTopInset = (if (isTopBarFloating) statusBarTop + 58.dp else 0.dp) +
                         (if (isTopBarFloating && showFindBar) 56.dp else 0.dp) +
-                        (if (isTopBarFloating && voiceCallController != null && voiceCallController.hasActiveCall && !voiceCallController.isSheetVisible) 84.dp else 0.dp) +
                         (if (isTopBarFloating && ttsState != null) 42.dp else 0.dp)
 
                     @Composable
@@ -2540,6 +2539,14 @@ fun ChatScreen(
                                 onBack = onBack,
                                 onOpenDetail = { onOpenBotDetail(agentId) },
                                 isVoiceCallActive = isVoiceCallActiveHere,
+                                voiceCallController = voiceCallController,
+                                onOpenMinimizedCall = {
+                                    val callAgentId = voiceCallController?.activeAgent?.id
+                                    if (!callAgentId.isNullOrBlank() && callAgentId != agentId) {
+                                        onOpenBotChat(callAgentId)
+                                    }
+                                    voiceCallController?.expandSheet()
+                                },
                                 onOpenVoiceCall = {
                                     RokBotHaptics.tick(hostView)
                                     openVoiceCall()
@@ -2975,13 +2982,29 @@ fun ChatScreen(
                                                     },
                                                     canLongPress = overlayActionsFor(row.item).isNotEmpty() || isReactable(row.item),
                                                     onLongPress = { bounds ->
+                                                        val targetShape = when (val chatItem = row.item) {
+                                                            is NormalizedChatItem.MessageBubble -> {
+                                                                val isVoiceMemoOnly = !chatItem.isUser && chatItem.voiceMemo &&
+                                                                    chatItem.attachments.none { isImageAttachment(it) }
+                                                                if (isVoiceMemoOnly) RoundedCornerShape(22.dp)
+                                                                else computeBubbleShape(chatItem.isUser, row.isSameRunAsPrev, row.isSameRunAsNext)
+                                                            }
+                                                            is NormalizedChatItem.UserAttachmentTile -> {
+                                                                if (chatItem.voiceMemo) RoundedCornerShape(22.dp)
+                                                                else RoundedCornerShape(18.dp)
+                                                            }
+                                                            else -> RoundedCornerShape(20.dp)
+                                                        }
                                                         longPressTarget = LongPressTarget(
                                                             itemKey = row.item.key,
                                                             entryId = row.item.entryId,
                                                             isUser = (row.item as? NormalizedChatItem.MessageBubble)?.isUser
                                                                 ?: (row.item is NormalizedChatItem.UserAttachmentTile),
                                                             screenBounds = bounds,
-                                                            reactable = isReactable(row.item)
+                                                            reactable = isReactable(row.item),
+                                                            bubbleShape = targetShape,
+                                                            isSameRunAsPrev = row.isSameRunAsPrev,
+                                                            isSameRunAsNext = row.isSameRunAsNext
                                                         )
                                                     },
                                                     onSwipeQuote = {
@@ -3121,31 +3144,6 @@ fun ChatScreen(
                             )
                         }
 
-                        // Jump-to-bottom + "N 条新消息" BackUnreadButton (180ms/160ms scale 0.9f <-> 1.0f)
-                        ChatJumpToBottomFab(
-                            listState = listState,
-                            jumpThresholdPx = jumpThresholdPx,
-                            arrivalCount = unviewedArrivalIds.size,
-                            unreadCount = agent.unreadCount,
-                            isMultiSelect = isMultiSelect,
-                            isZh = isZh,
-                            onJumpToFirstArrival = {
-                                val firstArrivalId = unviewedArrivalIds.firstOrNull()
-                                unviewedArrivalIds.clear()
-                                if (firstArrivalId != null) {
-                                    scope.launch { jumpToEntry(firstArrivalId, pulseHighlight = true) }
-                                }
-                            },
-                            onJumpToBottom = {
-                                scrollMode = ChatScrollMode.PINNED_BOTTOM
-                                unviewedArrivalIds.clear()
-                                scope.launch { listState.animateScrollToItem(0) }
-                            },
-                            modifier = Modifier
-                                .align(Alignment.BottomEnd)
-                                .padding(16.dp)
-                        )
-
                         // Floating Task Progress Popover anchored beneath ChatTopBar
                         if (showTaskProgressPopover) {
                             Box(
@@ -3196,33 +3194,27 @@ fun ChatScreen(
                             )
                         }
 
-                        // PaperFade: 100% opaque bgPaper header plate (58.dp) + 28.dp vertical alpha ramp (zero RenderEffect blur)
+                        // Immersive translucent PaperFade gradient header (messages scroll behind status bar & floating pills)
                         if (isTopBarFloating) {
-                            Column(
+                            val headerFadeHeight = statusBarTop + 74.dp +
+                                (if (showFindBar) 56.dp else 0.dp) +
+                                (if (ttsState != null) 42.dp else 0.dp)
+                            Box(
                                 modifier = Modifier
                                     .align(Alignment.TopCenter)
                                     .fillMaxWidth()
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(statusBarTop + 58.dp)
-                                        .background(colors.bgPaper)
-                                )
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(28.dp)
-                                        .background(
-                                            Brush.verticalGradient(
-                                                colorStops = arrayOf(
-                                                    0f to colors.bgPaper,
-                                                    1f to Color.Transparent
-                                                )
+                                    .height(headerFadeHeight)
+                                    .background(
+                                        Brush.verticalGradient(
+                                            colorStops = arrayOf(
+                                                0.0f to colors.bgPaper.copy(alpha = 0.88f),
+                                                0.42f to colors.bgPaper.copy(alpha = 0.52f),
+                                                0.78f to colors.bgPaper.copy(alpha = 0.14f),
+                                                1.0f to Color.Transparent
                                             )
                                         )
-                                )
-                            }
+                                    )
+                            )
 
                             Column(
                                 modifier = Modifier
@@ -3234,16 +3226,44 @@ fun ChatScreen(
                             }
                         }
 
-                        // Zero-jitter floating overlay host anchored 2.dp above composer top (`zIndex = 4f`)
-                        if (!isMultiSelect) {
-                            ComposerFloatingOverlayHost(
-                                state = composerFloatingOverlayState,
-                                modifier = Modifier
-                                    .align(Alignment.BottomCenter)
-                                    .padding(horizontal = 12.dp)
-                                    .padding(bottom = 2.dp)
-                                    .zIndex(4f)
+                        // Centered jump-to-bottom FAB stacked cleanly above suggestion/mention overlay (`zIndex = 4f`)
+                        Column(
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .fillMaxWidth()
+                                .zIndex(4f),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            ChatJumpToBottomFab(
+                                listState = listState,
+                                jumpThresholdPx = jumpThresholdPx,
+                                arrivalCount = unviewedArrivalIds.size,
+                                unreadCount = agent.unreadCount,
+                                isMultiSelect = isMultiSelect,
+                                isZh = isZh,
+                                onJumpToFirstArrival = {
+                                    val firstArrivalId = unviewedArrivalIds.firstOrNull()
+                                    unviewedArrivalIds.clear()
+                                    if (firstArrivalId != null) {
+                                        scope.launch { jumpToEntry(firstArrivalId, pulseHighlight = true) }
+                                    }
+                                },
+                                onJumpToBottom = {
+                                    scrollMode = ChatScrollMode.PINNED_BOTTOM
+                                    unviewedArrivalIds.clear()
+                                    scope.launch { listState.animateScrollToItem(0) }
+                                },
+                                modifier = Modifier.padding(bottom = 10.dp)
                             )
+                            if (!isMultiSelect) {
+                                ComposerFloatingOverlayHost(
+                                    state = composerFloatingOverlayState,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp)
+                                        .padding(bottom = 2.dp)
+                                )
+                            }
                         }
                     }
 
@@ -3681,7 +3701,11 @@ fun ChatScreen(
                             onRetryTurn = {},
                             onOpenImage = {},
                             onOpenComputer = {},
-                            showLinkPreviews = false
+                            showLinkPreviews = false,
+                            isSameRunAsPrev = target.isSameRunAsPrev,
+                            isSameRunAsNext = target.isSameRunAsNext,
+                            suppressAttribution = true,
+                            isLiftPreview = true
                         )
                     }
                     }
@@ -4203,6 +4227,8 @@ private fun ChatTopBar(
     onBack: () -> Unit,
     onOpenDetail: () -> Unit,
     isVoiceCallActive: Boolean = false,
+    voiceCallController: VoiceCallSessionController? = null,
+    onOpenMinimizedCall: () -> Unit = {},
     onOpenVoiceCall: () -> Unit
 ) {
     val colors = RokBotPalette
@@ -4495,8 +4521,16 @@ private fun ChatTopBar(
             }
         }
 
-        // Right control: frosted 40dp Voice Call handset button in 1:1 chats
-        if (!agent.isGroup) {
+        // Right control: compact green call-duration pill when minimized, else frosted 40dp handset in 1:1 chats
+        if (voiceCallController != null && voiceCallController.shouldShowMinimizedButton()) {
+            Spacer(Modifier.width(6.dp))
+            MinimizedCallTopBarButton(
+                elapsedSec = voiceCallController.elapsedSec,
+                phase = voiceCallController.phase,
+                isMuted = voiceCallController.isMuted,
+                onClick = onOpenMinimizedCall
+            )
+        } else if (!agent.isGroup) {
             Spacer(Modifier.width(6.dp))
             val callInteraction = remember { MutableInteractionSource() }
             Surface(
@@ -6024,7 +6058,8 @@ private fun TranscriptItemBody(
     isSameRunAsPrev: Boolean = false,
     isSameRunAsNext: Boolean = false,
     attributionPeersOverride: List<AgentCommPeer>? = null,
-    suppressAttribution: Boolean = false
+    suppressAttribution: Boolean = false,
+    isLiftPreview: Boolean = false
 ) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -6058,7 +6093,8 @@ private fun TranscriptItemBody(
             isSameRunAsPrev = isSameRunAsPrev,
             isSameRunAsNext = isSameRunAsNext,
             attributionPeersOverride = attributionPeersOverride,
-            suppressAttribution = suppressAttribution
+            suppressAttribution = suppressAttribution,
+            isLiftPreview = isLiftPreview
         )
         is NormalizedChatItem.UserAttachmentTile -> UserAttachmentTileView(
             item = item,

@@ -1,0 +1,107 @@
+package dev.rokbot.app
+
+import dev.rokbot.app.data.model.AgentSummary
+import dev.rokbot.app.data.repo.HomeGroupKey
+import dev.rokbot.app.data.repo.TranscriptNormalizer
+import dev.rokbot.app.data.repo.sanitizeAgentReadState
+import dev.rokbot.app.ui.chat.VoiceCallPhase
+import dev.rokbot.app.ui.chat.VoiceCallSessionController
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+class R27UxPolishUnitTest {
+
+    @Test
+    fun sanitizeAgentReadState_clearsActiveAndWatermarkedAgentsAndRespectsExplicitUnread() {
+        val base = AgentSummary(
+            id = "bot-a",
+            name = "Bot A",
+            hasUnread = true,
+            unreadCount = 3,
+            lastMessageAt = 1_000L,
+            lastViewedAt = 500L,
+            lastMessageId = "msg-1"
+        )
+
+        // Active chat is always cleared to read unless explicitly marked unread
+        val activeCleaned = sanitizeAgentReadState(
+            ag = base,
+            activeId = "bot-a",
+            explicitUnread = emptySet(),
+            watermarks = emptyMap(),
+            nowMs = 2_000L
+        )
+        assertFalse(activeCleaned.hasUnread)
+        assertEquals(0, activeCleaned.unreadCount)
+        assertEquals(2_000L, activeCleaned.lastViewedAt)
+        assertEquals(HomeGroupKey.READ, TranscriptNormalizer.classifyGroup(activeCleaned))
+
+        // Closed chat with stale Host snapshot behind watermark stays READ
+        val watermarkedCleaned = sanitizeAgentReadState(
+            ag = base,
+            activeId = null,
+            explicitUnread = emptySet(),
+            watermarks = mapOf("bot-a" to 1_500L),
+            nowMs = 2_000L
+        )
+        assertFalse(watermarkedCleaned.hasUnread)
+        assertEquals(0, watermarkedCleaned.unreadCount)
+        assertEquals(1_500L, watermarkedCleaned.lastViewedAt)
+        assertEquals(HomeGroupKey.READ, TranscriptNormalizer.classifyGroup(watermarkedCleaned))
+
+        // Newer message strictly after watermark IS allowed to mark unread
+        val newerMsg = base.copy(lastMessageAt = 2_500L)
+        val newerResult = sanitizeAgentReadState(
+            ag = newerMsg,
+            activeId = null,
+            explicitUnread = emptySet(),
+            watermarks = mapOf("bot-a" to 1_500L),
+            nowMs = 3_000L
+        )
+        assertTrue(newerResult.hasUnread)
+        assertEquals(3, newerResult.unreadCount)
+        assertEquals(HomeGroupKey.UNREAD, TranscriptNormalizer.classifyGroup(newerResult))
+
+        // Explicit manual unread is preserved even when active
+        val explicitResult = sanitizeAgentReadState(
+            ag = base,
+            activeId = "bot-a",
+            explicitUnread = setOf("bot-a"),
+            watermarks = mapOf("bot-a" to 5_000L),
+            nowMs = 6_000L
+        )
+        assertTrue(explicitResult.hasUnread)
+        assertEquals(3, explicitResult.unreadCount)
+    }
+
+    @Test
+    fun voiceCallController_shouldShowMinimizedButtonTransitions() {
+        val controller = VoiceCallSessionController()
+        val bot = AgentSummary(id = "main", name = "RokBot")
+
+        assertFalse(controller.shouldShowMinimizedButton())
+
+        controller.startOrExpandCall(bot, listOf(bot), "http://127.0.0.1:18990")
+        assertFalse(controller.shouldShowMinimizedButton())
+
+        controller.minimizeSheet()
+        assertTrue(controller.shouldShowMinimizedButton())
+
+        controller.expandSheet()
+        assertFalse(controller.shouldShowMinimizedButton())
+
+        controller.minimizeSheet()
+        controller.phase = VoiceCallPhase.ENDING
+        assertFalse(controller.shouldShowMinimizedButton())
+
+        controller.clearSession()
+        assertFalse(controller.shouldShowMinimizedButton())
+    }
+}

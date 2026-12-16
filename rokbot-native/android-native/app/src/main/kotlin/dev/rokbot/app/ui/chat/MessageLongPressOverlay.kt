@@ -44,6 +44,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
@@ -246,7 +247,10 @@ data class LongPressTarget(
     val entryId: String,
     val isUser: Boolean,
     val screenBounds: Rect,
-    val reactable: Boolean
+    val reactable: Boolean,
+    val bubbleShape: RoundedCornerShape = RoundedCornerShape(20.dp),
+    val isSameRunAsPrev: Boolean = false,
+    val isSameRunAsNext: Boolean = false
 )
 
 data class OverlayAction(
@@ -313,9 +317,9 @@ fun MessageLongPressOverlay(
     )
     val liftScale by animateFloatAsState(
         targetValue = when {
-            !entered -> if (reducedMotion) 1f else 0.94f
-            exiting -> if (reducedMotion) 1f else 0.96f
-            else -> 1.10f
+            !entered -> if (reducedMotion) 1f else 0.96f
+            exiting -> if (reducedMotion) 1f else 0.98f
+            else -> 1.03f
         },
         animationSpec = if (reducedMotion) snap() else if (exiting) exitSpring else enterSpring,
         label = "overlay_lift"
@@ -483,80 +487,95 @@ fun MessageLongPressOverlay(
                                 scaleX = liftScale
                                 scaleY = liftScale
                                 transformOrigin = TransformOrigin(if (target.isUser) 1f else 0f, 0.5f)
-                                compositingStrategy = CompositingStrategy.Offscreen
                             }
-                            .rokBotSoftShadow(
-                                shapeRadiusDp = 20.dp,
-                                offsetY = 4.dp,
-                                blurRadius = 17.dp,
-                                alpha = 0.20f
+                            .shadow(
+                                elevation = (12.dp * veilProgress).coerceAtLeast(0.dp),
+                                shape = target.bubbleShape,
+                                clip = false,
+                                ambientColor = Color.Black.copy(alpha = if (colors.isDark) 0.42f else 0.14f),
+                                spotColor = Color.Black.copy(alpha = if (colors.isDark) 0.52f else 0.18f)
                             )
-                            .clip(RoundedCornerShape(20.dp))
-                            .drawWithContent {
-                                drawContent()
-                                val remainingPx = (bubbleScrollState.maxValue - bubbleScrollState.value).toFloat()
-                                if (bubbleScrollState.maxValue > 0 && remainingPx > 0f) {
-                                    // Softly fade out the fade itself as scroll reaches the bottom
-                                    val edgeFactor = (remainingPx / 16.dp.toPx()).coerceIn(0f, 1f)
-                                    val fadePx = 36.dp.toPx().coerceAtMost(size.height * 0.35f)
-                                    val startY = (size.height - fadePx).coerceAtLeast(0f)
-                                    drawRect(
-                                        brush = Brush.verticalGradient(
-                                            0.0f to Color.Transparent,
-                                            0.38f to bubbleFillColor.copy(alpha = 0.35f * edgeFactor),
-                                            0.72f to bubbleFillColor.copy(alpha = 0.78f * edgeFactor),
-                                            1.0f to bubbleFillColor.copy(alpha = edgeFactor),
-                                            startY = startY,
-                                            endY = size.height
-                                        ),
-                                        topLeft = Offset(0f, startY),
-                                        size = Size(size.width, fadePx),
-                                        blendMode = BlendMode.SrcAtop
-                                    )
-                                }
-                            }
-                            .pointerInput(target.itemKey, actions) {
-                                val touchSlopSq = viewConfiguration.touchSlop * viewConfiguration.touchSlop
-                                awaitEachGesture {
-                                    val down = awaitFirstDown(requireUnconsumed = false)
-                                    var movedTooFar = false
-                                    var triggered = false
-                                    val timerJob = scope.launch {
-                                        delay(320L)
-                                        if (!movedTooFar && !exiting) {
-                                            triggered = true
-                                            RokBotHaptics.confirm(view)
-                                            close(immediate = true) { onAction("select_text") }
-                                        }
-                                    }
-                                    try {
-                                        while (true) {
-                                            val event = awaitPointerEvent()
-                                            val ch = event.changes.firstOrNull { it.id == down.id } ?: break
-                                            if (!ch.pressed) break
-                                            val delta = ch.position - down.position
-                                            if (delta.x * delta.x + delta.y * delta.y > touchSlopSq) {
-                                                movedTooFar = true
-                                                timerJob.cancel()
-                                            }
-                                            if (triggered) break
-                                        }
-                                    } finally {
-                                        timerJob.cancel()
-                                    }
-                                }
-                            }
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null
-                            ) { /* swallow taps on lifted preview */ }
                     ) {
                         Box(
-                            modifier = Modifier
+                            Modifier
                                 .fillMaxWidth()
-                                .verticalScroll(bubbleScrollState)
+                                .clip(target.bubbleShape)
+                                .then(
+                                    if (bubbleScrollState.maxValue > 0) {
+                                        Modifier
+                                            .graphicsLayer {
+                                                compositingStrategy = CompositingStrategy.Offscreen
+                                            }
+                                            .drawWithContent {
+                                                drawContent()
+                                                val remainingPx = (bubbleScrollState.maxValue - bubbleScrollState.value).toFloat()
+                                                if (remainingPx > 0f) {
+                                                    // Softly fade out the fade itself as scroll reaches the bottom
+                                                    val edgeFactor = (remainingPx / 16.dp.toPx()).coerceIn(0f, 1f)
+                                                    val fadePx = 36.dp.toPx().coerceAtMost(size.height * 0.35f)
+                                                    val startY = (size.height - fadePx).coerceAtLeast(0f)
+                                                    drawRect(
+                                                        brush = Brush.verticalGradient(
+                                                            0.0f to Color.Transparent,
+                                                            0.38f to bubbleFillColor.copy(alpha = 0.35f * edgeFactor),
+                                                            0.72f to bubbleFillColor.copy(alpha = 0.78f * edgeFactor),
+                                                            1.0f to bubbleFillColor.copy(alpha = edgeFactor),
+                                                            startY = startY,
+                                                            endY = size.height
+                                                        ),
+                                                        topLeft = Offset(0f, startY),
+                                                        size = Size(size.width, fadePx),
+                                                        blendMode = BlendMode.SrcAtop
+                                                    )
+                                                }
+                                            }
+                                    } else {
+                                        Modifier
+                                    }
+                                )
+                                .pointerInput(target.itemKey, actions) {
+                                    val touchSlopSq = viewConfiguration.touchSlop * viewConfiguration.touchSlop
+                                    awaitEachGesture {
+                                        val down = awaitFirstDown(requireUnconsumed = false)
+                                        var movedTooFar = false
+                                        var triggered = false
+                                        val timerJob = scope.launch {
+                                            delay(320L)
+                                            if (!movedTooFar && !exiting) {
+                                                triggered = true
+                                                RokBotHaptics.confirm(view)
+                                                close(immediate = true) { onAction("select_text") }
+                                            }
+                                        }
+                                        try {
+                                            while (true) {
+                                                val event = awaitPointerEvent()
+                                                val ch = event.changes.firstOrNull { it.id == down.id } ?: break
+                                                if (!ch.pressed) break
+                                                val delta = ch.position - down.position
+                                                if (delta.x * delta.x + delta.y * delta.y > touchSlopSq) {
+                                                    movedTooFar = true
+                                                    timerJob.cancel()
+                                                }
+                                                if (triggered) break
+                                            }
+                                        } finally {
+                                            timerJob.cancel()
+                                        }
+                                    }
+                                }
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null
+                                ) { /* swallow taps on lifted preview */ }
                         ) {
-                            preview()
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .verticalScroll(bubbleScrollState)
+                            ) {
+                                preview()
+                            }
                         }
                     }
                     Box(

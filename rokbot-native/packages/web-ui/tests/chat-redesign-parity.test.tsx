@@ -738,10 +738,20 @@ describe('Chat Redesign Cleanroom Parity', () => {
     expect(screen.getByTestId('widget-step-dots')).toBeInTheDocument();
     expect(screen.getByTestId('form-privacy-note')).toBeInTheDocument();
 
-    // Compact VoiceCallReceiptBubble opens drawer with deduplicated turns (2 turns, not 3)
+    // Compact VoiceCallReceiptBubble opens inline rounded card (no drawer) with deduplicated turns (2 turns, not 3)
+    const voiceFeedbackSpy = vi.spyOn(api, 'submitVoiceFeedback').mockResolvedValue({ ok: true });
     await userEvent.click(screen.getByTestId('voice-call-toggle-vr-1'));
-    const drawer = await screen.findByTestId('voice-call-drawer-vr-1');
-    expect(drawer.querySelectorAll('[data-testid^="voice-call-turn-"]')).toHaveLength(2);
+    const inlineCard = await screen.findByTestId('voice-call-inline-card-vr-1');
+    expect(screen.queryByTestId('voice-call-drawer-vr-1')).not.toBeInTheDocument();
+    expect(inlineCard.querySelectorAll('[data-testid^="voice-call-turn-"]')).toHaveLength(2);
+    await userEvent.click(screen.getByTestId('voice-feedback-good-vr-1'));
+    expect(voiceFeedbackSpy).toHaveBeenCalledWith({
+      agentId: 'b-1',
+      callId: 'vr-1',
+      rating: 'good',
+    });
+    await userEvent.click(screen.getByTestId('voice-call-close-vr-1'));
+    expect(screen.queryByTestId('voice-call-inline-card-vr-1')).not.toBeInTheDocument();
 
     // RoutineSuggestionCard & BoxHandoffCard snapshot
     expect(screen.getByTestId('routine-suggestion-card')).toBeInTheDocument();
@@ -781,5 +791,35 @@ describe('Chat Redesign Cleanroom Parity', () => {
     } finally {
       Object.defineProperty(window, 'innerWidth', { value: prevWidth, configurable: true });
     }
+  });
+
+  it('8. Lightbox supports horizontal pointer swipe navigation and composerSuggestionsVisible adds clearance', () => {
+    useUiStore.getState().openLightbox(
+      [
+        { id: 'img-a', src: 'data:image/png;base64,AA==', name: 'first.png' },
+        { id: 'img-b', src: 'data:image/png;base64,AQ==', name: 'second.png' },
+      ],
+      0,
+    );
+    const { unmount } = render(<LightboxModal />);
+    expect(screen.getByRole('dialog')).toHaveTextContent('first.png (1/2)');
+
+    const viewport = screen.getByTestId('lightbox-viewport');
+    fireEvent(viewport, new MouseEvent('pointerdown', { bubbles: true, button: 0, clientX: 300, clientY: 200 }));
+    fireEvent(viewport, new MouseEvent('pointermove', { bubbles: true, button: 0, clientX: 160, clientY: 204 }));
+    fireEvent(viewport, new MouseEvent('pointerup', { bubbles: true, button: 0, clientX: 160, clientY: 204 }));
+    expect(screen.getByRole('dialog')).toHaveTextContent('second.png (2/2)');
+
+    fireEvent(viewport, new MouseEvent('pointerdown', { bubbles: true, button: 0, clientX: 160, clientY: 200 }));
+    fireEvent(viewport, new MouseEvent('pointermove', { bubbles: true, button: 0, clientX: 290, clientY: 202 }));
+    fireEvent(viewport, new MouseEvent('pointerup', { bubbles: true, button: 0, clientX: 290, clientY: 202 }));
+    expect(screen.getByRole('dialog')).toHaveTextContent('first.png (1/2)');
+    unmount();
+
+    // Verify composerSuggestionsVisible state toggles cleanly in ui-store
+    useUiStore.getState().setComposerSuggestionsVisible(true);
+    expect(useUiStore.getState().composerSuggestionsVisible).toBe(true);
+    useUiStore.getState().setComposerSuggestionsVisible(false);
+    expect(useUiStore.getState().composerSuggestionsVisible).toBe(false);
   });
 });

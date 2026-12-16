@@ -576,7 +576,7 @@ interface EntryCardProps {
   groupedWithNext?: boolean;
   isHighlighted?: boolean;
   highlightQuery?: string;
-  enterAnimation?: 'new' | 'after-collapse';
+  enterAnimation?: 'new' | 'user' | 'after-collapse';
   onOpenToolDrawer: (call: ToolCallTranscriptEntry, result?: ToolResultTranscriptEntry) => void;
   onJumpToEntry?: (entryId: string) => void;
   onOpenDetailTab?: (tab: RightPanelTab) => void;

@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { AudioLines, Loader2, Phone, Play, Square, X } from 'lucide-react';
+import { AudioLines, Loader2, Play, Square, ThumbsDown, ThumbsUp, X } from 'lucide-react';
 import type { TolerantTranscriptEntry, VoicePreference } from '@rokbot/protocol';
-import { bi, formatExactClock } from '@/lib/i18n';
+import { bi } from '@/lib/i18n';
 import {
   getActiveVoiceReplayKey,
   stopActiveVoiceReplay,
@@ -10,12 +10,8 @@ import {
 } from '@/lib/voice-replay';
 import { useRosterStore } from '@/stores/roster-store';
 import { useSessionStore } from '@/stores/session-store';
-import {
-  WaveformScrubBars,
-  cycleWaveformSpeed,
-  formatWaveformSpeed,
-  type WaveformSpeed,
-} from './AudioWaveformBubble';
+import { useUiStore } from '@/stores/ui-store';
+import { api } from '@/transport';
 
 export interface VoiceReceiptTurn {
   id?: string;
@@ -179,16 +175,14 @@ export const VoiceCallReceiptCard: React.FC<{
   highlightQuery?: string;
 }> = ({ agentId, entry, isHighlighted = false, highlightQuery = '' }) => {
   const lang = useSessionStore((s) => s.lang);
-  const hostSettings = useSessionStore((s) => s.hostSettings);
   const agent = useRosterStore((s) => s.agents.find((a) => a.id === agentId));
-  const timeZone = hostSettings.userTimeZoneOverride ? hostSettings.userTimeZone : undefined;
+  const pushToast = useUiStore((s) => s.pushToast);
 
   const receipt = normalizeVoiceCallReceipt(entry);
   const [expanded, setExpanded] = useState(false);
   const [turnStates, setTurnStates] = useState<Record<string, TurnState>>({});
-  const [playingFullCall, setPlayingFullCall] = useState(false);
-  const [activeTurnIdx, setActiveTurnIdx] = useState(-1);
-  const [playbackSpeed, setPlaybackSpeed] = useState<WaveformSpeed>(1);
+  const [feedbackRating, setFeedbackRating] = useState<'good' | 'bad' | null>(null);
+  const [submittingFeedback, setSubmittingFeedback] = useState(false);
   const fullCallSeqRef = useRef<{ active: boolean; idx: number }>({ active: false, idx: -1 });
   const errorTimersRef = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
 
@@ -207,7 +201,6 @@ export const VoiceCallReceiptCard: React.FC<{
     const turn = receipt.turns[idx];
     if (!turn) {
       fullCallSeqRef.current = { active: false, idx: -1 };
-      setPlayingFullCall(false);
       return;
     }
     const turnKey = `${receipt.callId}:${turn.id ?? idx}`;
@@ -217,8 +210,6 @@ export const VoiceCallReceiptCard: React.FC<{
     }
 
     fullCallSeqRef.current = sequential ? { active: true, idx } : { active: false, idx: -1 };
-    setPlayingFullCall(sequential);
-    setActiveTurnIdx(idx);
 
     let sawPlayingOrLoading = false;
     void toggleVoiceTurnReplay({
@@ -226,12 +217,11 @@ export const VoiceCallReceiptCard: React.FC<{
       agentId,
       speaker: turn.speaker,
       text: turn.text,
-      voice: { ...botVoicePref, speed: playbackSpeed },
+      voice: botVoicePref,
       callId: receipt.callId,
       onUpdate: (update) => {
         if (update.state === 'loading' || update.state === 'playing') {
           sawPlayingOrLoading = true;
-          setActiveTurnIdx(idx);
         }
         if (update.state === 'error') {
           const tooltip =
@@ -258,11 +248,7 @@ export const VoiceCallReceiptCard: React.FC<{
               }, 300);
             } else {
               fullCallSeqRef.current = { active: false, idx: -1 };
-              setPlayingFullCall(false);
-              setActiveTurnIdx(-1);
             }
-          } else {
-            setActiveTurnIdx(-1);
           }
         } else {
           setTurnStates((prev) => ({
@@ -279,11 +265,7 @@ export const VoiceCallReceiptCard: React.FC<{
               playTurnAt(idx + 1, true);
             } else if (idx + 1 >= receipt.turns.length) {
               fullCallSeqRef.current = { active: false, idx: -1 };
-              setPlayingFullCall(false);
-              setActiveTurnIdx(-1);
             }
-          } else if (update.state === 'idle' && !fullCallSeqRef.current.active) {
-            setActiveTurnIdx(-1);
           }
         }
       },
@@ -295,54 +277,47 @@ export const VoiceCallReceiptCard: React.FC<{
     playTurnAt(idx, false);
   };
 
-  const handleToggleFullCall = (e: React.MouseEvent) => {
-    e.stopPropagation();
-    if (playingFullCall) {
-      fullCallSeqRef.current = { active: false, idx: -1 };
-      setPlayingFullCall(false);
-      setActiveTurnIdx(-1);
-      stopActiveVoiceReplay();
-      return;
+  const handleCollapse = () => {
+    fullCallSeqRef.current = { active: false, idx: -1 };
+    stopActiveVoiceReplay();
+    setExpanded(false);
+  };
+
+  const handleFeedback = async (rating: 'good' | 'bad') => {
+    if (submittingFeedback) return;
+    setFeedbackRating(rating);
+    setSubmittingFeedback(true);
+    try {
+      await api.submitVoiceFeedback({
+        agentId,
+        callId: receipt.callId,
+        rating,
+      });
+    } catch {
+      pushToast(bi('反馈提交失败', 'Failed to send feedback', lang), 'warning');
+    } finally {
+      setSubmittingFeedback(false);
     }
-    setExpanded(true);
-    playTurnAt(0, true);
-  };
-
-  const handleCycleSpeed = (e: React.MouseEvent) => {
-    e.stopPropagation();
-    setPlaybackSpeed((s) => cycleWaveformSpeed(s));
-  };
-
-  const handleWaveformScrub = (ratio: number) => {
-    if (receipt.turns.length === 0) return;
-    const targetIdx = Math.min(
-      receipt.turns.length - 1,
-      Math.max(0, Math.floor(ratio * receipt.turns.length)),
-    );
-    setExpanded(true);
-    playTurnAt(targetIdx, true);
   };
 
   const durationText = formatDurationMMSS(receipt.durationMs);
-  const botName = agent?.name || 'RokBot';
-  const receiptProgress =
-    receipt.turns.length > 0 && activeTurnIdx >= 0
-      ? Math.min(1, (activeTurnIdx + 1) / receipt.turns.length)
-      : 0;
+  const headerTitle =
+    receipt.durationMs > 0
+      ? `${bi('语音聊天', 'Voice call', lang)} · ${durationText}`
+      : bi('语音通话未接通', 'Voice call failed', lang);
 
   return (
-    <>
-      {/* Compact centered VoiceCallReceiptBubble inline row (no border/shadow at rest) */}
-      <div
-        data-voice-call-receipt={receipt.callId}
-        data-testid={`voice-call-receipt-${receipt.id}`}
-        className="my-2 flex justify-center"
-      >
+    <div
+      data-voice-call-receipt={receipt.callId}
+      data-testid={`voice-call-receipt-${receipt.id}`}
+      className="my-2 flex flex-col items-center w-full"
+    >
+      {!expanded ? (
         <button
           type="button"
           data-testid={`voice-call-toggle-${receipt.id}`}
-          onClick={() => setExpanded((v) => !v)}
-          aria-expanded={expanded}
+          onClick={() => setExpanded(true)}
+          aria-expanded={false}
           className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[12px] bg-transparent hover:bg-[var(--rok-bg-surface-2)]/75 active:opacity-70 text-[13px] cursor-pointer transition ${
             isHighlighted ? 'ring-2 ring-[var(--rok-blue-accent)] rok-anchor-highlight' : ''
           }`}
@@ -360,140 +335,115 @@ export const VoiceCallReceiptCard: React.FC<{
             </span>
           )}
         </button>
-      </div>
-
-      {/* Voice Call Transcript & Replay Drawer */}
-      {expanded && (
+      ) : (
         <div
-          data-testid={`voice-call-drawer-${receipt.id}`}
-          className="fixed inset-0 z-50 bg-black/35 flex justify-end"
-          onClick={() => setExpanded(false)}
+          data-testid={`voice-call-inline-card-${receipt.id}`}
+          className={`rok-enter-inline-card w-full max-w-[680px] mx-auto my-1 rounded-[18px] bg-[#F5F5F7] dark:bg-[#1E1E20] border border-black/[0.06] dark:border-white/[0.08] overflow-hidden ${
+            isHighlighted ? 'ring-2 ring-[var(--rok-blue-accent)] rok-anchor-highlight' : ''
+          }`}
         >
-          <div
-            className="w-full max-w-md h-full bg-[var(--rok-bg-card)] border-l border-[var(--rok-border)] shadow-2xl flex flex-col rok-spring-sheet"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="px-4 py-3 border-b border-[var(--rok-border)] flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2.5 min-w-0">
-                <span className="w-8 h-8 rounded-full bg-[var(--rok-success)]/15 text-[var(--rok-success)] flex items-center justify-center shrink-0">
-                  <Phone className="w-4 h-4" />
-                </span>
-                <div className="min-w-0">
-                  <div className="text-[14.5px] font-semibold text-[var(--rok-text-primary)] truncate tabular-nums">
-                    {bi(`语音通话 · ${durationText}`, `Voice call · ${durationText}`, lang)}
-                  </div>
-                  <div className="text-[11.5px] text-[var(--rok-text-muted)] tabular-nums">
-                    {formatExactClock(receipt.startedAtMs, timeZone)}
-                    {receipt.turns.length > 0
-                      ? ` · ${bi(`${receipt.turns.length} 条记录`, `${receipt.turns.length} turns`, lang)}`
-                      : ''}
-                  </div>
-                </div>
-              </div>
+          {/* Centered header matching native inline voice call card */}
+          <div className="px-4 py-3 flex items-center justify-center relative border-b border-black/[0.05] dark:border-white/[0.06]">
+            <div className="flex items-center gap-2 text-[13px] text-[#787880] dark:text-[#A1A1AA]">
               <button
                 type="button"
-                data-testid={`voice-call-drawer-close-${receipt.id}`}
-                onClick={() => setExpanded(false)}
-                aria-label={bi('关闭', 'Close', lang)}
-                className="rok-circle-btn !w-8 !h-8"
+                data-testid={`voice-call-toggle-${receipt.id}`}
+                onClick={handleCollapse}
+                aria-expanded={true}
+                className="inline-flex items-center gap-1.5 hover:text-[var(--rok-text-primary)] cursor-pointer transition-colors"
               >
-                <X className="w-4 h-4" />
+                <AudioLines className="w-4 h-4 shrink-0" />
+                <span className="tabular-nums font-medium">{headerTitle}</span>
               </button>
-            </div>
-
-            {receipt.turns.length > 0 && (
-              <div className="px-4 py-3 border-b border-[var(--rok-border-subtle)] bg-[var(--rok-bg-paper)] space-y-2.5">
-                <div className="flex items-center justify-between gap-2">
+              {receipt.durationMs > 0 && (
+                <div className="inline-flex items-center gap-1 ml-0.5">
                   <button
                     type="button"
-                    data-testid={`voice-call-play-all-${receipt.id}`}
-                    onClick={handleToggleFullCall}
-                    className={`h-8 px-3 rounded-full text-[12px] font-semibold inline-flex items-center gap-1.5 border transition cursor-pointer ${
-                      playingFullCall
-                        ? 'border-[var(--rok-danger)]/50 bg-[var(--rok-danger)]/10 text-[var(--rok-danger)]'
-                        : 'border-[var(--rok-border)] bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-primary)] hover:border-[var(--rok-text-muted)]'
+                    data-testid={`voice-feedback-good-${receipt.id}`}
+                    onClick={() => void handleFeedback('good')}
+                    aria-label={bi('有帮助', 'Good call', lang)}
+                    aria-pressed={feedbackRating === 'good'}
+                    className={`w-6 h-6 rounded-full flex items-center justify-center cursor-pointer transition ${
+                      feedbackRating === 'good'
+                        ? 'text-[var(--rok-blue-accent)] bg-[var(--rok-blue-accent)]/12'
+                        : 'text-[#8E8E93] hover:text-[var(--rok-text-primary)] hover:bg-black/[0.05] dark:hover:bg-white/[0.08]'
                     }`}
                   >
-                    {playingFullCall ? (
-                      <>
-                        <Square className="w-3 h-3 fill-current" />
-                        <span>{bi('停止', 'Stop', lang)}</span>
-                      </>
-                    ) : (
-                      <>
-                        <Play className="w-3 h-3 fill-current" />
-                        <span>{bi('播放全程', 'Play All', lang)}</span>
-                      </>
-                    )}
+                    <ThumbsUp className="w-3.5 h-3.5" />
                   </button>
                   <button
                     type="button"
-                    data-testid={`voice-call-speed-${receipt.id}`}
-                    onClick={handleCycleSpeed}
-                    aria-label={bi('倍速切换', 'Toggle playback speed', lang)}
-                    className="h-7 px-2.5 rounded-full text-[11px] font-mono tabular-nums font-semibold cursor-pointer bg-[var(--rok-bg-surface-2)] border border-[var(--rok-border-subtle)] text-[var(--rok-text-primary)] hover:opacity-80 transition"
+                    data-testid={`voice-feedback-bad-${receipt.id}`}
+                    onClick={() => void handleFeedback('bad')}
+                    aria-label={bi('需改进', 'Bad call', lang)}
+                    aria-pressed={feedbackRating === 'bad'}
+                    className={`w-6 h-6 rounded-full flex items-center justify-center cursor-pointer transition ${
+                      feedbackRating === 'bad'
+                        ? 'text-[var(--rok-danger)] bg-[var(--rok-danger)]/12'
+                        : 'text-[#8E8E93] hover:text-[var(--rok-text-primary)] hover:bg-black/[0.05] dark:hover:bg-white/[0.08]'
+                    }`}
                   >
-                    {formatWaveformSpeed(playbackSpeed)}
+                    <ThumbsDown className="w-3.5 h-3.5" />
                   </button>
                 </div>
-                <WaveformScrubBars
-                  progress={receiptProgress}
-                  label={bi('通话回放波形', 'Voice call replay waveform', lang)}
-                  playing={playingFullCall}
-                  onSeekRatio={handleWaveformScrub}
-                  heightClass="h-5"
-                />
-              </div>
-            )}
+              )}
+            </div>
+            <button
+              type="button"
+              data-testid={`voice-call-close-${receipt.id}`}
+              onClick={handleCollapse}
+              aria-label={bi('关闭', 'Close', lang)}
+              className="absolute right-3 top-1/2 -translate-y-1/2 w-7 h-7 rounded-full flex items-center justify-center text-[#8E8E93] hover:text-[var(--rok-text-primary)] hover:bg-black/[0.05] dark:hover:bg-white/[0.08] cursor-pointer transition"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
 
-            <div className="flex-1 overflow-y-auto px-4 py-2">
-              {receipt.summary && (
-                <div className="my-2 p-3 rounded-[12px] bg-[var(--rok-bg-surface-2)]/70 text-[12.5px] text-[var(--rok-text-secondary)]">
+          {/* Scrollable transcript bubbles inside inline card */}
+          <div className="relative">
+            <div
+              data-testid={`voice-call-turns-${receipt.id}`}
+              className="max-h-[300px] overflow-y-auto px-4 pt-3 pb-5 space-y-2.5"
+            >
+              {receipt.summary && receipt.turns.length === 0 && (
+                <div className="py-3 text-center text-[13px] text-[var(--rok-text-secondary)]">
                   {renderHighlightedText(receipt.summary, highlightQuery)}
                 </div>
               )}
 
               {receipt.turns.length > 0 ? (
-                <div
-                  data-testid={`voice-call-turns-${receipt.id}`}
-                  className="divide-y divide-[var(--rok-border-subtle)]"
-                >
-                  {receipt.turns.map((turn, idx) => {
-                    const turnKey = `${receipt.callId}:${turn.id ?? idx}`;
-                    const cur = turnStates[turnKey] ?? { state: 'idle' as VoiceReplayState };
-                    const isLoading = cur.state === 'loading';
-                    const isPlaying = cur.state === 'playing';
-                    const isError = cur.state === 'error';
+                receipt.turns.map((turn, idx) => {
+                  const turnKey = `${receipt.callId}:${turn.id ?? idx}`;
+                  const cur = turnStates[turnKey] ?? { state: 'idle' as VoiceReplayState };
+                  const isLoading = cur.state === 'loading';
+                  const isPlaying = cur.state === 'playing';
+                  const isError = cur.state === 'error';
+                  const isUserTurn = turn.speaker === 'user';
 
-                    const btnTitle = isLoading
-                      ? bi('正在加载语音…', 'Loading audio…', lang)
-                      : isPlaying
-                        ? bi('停止播放', 'Stop audio', lang)
-                        : isError
-                          ? cur.errorTooltip || bi('播放失败', 'Playback failed', lang)
-                          : bi('播放语音', 'Play audio', lang);
+                  const btnTitle = isLoading
+                    ? bi('正在加载语音…', 'Loading audio…', lang)
+                    : isPlaying
+                      ? bi('停止播放', 'Stop audio', lang)
+                      : isError
+                        ? cur.errorTooltip || bi('播放失败', 'Playback failed', lang)
+                        : bi('播放语音', 'Play audio', lang);
 
-                    return (
+                  return (
+                    <div
+                      key={turnKey}
+                      data-testid={`voice-call-turn-${receipt.callId}-${idx}`}
+                      className={`flex ${isUserTurn ? 'justify-end' : 'justify-start'}`}
+                    >
                       <div
-                        key={turnKey}
-                        data-testid={`voice-call-turn-${receipt.callId}-${idx}`}
-                        className="py-2.5 flex items-start justify-between gap-2.5"
+                        className={`relative inline-flex gap-2.5 text-[14px] leading-[1.55] break-words whitespace-pre-wrap ${
+                          isUserTurn
+                            ? 'max-w-[85%] items-center rounded-[20px] px-4 py-2 bg-[#1C1C1E] dark:bg-[#2C2C2E] text-white'
+                            : 'max-w-[88%] items-start rounded-[18px] px-4 py-2.5 bg-[#EAEAEF] dark:bg-[#2A2A2E] text-[var(--rok-text-primary)]'
+                        }`}
                       >
-                        <div className="min-w-0 flex-1">
-                          <span
-                            className={`text-[11.5px] font-semibold mr-1.5 ${
-                              turn.speaker === 'user'
-                                ? 'text-[var(--rok-text-secondary)]'
-                                : 'text-[var(--rok-blue-accent)]'
-                            }`}
-                          >
-                            {turn.speaker === 'user' ? bi('你', 'You', lang) : botName}:
-                          </span>
-                          <span className="text-[13px] leading-[1.45] text-[var(--rok-text-primary)] whitespace-pre-wrap break-words">
-                            {renderHighlightedText(turn.text, highlightQuery)}
-                          </span>
-                        </div>
-
+                        <span className="min-w-0 flex-1">
+                          {renderHighlightedText(turn.text, highlightQuery)}
+                        </span>
                         <div className="relative shrink-0 mt-0.5">
                           <button
                             type="button"
@@ -503,12 +453,14 @@ export const VoiceCallReceiptCard: React.FC<{
                             onClick={() => handleToggleReplay(turn, idx)}
                             aria-label={btnTitle}
                             title={btnTitle}
-                            className={`w-[22px] h-[22px] rounded-full border flex items-center justify-center transition cursor-pointer disabled:cursor-wait ${
+                            className={`w-[22px] h-[22px] rounded-full flex items-center justify-center transition cursor-pointer disabled:cursor-wait ${
                               isPlaying
-                                ? 'border-[var(--rok-blue-accent)] bg-[var(--rok-blue-accent)]/15 text-[var(--rok-blue-accent)]'
+                                ? 'bg-[var(--rok-blue-accent)] text-white'
                                 : isError
-                                  ? 'border-[var(--rok-danger)] bg-[var(--rok-danger)]/10 text-[var(--rok-danger)]'
-                                  : 'border-[var(--rok-border)] bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-secondary)] hover:text-[var(--rok-text-primary)] hover:border-[var(--rok-text-muted)]'
+                                  ? 'bg-[var(--rok-danger)]/20 text-[var(--rok-danger)]'
+                                  : isUserTurn
+                                    ? 'bg-white/18 text-white/90 hover:bg-white/28'
+                                    : 'bg-black/[0.06] dark:bg-white/[0.12] text-[#6E6E73] dark:text-[#C7C7CC] hover:bg-black/[0.12] dark:hover:bg-white/[0.20]'
                             }`}
                           >
                             {isLoading ? (
@@ -531,18 +483,24 @@ export const VoiceCallReceiptCard: React.FC<{
                           )}
                         </div>
                       </div>
-                    );
-                  })}
-                </div>
-              ) : (
-                <div className="py-10 text-center text-[13px] text-[var(--rok-text-muted)]">
+                    </div>
+                  );
+                })
+              ) : !receipt.summary ? (
+                <div className="py-6 text-center text-[13px] text-[var(--rok-text-muted)]">
                   {bi('暂无通话转写记录', 'No call transcript turns', lang)}
                 </div>
-              )}
+              ) : null}
             </div>
+            {receipt.turns.length > 0 && (
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute bottom-0 left-0 right-0 h-6 bg-gradient-to-t from-[#F5F5F7] dark:from-[#1E1E20] to-transparent"
+              />
+            )}
           </div>
         </div>
       )}
-    </>
+    </div>
   );
 };

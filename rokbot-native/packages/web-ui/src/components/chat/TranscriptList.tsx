@@ -199,12 +199,15 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
   const discardOutbox = useOutboxStore((s) => s.discardItem);
   const pendingJumpEntryId = useUiStore((s) => s.pendingJumpEntryId);
   const setPendingJumpEntryId = useUiStore((s) => s.setPendingJumpEntryId);
+  const composerSuggestionsVisible = useUiStore((s) => s.composerSuggestionsVisible);
 
   const virtuosoRef = useRef<VirtuosoHandle>(null);
   const listRootRef = useRef<HTMLDivElement>(null);
   const scrollerElRef = useRef<HTMLElement | null>(null);
   const lastScrollTopRef = useRef(0);
   const lastUserUpIntentAtRef = useRef(0);
+  const renderItemsLengthRef = useRef(0);
+  const prevRenderLengthRef = useRef(0);
 
   const handlePeekSwipeChange = useCallback((peekPx: number) => {
     const root = listRootRef.current;
@@ -506,18 +509,72 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
     return withQueued;
   }, [transcriptRows, optimistic, agentOutbox, showActivityRow]);
 
-  const [enterAnimationById, setEnterAnimationById] = useState<
-    Record<string, 'new' | 'after-collapse'>
-  >({});
+  renderItemsLengthRef.current = renderItems.length;
+
+  // Synchronous first-frame entrance animation tracking so arriving messages animate immediately without a 1-frame static pop
+  const initializedAnimAgentRef = useRef<string | null>(null);
+  const seenRowIdsRef = useRef<Set<string>>(new Set());
+  const animatedNoncesRef = useRef<Set<string>>(new Set());
+  const enteringAnimMapRef = useRef<Map<string, 'new' | 'user' | 'after-collapse'>>(new Map());
+  const prevComposerSuggestionsRef = useRef(composerSuggestionsVisible);
+
+  if (initializedAnimAgentRef.current !== agentId) {
+    if (hasEntriesBucket && !loadingInitial) {
+      seenRowIdsRef.current.clear();
+      enteringAnimMapRef.current.clear();
+      animatedNoncesRef.current.clear();
+      for (const r of transcriptRows) {
+        const rid = r.kind === 'entry' ? (r.entry.id ?? '') : r.id;
+        if (rid) seenRowIdsRef.current.add(rid);
+      }
+      initializedAnimAgentRef.current = agentId;
+    }
+  } else {
+    for (const r of transcriptRows) {
+      const rid = r.kind === 'entry' ? (r.entry.id ?? '') : r.id;
+      if (!rid || seenRowIdsRef.current.has(rid)) continue;
+      seenRowIdsRef.current.add(rid);
+      const rawNonce =
+        r.kind === 'entry' ? (r.entry as { clientNonce?: string }).clientNonce : undefined;
+      if (rawNonce && animatedNoncesRef.current.has(rawNonce)) {
+        continue;
+      }
+      const isUserMsg =
+        r.kind === 'entry' &&
+        (r.entry.kind === 'user-attachment' ||
+          (r.entry.kind === 'message' && (r.entry as { role?: string }).role === 'user'));
+      const animKind: 'new' | 'user' | 'after-collapse' = isUserMsg
+        ? 'user'
+        : wasActivityVisibleRef.current && !includeActivityRow
+          ? 'after-collapse'
+          : 'new';
+      enteringAnimMapRef.current.set(rid, animKind);
+    }
+  }
+
+  // Clear finished entrance tags after animation settles so scrolling virtualized rows never replays animations
+  useEffect(() => {
+    if (enteringAnimMapRef.current.size === 0) return;
+    const keys = Array.from(enteringAnimMapRef.current.keys());
+    const timer = setTimeout(() => {
+      for (const k of keys) {
+        enteringAnimMapRef.current.delete(k);
+      }
+    }, 450);
+    return () => clearTimeout(timer);
+  }, [transcriptRows, renderItems.length]);
 
   // Reset scroll state & entrance tracking when switching chats
   useEffect(() => {
+    initializedAnimAgentRef.current = null;
+    seenRowIdsRef.current.clear();
+    enteringAnimMapRef.current.clear();
+    animatedNoncesRef.current.clear();
     updateScrollMode('pinned-bottom');
     setUnviewedArrivalIds([]);
-    setEnterAnimationById({});
   }, [agentId, updateScrollMode]);
 
-  // Track unviewed tail arrivals when scrolled up (`free`) and live entrance animations
+  // Track unviewed tail arrivals when scrolled up (`free`)
   const prevTailRef = useRef<{ agentId: string; lastId: string | null; count: number; settled: boolean }>({
     agentId,
     lastId: null,
@@ -565,18 +622,6 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
       }
     }
 
-    if (newlyArrived.length > 0) {
-      const enterKind: 'new' | 'after-collapse' =
-        wasActivityVisibleRef.current && !includeActivityRow ? 'after-collapse' : 'new';
-      setEnterAnimationById((cur) => {
-        const next = { ...cur };
-        for (const id of newlyArrived) {
-          if (!next[id]) next[id] = enterKind;
-        }
-        return next;
-      });
-    }
-
     if (scrollModeRef.current === 'pinned-bottom') {
       setUnviewedArrivalIds([]);
     } else if (newlyArrived.length > 0) {
@@ -599,22 +644,23 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
       settled: true,
     };
     wasActivityVisibleRef.current = showActivityRow;
-  }, [agentId, transcriptRows, loadingInitial, showActivityRow, includeActivityRow]);
+  }, [agentId, transcriptRows, loadingInitial, showActivityRow]);
 
   const pinScrollToBottomSync = useCallback(() => {
+    const count = renderItemsLengthRef.current;
+    if (count > 0) {
+      virtuosoRef.current?.scrollToIndex({
+        index: count - 1,
+        align: 'end',
+        behavior: 'auto',
+      });
+    }
     const el = scrollerElRef.current;
     if (el) {
       el.scrollTop = el.scrollHeight;
       lastScrollTopRef.current = el.scrollTop;
     }
-    if (renderItems.length > 0) {
-      virtuosoRef.current?.scrollToIndex({
-        index: renderItems.length - 1,
-        align: 'end',
-        behavior: 'auto',
-      });
-    }
-  }, [renderItems.length]);
+  }, []);
 
   // Force-scroll synchronously on user send even if scrolled up
   useLayoutEffect(() => {
@@ -622,9 +668,33 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
     updateScrollMode('pinned-bottom');
     setUnviewedArrivalIds([]);
     pinScrollToBottomSync();
+    const rafId = requestAnimationFrame(pinScrollToBottomSync);
+    const tId = setTimeout(() => {
+      if (scrollModeRef.current === 'pinned-bottom') pinScrollToBottomSync();
+    }, 60);
+    return () => {
+      cancelAnimationFrame(rafId);
+      clearTimeout(tId);
+    };
   }, [userSentSeq, updateScrollMode, pinScrollToBottomSync]);
 
+  // Keep pinned cleanly on new tail rows & when suggestions bar opens above composer
+  useLayoutEffect(() => {
+    const grew = renderItems.length > prevRenderLengthRef.current;
+    prevRenderLengthRef.current = renderItems.length;
+    const suggestionsOpened = !prevComposerSuggestionsRef.current && composerSuggestionsVisible;
+    prevComposerSuggestionsRef.current = composerSuggestionsVisible;
+
+    if ((grew || suggestionsOpened) && scrollModeRef.current === 'pinned-bottom') {
+      pinScrollToBottomSync();
+      const rafId = requestAnimationFrame(pinScrollToBottomSync);
+      return () => cancelAnimationFrame(rafId);
+    }
+    return undefined;
+  }, [renderItems.length, composerSuggestionsVisible, pinScrollToBottomSync]);
+
   useEffect(() => {
+    let settleTimer: ReturnType<typeof setTimeout> | null = null;
     const onUserSent = (ev: Event) => {
       const detail = (ev as CustomEvent<{ agentId?: string }>).detail;
       if (detail?.agentId && detail.agentId !== agentId) return;
@@ -632,9 +702,16 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
       setUnviewedArrivalIds([]);
       pinScrollToBottomSync();
       requestAnimationFrame(pinScrollToBottomSync);
+      if (settleTimer) clearTimeout(settleTimer);
+      settleTimer = setTimeout(() => {
+        if (scrollModeRef.current === 'pinned-bottom') pinScrollToBottomSync();
+      }, 60);
     };
     window.addEventListener('rokbot:user-sent', onUserSent);
-    return () => window.removeEventListener('rokbot:user-sent', onUserSent);
+    return () => {
+      window.removeEventListener('rokbot:user-sent', onUserSent);
+      if (settleTimer) clearTimeout(settleTimer);
+    };
   }, [agentId, updateScrollMode, pinScrollToBottomSync]);
 
   // Attach user-scroll detection & ResizeObserver re-pinning to Virtuoso scroller
@@ -864,7 +941,14 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
                 )}
               </div>
             ),
-            Footer: () => <div className="h-8" />,
+            Footer: () => (
+              <div
+                data-testid="transcript-bottom-clearance"
+                className={`transition-[height] duration-150 ${
+                  composerSuggestionsVisible ? 'h-[68px]' : 'h-8'
+                }`}
+              />
+            ),
           }}
           itemContent={(virtIdx, item) => {
             const idx = virtIdx - firstItemIndex;
@@ -894,10 +978,12 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
 
             if (item.kind === 'optimistic') {
               const opt = item.message;
+              animatedNoncesRef.current.add(opt.clientNonce);
               return (
                 <div className="mx-auto w-full max-w-[800px] px-4 sm:px-6">
                   <div
                     data-testid={`optimistic-msg-${opt.clientNonce}`}
+                    data-enter="user"
                     className="flex flex-col items-end my-1.5"
                   >
                     <div className="max-w-[78%] rounded-[20px] px-3.5 py-2.5 bg-[var(--rok-user-bubble)] text-[var(--rok-user-bubble-text)] opacity-60 flex items-end gap-2">
@@ -1097,8 +1183,8 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
                   highlightQuery={highlightQuery}
                   enterAnimation={
                     item.kind === 'entry'
-                      ? (entryId ? enterAnimationById[entryId] : undefined)
-                      : enterAnimationById[item.id]
+                      ? (entryId ? enteringAnimMapRef.current.get(entryId) : undefined)
+                      : enteringAnimMapRef.current.get(item.id)
                   }
                   onOpenToolDrawer={onOpenToolDrawer}
                   onOpenDetailTab={onOpenDetailTab}
@@ -1157,7 +1243,9 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
               behavior: 'smooth',
             });
           }}
-          className={`absolute bottom-3 left-1/2 -translate-x-1/2 z-20 rounded-full bg-[var(--rok-bg-card)]/95 backdrop-blur-md border border-[var(--rok-border-subtle)] shadow-[0_6px_20px_rgba(0,0,0,0.08)] flex items-center justify-center text-[13px] font-semibold cursor-pointer hover:bg-[var(--rok-bg-surface-2)] transition ${
+          className={`absolute ${
+            composerSuggestionsVisible ? 'bottom-[64px]' : 'bottom-3'
+          } left-1/2 -translate-x-1/2 z-30 rounded-full bg-[var(--rok-bg-card)]/95 backdrop-blur-md border border-[var(--rok-border-subtle)] shadow-[0_6px_20px_rgba(0,0,0,0.08)] flex items-center justify-center text-[13px] font-semibold cursor-pointer hover:bg-[var(--rok-bg-surface-2)] transition-[bottom,opacity,transform,background-color] duration-200 ${
             unviewedArrivalIds.length > 0 ? 'h-9 px-3.5 gap-1.5' : 'w-9 h-9 p-0'
           }`}
         >

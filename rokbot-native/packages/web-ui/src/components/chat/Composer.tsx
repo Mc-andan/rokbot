@@ -343,6 +343,7 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
   const entries = useChatStore((s) => s.entriesByAgent[agent.id] ?? EMPTY_ENTRIES);
 
   const setPendingJumpEntryId = useUiStore((s) => s.setPendingJumpEntryId);
+  const setComposerSuggestionsVisible = useUiStore((s) => s.setComposerSuggestionsVisible);
   const openLightbox = useUiStore((s) => s.openLightbox);
   const voiceCallAgentId = useUiStore((s) => s.voiceCallAgentId);
   const setVoiceCallAgentId = useUiStore((s) => s.setVoiceCallAgentId);
@@ -449,6 +450,7 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
     recordRecentSent(agent.id, draft.text);
     setGhostCompletion('');
     setDismissedGhostForText(null);
+    window.dispatchEvent(new CustomEvent('rokbot:user-sent', { detail: { agentId: agent.id } }));
     void sendMessage(agent.id);
   }, [canSend, agent.id, draft.text, sendMessage]);
 
@@ -1197,6 +1199,14 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
     ((draft.text.trim().length === 0 && suggestionsShimmerVisible && suggestions.length === 0) ||
       localMatchedSuggestions.length > 0);
 
+  useEffect(() => {
+    setComposerSuggestionsVisible(showSuggestionsBar);
+  }, [showSuggestionsBar, setComposerSuggestionsVisible]);
+
+  useEffect(() => {
+    return () => setComposerSuggestionsVisible(false);
+  }, [setComposerSuggestionsVisible]);
+
   const validMentionNames = useMemo(() => {
     const list = agent.isGroup ? groupMembers : agents.filter((a) => !a.isGroup && a.id !== agent.id);
     return list.map((a) => a.name).filter(Boolean).sort((a, b) => b.length - a.length);
@@ -1299,9 +1309,9 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
           {showSuggestionsBar && (
             <div
               data-testid="suggestions-bar"
-              className="rok-composer-overlay pointer-events-auto flex items-center gap-2 min-h-[32px]"
+              className="rok-composer-overlay pointer-events-auto flex items-center gap-2 min-h-[28px] bg-gradient-to-t from-[var(--rok-bg-paper)] from-65% via-[var(--rok-bg-paper)]/95 to-transparent pt-2.5 pb-2 -mb-2 -mx-2 px-2"
             >
-              <div className="flex-1 flex items-center gap-2 overflow-x-auto rok-no-scrollbar py-0.5">
+              <div className="flex-1 flex items-center gap-1.5 overflow-x-auto rok-no-scrollbar py-0.5">
                 {suggestionsShimmerVisible && suggestions.length === 0 ? (
                   [1, 2, 3].map((k) => (
                     <div key={k} className="h-[26px] w-24 rounded-full rok-shimmer shrink-0" />
@@ -1328,7 +1338,7 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
                             })
                             .catch(() => undefined);
                         }}
-                        className={`rok-chip-in h-[28px] max-w-[300px] px-3 rounded-full border text-[12.5px] font-medium tracking-normal whitespace-nowrap inline-flex items-center gap-1.5 shrink-0 transition cursor-pointer ${
+                        className={`rok-chip-in h-[26px] max-w-[280px] px-2.5 rounded-full border text-[12px] font-medium tracking-normal whitespace-nowrap inline-flex items-center gap-1.5 shrink-0 transition cursor-pointer ${
                           isPhrase
                             ? 'bg-[#EFF6FF] dark:bg-[#1E3A5F]/45 border-[#BFDBFE] dark:border-[#3B82F6]/45 text-[#1D4ED8] dark:text-[#93C5FD] hover:bg-[#DBEAFE] dark:hover:bg-[#1E3A5F]/70'
                             : 'bg-[#F4F4F6] dark:bg-[var(--rok-bg-surface-2)] border-transparent text-[var(--rok-text-primary)] hover:bg-[#EAEAEF] dark:hover:bg-[var(--rok-bg-card)]'

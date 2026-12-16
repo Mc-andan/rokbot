@@ -149,6 +149,7 @@ interface UiState {
   voiceCallMinimized: boolean;
   voiceCallFeedback: VoiceCallFeedbackState | null;
   pendingJumpEntryId: string | null;
+  composerSuggestionsVisible: boolean;
   botColorInChatEnabled: boolean;
   lightbox: LightboxState | null;
   computerModal: ComputerModalState | null;
@@ -200,6 +201,7 @@ interface UiState {
   ) => void;
   setVoiceCallFeedback: (feedback: VoiceCallFeedbackState | null) => void;
   setPendingJumpEntryId: (entryId: string | null) => void;
+  setComposerSuggestionsVisible: (visible: boolean) => void;
   setBotColorInChatEnabled: (enabled: boolean) => void;
   openLightbox: (images: LightboxImageItem[], index?: number) => void;
   closeLightbox: () => void;
@@ -269,6 +271,7 @@ export const useUiStore = create<UiState>((set) => ({
   voiceCallMinimized: false,
   voiceCallFeedback: null,
   pendingJumpEntryId: null,
+  composerSuggestionsVisible: false,
   botColorInChatEnabled: readStoredBotColorInChat(),
   lightbox: null,
   computerModal: null,
@@ -348,6 +351,7 @@ export const useUiStore = create<UiState>((set) => ({
   setVoiceCallMeta: (patch) => set(patch),
   setVoiceCallFeedback: (voiceCallFeedback) => set({ voiceCallFeedback }),
   setPendingJumpEntryId: (pendingJumpEntryId) => set({ pendingJumpEntryId }),
+  setComposerSuggestionsVisible: (composerSuggestionsVisible) => set({ composerSuggestionsVisible }),
   setBotColorInChatEnabled: (botColorInChatEnabled) => {
     try {
       localStorage.setItem('rokbot.botColorInChat', botColorInChatEnabled ? '1' : '0');

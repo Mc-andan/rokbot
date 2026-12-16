@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { zipSync } from 'fflate';
 import {
   Check,
@@ -20,6 +20,18 @@ import { useRosterStore } from '@/stores/roster-store';
 import { useSessionStore } from '@/stores/session-store';
 import { useUiStore } from '@/stores/ui-store';
 import { api } from '@/transport';
+
+const MIN_SCALE = 1;
+const MAX_SCALE = 5;
+const CLICK_ZOOM_FACTOR = 2.5;
+const KEY_ZOOM_STEP = 1.4;
+const KEY_PAN_STEP = 40;
+const WHEEL_ZOOM_SENSITIVITY = 0.0015;
+const DRAG_SLOP_PX = 4;
+const SWIPE_COMMIT_PX = 60;
+const SWIPE_COMMIT_VEL = 0.35;
+const DISMISS_COMMIT_PX = 96;
+const ANIM_EASE = 'transform 200ms cubic-bezier(0.23, 1, 0.32, 1)';
 
 function inferImageMime(filename: string, src?: string, headerMime?: string | null): string {
   if (src?.startsWith('data:')) {
@@ -99,6 +111,61 @@ export function clampLightboxPan(
   };
 }
 
+function clampVal(v: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, v));
+}
+
+function computeMinimapRect(params: {
+  frameW: number;
+  frameH: number;
+  viewportW: number;
+  viewportH: number;
+  scale: number;
+  panX: number;
+  panY: number;
+}): { leftPct: number; topPct: number; widthPct: number; heightPct: number } | null {
+  const { frameW, frameH, viewportW, viewportH, scale, panX, panY } = params;
+  if (scale <= 1 || frameW <= 0 || frameH <= 0 || viewportW <= 0 || viewportH <= 0) {
+    return null;
+  }
+  const scaledW = frameW * scale;
+  const scaledH = frameH * scale;
+  if (scaledW <= viewportW + 1 && scaledH <= viewportH + 1) return null;
+
+  const leftEdge = viewportW / 2 + panX - scaledW / 2;
+  const topEdge = viewportH / 2 + panY - scaledH / 2;
+
+  const visX0 = clampVal((0 - leftEdge) / scaledW, 0, 1);
+  const visX1 = clampVal((viewportW - leftEdge) / scaledW, 0, 1);
+  const visY0 = clampVal((0 - topEdge) / scaledH, 0, 1);
+  const visY1 = clampVal((viewportH - topEdge) / scaledH, 0, 1);
+
+  if (visX1 <= visX0 || visY1 <= visY0) return null;
+
+  const minSide = 0.16;
+  let w = visX1 - visX0;
+  let h = visY1 - visY0;
+  let x0 = visX0;
+  let y0 = visY0;
+  if (w < minSide) {
+    const cx = (visX0 + visX1) / 2;
+    w = minSide;
+    x0 = clampVal(cx - w / 2, 0, 1 - w);
+  }
+  if (h < minSide) {
+    const cy = (visY0 + visY1) / 2;
+    h = minSide;
+    y0 = clampVal(cy - h / 2, 0, 1 - h);
+  }
+
+  return {
+    leftPct: x0 * 100,
+    topPct: y0 * 100,
+    widthPct: w * 100,
+    heightPct: h * 100,
+  };
+}
+
 export const LightboxModal: React.FC = () => {
   const lightbox = useUiStore((s) => s.lightbox);
   const closeLightbox = useUiStore((s) => s.closeLightbox);
@@ -107,41 +174,111 @@ export const LightboxModal: React.FC = () => {
   const lang = useSessionStore((s) => s.lang);
 
   const [index, setIndex] = useState(0);
-  const [scale, setScale] = useState(1);
+  const [scale, setScale] = useState(MIN_SCALE);
   const [pan, setPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
-  const [dragging, setDragging] = useState(false);
+  const [animatedTransform, setAnimatedTransform] = useState(false);
+  const [gestureActive, setGestureActive] = useState(false);
+  const [dragOffsetX, setDragOffsetX] = useState(0);
+  const [dismissOffsetY, setDismissOffsetY] = useState(0);
+  const [slideEnterOffsetX, setSlideEnterOffsetX] = useState(0);
+  const [naturalSize, setNaturalSize] = useState<{ w: number; h: number } | null>(null);
   const [downloading, setDownloading] = useState(false);
   const [copiedImg, setCopiedImg] = useState(false);
   const [chromeVisible, setChromeVisible] = useState(true);
-  const [dismissOffsetY, setDismissOffsetY] = useState(0);
   const [quickPrompt, setQuickPrompt] = useState('');
   const [sendingQuick, setSendingQuick] = useState(false);
   const [resolvedMap, setResolvedMap] = useState<Record<string, string>>({});
 
   const viewportRef = useRef<HTMLDivElement>(null);
   const mediaRef = useRef<HTMLImageElement>(null);
-  const dragOriginRef = useRef<{ x: number; y: number; panX: number; panY: number; moved: boolean } | null>(null);
-  const swipeDismissOriginRef = useRef<{ x: number; y: number; moved: boolean } | null>(null);
+  const activeThumbRef = useRef<HTMLButtonElement | null>(null);
+  const wheelCooldownRef = useRef(0);
+  const scaleRef = useRef(MIN_SCALE);
+  const panRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+  scaleRef.current = scale;
+  panRef.current = pan;
+
+  const gestureRef = useRef<{
+    pointerId: number | null;
+    startX: number;
+    startY: number;
+    startTime: number;
+    originPanX: number;
+    originPanY: number;
+    mode: 'undecided' | 'pan' | 'swipe-x' | 'dismiss-y';
+    moved: boolean;
+  }>({
+    pointerId: null,
+    startX: 0,
+    startY: 0,
+    startTime: 0,
+    originPanX: 0,
+    originPanY: 0,
+    mode: 'undecided',
+    moved: false,
+  });
   const pinchDistRef = useRef<{ dist: number; startScale: number } | null>(null);
 
-  const resetTransform = () => {
-    setScale(1);
+  const resetTransform = useCallback((animate = false) => {
+    setAnimatedTransform(animate);
+    setScale(MIN_SCALE);
     setPan({ x: 0, y: 0 });
+    setDragOffsetX(0);
     setDismissOffsetY(0);
-  };
+    setGestureActive(false);
+  }, []);
 
   useEffect(() => {
     setIndex(lightbox?.index ?? 0);
     setChromeVisible(true);
     setQuickPrompt('');
     setCopiedImg(false);
-    resetTransform();
-  }, [lightbox]);
+    setNaturalSize(null);
+    setSlideEnterOffsetX(0);
+    resetTransform(false);
+  }, [lightbox, resetTransform]);
 
   useEffect(() => {
     setCopiedImg(false);
-    resetTransform();
-  }, [index]);
+    setNaturalSize(null);
+    resetTransform(false);
+  }, [index, resetTransform]);
+
+  // Animate incoming slide position back to 0 when navigating between items
+  useEffect(() => {
+    if (slideEnterOffsetX === 0) return;
+    const raf = requestAnimationFrame(() => {
+      setAnimatedTransform(true);
+      setSlideEnterOffsetX(0);
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [slideEnterOffsetX]);
+
+  // Center active thumbnail in filmstrip
+  useEffect(() => {
+    activeThumbRef.current?.scrollIntoView?.({
+      behavior: 'smooth',
+      inline: 'center',
+      block: 'nearest',
+    });
+  }, [index, lightbox?.images.length]);
+
+  const totalImages = lightbox?.images.length ?? 0;
+  const currentIdx =
+    lightbox && totalImages > 0 ? Math.max(0, Math.min(index, totalImages - 1)) : 0;
+
+  const navigateToIndex = useCallback(
+    (nextIdx: number, directionHint = 0) => {
+      if (totalImages <= 1) return;
+      const wrapped = ((nextIdx % totalImages) + totalImages) % totalImages;
+      if (wrapped === currentIdx) return;
+      const dir = directionHint !== 0 ? directionHint : wrapped > currentIdx ? 1 : -1;
+      setDragOffsetX(0);
+      setSlideEnterOffsetX(dir > 0 ? 48 : -48);
+      setIndex(wrapped);
+    },
+    [currentIdx, totalImages],
+  );
 
   const clampCurrentPan = useCallback((rawX: number, rawY: number, nextScale: number) => {
     const vp = viewportRef.current?.getBoundingClientRect();
@@ -154,30 +291,35 @@ export const LightboxModal: React.FC = () => {
   }, []);
 
   const applyScaleAtFocal = useCallback(
-    (nextRaw: number, clientX?: number, clientY?: number) => {
-      const nextScale = Math.max(1, Math.min(5, Number(nextRaw.toFixed(2))));
-      if (nextScale <= 1) {
-        setScale(1);
+    (nextRaw: number, clientX?: number, clientY?: number, animate = true) => {
+      const nextScale = Number(clampVal(nextRaw, MIN_SCALE, MAX_SCALE).toFixed(3));
+      const curScale = scaleRef.current;
+      const curPan = panRef.current;
+      setAnimatedTransform(animate);
+
+      if (nextScale <= MIN_SCALE) {
+        setScale(MIN_SCALE);
         setPan({ x: 0, y: 0 });
         return;
       }
+
       if (clientX !== undefined && clientY !== undefined && viewportRef.current) {
         const vp = viewportRef.current.getBoundingClientRect();
         const cx = vp.left + vp.width / 2;
         const cy = vp.top + vp.height / 2;
-        const dx = clientX - cx;
-        const dy = clientY - cy;
-        const ratio = nextScale / scale;
-        const nextPanX = pan.x * ratio - dx * (ratio - 1);
-        const nextPanY = pan.y * ratio - dy * (ratio - 1);
+        const ratio = nextScale / curScale;
+        const offsetX = clientX - cx - curPan.x;
+        const offsetY = clientY - cy - curPan.y;
+        const rawNextX = clientX - cx - offsetX * ratio;
+        const rawNextY = clientY - cy - offsetY * ratio;
         setScale(nextScale);
-        setPan(clampCurrentPan(nextPanX, nextPanY, nextScale));
+        setPan(clampCurrentPan(rawNextX, rawNextY, nextScale));
       } else {
         setScale(nextScale);
-        setPan((cur) => clampCurrentPan(cur.x, cur.y, nextScale));
+        setPan(clampCurrentPan(curPan.x, curPan.y, nextScale));
       }
     },
-    [clampCurrentPan, pan.x, pan.y, scale],
+    [clampCurrentPan],
   );
 
   useEffect(() => {
@@ -186,61 +328,116 @@ export const LightboxModal: React.FC = () => {
       const active = document.activeElement;
       if (active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement) {
         if (e.key === 'Escape') {
+          e.preventDefault();
           e.stopPropagation();
           closeLightbox();
         }
         return;
       }
       if (e.key === 'Escape') {
+        e.preventDefault();
         e.stopPropagation();
         closeLightbox();
-      } else if (e.key === 'ArrowLeft' && lightbox.images.length > 1) {
-        setIndex((prev) => (prev - 1 + lightbox.images.length) % lightbox.images.length);
-      } else if (e.key === 'ArrowRight' && lightbox.images.length > 1) {
-        setIndex((prev) => (prev + 1) % lightbox.images.length);
       } else if (e.key === '+' || e.key === '=') {
-        applyScaleAtFocal(scale + 0.5);
-      } else if (e.key === '-') {
-        applyScaleAtFocal(scale - 0.5);
+        e.preventDefault();
+        applyScaleAtFocal(scaleRef.current * KEY_ZOOM_STEP, undefined, undefined, true);
+      } else if (e.key === '-' || e.key === '_') {
+        e.preventDefault();
+        applyScaleAtFocal(scaleRef.current / KEY_ZOOM_STEP, undefined, undefined, true);
       } else if (e.key === '0') {
-        resetTransform();
+        e.preventDefault();
+        resetTransform(true);
+      } else if (scaleRef.current > MIN_SCALE) {
+        if (e.key === 'ArrowLeft') {
+          e.preventDefault();
+          setAnimatedTransform(true);
+          setPan((p) => clampCurrentPan(p.x + KEY_PAN_STEP, p.y, scaleRef.current));
+        } else if (e.key === 'ArrowRight') {
+          e.preventDefault();
+          setAnimatedTransform(true);
+          setPan((p) => clampCurrentPan(p.x - KEY_PAN_STEP, p.y, scaleRef.current));
+        } else if (e.key === 'ArrowUp') {
+          e.preventDefault();
+          setAnimatedTransform(true);
+          setPan((p) => clampCurrentPan(p.x, p.y + KEY_PAN_STEP, scaleRef.current));
+        } else if (e.key === 'ArrowDown') {
+          e.preventDefault();
+          setAnimatedTransform(true);
+          setPan((p) => clampCurrentPan(p.x, p.y - KEY_PAN_STEP, scaleRef.current));
+        }
+      } else if (e.key === 'ArrowLeft' && totalImages > 1) {
+        e.preventDefault();
+        navigateToIndex(currentIdx - 1, -1);
+      } else if (e.key === 'ArrowRight' && totalImages > 1) {
+        e.preventDefault();
+        navigateToIndex(currentIdx + 1, 1);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [lightbox, closeLightbox, scale, applyScaleAtFocal]);
+  }, [
+    lightbox,
+    closeLightbox,
+    applyScaleAtFocal,
+    resetTransform,
+    clampCurrentPan,
+    totalImages,
+    currentIdx,
+    navigateToIndex,
+  ]);
 
-  const currentIdx =
-    lightbox && lightbox.images.length > 0
-      ? Math.max(0, Math.min(index, lightbox.images.length - 1))
-      : 0;
   const current = lightbox?.images[currentIdx];
   const currentKey = current ? `${current.id}:${current.path ?? current.src}` : '';
   const currentResolvedSrc = current ? (resolvedMap[currentKey] || current.src) : '';
-  const isVideo = current?.kind === 'video' || /\.(mp4|mov|webm|mkv|avi|m4v|ogv)(\?.*)?$/i.test(current?.name ?? '');
+  const isVideo =
+    current?.kind === 'video' || /\.(mp4|mov|webm|mkv|avi|m4v|ogv)(\?.*)?$/i.test(current?.name ?? '');
 
   useEffect(() => {
-    if (!current || !current.path || isVideo) return;
-    if (current.src.startsWith('data:') || resolvedMap[currentKey]) return;
+    if (!lightbox || lightbox.images.length === 0) return;
     let cancelled = false;
-    void api
-      .readAttachmentImage(current.path)
-      .then((res) => {
-        if (!cancelled && res?.dataUrl) {
-          setResolvedMap((prev) => ({ ...prev, [currentKey]: res.dataUrl }));
-        }
-      })
-      .catch(() => {
-        if (!cancelled && current.path) {
-          setResolvedMap((prev) => ({ ...prev, [currentKey]: api.transport.assetUrl(current.path!) }));
-        }
-      });
+    for (const item of lightbox.images) {
+      if (!item.path || item.src?.startsWith('data:')) continue;
+      const isVid = item.kind === 'video' || /\.(mp4|mov|webm|mkv|avi|m4v|ogv)(\?.*)?$/i.test(item.name ?? '');
+      if (isVid) continue;
+      const key = `${item.id}:${item.path}`;
+      if (resolvedMap[key]) continue;
+      void api
+        .readAttachmentImage(item.path)
+        .then((res) => {
+          if (!cancelled && res?.dataUrl) {
+            setResolvedMap((prev) => (prev[key] ? prev : { ...prev, [key]: res.dataUrl }));
+          }
+        })
+        .catch(() => {
+          if (!cancelled && item.path) {
+            setResolvedMap((prev) =>
+              prev[key] ? prev : { ...prev, [key]: api.transport.assetUrl(item.path!) },
+            );
+          }
+        });
+    }
     return () => {
       cancelled = true;
     };
-  }, [current, currentKey, isVideo, resolvedMap]);
+  }, [lightbox, resolvedMap]);
 
-  if (!lightbox || lightbox.images.length === 0 || !current) return null;
+  const minimapRect = useMemo(() => {
+    if (isVideo || scale <= MIN_SCALE) return null;
+    const vp = viewportRef.current?.getBoundingClientRect();
+    const img = mediaRef.current;
+    if (!vp || !img) return null;
+    return computeMinimapRect({
+      frameW: img.clientWidth,
+      frameH: img.clientHeight,
+      viewportW: vp.width,
+      viewportH: vp.height,
+      scale,
+      panX: pan.x,
+      panY: pan.y,
+    });
+  }, [isVideo, scale, pan.x, pan.y]);
+
+  if (!lightbox || totalImages === 0 || !current) return null;
 
   const handleCopyImage = async () => {
     if (!currentResolvedSrc || isVideo) return;
@@ -312,9 +509,7 @@ export const LightboxModal: React.FC = () => {
     if (!txt || !targetAgentId || sendingQuick) return;
     setSendingQuick(true);
     try {
-      const prompt = current.path
-        ? `[${isVideo ? 'Video' : 'Image'}: ${current.name}]\n${txt}`
-        : `[${isVideo ? 'Video' : 'Image'}: ${current.name}]\n${txt}`;
+      const prompt = `[${isVideo ? 'Video' : 'Image'}: ${current.name}]\n${txt}`;
       await api.sendPrompt({
         agentId: targetAgentId,
         clientNonce: generateNonce(),
@@ -332,7 +527,163 @@ export const LightboxModal: React.FC = () => {
     }
   };
 
-  const applyScale = (nextRaw: number) => applyScaleAtFocal(nextRaw);
+  const handleViewportPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== undefined && e.button !== 0) return;
+    const target = e.target as HTMLElement | null;
+    if (target?.closest('button, input, textarea, form, video')) return;
+
+    const pid = e.pointerId ?? 0;
+    e.currentTarget.setPointerCapture?.(pid);
+    gestureRef.current = {
+      pointerId: pid,
+      startX: e.clientX ?? 0,
+      startY: e.clientY ?? 0,
+      startTime: typeof performance !== 'undefined' ? performance.now() : Date.now(),
+      originPanX: panRef.current.x,
+      originPanY: panRef.current.y,
+      mode: scaleRef.current > MIN_SCALE && !isVideo ? 'pan' : 'undecided',
+      moved: false,
+    };
+    if (scaleRef.current > MIN_SCALE && !isVideo) {
+      setGestureActive(true);
+      setAnimatedTransform(false);
+    }
+  };
+
+  const handleViewportPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const g = gestureRef.current;
+    const pid = e.pointerId ?? 0;
+    if (g.pointerId === null || g.pointerId !== pid) return;
+    const dx = (e.clientX ?? 0) - g.startX;
+    const dy = (e.clientY ?? 0) - g.startY;
+
+    if (!g.moved && Math.hypot(dx, dy) > DRAG_SLOP_PX) {
+      g.moved = true;
+      setGestureActive(true);
+      setAnimatedTransform(false);
+      if (g.mode === 'undecided') {
+        if (Math.abs(dx) >= Math.abs(dy)) {
+          g.mode = 'swipe-x';
+        } else if (dy > 0) {
+          g.mode = 'dismiss-y';
+        }
+      }
+    }
+
+    if (!g.moved) return;
+
+    if (g.mode === 'pan') {
+      setPan(clampCurrentPan(g.originPanX + dx, g.originPanY + dy, scaleRef.current));
+    } else if (g.mode === 'swipe-x') {
+      const atStartEdge = currentIdx === 0 && dx > 0;
+      const atEndEdge = currentIdx === totalImages - 1 && dx < 0;
+      const damped = totalImages <= 1 || atStartEdge || atEndEdge ? dx * 0.28 : dx;
+      setDragOffsetX(damped);
+    } else if (g.mode === 'dismiss-y') {
+      setDismissOffsetY(Math.min(260, Math.max(0, dy)));
+    }
+  };
+
+  const handleViewportPointerUpOrCancel = (
+    e: React.PointerEvent<HTMLDivElement>,
+    cancelled: boolean,
+  ) => {
+    const g = gestureRef.current;
+    const pid = e.pointerId ?? 0;
+    if (g.pointerId === null || g.pointerId !== pid) return;
+
+    if (e.currentTarget.hasPointerCapture?.(pid)) {
+      e.currentTarget.releasePointerCapture?.(pid);
+    }
+
+    const rawDx = (e.clientX ?? g.startX) - g.startX;
+    const rawDy = (e.clientY ?? g.startY) - g.startY;
+    const elapsed = Math.max(
+      16,
+      (typeof performance !== 'undefined' ? performance.now() : Date.now()) - g.startTime,
+    );
+    const vx = rawDx / elapsed;
+    const mode = g.mode;
+    const wasMoved = g.moved;
+
+    g.pointerId = null;
+    setGestureActive(false);
+
+    if (cancelled) {
+      setAnimatedTransform(true);
+      setDragOffsetX(0);
+      setDismissOffsetY(0);
+      setTimeout(() => {
+        g.moved = false;
+      }, 0);
+      return;
+    }
+
+    if (mode === 'swipe-x' && wasMoved) {
+      if (totalImages > 1 && (rawDx <= -SWIPE_COMMIT_PX || vx <= -SWIPE_COMMIT_VEL) && currentIdx < totalImages - 1) {
+        navigateToIndex(currentIdx + 1, 1);
+      } else if (totalImages > 1 && (rawDx >= SWIPE_COMMIT_PX || vx >= SWIPE_COMMIT_VEL) && currentIdx > 0) {
+        navigateToIndex(currentIdx - 1, -1);
+      } else {
+        setAnimatedTransform(true);
+        setDragOffsetX(0);
+      }
+    } else if (mode === 'dismiss-y' && wasMoved) {
+      if (rawDy > DISMISS_COMMIT_PX) {
+        closeLightbox();
+      } else {
+        setAnimatedTransform(true);
+        setDismissOffsetY(0);
+      }
+    } else if (mode === 'pan') {
+      setAnimatedTransform(false);
+    }
+
+    setTimeout(() => {
+      g.moved = false;
+      g.mode = 'undecided';
+    }, 0);
+  };
+
+  const handleStageWheel = (e: React.WheelEvent<HTMLDivElement>) => {
+    if (isVideo) return;
+    // Horizontal trackpad two-finger swipe to switch slides at 1x zoom
+    if (
+      scaleRef.current <= MIN_SCALE &&
+      !e.ctrlKey &&
+      !e.metaKey &&
+      totalImages > 1 &&
+      Math.abs(e.deltaX) > Math.abs(e.deltaY) * 1.5 &&
+      Math.abs(e.deltaX) > 22
+    ) {
+      e.preventDefault();
+      const now = Date.now();
+      if (now - wheelCooldownRef.current < 320) return;
+      wheelCooldownRef.current = now;
+      if (e.deltaX > 0 && currentIdx < totalImages - 1) {
+        navigateToIndex(currentIdx + 1, 1);
+      } else if (e.deltaX < 0 && currentIdx > 0) {
+        navigateToIndex(currentIdx - 1, -1);
+      }
+      return;
+    }
+
+    e.preventDefault();
+    const modeMultiplier = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 400 : 1;
+    const factor = Math.exp(-e.deltaY * modeMultiplier * WHEEL_ZOOM_SENSITIVITY);
+    applyScaleAtFocal(scaleRef.current * factor, e.clientX, e.clientY, false);
+  };
+
+  const isTinyBitmap =
+    naturalSize !== null && naturalSize.w > 0 && naturalSize.h > 0 && naturalSize.w < 180 && naturalSize.h < 180;
+
+  const dismissScale = dismissOffsetY > 0 ? Math.max(0.86, 1 - dismissOffsetY / 900) : 1;
+  const effectiveTx = pan.x + dragOffsetX + slideEnterOffsetX;
+  const effectiveTy = pan.y + dismissOffsetY;
+  const effectiveScale = scale * dismissScale;
+
+  const iconBtnCls =
+    'w-8 h-8 rounded-full bg-black/[0.06] hover:bg-black/[0.12] dark:bg-white/[0.11] dark:hover:bg-white/[0.20] text-[#1C1C1E] dark:text-white/95 backdrop-blur-md flex items-center justify-center transition cursor-pointer disabled:opacity-35 disabled:cursor-default';
 
   return (
     <div
@@ -343,83 +694,109 @@ export const LightboxModal: React.FC = () => {
       style={{
         opacity: dismissOffsetY > 0 ? Math.max(0.35, 1 - dismissOffsetY / 260) : 1,
       }}
-      className="fixed inset-0 z-[70] bg-black/92 text-white flex flex-col select-none transition-opacity"
-      onClick={closeLightbox}
+      className="fixed inset-0 z-[70] bg-[#F6F6F8] dark:bg-[#161618] text-[#1C1C1E] dark:text-[#F5F5F7] flex flex-col select-none transition-opacity"
+      onClick={() => {
+        if (!gestureRef.current.moved && scale <= MIN_SCALE) {
+          closeLightbox();
+        }
+      }}
     >
+      {/* Floating minimal top chrome (upstream LH style — no heavy border header bar) */}
       {chromeVisible && (
         <div
           data-testid="lightbox-header"
-          className="flex items-center justify-between px-4 py-3 border-b border-white/10"
+          className="absolute top-3 left-4 right-4 z-20 pointer-events-none flex items-center justify-between gap-3"
           onClick={(e) => e.stopPropagation()}
         >
-          <div className="text-sm font-medium truncate">
-            {current.name} ({currentIdx + 1}/{lightbox.images.length})
+          <div className="pointer-events-auto inline-flex items-center gap-2 max-w-[46vw] px-3 py-1.5 rounded-full bg-black/[0.05] dark:bg-white/[0.09] backdrop-blur-md text-[12.5px] font-medium text-[#3A3A3C] dark:text-white/90 truncate">
+            <span className="truncate">
+              {current.name} ({currentIdx + 1}/{totalImages})
+            </span>
           </div>
-          <div className="flex items-center gap-2">
+
+          <div className="pointer-events-auto flex items-center gap-1.5">
             {!isVideo && (
-              <>
+              <div className="inline-flex items-center gap-1 px-1 py-0.5 rounded-full bg-black/[0.05] dark:bg-white/[0.09] backdrop-blur-md">
                 <button
                   type="button"
-                  onClick={() => applyScale(scale - 0.5)}
-                  disabled={scale <= 1}
+                  onClick={() => applyScaleAtFocal(scale / KEY_ZOOM_STEP)}
+                  disabled={scale <= MIN_SCALE}
                   aria-label="Zoom out"
-                  className="h-9 px-2.5 rounded-full bg-white/10 hover:bg-white/20 disabled:opacity-40 flex items-center justify-center cursor-pointer"
+                  title={bi('缩小 (-)', 'Zoom out (-)', lang)}
+                  className="w-7 h-7 rounded-full hover:bg-black/[0.08] dark:hover:bg-white/[0.14] flex items-center justify-center cursor-pointer disabled:opacity-35 transition"
                 >
-                  <ZoomOut className="w-4 h-4" />
+                  <ZoomOut className="w-3.5 h-3.5" />
                 </button>
                 <button
                   type="button"
-                  onClick={resetTransform}
-                  className="h-9 px-2.5 rounded-full bg-white/10 hover:bg-white/20 text-xs font-mono cursor-pointer flex items-center gap-1"
+                  onClick={() => resetTransform(true)}
+                  title={bi('重置缩放 (0)', 'Reset zoom (0)', lang)}
+                  className="h-7 px-2 rounded-full hover:bg-black/[0.08] dark:hover:bg-white/[0.14] text-[11.5px] font-mono tabular-nums cursor-pointer inline-flex items-center gap-1 transition"
                 >
                   <span>{Math.round(scale * 100)}%</span>
-                  {scale > 1 && <RotateCcw className="w-3 h-3 opacity-80" />}
+                  {scale > MIN_SCALE && <RotateCcw className="w-3 h-3 opacity-75" />}
                 </button>
                 <button
                   type="button"
-                  onClick={() => applyScale(scale + 0.5)}
-                  disabled={scale >= 5}
+                  onClick={() => applyScaleAtFocal(scale * KEY_ZOOM_STEP)}
+                  disabled={scale >= MAX_SCALE}
                   aria-label="Zoom in"
-                  className="h-9 px-2.5 rounded-full bg-white/10 hover:bg-white/20 disabled:opacity-40 flex items-center justify-center cursor-pointer"
+                  title={bi('放大 (+)', 'Zoom in (+)', lang)}
+                  className="w-7 h-7 rounded-full hover:bg-black/[0.08] dark:hover:bg-white/[0.14] flex items-center justify-center cursor-pointer disabled:opacity-35 transition"
                 >
-                  <ZoomIn className="w-4 h-4" />
+                  <ZoomIn className="w-3.5 h-3.5" />
                 </button>
-                <button
-                  type="button"
-                  data-testid="lightbox-copy-btn"
-                  onClick={() => void handleCopyImage()}
-                  className="h-9 px-3 rounded-full bg-white/10 hover:bg-white/20 flex items-center gap-1.5 text-xs cursor-pointer"
-                >
-                  {copiedImg ? <Check className="w-4 h-4 text-emerald-400" /> : <Copy className="w-4 h-4" />}
-                  <span>{copiedImg ? bi('已复制', 'Copied', lang) : bi('复制图片', 'Copy Image', lang)}</span>
-                </button>
-              </>
+              </div>
             )}
+
+            {!isVideo && (
+              <button
+                type="button"
+                data-testid="lightbox-copy-btn"
+                onClick={() => void handleCopyImage()}
+                aria-label={copiedImg ? bi('已复制', 'Copied', lang) : bi('复制图片', 'Copy Image', lang)}
+                title={copiedImg ? bi('已复制', 'Copied', lang) : bi('复制图片', 'Copy Image', lang)}
+                className={iconBtnCls}
+              >
+                {copiedImg ? (
+                  <Check className="w-4 h-4 text-emerald-500" />
+                ) : (
+                  <Copy className="w-3.5 h-3.5" />
+                )}
+              </button>
+            )}
+
             <button
               type="button"
               onClick={() => void handleDownloadOne()}
-              className="h-9 px-3 rounded-full bg-white/10 hover:bg-white/20 flex items-center gap-1.5 text-xs cursor-pointer"
+              aria-label={bi('保存', 'Save', lang)}
+              title={bi('保存', 'Save', lang)}
+              className={iconBtnCls}
             >
-              <Download className="w-4 h-4" />
-              <span>{bi('保存', 'Save', lang)}</span>
+              <Download className="w-3.5 h-3.5" />
             </button>
-            {lightbox.images.length >= 2 && !isVideo && (
+
+            {totalImages >= 2 && !isVideo && (
               <button
                 type="button"
                 data-testid="lightbox-zip-btn"
                 disabled={downloading}
                 onClick={() => void handleBatchZip()}
-                className="h-9 px-3 rounded-full bg-white text-black font-semibold flex items-center gap-1.5 text-xs cursor-pointer"
+                aria-label={bi('全部打包 ZIP', 'Download ZIP', lang)}
+                title={bi('全部打包 ZIP', 'Download ZIP', lang)}
+                className="h-8 px-2.5 rounded-full bg-black/[0.06] hover:bg-black/[0.12] dark:bg-white/[0.11] dark:hover:bg-white/[0.20] text-[#1C1C1E] dark:text-white/95 backdrop-blur-md inline-flex items-center gap-1.5 text-[12px] font-medium cursor-pointer transition"
               >
-                <FolderDown className="w-4 h-4" />
-                <span>{downloading ? '…' : bi('全部打包 ZIP', 'Download ZIP', lang)}</span>
+                <FolderDown className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">{downloading ? '…' : 'ZIP'}</span>
               </button>
             )}
+
             <button
               type="button"
               onClick={closeLightbox}
               aria-label="Close"
-              className="w-9 h-9 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center cursor-pointer"
+              title={bi('关闭 (Esc)', 'Close (Esc)', lang)}
+              className={iconBtnCls}
             >
               <X className="w-4 h-4" />
             </button>
@@ -427,26 +804,35 @@ export const LightboxModal: React.FC = () => {
         </div>
       )}
 
+      {/* Main media stage with horizontal swipe, focal-point zoom, pan & pull-to-dismiss */}
       <div
         ref={viewportRef}
         data-testid="lightbox-viewport"
-        className="flex-1 flex items-center justify-center relative overflow-hidden p-6"
+        style={{
+          touchAction: 'none',
+          cursor:
+            scale > MIN_SCALE
+              ? gestureActive
+                ? 'grabbing'
+                : 'grab'
+              : 'zoom-out',
+        }}
+        className="flex-1 flex items-center justify-center relative overflow-hidden px-12 pt-14 pb-6 rok-lightbox-enter"
         onClick={(e) => {
           e.stopPropagation();
-          if (dragOriginRef.current?.moved || swipeDismissOriginRef.current?.moved) return;
+          if (gestureRef.current.moved) return;
+          if (e.target === e.currentTarget && scale <= MIN_SCALE) {
+            closeLightbox();
+            return;
+          }
           setChromeVisible((v) => !v);
         }}
-        onWheel={(e) => {
-          if (isVideo) return;
-          e.preventDefault();
-          const delta = e.deltaY < 0 ? 0.25 : -0.25;
-          applyScaleAtFocal(scale + delta, e.clientX, e.clientY);
-        }}
+        onWheel={handleStageWheel}
         onTouchStart={(e) => {
           if (e.touches.length === 2 && !isVideo) {
             const dx = e.touches[0]!.clientX - e.touches[1]!.clientX;
             const dy = e.touches[0]!.clientY - e.touches[1]!.clientY;
-            pinchDistRef.current = { dist: Math.hypot(dx, dy) || 1, startScale: scale };
+            pinchDistRef.current = { dist: Math.hypot(dx, dy) || 1, startScale: scaleRef.current };
           }
         }}
         onTouchMove={(e) => {
@@ -454,62 +840,33 @@ export const LightboxModal: React.FC = () => {
             const dx = e.touches[0]!.clientX - e.touches[1]!.clientX;
             const dy = e.touches[0]!.clientY - e.touches[1]!.clientY;
             const cur = Math.hypot(dx, dy) || 1;
-            applyScaleAtFocal(pinchDistRef.current.startScale * (cur / pinchDistRef.current.dist));
+            const cx = (e.touches[0]!.clientX + e.touches[1]!.clientX) / 2;
+            const cy = (e.touches[0]!.clientY + e.touches[1]!.clientY) / 2;
+            applyScaleAtFocal(
+              pinchDistRef.current.startScale * (cur / pinchDistRef.current.dist),
+              cx,
+              cy,
+              false,
+            );
           }
         }}
         onTouchEnd={() => {
           pinchDistRef.current = null;
         }}
-        onPointerDown={(e) => {
-          if (scale > 1 && !isVideo) {
-            setDragging(true);
-            dragOriginRef.current = { x: e.clientX, y: e.clientY, panX: pan.x, panY: pan.y, moved: false };
-          } else {
-            swipeDismissOriginRef.current = { x: e.clientX, y: e.clientY, moved: false };
-          }
-        }}
-        onPointerMove={(e) => {
-          if (dragging && dragOriginRef.current) {
-            const dx = e.clientX - dragOriginRef.current.x;
-            const dy = e.clientY - dragOriginRef.current.y;
-            if (Math.hypot(dx, dy) > 4) dragOriginRef.current.moved = true;
-            setPan(clampCurrentPan(dragOriginRef.current.panX + dx, dragOriginRef.current.panY + dy, scale));
-          } else if (swipeDismissOriginRef.current && scale === 1) {
-            const dy = e.clientY - swipeDismissOriginRef.current.y;
-            if (dy > 8) {
-              swipeDismissOriginRef.current.moved = true;
-              setDismissOffsetY(Math.min(220, dy));
-            }
-          }
-        }}
-        onPointerUp={() => {
-          setDragging(false);
-          if (dismissOffsetY > 80) {
-            closeLightbox();
-          } else {
-            setDismissOffsetY(0);
-          }
-          setTimeout(() => {
-            dragOriginRef.current = null;
-            swipeDismissOriginRef.current = null;
-          }, 0);
-        }}
-        onPointerCancel={() => {
-          setDragging(false);
-          setDismissOffsetY(0);
-          dragOriginRef.current = null;
-          swipeDismissOriginRef.current = null;
-        }}
+        onPointerDown={handleViewportPointerDown}
+        onPointerMove={handleViewportPointerMove}
+        onPointerUp={(e) => handleViewportPointerUpOrCancel(e, false)}
+        onPointerCancel={(e) => handleViewportPointerUpOrCancel(e, true)}
       >
-        {chromeVisible && lightbox.images.length > 1 && (
+        {chromeVisible && totalImages > 1 && (
           <button
             type="button"
             data-testid="lightbox-prev-btn"
             onClick={(e) => {
               e.stopPropagation();
-              setIndex((currentIdx - 1 + lightbox.images.length) % lightbox.images.length);
+              navigateToIndex(currentIdx - 1, -1);
             }}
-            className="absolute left-4 z-10 w-10 h-10 rounded-full bg-white/15 hover:bg-white/25 flex items-center justify-center cursor-pointer"
+            className="absolute left-3.5 z-20 w-9 h-9 rounded-full bg-black/[0.06] hover:bg-black/[0.13] dark:bg-white/[0.12] dark:hover:bg-white/[0.22] text-[#1C1C1E] dark:text-white backdrop-blur-md flex items-center justify-center cursor-pointer transition hover:scale-105"
             aria-label="Previous"
           >
             <ChevronLeft className="w-5 h-5" />
@@ -526,9 +883,10 @@ export const LightboxModal: React.FC = () => {
             playsInline
             onClick={(e) => e.stopPropagation()}
             style={{
-              transform: dismissOffsetY > 0 ? `translateY(${dismissOffsetY}px)` : undefined,
+              transform: `translate3d(${dragOffsetX + slideEnterOffsetX}px, ${dismissOffsetY}px, 0) scale(${dismissScale})`,
+              transition: !gestureActive && animatedTransform ? ANIM_EASE : 'none',
             }}
-            className="max-w-full max-h-full rounded-lg bg-black shadow-2xl"
+            className="max-w-full max-h-full rounded-[12px] bg-black shadow-[0_12px_40px_rgba(0,0,0,0.28)]"
           />
         ) : currentResolvedSrc ? (
           <img
@@ -536,60 +894,85 @@ export const LightboxModal: React.FC = () => {
             src={currentResolvedSrc}
             alt={current.name}
             draggable={false}
-            style={{
-              transform: `translate3d(${pan.x}px, ${pan.y + dismissOffsetY}px, 0) scale(${scale})`,
+            onLoad={(e) => {
+              const img = e.currentTarget;
+              if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+                setNaturalSize({ w: img.naturalWidth, h: img.naturalHeight });
+              }
             }}
-            className={`max-w-full max-h-full rounded-lg object-contain ${
-              dragging ? '' : 'transition-transform duration-150'
-            } ${scale > 1 ? 'cursor-grab active:cursor-grabbing' : 'cursor-zoom-in'}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              if (gestureRef.current.moved) return;
+              if (e.altKey) {
+                applyScaleAtFocal(scaleRef.current / CLICK_ZOOM_FACTOR, e.clientX, e.clientY, true);
+              } else if (scaleRef.current >= MAX_SCALE) {
+                resetTransform(true);
+              } else {
+                applyScaleAtFocal(scaleRef.current * CLICK_ZOOM_FACTOR, e.clientX, e.clientY, true);
+              }
+            }}
             onDoubleClick={(e) => {
               e.stopPropagation();
-              applyScaleAtFocal(scale > 1 ? 1 : 2.5, e.clientX, e.clientY);
+              if (scaleRef.current > MIN_SCALE) {
+                resetTransform(true);
+              } else {
+                applyScaleAtFocal(CLICK_ZOOM_FACTOR, e.clientX, e.clientY, true);
+              }
             }}
+            style={{
+              transform: `translate3d(${effectiveTx}px, ${effectiveTy}px, 0) scale(${effectiveScale})`,
+              transition: !gestureActive && animatedTransform ? ANIM_EASE : 'none',
+              ...(isTinyBitmap
+                ? { minWidth: `${Math.min(240, naturalSize!.w * 2)}px`, imageRendering: 'auto' as const }
+                : {}),
+            }}
+            className={`max-w-[calc(100vw-96px)] max-h-[calc(100vh-190px)] rounded-[10px] object-contain shadow-[0_8px_30px_rgba(0,0,0,0.12)] dark:shadow-[0_14px_44px_rgba(0,0,0,0.5)] ${
+              scale > MIN_SCALE ? (gestureActive ? 'cursor-grabbing' : 'cursor-grab') : 'cursor-zoom-in'
+            }`}
           />
         ) : (
-          <div className="flex flex-col items-center gap-2 text-white/70 text-sm">
+          <div className="flex flex-col items-center gap-2 text-[var(--rok-text-muted)] text-sm">
             <Loader2 className="w-6 h-6 animate-spin" />
             <span>{current.name}</span>
           </div>
         )}
 
-        {chromeVisible && lightbox.images.length > 1 && (
+        {chromeVisible && totalImages > 1 && (
           <button
             type="button"
             data-testid="lightbox-next-btn"
             onClick={(e) => {
               e.stopPropagation();
-              setIndex((currentIdx + 1) % lightbox.images.length);
+              navigateToIndex(currentIdx + 1, 1);
             }}
-            className="absolute right-4 z-10 w-10 h-10 rounded-full bg-white/15 hover:bg-white/25 flex items-center justify-center cursor-pointer"
+            className="absolute right-3.5 z-20 w-9 h-9 rounded-full bg-black/[0.06] hover:bg-black/[0.13] dark:bg-white/[0.12] dark:hover:bg-white/[0.22] text-[#1C1C1E] dark:text-white backdrop-blur-md flex items-center justify-center cursor-pointer transition hover:scale-105"
             aria-label="Next"
           >
             <ChevronRight className="w-5 h-5" />
           </button>
         )}
-
-        {chromeVisible && current.caption && (
-          <div
-            data-testid="lightbox-caption"
-            onClick={(e) => e.stopPropagation()}
-            className="absolute bottom-3 left-1/2 -translate-x-1/2 max-w-lg px-4 py-1.5 rounded-full bg-black/70 backdrop-blur-md text-xs text-white/95 text-center"
-          >
-            {current.caption}
-          </div>
-        )}
       </div>
 
-      {chromeVisible && (
+      {/* Floating bottom dock: caption, quick-reply pill, and upstream 48x48 filmstrip with minimap */}
+      {chromeVisible && (current.caption || targetAgentId || totalImages > 1) && (
         <div
-          className="border-t border-white/10 bg-black/60 backdrop-blur-md"
+          className="pb-4 px-4 flex flex-col items-center gap-2.5 w-full max-w-[760px] mx-auto pointer-events-none z-20"
           onClick={(e) => e.stopPropagation()}
         >
+          {current.caption && (
+            <div
+              data-testid="lightbox-caption"
+              className="pointer-events-auto max-w-lg px-3.5 py-1 rounded-full bg-black/[0.06] dark:bg-white/[0.10] backdrop-blur-md text-[12px] text-[#3A3A3C] dark:text-white/90 text-center"
+            >
+              {current.caption}
+            </div>
+          )}
+
           {targetAgentId && (
             <form
               data-testid="lightbox-quick-message-bar"
               onSubmit={handleSendQuickMessage}
-              className="px-4 py-2.5 max-w-xl mx-auto flex items-center gap-2"
+              className="pointer-events-auto w-full max-w-[520px] flex items-center gap-1.5 p-1 pl-3.5 rounded-full bg-white/85 dark:bg-white/[0.09] border border-black/[0.08] dark:border-white/[0.14] shadow-[0_4px_18px_rgba(0,0,0,0.06)] dark:shadow-none backdrop-blur-md"
             >
               <input
                 type="text"
@@ -601,22 +984,22 @@ export const LightboxModal: React.FC = () => {
                     ? bi('针对这段视频发消息…', 'Message about video…', lang)
                     : bi('针对这张图片发消息…', 'Message about image…', lang)
                 }
-                className="flex-1 h-9 px-3.5 rounded-full bg-white/12 border border-white/15 text-[13px] text-white placeholder:text-white/55 outline-none focus:border-white/40"
+                className="flex-1 h-8 bg-transparent text-[13px] text-[#1C1C1E] dark:text-white placeholder:text-[#8E8E93] dark:placeholder:text-white/50 outline-none"
               />
               <button
                 type="submit"
                 data-testid="lightbox-quick-message-send"
                 disabled={!quickPrompt.trim() || sendingQuick}
-                className="h-9 px-3.5 rounded-full bg-white text-black text-[12.5px] font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-40"
+                className="h-8 px-3.5 rounded-full bg-[#1C1C1E] text-white dark:bg-white dark:text-[#1C1C1E] text-[12px] font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-35 transition"
               >
-                <Send className="w-3.5 h-3.5" />
+                <Send className="w-3 h-3" />
                 <span>{bi('发送', 'Send', lang)}</span>
               </button>
             </form>
           )}
 
-          {lightbox.images.length > 1 && (
-            <div className="px-4 pb-2.5 flex items-center justify-center gap-2 overflow-x-auto">
+          {totalImages > 1 && (
+            <div className="pointer-events-auto max-w-full flex items-center justify-center gap-2 overflow-x-auto py-1 px-2 rok-no-scrollbar">
               {lightbox.images.map((item, idx) => {
                 const key = `${item.id}:${item.path ?? item.src}`;
                 const thumb = resolvedMap[key] || item.src;
@@ -624,17 +1007,36 @@ export const LightboxModal: React.FC = () => {
                 return (
                   <button
                     key={key}
+                    ref={active ? activeThumbRef : null}
                     type="button"
                     aria-label={item.name}
-                    onClick={() => setIndex(idx)}
-                    className={`w-12 h-12 rounded-lg overflow-hidden border-2 transition shrink-0 cursor-pointer bg-white/5 ${
-                      active ? 'border-white scale-105' : 'border-transparent opacity-60 hover:opacity-90'
+                    aria-current={active || undefined}
+                    onClick={() => navigateToIndex(idx)}
+                    className={`relative w-12 h-12 rounded-[8px] overflow-hidden transition shrink-0 cursor-pointer bg-black/[0.06] dark:bg-white/[0.08] ${
+                      active
+                        ? 'ring-2 ring-[#1C1C1E] dark:ring-white ring-offset-2 ring-offset-[#F6F6F8] dark:ring-offset-[#161618] scale-[1.04]'
+                        : 'opacity-55 hover:opacity-90'
                     }`}
                   >
                     {thumb ? (
                       <img src={thumb} alt="" className="w-full h-full object-cover" />
                     ) : (
-                      <span className="text-[10px] text-white/70 px-1 truncate block">{item.name}</span>
+                      <span className="text-[10px] text-[var(--rok-text-muted)] px-1 truncate block">
+                        {item.name}
+                      </span>
+                    )}
+                    {active && minimapRect && (
+                      <span
+                        aria-hidden="true"
+                        data-testid="lightbox-minimap-frame"
+                        style={{
+                          left: `${minimapRect.leftPct}%`,
+                          top: `${minimapRect.topPct}%`,
+                          width: `${minimapRect.widthPct}%`,
+                          height: `${minimapRect.heightPct}%`,
+                        }}
+                        className="absolute border-[1.5px] border-white rounded-[3px] shadow-[0_0_0_999px_rgba(0,0,0,0.42)] pointer-events-none"
+                      />
                     )}
                   </button>
                 );

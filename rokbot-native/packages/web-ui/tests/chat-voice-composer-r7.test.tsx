@@ -1,6 +1,7 @@
 import React from 'react';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { VirtuosoMockContext } from 'react-virtuoso';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentSummary, TolerantTranscriptEntry } from '@rokbot/protocol';
 import { ChatPane } from '@/components/chat/ChatPane';
@@ -437,6 +438,147 @@ describe('Composer inline ghost completion, suggestions strip & LRU cache', () =
     expect(input.value).toBe('Deploy the release now');
 
     sugSpy.mockRestore();
+  });
+
+  it('sends directly when clicking a suggestion chip, suppresses until refocus, and supports Shift+click fill', async () => {
+    const bot = makeAgent('bot-direct-chip', 'DirectChipBot');
+    useRosterStore.setState({ agents: [bot] });
+
+    const sugSpy = vi.spyOn(api, 'getSuggestions').mockResolvedValue({
+      enabled: true,
+      aiEnabled: true,
+      quickPhrases: [{ id: 'qp1', text: 'Summarize our status' }],
+      aiSuggestions: ['List top priorities'],
+      frequentSuggestions: [],
+      suggestions: [],
+      items: [],
+      source: 'model',
+      cached: false,
+      lang: 'en',
+      agentId: 'bot-direct-chip',
+      requestId: 'r-direct',
+      historyId: 'h-direct',
+    });
+    const listPluginsSpy = vi.spyOn(api, 'listPlugins').mockResolvedValue({ ok: true, machines: [] });
+    const feedbackSpy = vi.spyOn(api, 'sendSuggestionFeedback').mockResolvedValue(undefined);
+    const sendPromptSpy = vi.spyOn(api, 'sendPrompt').mockResolvedValue({ ok: true, runId: 'run-1' } as never);
+
+    try {
+      render(<Composer agent={bot} />);
+      const input = screen.getByTestId('composer-input') as HTMLTextAreaElement;
+      fireEvent.focus(input);
+
+      await waitFor(() => expect(screen.getByTestId('suggestion-chip-0')).toBeInTheDocument());
+      expect(screen.getByTestId('suggestion-chip-1')).toBeInTheDocument();
+
+      // Normal click sends immediately, reports tap feedback, clears draft, and hides suggestions bar until refocus
+      fireEvent.click(screen.getByTestId('suggestion-chip-0'));
+
+      await waitFor(() =>
+        expect(sendPromptSpy).toHaveBeenCalledWith(
+          expect.objectContaining({
+            agentId: 'bot-direct-chip',
+            prompt: 'Summarize our status',
+          }),
+        ),
+      );
+      expect(feedbackSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          agentId: 'bot-direct-chip',
+          action: 'tap',
+          text: 'Summarize our status',
+        }),
+      );
+      expect(input.value).toBe('');
+      expect(screen.queryByTestId('suggestions-bar')).not.toBeInTheDocument();
+
+      // Leaving composer and refocusing restores remaining suggestion chip; Shift+click fills draft without sending
+      fireEvent.blur(input);
+      fireEvent.focus(input);
+      await waitFor(() => expect(screen.getByTestId('suggestion-chip-0')).toBeInTheDocument());
+      expect(screen.getByTestId('suggestion-chip-0')).toHaveTextContent('List top priorities');
+
+      sendPromptSpy.mockClear();
+      fireEvent.click(screen.getByTestId('suggestion-chip-0'), { shiftKey: true });
+      expect(sendPromptSpy).not.toHaveBeenCalled();
+      expect(input.value).toBe('List top priorities');
+    } finally {
+      sugSpy.mockRestore();
+      listPluginsSpy.mockRestore();
+      feedbackSpy.mockRestore();
+      sendPromptSpy.mockRestore();
+    }
+  });
+
+  it('renders optimistic user bubble matching confirmed geometry without opacity-60 flicker and keeps bottom clearance steady', async () => {
+    const bot = makeAgent('bot-seamless', 'SeamlessBot');
+    useRosterStore.setState({ agents: [bot], selectedAgentId: 'bot-seamless' });
+    useChatStore.setState({
+      entriesByAgent: {
+        'bot-seamless': [
+          {
+            id: 'e-prev',
+            kind: 'message',
+            role: 'assistant',
+            content: 'Ready',
+            timestampMs: 1000,
+          },
+        ],
+      },
+      draftByAgent: {
+        'bot-seamless': { text: '', attachments: [], updatedAt: Date.now() },
+      },
+    });
+
+    const sugSpy = vi.spyOn(api, 'getSuggestions').mockResolvedValue({
+      enabled: true,
+      aiEnabled: true,
+      quickPhrases: [{ id: 'qp1', text: 'Next step' }],
+      aiSuggestions: [],
+      frequentSuggestions: [],
+      suggestions: [],
+      items: [],
+      source: 'model',
+      cached: false,
+      lang: 'en',
+      agentId: 'bot-seamless',
+      requestId: 'r-seamless',
+      historyId: 'h-seamless',
+    });
+    const listPluginsSpy = vi.spyOn(api, 'listPlugins').mockResolvedValue({ ok: true, machines: [] });
+    const sendPromptSpy = vi.spyOn(api, 'sendPrompt').mockResolvedValue({ ok: true, runId: 'run-s1' } as never);
+
+    try {
+      render(
+        <VirtuosoMockContext.Provider value={{ viewportHeight: 800, itemHeight: 80 }}>
+          <ChatPane />
+        </VirtuosoMockContext.Provider>,
+      );
+      const clearance = await screen.findByTestId('transcript-bottom-clearance');
+      expect(clearance.className).toContain('h-[52px]');
+
+      const input = screen.getByTestId('composer-input') as HTMLTextAreaElement;
+      fireEvent.focus(input);
+      await waitFor(() => expect(screen.getByTestId('suggestions-bar')).toBeInTheDocument());
+
+      // Toggle composerSuggestionsVisible -> clearance class stays h-[52px]
+      expect(screen.getByTestId('transcript-bottom-clearance').className).toContain('h-[52px]');
+
+      // Send message and inspect optimistic bubble styling
+      useChatStore.getState().setDraftText('bot-seamless', 'Hello seamless');
+      await useChatStore.getState().sendMessage('bot-seamless');
+      const optRow = await screen.findByText('Hello seamless');
+      const optBubble = optRow.closest('.rounded-\\[18px\\]');
+      expect(optBubble).not.toBeNull();
+      expect(optBubble!.className).toContain('px-3.5');
+      expect(optBubble!.className).toContain('py-2');
+      expect(optBubble!.className).not.toContain('opacity-60');
+      expect(screen.getByTestId('transcript-bottom-clearance').className).toContain('h-[52px]');
+    } finally {
+      sugSpy.mockRestore();
+      listPluginsSpy.mockRestore();
+      sendPromptSpy.mockRestore();
+    }
   });
 });
 

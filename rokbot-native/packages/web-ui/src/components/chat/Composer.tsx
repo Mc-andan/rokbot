@@ -325,6 +325,7 @@ interface ComposerProps {
 
 const EMPTY_DRAFT: AgentDraft = { text: '', attachments: [], updatedAt: 0 };
 const EMPTY_ENTRIES: never[] = [];
+const EMPTY_OPTIMISTIC: never[] = [];
 
 export const Composer: React.FC<ComposerProps> = ({ agent }) => {
   const lang = useSessionStore((s) => s.lang);
@@ -341,6 +342,9 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
   const sendMessage = useChatStore((s) => s.sendMessage);
   const interruptRun = useChatStore((s) => s.interruptRun);
   const entries = useChatStore((s) => s.entriesByAgent[agent.id] ?? EMPTY_ENTRIES);
+  const hasSendingOptimistic = useChatStore((s) =>
+    (s.optimisticByAgent[agent.id] ?? EMPTY_OPTIMISTIC).some((o) => o.status === 'sending'),
+  );
 
   const setPendingJumpEntryId = useUiStore((s) => s.setPendingJumpEntryId);
   const setComposerSuggestionsVisible = useUiStore((s) => s.setComposerSuggestionsVisible);
@@ -433,6 +437,7 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
   const [suggestionsLoading, setSuggestionsLoading] = useState(false);
   const [suggestionsShimmerVisible, setSuggestionsShimmerVisible] = useState(false);
   const [suggestionsDismissed, setSuggestionsDismissed] = useState(false);
+  const [suggestionsSuppressed, setSuggestionsSuppressed] = useState(false);
   const [dragOverComposer, setDragOverComposer] = useState(false);
   const { runtime: pluginRuntime } = usePluginRuntime(agent.id);
   const [legacyPluginCommands, setLegacyPluginCommands] = useState<
@@ -450,7 +455,6 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
     recordRecentSent(agent.id, draft.text);
     setGhostCompletion('');
     setDismissedGhostForText(null);
-    window.dispatchEvent(new CustomEvent('rokbot:user-sent', { detail: { agentId: agent.id } }));
     void sendMessage(agent.id);
   }, [canSend, agent.id, draft.text, sendMessage]);
 
@@ -545,6 +549,7 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
           if (cancelledRef.current) return;
           const chips = buildSuggestionChips(res, getRecentSentSet(agent.id));
           setSuggestions(chips);
+          if (chips.length > 0) setSuggestionsSuppressed(false);
         })
         .catch(() => {
           if (!cancelledRef.current && !prefetch) setSuggestions([]);
@@ -557,6 +562,7 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
   );
 
   useEffect(() => {
+    setSuggestionsSuppressed(false);
     const dismissedAt = readSuggestionsDismissedAt(hostId, agent.id);
     // Stay dismissed unless a newer message arrived after dismissal
     const stillDismissed = dismissedAt > 0 && (lastEntryTs === 0 || lastEntryTs <= dismissedAt);
@@ -1052,7 +1058,6 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
         setDraftText(agent.id, merged);
         if (autoSend && merged.trim()) {
           recordRecentSent(agent.id, merged);
-          window.dispatchEvent(new CustomEvent('rokbot:user-sent', { detail: { agentId: agent.id } }));
           void sendMessage(agent.id);
         }
       }
@@ -1194,6 +1199,7 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
   const showSuggestionsBar =
     composerFocused &&
     !suggestionsDismissed &&
+    !suggestionsSuppressed &&
     mentionCandidates.length === 0 &&
     slashCandidates.length === 0 &&
     emojiCandidates.length === 0 &&
@@ -1274,6 +1280,7 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
       onBlurCapture={(e) => {
         if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
           setComposerFocused(false);
+          setSuggestionsSuppressed(false);
         }
       }}
       onDragOver={(e) => {
@@ -1327,17 +1334,29 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
                         data-testid={`suggestion-chip-${idx}`}
                         data-suggestion-type={isPhrase ? 'phrase' : 'ai'}
                         title={chip.text}
-                        onClick={() => {
-                          setDraftText(agent.id, chip.text);
-                          textareaRef.current?.focus();
+                        onClick={(e) => {
+                          const shownTexts = suggestions.map((s) => s.text);
                           void api
                             .sendSuggestionFeedback({
                               agentId: agent.id,
                               action: 'tap',
                               text: chip.text,
-                              shown: suggestions.map((s) => s.text),
+                              shown: shownTexts,
                             })
                             .catch(() => undefined);
+                          if (e.shiftKey || e.altKey || hasUploading) {
+                            setDraftText(agent.id, chip.text);
+                            textareaRef.current?.focus();
+                            return;
+                          }
+                          recordRecentSent(agent.id, chip.text);
+                          setGhostCompletion('');
+                          setDismissedGhostForText(null);
+                          setSuggestions((prev) => prev.filter((s) => s.text !== chip.text));
+                          setSuggestionsSuppressed(true);
+                          setDraftText(agent.id, chip.text);
+                          void sendMessage(agent.id);
+                          textareaRef.current?.focus();
                         }}
                         className={`rok-chip-in h-[26px] max-w-[280px] px-2.5 rounded-full border text-[12px] font-medium tracking-normal whitespace-nowrap inline-flex items-center gap-1.5 shrink-0 transition cursor-pointer ${
                           isPhrase
@@ -2187,7 +2206,7 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
               data-testid="composer-stop-btn"
               onClick={() => void interruptRun(agent.id)}
               aria-label={bi('停止生成', 'Stop', lang)}
-              className="rok-spring-pop w-8 h-8 rounded-full bg-[var(--rok-danger)] text-white flex items-center justify-center hover:opacity-90 active:scale-95 transition cursor-pointer shrink-0"
+              className="w-8 h-8 rounded-full bg-[var(--rok-danger)] text-white flex items-center justify-center hover:opacity-90 active:scale-95 transition cursor-pointer shrink-0"
             >
               <Square className="w-3.5 h-3.5 fill-current" />
             </button>
@@ -2199,11 +2218,11 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
               data-testid="composer-send-btn"
               onClick={handleSend}
               aria-label={bi('发送', 'Send', lang)}
-              className="rok-spring-pop w-8 h-8 rounded-full bg-[#141414] dark:bg-[var(--rok-accent)] text-white dark:text-[var(--rok-accent-text)] flex items-center justify-center hover:opacity-90 active:scale-95 transition cursor-pointer shrink-0"
+              className="w-8 h-8 rounded-full bg-[#141414] dark:bg-[var(--rok-accent)] text-white dark:text-[var(--rok-accent-text)] flex items-center justify-center hover:opacity-90 active:scale-95 transition cursor-pointer shrink-0"
             >
               <ArrowUp className="w-4 h-4" />
             </button>
-          ) : !isRunning ? (
+          ) : !isRunning && !hasSendingOptimistic ? (
             <button
               key="mic"
               type="button"
@@ -2258,7 +2277,7 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
               }}
               aria-label={bi('语音输入', 'Dictate', lang)}
               title={bi('点按或长按语音输入', 'Tap or hold to dictate', lang)}
-              className={`rok-spring-pop w-8 h-8 rounded-full flex items-center justify-center transition cursor-pointer shrink-0 ${
+              className={`w-8 h-8 rounded-full flex items-center justify-center transition cursor-pointer shrink-0 ${
                 dictating
                   ? 'bg-[var(--rok-danger)] text-white animate-pulse'
                   : 'text-[#8e8e93] hover:text-[var(--rok-text-primary)] hover:bg-[#1c1c1c0a] dark:hover:bg-white/10'

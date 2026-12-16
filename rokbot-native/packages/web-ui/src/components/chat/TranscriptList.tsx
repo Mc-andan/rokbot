@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Virtuoso, type VirtuosoHandle } from 'react-virtuoso';
-import { AlertTriangle, ArrowDown, Clock, Loader2, RefreshCw, Trash2 } from 'lucide-react';
+import { AlertTriangle, ArrowDown, Loader2, RefreshCw, Trash2 } from 'lucide-react';
 import type {
   ApprovalTranscriptEntry,
   TolerantTranscriptEntry,
@@ -35,6 +35,43 @@ export type VirtuosoRowItem =
   | { kind: 'optimistic'; id: string; timestampMs: number; message: OptimisticMessage }
   | { kind: 'outbox'; id: string; timestampMs: number; item: OutboxItem }
   | { kind: 'activity'; id: string; timestampMs: number };
+
+interface TranscriptVirtuosoContext {
+  loadingOlder: boolean;
+}
+
+const TranscriptVirtuosoHeader: React.FC<{ context?: TranscriptVirtuosoContext }> = ({
+  context,
+}) => (
+  <div className="pt-[64px]">
+    {context?.loadingOlder && (
+      <div className="py-3 flex justify-center">
+        <Loader2 className="w-4 h-4 animate-spin text-[var(--rok-text-muted)]" />
+      </div>
+    )}
+  </div>
+);
+
+const TranscriptVirtuosoFooter: React.FC<{ context?: TranscriptVirtuosoContext }> = () => (
+  <div data-testid="transcript-bottom-clearance" className="h-[52px]" />
+);
+
+const VIRTUOSO_COMPONENTS = {
+  Header: TranscriptVirtuosoHeader,
+  Footer: TranscriptVirtuosoFooter,
+};
+
+function computeVirtuosoItemKey(index: number, item: VirtuosoRowItem): string {
+  if (item.kind === 'optimistic') {
+    return `nonce:${item.message.clientNonce}`;
+  }
+  if (item.kind === 'entry') {
+    const nonce = (item.entry as { clientNonce?: string }).clientNonce;
+    if (nonce) return `nonce:${nonce}`;
+    return item.entry.id || `entry-${index}`;
+  }
+  return item.id;
+}
 
 /**
  * Inserts a `"queued"` divider row immediately before the first queued optimistic message.
@@ -211,6 +248,9 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
   const pointerDownOnScrollbarRef = useRef(false);
   const renderItemsLengthRef = useRef(0);
   const prevRenderLengthRef = useRef(0);
+  const lastHandledSentNonceRef = useRef<string | null>(null);
+  const latestOptimisticNonceRef = useRef<string | null>(null);
+  latestOptimisticNonceRef.current = optimistic[optimistic.length - 1]?.clientNonce ?? null;
 
   const handlePeekSwipeChange = useCallback((peekPx: number) => {
     const root = listRootRef.current;
@@ -676,26 +716,25 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
   // Force-scroll synchronously on user send even if scrolled up
   useLayoutEffect(() => {
     if (userSentSeq === 0) return;
+    const latestNonce = latestOptimisticNonceRef.current;
+    const alreadyScheduled = Boolean(latestNonce && latestNonce === lastHandledSentNonceRef.current);
+    if (latestNonce) {
+      lastHandledSentNonceRef.current = latestNonce;
+    }
     lastUserUpIntentAtRef.current = 0;
     forcePinUntilRef.current = Date.now() + 900;
     updateScrollMode('pinned-bottom');
     setUnviewedArrivalIds([]);
     scrollToBottom();
+    if (alreadyScheduled) return undefined;
     const rafId = requestAnimationFrame(() => {
       if (scrollModeRef.current === 'pinned-bottom') {
         scrollToBottom();
         syncScrollerBottom();
       }
     });
-    const tId = setTimeout(() => {
-      if (scrollModeRef.current === 'pinned-bottom' && Date.now() - lastUserUpIntentAtRef.current > 450) {
-        scrollToBottom();
-        syncScrollerBottom();
-      }
-    }, 90);
     return () => {
       cancelAnimationFrame(rafId);
-      clearTimeout(tId);
     };
   }, [userSentSeq, updateScrollMode, scrollToBottom, syncScrollerBottom]);
 
@@ -723,33 +762,31 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
   }, [renderItems.length, composerSuggestionsVisible, scrollToBottom, syncScrollerBottom]);
 
   useEffect(() => {
-    let settleTimer: ReturnType<typeof setTimeout> | null = null;
+    let rafId = 0;
     const onUserSent = (ev: Event) => {
-      const detail = (ev as CustomEvent<{ agentId?: string }>).detail;
+      const detail = (ev as CustomEvent<{ agentId?: string; clientNonce?: string }>).detail;
       if (detail?.agentId && detail.agentId !== agentId) return;
+      if (detail?.clientNonce) {
+        if (detail.clientNonce === lastHandledSentNonceRef.current) return;
+        lastHandledSentNonceRef.current = detail.clientNonce;
+      }
       lastUserUpIntentAtRef.current = 0;
       forcePinUntilRef.current = Date.now() + 900;
       updateScrollMode('pinned-bottom');
       setUnviewedArrivalIds([]);
-      scrollToBottom();
-      requestAnimationFrame(() => {
+      if (rafId) cancelAnimationFrame(rafId);
+      rafId = requestAnimationFrame(() => {
+        rafId = 0;
         if (scrollModeRef.current === 'pinned-bottom') {
           scrollToBottom();
           syncScrollerBottom();
         }
       });
-      if (settleTimer) clearTimeout(settleTimer);
-      settleTimer = setTimeout(() => {
-        if (scrollModeRef.current === 'pinned-bottom' && Date.now() - lastUserUpIntentAtRef.current > 450) {
-          scrollToBottom();
-          syncScrollerBottom();
-        }
-      }, 90);
     };
     window.addEventListener('rokbot:user-sent', onUserSent);
     return () => {
       window.removeEventListener('rokbot:user-sent', onUserSent);
-      if (settleTimer) clearTimeout(settleTimer);
+      if (rafId) cancelAnimationFrame(rafId);
     };
   }, [agentId, updateScrollMode, scrollToBottom, syncScrollerBottom]);
 
@@ -958,6 +995,11 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
     updateScrollMode,
   ]);
 
+  const virtuosoContext = useMemo<TranscriptVirtuosoContext>(
+    () => ({ loadingOlder }),
+    [loadingOlder],
+  );
+
   if (loadingInitial && renderItems.length === 0) {
     return (
       <div className="flex-1 flex items-center justify-center text-[var(--rok-text-muted)]">
@@ -978,6 +1020,8 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
           scrollerRef={attachScroller}
           className="flex-1 rok-transcript-fade rok-transcript-scroller"
           data={renderItems}
+          context={virtuosoContext}
+          computeItemKey={computeVirtuosoItemKey}
           firstItemIndex={firstItemIndex}
           initialTopMostItemIndex={Math.max(0, renderItems.length - 1)}
           increaseViewportBy={{ top: 240, bottom: 320 }}
@@ -1009,23 +1053,7 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
               void loadOlder(agentId);
             }
           }}
-          components={{
-            Header: () => (
-              <div className="pt-[64px]">
-                {loadingOlder && (
-                  <div className="py-3 flex justify-center">
-                    <Loader2 className="w-4 h-4 animate-spin text-[var(--rok-text-muted)]" />
-                  </div>
-                )}
-              </div>
-            ),
-            Footer: () => (
-              <div
-                data-testid="transcript-bottom-clearance"
-                className={composerSuggestionsVisible ? 'h-[68px]' : 'h-8'}
-              />
-            ),
-          }}
+          components={VIRTUOSO_COMPONENTS}
           itemContent={(virtIdx, item) => {
             const idx = virtIdx - firstItemIndex;
 
@@ -1059,14 +1087,16 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
                 <div className="mx-auto w-full max-w-[800px] px-4 sm:px-6">
                   <div
                     data-testid={`optimistic-msg-${opt.clientNonce}`}
-                    data-enter="user"
-                    className="flex flex-col items-end my-1.5"
+                    className="flex flex-col items-end mt-3 mb-0"
                   >
-                    <div className="max-w-[78%] rounded-[20px] px-3.5 py-2.5 bg-[var(--rok-user-bubble)] text-[var(--rok-user-bubble-text)] opacity-60 flex items-end gap-2">
-                      <span className="text-[17px] leading-[24px] tracking-[0.01em] whitespace-pre-wrap">
+                    <div
+                      className={`max-w-[78%] rounded-[18px] px-3.5 py-2 bg-[var(--rok-user-bubble)] text-[var(--rok-user-bubble-text)] ${
+                        opt.queued ? 'opacity-75' : ''
+                      }`}
+                    >
+                      <div className="text-[17px] leading-[24px] md:text-[15px] md:leading-[22px] tracking-[0.01em] whitespace-pre-wrap break-words">
                         {opt.prompt}
-                      </span>
-                      <Clock className="w-3.5 h-3.5 shrink-0 mb-1 opacity-80" />
+                      </div>
                     </div>
                     {opt.queued && (
                       <div className="mt-1 flex items-center gap-2 text-[11.5px] text-[var(--rok-text-muted)]">

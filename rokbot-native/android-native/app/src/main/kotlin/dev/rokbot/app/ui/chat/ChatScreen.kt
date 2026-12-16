@@ -616,9 +616,9 @@ internal object ChatTranscriptLayoutRules {
         hasFloatingOverlay: Boolean,
         isSendingOrReceiving: Boolean
     ): Float = when {
-        isSendingOrReceiving -> 6f
+        isSendingOrReceiving -> 0f
         hasFloatingOverlay -> 48f
-        else -> 12f
+        else -> 16f
     }
 }
 

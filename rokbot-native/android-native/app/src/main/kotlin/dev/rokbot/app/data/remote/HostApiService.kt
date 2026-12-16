@@ -2010,6 +2010,45 @@ class HostApiService(
         }.isSuccess
     }
 
+    suspend fun testModelProfile(profileId: String): ModelTestResponse {
+        return postJson("/local/model/test", buildJsonObject {
+            put("profileId", profileId)
+        })
+    }
+
+    suspend fun setScenarioModelRoute(
+        scenarioKey: String,
+        profileId: String?,
+        effort: String = "default"
+    ): Boolean {
+        val rawResp = getModelConfigRaw() ?: return false
+        val currentCfg = rawResp["config"] as? JsonObject ?: rawResp
+        val providers = currentCfg["providers"] as? JsonArray ?: return false
+        val profiles = currentCfg["profiles"] as? JsonArray ?: return false
+        val prevScenarios = currentCfg["scenarioRoutes"] as? JsonObject
+        val nextCfg = buildJsonObject {
+            put("version", currentCfg["version"]?.intVal ?: 1)
+            put("providers", providers)
+            put("profiles", profiles)
+            currentCfg["defaultRoute"]?.let { put("defaultRoute", it) }
+            currentCfg["botRoutes"]?.let { put("botRoutes", it) }
+            putJsonObject("scenarioRoutes") {
+                prevScenarios?.forEach { (k, v) ->
+                    if (k != scenarioKey) put(k, v)
+                }
+                if (!profileId.isNullOrBlank()) {
+                    putJsonObject(scenarioKey) {
+                        put("profileId", profileId)
+                        put("effort", effort)
+                    }
+                }
+            }
+        }
+        return runCatching {
+            putJson<JsonElement>("/local/model", nextCfg)
+        }.isSuccess
+    }
+
     // ---- Webhooks Manager ----
 
     suspend fun listWebhooks(agentId: String? = null): List<WebhookRecord> {

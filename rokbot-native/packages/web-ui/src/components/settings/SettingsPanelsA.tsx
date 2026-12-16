@@ -5,7 +5,7 @@ import {
   Camera,
   Check,
   CheckCircle2,
-  Cpu,
+  ChevronDown,
   ExternalLink,
   Eye,
   EyeOff,
@@ -14,7 +14,9 @@ import {
   LogOut,
   Play,
   RefreshCw,
+  Search,
   ShieldAlert,
+  SlidersHorizontal,
   Trash2,
   Upload,
   UserPlus,
@@ -1367,6 +1369,21 @@ export const AccountSettingsPanel: React.FC = () => {
   );
 };
 
+function getProviderBrandBadge(name: string, baseUrl = ''): { bg: string; glyphs: string } {
+  const hay = `${name} ${baseUrl}`.toLowerCase();
+  if (hay.includes('openai') || hay.includes('gpt')) return { bg: '#10A37F', glyphs: 'OA' };
+  if (hay.includes('anthropic') || hay.includes('claude')) return { bg: '#D97757', glyphs: 'CL' };
+  if (hay.includes('deepseek') || hay.includes('ds')) return { bg: '#4D6BFE', glyphs: 'DS' };
+  if (hay.includes('gemini') || hay.includes('google')) return { bg: '#2563EB', glyphs: 'GM' };
+  if (hay.includes('groq')) return { bg: '#F55036', glyphs: 'GQ' };
+  if (hay.includes('openrouter')) return { bg: '#6366F1', glyphs: 'OR' };
+  if (hay.includes('silicon')) return { bg: '#7C3AED', glyphs: 'SF' };
+  if (hay.includes('ollama') || hay.includes('11434')) return { bg: '#18181B', glyphs: 'OL' };
+  if (hay.includes('lm studio') || hay.includes('1234')) return { bg: '#0284C7', glyphs: 'LM' };
+  if (hay.includes('demo')) return { bg: '#0EA5E9', glyphs: 'DM' };
+  return { bg: '#3F3F46', glyphs: (name.trim().slice(0, 2) || 'AI').toUpperCase() };
+}
+
 export const ModelsSettingsPanel: React.FC = () => {
   const lang = useSessionStore((s) => s.lang);
   const activeAccount = useSessionStore((s) => s.activeAccount);
@@ -1376,7 +1393,11 @@ export const ModelsSettingsPanel: React.FC = () => {
   const [canConfigure, setCanConfigure] = useState(true);
   const [adminPw, setAdminPw] = useState('');
   const [testing, setTesting] = useState(false);
+  const [testingProfileId, setTestingProfileId] = useState<string | null>(null);
+  const [profileLatency, setProfileLatency] = useState<Record<string, { ok: boolean; latencyMs?: number }>>({});
   const [testResult, setTestResult] = useState<{ ok: boolean; text: string } | null>(null);
+  const [modelSearch, setModelSearch] = useState('');
+  const [scenariosOpen, setScenariosOpen] = useState(false);
 
   const isAdmin = activeAccount?.user?.role === 'admin';
   const hostUrl = activeAccount?.gatewayUrl ? activeAccount.gatewayUrl.replace(/\/+$/, '') : '';
@@ -1523,27 +1544,92 @@ export const ModelsSettingsPanel: React.FC = () => {
     );
   }
 
+  const handleTestProfile = async (profileId: string) => {
+    setTestingProfileId(profileId);
+    try {
+      const res = await api.testModelConfig({ profileId });
+      setProfileLatency((prev) => ({
+        ...prev,
+        [profileId]: { ok: res.ok, latencyMs: res.latencyMs },
+      }));
+      if (profileId === config?.defaultRoute?.profileId) {
+        const msg = res.ok
+          ? bi(
+              `默认模型响应正常（${res.latencyMs}ms）：${res.reply || res.model}`,
+              `Default model OK (${res.latencyMs}ms): ${res.reply || res.model}`,
+              lang,
+            )
+          : res.message || bi('模型测试未通过', 'Model test failed', lang);
+        setTestResult({ ok: res.ok, text: msg });
+      }
+      pushToast(
+        res.ok
+          ? bi(`测试通过 (${res.latencyMs}ms)`, `Test OK (${res.latencyMs}ms)`, lang)
+          : res.message || bi('测试未通过', 'Test failed', lang),
+        res.ok ? 'success' : 'warning',
+      );
+    } catch (err) {
+      setProfileLatency((prev) => ({ ...prev, [profileId]: { ok: false } }));
+      pushToast(err instanceof Error ? err.message : bi('模型测试失败', 'Model test failed', lang), 'danger');
+    } finally {
+      setTestingProfileId(null);
+    }
+  };
+
   const defaultProfile =
     config.profiles.find((p) => p.id === config.defaultRoute?.profileId) ?? null;
   const defaultProvider = defaultProfile
     ? config.providers.find((pr) => pr.id === defaultProfile.providerId) ?? null
     : null;
+  const heroBrand = getProviderBrandBadge(
+    defaultProvider?.name ?? defaultProfile?.name ?? 'AI',
+    defaultProvider?.baseUrl,
+  );
+  const activeEffort = config.defaultRoute?.effort ?? 'default';
+  const scenarioOverrideCount = SCENARIOS.filter((sc) =>
+    Boolean(config.scenarioRoutes?.[sc.key]?.profileId),
+  ).length;
+
+  const q = modelSearch.trim().toLowerCase();
+  const providerById = new Map(config.providers.map((pr) => [pr.id, pr]));
+  const knownProviderIds = new Set(config.providers.map((pr) => pr.id));
+  const orphanProfiles = config.profiles.filter(
+    (p) =>
+      !knownProviderIds.has(p.providerId) &&
+      (!q || `${p.name} ${p.model}`.toLowerCase().includes(q)),
+  );
+
+  const selectDefaultProfile = (profileId: string) => {
+    void saveConfig({
+      ...config,
+      defaultRoute: profileId
+        ? {
+            profileId,
+            effort: config.defaultRoute?.effort ?? 'default',
+            fallbacks: config.defaultRoute?.fallbacks ?? [],
+          }
+        : null,
+    });
+  };
 
   return (
     <div data-testid="settings-panel-models" className="space-y-4">
-      {/* 1. Current Default Model status + Test Default Model */}
+      {/* 1. Hero Active Model Card */}
       <div
         data-testid="models-current-status"
-        className="p-4 rounded-[16px] bg-[var(--rok-bg-paper)] border border-[var(--rok-border-subtle)] space-y-3"
+        className="p-4 rounded-[18px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] space-y-3"
       >
         <div className="flex items-start justify-between gap-3 flex-wrap">
-          <div className="flex items-start gap-3 min-w-0">
-            <div className="w-9 h-9 rounded-[11px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] flex items-center justify-center shrink-0">
-              <Cpu className="w-4 h-4 text-[var(--rok-blue-accent)]" />
+          <div className="flex items-start gap-3 min-w-0 flex-1">
+            <div
+              style={{ backgroundColor: heroBrand.bg }}
+              className="w-10 h-10 rounded-[12px] text-white font-bold text-[13px] flex items-center justify-center shrink-0 shadow-xs"
+            >
+              {heroBrand.glyphs}
             </div>
-            <div className="min-w-0">
+            <div className="min-w-0 flex-1">
               <div className="flex items-center gap-2 flex-wrap">
-                <span className="text-[12px] font-medium text-[var(--rok-text-muted)]">
+                <span className="text-[11.5px] font-medium text-[var(--rok-text-muted)]">
                   {bi('当前默认模型', 'Current Default Model', lang)}
                 </span>
                 <span
@@ -1556,10 +1642,17 @@ export const ModelsSettingsPanel: React.FC = () => {
                   {defaultProfile ? bi('已就绪', 'Active', lang) : bi('未指定', 'Unset', lang)}
                 </span>
               </div>
-              <div className="text-[14px] font-semibold text-[var(--rok-text-primary)] truncate mt-0.5">
-                {defaultProfile
-                  ? `${defaultProfile.name} (${defaultProfile.model})`
-                  : bi('尚未选择默认模型档案', 'No default profile selected', lang)}
+              <div className="flex items-center gap-2 flex-wrap mt-0.5">
+                <span className="text-[15px] font-semibold text-[var(--rok-text-primary)] truncate">
+                  {defaultProfile
+                    ? defaultProfile.name
+                    : bi('尚未选择默认模型档案', 'No default profile selected', lang)}
+                </span>
+                {defaultProfile && (
+                  <span className="px-2 py-0.5 rounded-md bg-[var(--rok-bg-surface-2)] font-mono text-[11px] text-[var(--rok-text-secondary)]">
+                    {defaultProfile.model}
+                  </span>
+                )}
               </div>
               <div className="text-[11.5px] text-[var(--rok-text-muted)] truncate mt-0.5">
                 {defaultProvider
@@ -1573,7 +1666,7 @@ export const ModelsSettingsPanel: React.FC = () => {
             </div>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 shrink-0">
             <button
               type="button"
               data-testid="models-test-default-btn"
@@ -1586,16 +1679,58 @@ export const ModelsSettingsPanel: React.FC = () => {
             </button>
             <button
               type="button"
+              title={bi('重载配置', 'Reload config', lang)}
+              aria-label={bi('重载配置', 'Reload config', lang)}
               onClick={() =>
                 void api.forceModelReload().then(() => pushToast(bi('已触发模型重载', 'Reload triggered', lang), 'info'))
               }
-              className="h-8 px-3 rounded-full border border-[var(--rok-border)] bg-[var(--rok-bg-card)] hover:bg-[var(--rok-bg-surface-2)] text-xs font-medium flex items-center gap-1 cursor-pointer transition"
+              className="w-8 h-8 rounded-full border border-[var(--rok-border-subtle)] bg-[var(--rok-bg-surface-2)] hover:bg-[var(--rok-bg-card)] flex items-center justify-center cursor-pointer transition"
             >
-              <RefreshCw className="w-3 h-3" />
-              <span>{bi('重载', 'Reload', lang)}</span>
+              <RefreshCw className="w-3.5 h-3.5 text-[var(--rok-text-secondary)]" />
             </button>
           </div>
         </div>
+
+        {/* Inline Reasoning Effort Pills */}
+        {defaultProfile && (
+          <div className="flex items-center justify-between gap-2 pt-2 border-t border-[var(--rok-border-subtle)] flex-wrap">
+            <span className="text-[12px] text-[var(--rok-text-secondary)] font-medium">
+              {bi('推理强度', 'Reasoning effort', lang)}
+            </span>
+            <div className="inline-flex items-center gap-0.5 p-0.5 rounded-full bg-[var(--rok-bg-surface-2)]">
+              {(
+                [
+                  { id: 'default', zh: '默认', en: 'Default' },
+                  { id: 'low', zh: '低', en: 'Low' },
+                  { id: 'medium', zh: '中', en: 'Med' },
+                  { id: 'high', zh: '高', en: 'High' },
+                ] as const
+              ).map((ef) => (
+                <button
+                  key={ef.id}
+                  type="button"
+                  onClick={() =>
+                    void saveConfig({
+                      ...config,
+                      defaultRoute: {
+                        profileId: defaultProfile.id,
+                        effort: ef.id,
+                        fallbacks: config.defaultRoute?.fallbacks ?? [],
+                      },
+                    })
+                  }
+                  className={`h-6 px-2.5 rounded-full text-[11.5px] font-semibold transition cursor-pointer ${
+                    activeEffort === ef.id
+                      ? 'bg-[var(--rok-bg-card)] text-[var(--rok-text-primary)] shadow-xs'
+                      : 'text-[var(--rok-text-muted)] hover:text-[var(--rok-text-primary)]'
+                  }`}
+                >
+                  {bi(ef.zh, ef.en, lang)}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
 
         {testResult && (
           <div
@@ -1612,85 +1747,263 @@ export const ModelsSettingsPanel: React.FC = () => {
         )}
       </div>
 
-      {/* 2. Configured Model Profiles Route Selector */}
-      <div className="p-4 rounded-[16px] bg-[var(--rok-bg-paper)] border border-[var(--rok-border-subtle)] space-y-2.5">
-        <div className="flex items-center justify-between gap-2">
-          <label
-            htmlFor="models-default-route-select"
-            className="text-[13px] font-semibold text-[var(--rok-text-primary)]"
+      {/* 2. Provider-Grouped Interactive Model Cards + Synced Quick Selector */}
+      <div className="space-y-2.5">
+        <div className="flex items-center justify-between gap-2 flex-wrap px-0.5">
+          <div className="flex items-center gap-2">
+            <span className="text-[13px] font-semibold text-[var(--rok-text-primary)]">
+              {bi('可用模型', 'Available Models', lang)}
+            </span>
+            <span className="text-[11px] px-1.5 py-0.5 rounded-full bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-muted)] tabular-nums">
+              {config.profiles.length}
+            </span>
+          </div>
+          <select
+            id="models-default-route-select"
+            data-testid="models-default-route-select"
+            aria-label={bi('已配置模型档案路由', 'Configured Model Profiles', lang)}
+            value={config.defaultRoute?.profileId ?? ''}
+            onChange={(e) => selectDefaultProfile(e.target.value)}
+            className="h-8 px-2.5 rounded-full bg-[var(--rok-bg-surface-2)] text-[12px] font-medium outline-none max-w-[230px]"
           >
-            {bi('已配置模型档案路由', 'Configured Model Profiles', lang)}
-          </label>
-          <span className="text-[11px] text-[var(--rok-text-muted)] tabular-nums">
-            {config.profiles.length}
-          </span>
+            <option value="">{bi('未指定', 'None', lang)}</option>
+            {config.profiles.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name} ({p.model})
+              </option>
+            ))}
+          </select>
         </div>
-        <select
-          id="models-default-route-select"
-          data-testid="models-default-route-select"
-          value={config.defaultRoute?.profileId ?? ''}
-          onChange={(e) => {
-            const profileId = e.target.value;
-            void saveConfig({
-              ...config,
-              defaultRoute: profileId
-                ? {
-                    profileId,
-                    effort: config.defaultRoute?.effort ?? 'default',
-                    fallbacks: config.defaultRoute?.fallbacks ?? [],
-                  }
-                : null,
-            });
-          }}
-          className="w-full h-9 px-3 rounded-[10px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] text-sm outline-none"
-        >
-          <option value="">{bi('未指定', 'None', lang)}</option>
-          {config.profiles.map((p) => (
-            <option key={p.id} value={p.id}>
-              {p.name} ({p.model})
-            </option>
-          ))}
-        </select>
-      </div>
 
-      {/* 3. 6 Scenario Routes */}
-      <div
-        data-testid="models-scenario-routes"
-        className="p-4 rounded-[16px] bg-[var(--rok-bg-paper)] border border-[var(--rok-border-subtle)] space-y-3"
-      >
-        <div className="text-[12px] font-semibold text-[var(--rok-text-secondary)]">
-          {bi('6 个场景专属路由', '6 Scenario Routes', lang)}
-        </div>
+        {config.profiles.length >= 5 && (
+          <div className="relative">
+            <Search className="w-3.5 h-3.5 text-[var(--rok-text-muted)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={modelSearch}
+              onChange={(e) => setModelSearch(e.target.value)}
+              placeholder={bi('搜索模型或服务商…', 'Filter models or providers…', lang)}
+              className="w-full h-9 pl-8 pr-3 rounded-full bg-[var(--rok-bg-surface-2)] text-[13px] outline-none placeholder:text-[var(--rok-text-muted)]"
+            />
+          </div>
+        )}
+
         <div className="space-y-2.5">
-          {SCENARIOS.map((sc) => {
-            const cur = config.scenarioRoutes?.[sc.key]?.profileId ?? '';
+          {config.providers.map((prov) => {
+            const provProfiles = config.profiles.filter(
+              (p) =>
+                p.providerId === prov.id &&
+                (!q || `${prov.name} ${p.name} ${p.model}`.toLowerCase().includes(q)),
+            );
+            if (provProfiles.length === 0) return null;
+            const brand = getProviderBrandBadge(prov.name, prov.baseUrl);
             return (
-              <div key={sc.key} className="flex items-center justify-between gap-3">
-                <span className="text-[13px] font-medium shrink-0">
-                  {bi(sc.zh, sc.en, lang)}
-                </span>
-                <select
-                  data-testid={`scenario-route-${sc.key}`}
-                  value={cur}
-                  onChange={(e) => {
-                    const val = e.target.value;
-                    const nextSc = { ...(config.scenarioRoutes ?? {}) };
-                    if (!val) delete nextSc[sc.key];
-                    else nextSc[sc.key] = { profileId: val, effort: 'default' };
-                    void saveConfig({ ...config, scenarioRoutes: nextSc });
-                  }}
-                  className="h-8 px-2.5 rounded-lg bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] text-xs outline-none max-w-[220px]"
-                >
-                  <option value="">{bi('沿用默认路由', 'Default route', lang)}</option>
-                  {config.profiles.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.name}
-                    </option>
-                  ))}
-                </select>
+              <div
+                key={prov.id}
+                className="rounded-[16px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] overflow-hidden"
+              >
+                <div className="px-3.5 py-2.5 bg-[var(--rok-bg-paper)] border-b border-[var(--rok-border-subtle)] flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <div
+                      style={{ backgroundColor: brand.bg }}
+                      className="w-6 h-6 rounded-[7px] text-white font-bold text-[10px] flex items-center justify-center shrink-0"
+                    >
+                      {brand.glyphs}
+                    </div>
+                    <span className="text-[12.5px] font-semibold text-[var(--rok-text-primary)] truncate">
+                      {prov.name}
+                    </span>
+                    <span className="text-[10.5px] px-1.5 py-0.5 rounded bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-muted)] font-mono">
+                      {prov.apiFormat}
+                    </span>
+                  </div>
+                  <span className="text-[11px] text-[var(--rok-text-muted)] tabular-nums">
+                    {provProfiles.length}
+                  </span>
+                </div>
+                <div className="divide-y divide-[var(--rok-border-subtle)]">
+                  {provProfiles.map((prof) => {
+                    const isActive = prof.id === config.defaultRoute?.profileId;
+                    const lat = profileLatency[prof.id];
+                    const isTestingThis = testingProfileId === prof.id;
+                    const ctxK = Math.round((prof.contextWindowTokens ?? 128000) / 1000);
+                    return (
+                      <div
+                        key={prof.id}
+                        className={`px-3.5 py-2.5 flex items-center justify-between gap-2.5 transition-colors ${
+                          isActive
+                            ? 'bg-[var(--rok-blue-accent)]/6'
+                            : 'hover:bg-[var(--rok-bg-surface-2)]/60'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => selectDefaultProfile(prof.id)}
+                          className="flex items-center gap-2.5 min-w-0 flex-1 text-left cursor-pointer"
+                        >
+                          <span
+                            className={`w-4 h-4 rounded-full border flex items-center justify-center shrink-0 ${
+                              isActive
+                                ? 'bg-[var(--rok-blue-accent)] border-[var(--rok-blue-accent)] text-white'
+                                : 'border-[var(--rok-border)] bg-[var(--rok-bg-card)]'
+                            }`}
+                          >
+                            {isActive && <Check className="w-2.5 h-2.5 stroke-[3]" />}
+                          </span>
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className="text-[13px] font-semibold text-[var(--rok-text-primary)] truncate">
+                                {prof.name}
+                              </span>
+                              <span className="text-[11px] font-mono text-[var(--rok-text-muted)] truncate">
+                                {prof.model}
+                              </span>
+                            </div>
+                          </div>
+                        </button>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <span className="text-[10.5px] px-1.5 py-0.5 rounded bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-muted)] tabular-nums">
+                            {ctxK >= 1000 ? '1M' : `${ctxK}K`}
+                          </span>
+                          {lat && (
+                            <span
+                              className={`text-[10.5px] px-1.5 py-0.5 rounded font-medium tabular-nums ${
+                                lat.ok
+                                  ? 'bg-[var(--rok-success)]/12 text-[var(--rok-success)]'
+                                  : 'bg-[var(--rok-danger)]/12 text-[var(--rok-danger)]'
+                              }`}
+                            >
+                              {lat.ok ? `${lat.latencyMs ?? 0}ms` : bi('失败', 'Err', lang)}
+                            </span>
+                          )}
+                          <button
+                            type="button"
+                            disabled={isTestingThis}
+                            onClick={() => void handleTestProfile(prof.id)}
+                            className="h-6 px-2.5 rounded-full bg-[var(--rok-bg-surface-2)] hover:bg-[var(--rok-border)] text-[11px] font-medium text-[var(--rok-text-secondary)] cursor-pointer disabled:opacity-50"
+                          >
+                            {isTestingThis ? '…' : bi('测试', 'Test', lang)}
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
               </div>
             );
           })}
+
+          {orphanProfiles.length > 0 && (
+            <div className="rounded-[16px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] divide-y divide-[var(--rok-border-subtle)] overflow-hidden">
+              {orphanProfiles.map((prof) => {
+                const isActive = prof.id === config.defaultRoute?.profileId;
+                return (
+                  <div
+                    key={prof.id}
+                    className={`px-3.5 py-2.5 flex items-center justify-between gap-2.5 ${
+                      isActive ? 'bg-[var(--rok-blue-accent)]/6' : ''
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => selectDefaultProfile(prof.id)}
+                      className="flex items-center gap-2.5 min-w-0 flex-1 text-left cursor-pointer"
+                    >
+                      <span
+                        className={`w-4 h-4 rounded-full border flex items-center justify-center shrink-0 ${
+                          isActive
+                            ? 'bg-[var(--rok-blue-accent)] border-[var(--rok-blue-accent)] text-white'
+                            : 'border-[var(--rok-border)] bg-[var(--rok-bg-card)]'
+                        }`}
+                      >
+                        {isActive && <Check className="w-2.5 h-2.5 stroke-[3]" />}
+                      </span>
+                      <span className="text-[13px] font-semibold truncate">{prof.name}</span>
+                      <span className="text-[11px] font-mono text-[var(--rok-text-muted)] truncate">
+                        {prof.model}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleTestProfile(prof.id)}
+                      className="h-6 px-2.5 rounded-full bg-[var(--rok-bg-surface-2)] text-[11px] font-medium cursor-pointer"
+                    >
+                      {bi('测试', 'Test', lang)}
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* 3. Collapsible 6 Scenario Routes */}
+      <div
+        data-testid="models-scenario-routes"
+        className="rounded-[16px] bg-[var(--rok-bg-paper)] border border-[var(--rok-border-subtle)] overflow-hidden"
+      >
+        <button
+          type="button"
+          onClick={() => setScenariosOpen((o) => !o)}
+          className="w-full px-4 py-3 flex items-center justify-between gap-2 text-left cursor-pointer hover:bg-[var(--rok-bg-surface-2)]/50 transition"
+        >
+          <div className="flex items-center gap-2">
+            <SlidersHorizontal className="w-3.5 h-3.5 text-[var(--rok-text-muted)]" />
+            <span className="text-[13px] font-semibold text-[var(--rok-text-primary)]">
+              {bi('场景专属路由', 'Scenario Routes', lang)}
+            </span>
+            <span className="text-[11px] px-2 py-0.5 rounded-full bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-muted)]">
+              {scenarioOverrideCount > 0
+                ? bi(`${scenarioOverrideCount} 项自定义`, `${scenarioOverrideCount} custom`, lang)
+                : bi('全部沿用默认', 'All default', lang)}
+            </span>
+          </div>
+          <ChevronDown
+            className={`w-4 h-4 text-[var(--rok-text-muted)] transition-transform duration-200 ${
+              scenariosOpen ? 'rotate-180' : ''
+            }`}
+          />
+        </button>
+        <div className={`rok-accordion ${scenariosOpen || scenarioOverrideCount > 0 ? 'open' : ''}`}>
+          <div>
+            <div className="px-4 pb-3.5 pt-1 grid grid-cols-1 sm:grid-cols-2 gap-2.5 border-t border-[var(--rok-border-subtle)]">
+              {SCENARIOS.map((sc) => {
+                const cur = config.scenarioRoutes?.[sc.key]?.profileId ?? '';
+                const curProvider = cur ? providerById.get(config.profiles.find((p) => p.id === cur)?.providerId ?? '') : null;
+                void curProvider;
+                return (
+                  <div
+                    key={sc.key}
+                    className="p-2.5 rounded-[12px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] space-y-1.5"
+                  >
+                    <span className="block text-[12px] font-medium text-[var(--rok-text-secondary)]">
+                      {bi(sc.zh, sc.en, lang)}
+                    </span>
+                    <select
+                      data-testid={`scenario-route-${sc.key}`}
+                      value={cur}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        const nextSc = { ...(config.scenarioRoutes ?? {}) };
+                        if (!val) delete nextSc[sc.key];
+                        else nextSc[sc.key] = { profileId: val, effort: 'default' };
+                        void saveConfig({ ...config, scenarioRoutes: nextSc });
+                      }}
+                      className="w-full h-8 px-2.5 rounded-lg bg-[var(--rok-bg-surface-2)] text-xs outline-none"
+                    >
+                      <option value="">{bi('沿用默认路由', 'Default route', lang)}</option>
+                      {config.profiles.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
         </div>
       </div>
 

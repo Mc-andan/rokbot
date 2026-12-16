@@ -37,6 +37,8 @@ export const ADMIN_SCRIPTS = `
     { id: 'openai', label: 'OpenAI', apiFormat: 'openai', baseUrl: 'https://api.openai.com/v1', defaultModel: 'gpt-4o' },
     { id: 'anthropic', label: 'Anthropic', apiFormat: 'anthropic', baseUrl: 'https://api.anthropic.com', defaultModel: 'claude-sonnet-4-20250514' },
     { id: 'deepseek', label: 'DeepSeek', apiFormat: 'openai', baseUrl: 'https://api.deepseek.com/v1', defaultModel: 'deepseek-chat' },
+    { id: 'gemini', label: 'Gemini', apiFormat: 'openai', baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai', defaultModel: 'gemini-2.5-flash' },
+    { id: 'groq', label: 'Groq', apiFormat: 'openai', baseUrl: 'https://api.groq.com/openai/v1', defaultModel: 'llama-3.3-70b-versatile' },
     { id: 'openrouter', label: 'OpenRouter', apiFormat: 'openai', baseUrl: 'https://openrouter.ai/api/v1', defaultModel: 'anthropic/claude-3.5-sonnet' },
     { id: 'ollama', label: 'Ollama', apiFormat: 'openai', baseUrl: 'http://127.0.0.1:11434/v1', defaultModel: 'qwen2.5:14b' },
     { id: 'custom', label: 'Custom', apiFormat: 'openai', baseUrl: '', defaultModel: 'gpt-4o-mini' }
@@ -90,6 +92,8 @@ export const ADMIN_SCRIPTS = `
     botPermissionsById: {},
     modelResp: null,
     modelPresets: [],
+    modelsSubTab: 'providers',
+    modelsSearch: '',
     routingLog: [],
     routingLogOpen: false,
     profileTestResults: {},
@@ -1099,185 +1103,274 @@ export const ADMIN_SCRIPTS = `
   }
 
   /* ========================== 2. MODELS PAGE ========================== */
+  function renderProviderBrandTile(name, baseUrl, sizeCls) {
+    var hay = ((name || '') + ' ' + (baseUrl || '')).toLowerCase();
+    var bg = '#3F3F46';
+    var glyphs = (name || 'AI').slice(0, 2).toUpperCase();
+    if (hay.indexOf('openai') !== -1 || hay.indexOf('gpt') !== -1) { bg = '#10A37F'; glyphs = 'OA'; }
+    else if (hay.indexOf('anthropic') !== -1 || hay.indexOf('claude') !== -1) { bg = '#D97757'; glyphs = 'CL'; }
+    else if (hay.indexOf('deepseek') !== -1) { bg = '#4D6BFE'; glyphs = 'DS'; }
+    else if (hay.indexOf('gemini') !== -1 || hay.indexOf('google') !== -1) { bg = '#2563EB'; glyphs = 'GM'; }
+    else if (hay.indexOf('groq') !== -1) { bg = '#F55036'; glyphs = 'GQ'; }
+    else if (hay.indexOf('openrouter') !== -1) { bg = '#6366F1'; glyphs = 'OR'; }
+    else if (hay.indexOf('silicon') !== -1) { bg = '#7C3AED'; glyphs = 'SF'; }
+    else if (hay.indexOf('ollama') !== -1 || hay.indexOf('11434') !== -1) { bg = '#18181B'; glyphs = 'OL'; }
+    else if (hay.indexOf('lm studio') !== -1 || hay.indexOf('1234') !== -1) { bg = '#0284C7'; glyphs = 'LM'; }
+    else if (hay.indexOf('demo') !== -1) { bg = '#0EA5E9'; glyphs = 'DM'; }
+    return '<div class="model-brand-tile' + (sizeCls ? ' ' + sizeCls : '') + '" style="background:' + bg + '">' + esc(glyphs) + '</div>';
+  }
+
   function renderModelsPage() {
     var resp = state.modelResp;
     if (!resp || !resp.config) {
-      return '<section data-page="models"><h1 class="page-title">' + t('对话模型与路由', 'Models & Routing') + '</h1><div class="card">' + t('加载中...', 'Loading...') + '</div></section>';
+      return '<section data-page="models"><h1 class="page-title">' + t('模型配置', 'Models & Routing') + '</h1><div class="card">' + t('加载中...', 'Loading...') + '</div></section>';
     }
     var cfg = resp.config;
     var providers = cfg.providers || [];
     var profiles = cfg.profiles || [];
     var defRoute = cfg.defaultRoute || { profileId: (profiles[0] && profiles[0].id) || '', effort: 'default', fallbacks: [] };
     var scRoutes = cfg.scenarioRoutes || {};
+    var defProfile = profiles.find(function (pr) { return pr.id === defRoute.profileId; }) || profiles[0] || null;
+    var defProvider = defProfile ? providers.find(function (p) { return p.id === defProfile.providerId; }) : null;
+    var defTest = defProfile ? state.profileTestResults[defProfile.id] : null;
+    var overrideCount = SCENARIOS.filter(function (sc) { return Boolean(scRoutes[sc.key] && scRoutes[sc.key].profileId); }).length;
+    var fbCount = (defRoute.fallbacks || []).length;
 
-    var providersHtml = providers.map(function (p) {
-      var pCount = profiles.filter(function (pr) { return pr.providerId === p.id; }).length;
-      var isDemo = p.baseUrl === 'demo://local';
-      var statusBadge = isDemo
-        ? '<span class="badge badge-info">Demo</span>'
-        : (p.hasApiKey ? '<span class="badge badge-success">' + t('已配置', 'Configured') + '</span>' : '<span class="badge badge-warning">' + t('未设 Key', 'No Key') + '</span>');
-      return (
-        '<div class="list-row">' +
-        '<div class="row" style="gap:12px;min-width:0">' +
-        '<div class="icon-tile">' + RokBotSvg.icon('models', 16) + '</div>' +
-        '<div style="min-width:0">' +
-        '<div class="row" style="gap:6px"><strong>' + esc(p.name) + '</strong><span class="badge">' + esc(p.apiFormat) + '</span>' + statusBadge + '</div>' +
-        '<div class="mono" style="font-size:12px;color:var(--text-secondary);overflow:hidden;text-overflow:ellipsis">' + esc(p.baseUrl) + '</div>' +
-        '<div style="font-size:12px;color:var(--text-muted)">' + pCount + t(' 个模型档案', ' profile(s)') + '</div>' +
-        '</div>' +
-        '</div>' +
-        '<div class="row" style="gap:6px">' +
-        '<button type="button" class="btn btn-secondary btn-sm" data-sync-provider="' + esc(p.id) + '">' + t('同步模型列表', 'Sync Models') + '</button>' +
-        '<button type="button" class="btn btn-secondary btn-sm" data-edit-provider="' + esc(p.id) + '">' + t('编辑', 'Edit') + '</button>' +
-        (providers.length > 1 ? '<button type="button" class="btn btn-danger btn-sm" data-del-provider="' + esc(p.id) + '">' + t('删除', 'Delete') + '</button>' : '') +
-        '</div>' +
-        '</div>'
-      );
+    var effortPillsHtml = ['default', 'low', 'medium', 'high'].map(function (ef) {
+      var label = ef === 'default' ? t('默认', 'Default') : ef === 'low' ? t('低', 'Low') : ef === 'medium' ? t('中', 'Med') : t('高', 'High');
+      var isAct = (defRoute.effort || 'default') === ef;
+      return '<button type="button" class="effort-pill' + (isAct ? ' active' : '') + '" data-hero-effort="' + ef + '">' + label + '</button>';
     }).join('');
 
-    var profilesHtml = profiles.map(function (pr) {
-      var prov = providers.find(function (p) { return p.id === pr.providerId; });
-      var isDefault = defRoute && defRoute.profileId === pr.id;
-      var testRes = state.profileTestResults[pr.id];
-      var testBadge = '';
-      if (testRes) {
-        testBadge = testRes.ok
-          ? '<div style="margin-top:6px"><span class="badge badge-success">' + esc(String(testRes.latencyMs || 0)) + 'ms</span> <span style="font-size:12px;color:var(--text-secondary)">' + esc((testRes.replyPreview || testRes.reply || 'OK').slice(0, 72)) + '</span></div>'
-          : '<div style="margin-top:6px"><span class="badge badge-danger">' + t('连接失败', 'Failed') + '</span> <span style="font-size:12px;color:var(--danger)">' + esc(testRes.error || 'Error') + '</span></div>';
+    var heroTestHtml = '';
+    if (defTest) {
+      heroTestHtml = defTest.ok
+        ? '<div style="margin-top:10px;padding:8px 12px;border-radius:10px;background:var(--success-bg);font-size:12.5px;display:flex;align-items:center;gap:8px"><span class="badge badge-success">' + esc(String(defTest.latencyMs || 0)) + 'ms</span><span style="color:var(--text-primary)">' + esc((defTest.replyPreview || defTest.reply || 'OK').slice(0, 96)) + '</span></div>'
+        : '<div style="margin-top:10px;padding:8px 12px;border-radius:10px;background:var(--danger-bg);font-size:12.5px;display:flex;align-items:center;gap:8px"><span class="badge badge-danger">' + t('测试失败', 'Failed') + '</span><span style="color:var(--danger)">' + esc(defTest.error || defTest.message || 'Error') + '</span></div>';
+    }
+
+    var heroHtml =
+      '<div class="model-hero">' +
+      '<div class="row" style="justify-content:space-between;align-items:center;gap:14px">' +
+      '<div class="row" style="gap:12px;min-width:0;flex:1">' +
+      renderProviderBrandTile(defProvider ? defProvider.name : (defProfile ? defProfile.name : 'AI'), defProvider ? defProvider.baseUrl : '') +
+      '<div style="min-width:0;flex:1">' +
+      '<div class="row" style="gap:6px"><span style="font-size:12px;color:var(--text-muted);font-weight:600">' + t('当前默认主模型', 'Active Primary Model') + '</span>' +
+      (defProfile ? '<span class="badge badge-success">' + t('已就绪', 'Active') + '</span>' : '<span class="badge badge-warning">' + t('未指定', 'Unset') + '</span>') +
+      (fbCount > 0 ? '<span class="badge">' + fbCount + t(' 个备用', ' fallback') + '</span>' : '') +
+      '</div>' +
+      '<div class="row" style="gap:8px;margin-top:3px"><strong style="font-size:16px">' + esc(defProfile ? defProfile.name : t('尚未配置模型', 'None selected')) + '</strong>' +
+      (defProfile ? '<span class="badge mono">' + esc(defProfile.model) + '</span>' : '') +
+      '</div>' +
+      '<div style="font-size:12px;color:var(--text-secondary);margin-top:2px">' + esc(defProvider ? (defProvider.name + ' · ' + defProvider.apiFormat) : (profiles.length + t(' 个可用档案', ' profiles'))) + '</div>' +
+      '</div>' +
+      '</div>' +
+      '<div class="row" style="gap:8px">' +
+      '<div class="effort-pills" title="' + t('推理强度', 'Reasoning effort') + '">' + effortPillsHtml + '</div>' +
+      (defProfile ? '<button type="button" class="btn btn-sm" id="testDefaultModelBtn">' + t('测试主模型', 'Test Primary') + '</button>' : '') +
+      '</div>' +
+      '</div>' +
+      heroTestHtml +
+      '</div>';
+
+    var subTabsHtml =
+      '<div class="subtab-bar">' +
+      '<button type="button" class="subtab-btn' + (state.modelsSubTab === 'providers' ? ' active' : '') + '" data-models-subtab="providers">' + t('服务商与模型', 'Providers & Models') + '<span class="subtab-count">' + providers.length + ' / ' + profiles.length + '</span></button>' +
+      '<button type="button" class="subtab-btn' + (state.modelsSubTab === 'routing' ? ' active' : '') + '" data-models-subtab="routing">' + t('场景与回退路由', 'Routing & Fallbacks') + '<span class="subtab-count">' + overrideCount + '</span></button>' +
+      '<button type="button" class="subtab-btn' + (state.modelsSubTab === 'presets' ? ' active' : '') + '" data-models-subtab="presets">' + t('免费 / 本地预设', 'Free & Local Presets') + '<span class="subtab-count">' + (state.modelPresets || []).length + '</span></button>' +
+      '</div>';
+
+    var bodyHtml = '';
+    if (state.modelsSubTab === 'providers') {
+      var mq = (state.modelsSearch || '').trim().toLowerCase();
+      var searchBarHtml = profiles.length >= 4
+        ? '<div class="row" style="margin-bottom:12px"><input class="input" id="modelsSearchInput" style="max-width:340px" value="' + esc(state.modelsSearch || '') + '" placeholder="' + t('搜索服务商或模型 ID...', 'Search provider or model ID...') + '" /></div>'
+        : '';
+
+      var renderProfileRow = function (pr) {
+        var isDefault = defRoute && defRoute.profileId === pr.id;
+        var testRes = state.profileTestResults[pr.id];
+        var testBadge = '';
+        if (testRes) {
+          testBadge = testRes.ok
+            ? '<span class="badge badge-success">' + esc(String(testRes.latencyMs || 0)) + 'ms</span>'
+            : '<span class="badge badge-danger">' + t('失败', 'Failed') + '</span>';
+        }
+        var ctxK = Math.round((pr.contextWindowTokens || 128000) / 1000) + 'K';
+        return (
+          '<div class="model-profile-row' + (isDefault ? ' is-default' : '') + '">' +
+          '<div class="row" style="gap:10px;min-width:0;flex:1;cursor:pointer" data-default-profile="' + esc(pr.id) + '">' +
+          '<span class="model-radio' + (isDefault ? ' checked' : '') + '"></span>' +
+          '<div style="min-width:0;flex:1">' +
+          '<div class="row" style="gap:6px"><strong>' + esc(pr.name) + '</strong><span class="badge mono">' + esc(pr.model) + '</span><span class="badge">' + ctxK + '</span>' + testBadge + '</div>' +
+          (testRes && !testRes.ok ? '<div style="font-size:11.5px;color:var(--danger);margin-top:2px">' + esc(testRes.error || 'Error') + '</div>' : '') +
+          '</div>' +
+          '</div>' +
+          '<div class="row" style="gap:6px">' +
+          '<button type="button" class="btn btn-secondary btn-sm" data-test-profile="' + esc(pr.id) + '">' + t('测试', 'Test') + '</button>' +
+          '<button type="button" class="btn btn-ghost btn-sm" data-edit-profile="' + esc(pr.id) + '">' + t('编辑', 'Edit') + '</button>' +
+          (profiles.length > 1 ? '<button type="button" class="btn btn-danger btn-sm" data-del-profile="' + esc(pr.id) + '">' + t('删除', 'Delete') + '</button>' : '') +
+          '</div>' +
+          '</div>'
+        );
+      };
+
+      var groupCardsHtml = providers.map(function (p) {
+        var provProfiles = profiles.filter(function (pr) { return pr.providerId === p.id; });
+        if (mq) {
+          var provMatch = (p.name + ' ' + p.baseUrl).toLowerCase().indexOf(mq) !== -1;
+          if (!provMatch) {
+            provProfiles = provProfiles.filter(function (pr) {
+              return (pr.name + ' ' + pr.model).toLowerCase().indexOf(mq) !== -1;
+            });
+            if (provProfiles.length === 0) return '';
+          }
+        }
+        var isDemo = p.baseUrl === 'demo://local';
+        var statusBadge = isDemo
+          ? '<span class="badge badge-info">Demo</span>'
+          : (p.hasApiKey ? '<span class="badge badge-success">' + t('Key 已配', 'Key Ready') + '</span>' : '<span class="badge badge-warning">' + t('未设 Key', 'No Key') + '</span>');
+        return (
+          '<div class="provider-group-card">' +
+          '<div class="provider-group-head">' +
+          '<div class="row" style="gap:10px;min-width:0;flex:1">' +
+          renderProviderBrandTile(p.name, p.baseUrl, 'sm') +
+          '<div style="min-width:0;flex:1">' +
+          '<div class="row" style="gap:6px"><strong>' + esc(p.name) + '</strong><span class="badge">' + esc(p.apiFormat) + '</span>' + statusBadge + '</div>' +
+          '<div class="mono" style="font-size:11.5px;color:var(--text-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:440px">' + esc(p.baseUrl) + '</div>' +
+          '</div>' +
+          '</div>' +
+          '<div class="row" style="gap:6px">' +
+          '<button type="button" class="btn btn-secondary btn-sm" data-add-profile-for="' + esc(p.id) + '">+ ' + t('添加模型', 'Add Model') + '</button>' +
+          '<button type="button" class="btn btn-secondary btn-sm" data-sync-provider="' + esc(p.id) + '">' + t('同步目录', 'Sync') + '</button>' +
+          '<button type="button" class="btn btn-ghost btn-sm" data-edit-provider="' + esc(p.id) + '">' + t('编辑', 'Edit') + '</button>' +
+          (providers.length > 1 ? '<button type="button" class="btn btn-danger btn-sm" data-del-provider="' + esc(p.id) + '">' + t('删除', 'Delete') + '</button>' : '') +
+          '</div>' +
+          '</div>' +
+          (provProfiles.length > 0
+            ? provProfiles.map(renderProfileRow).join('')
+            : '<div style="padding:14px 16px;font-size:12.5px;color:var(--text-muted)">' + t('该服务商下暂无模型档案，点击右上角「+ 添加模型」或「同步目录」。', 'No model profiles yet. Click + Add Model or Sync.') + '</div>') +
+          '</div>'
+        );
+      }).join('');
+
+      var knownProviderIds = {};
+      providers.forEach(function (p) { knownProviderIds[p.id] = true; });
+      var orphanProfiles = profiles.filter(function (pr) { return !knownProviderIds[pr.providerId]; });
+      if (orphanProfiles.length > 0) {
+        groupCardsHtml += '<div class="provider-group-card"><div class="provider-group-head"><strong>' + t('其他模型档案', 'Other Profiles') + '</strong></div>' + orphanProfiles.map(renderProfileRow).join('') + '</div>';
       }
-      var ctxStr = t('上下文 ', 'Context ') + Math.round((pr.contextWindowTokens || 128000) / 1000) + 'K · ' + t('摘要 ', 'Summary ') + Math.round((pr.summaryThresholdTokens || 96000) / 1000) + 'K';
-      return (
-        '<div class="list-row">' +
-        '<div class="row" style="gap:12px;min-width:0;flex:1">' +
-        '<div class="icon-tile">' + RokBotSvg.icon('models', 16) + '</div>' +
-        '<div style="min-width:0;flex:1">' +
-        '<div class="row" style="gap:6px"><strong>' + esc(pr.name) + '</strong><span class="badge mono">' + esc(pr.model) + '</span>' + (isDefault ? '<span class="badge badge-info">' + t('默认主模型', 'Default') + '</span>' : '') + '</div>' +
-        '<div style="font-size:12px;color:var(--text-secondary)">' + esc(prov ? prov.name : pr.providerId) + ' · ' + ctxStr + '</div>' +
-        testBadge +
-        '</div>' +
-        '</div>' +
-        '<div class="row" style="gap:6px">' +
-        '<button type="button" class="btn btn-secondary btn-sm" data-test-profile="' + esc(pr.id) + '">' + t('测试连通性', 'Test') + '</button>' +
-        (!isDefault ? '<button type="button" class="btn btn-secondary btn-sm" data-default-profile="' + esc(pr.id) + '">' + t('设为默认', 'Set Default') + '</button>' : '') +
-        (profiles.length > 1 ? '<button type="button" class="btn btn-danger btn-sm" data-del-profile="' + esc(pr.id) + '">' + t('删除', 'Delete') + '</button>' : '') +
-        '</div>' +
-        '</div>'
-      );
-    }).join('');
 
-    var profileOpts = function (selectedId) {
-      return profiles.map(function (pr) {
-        return '<option value="' + esc(pr.id) + '"' + (pr.id === selectedId ? ' selected' : '') + '>' + esc(pr.name + ' · ' + pr.model) + '</option>';
+      bodyHtml = searchBarHtml + (groupCardsHtml || '<div class="card" style="color:var(--text-muted)">' + t('没有匹配的服务商或模型', 'No matching providers or models') + '</div>');
+    } else if (state.modelsSubTab === 'routing') {
+      var profileOpts = function (selectedId) {
+        return profiles.map(function (pr) {
+          return '<option value="' + esc(pr.id) + '"' + (pr.id === selectedId ? ' selected' : '') + '>' + esc(pr.name + ' (' + pr.model + ')') + '</option>';
+        }).join('');
+      };
+      var effortOpts = function (selectedEffort) {
+        return ['default', 'low', 'medium', 'high'].map(function (ef) {
+          return '<option value="' + ef + '"' + (ef === (selectedEffort || 'default') ? ' selected' : '') + '>' + ef + '</option>';
+        }).join('');
+      };
+
+      var fallbacksHtml = (defRoute.fallbacks || []).map(function (fb, idx) {
+        return (
+          '<div class="row" style="margin-top:10px">' +
+          '<span class="badge" style="min-width:74px;justify-content:center">' + t('备用 ', 'Fallback ') + (idx + 1) + '</span>' +
+          '<select class="select" style="flex:1;min-width:180px" data-fb-profile="' + idx + '">' + profileOpts(fb.profileId) + '</select>' +
+          '<select class="select" style="width:116px" data-fb-effort="' + idx + '">' + effortOpts(fb.effort) + '</select>' +
+          '<button type="button" class="btn btn-ghost btn-sm" data-del-fb="' + idx + '">&times;</button>' +
+          '</div>'
+        );
       }).join('');
-    };
-    var effortOpts = function (selectedEffort) {
-      return ['default', 'low', 'medium', 'high'].map(function (ef) {
-        return '<option value="' + ef + '"' + (ef === (selectedEffort || 'default') ? ' selected' : '') + '>' + ef + '</option>';
+
+      var scenariosHtml = SCENARIOS.map(function (sc) {
+        var cur = scRoutes[sc.key] || { profileId: '', effort: 'default' };
+        return (
+          '<div class="scenario-card">' +
+          '<div class="row" style="justify-content:space-between"><strong style="font-size:13px">' + esc(t(sc.zh, sc.en)) + '</strong>' + (cur.profileId ? '<span class="badge badge-info">' + t('自定义', 'Custom') + '</span>' : '') + '</div>' +
+          '<div class="row" style="gap:8px">' +
+          '<select class="select" style="flex:1;min-width:140px" data-sc-profile="' + esc(sc.key) + '">' +
+          '<option value="">' + t('沿用默认路由', 'Follow Default Route') + '</option>' +
+          profileOpts(cur.profileId) +
+          '</select>' +
+          '<select class="select" style="width:104px" data-sc-effort="' + esc(sc.key) + '">' + effortOpts(cur.effort) + '</select>' +
+          '</div>' +
+          '</div>'
+        );
       }).join('');
-    };
 
-    var fallbacksHtml = (defRoute.fallbacks || []).map(function (fb, idx) {
-      return (
-        '<div class="row" style="margin-top:10px">' +
-        '<span style="width:92px;font-size:13px;color:var(--text-secondary)">' + t('备用模型 ', 'Fallback ') + (idx + 1) + '</span>' +
-        '<select class="select" style="flex:1;min-width:180px" data-fb-profile="' + idx + '">' + profileOpts(fb.profileId) + '</select>' +
-        '<select class="select" style="width:120px" data-fb-effort="' + idx + '">' + effortOpts(fb.effort) + '</select>' +
-        '<button type="button" class="btn btn-ghost btn-sm" data-del-fb="' + idx + '">&times;</button>' +
-        '</div>'
-      );
-    }).join('');
-
-    var scenariosHtml = SCENARIOS.map(function (sc) {
-      var cur = scRoutes[sc.key] || { profileId: '', effort: 'default' };
-      return (
-        '<div class="row" style="padding:8px 0;border-bottom:1px solid var(--border-subtle)">' +
-        '<span style="width:150px;font-size:13px;font-weight:500">' + esc(t(sc.zh, sc.en)) + '</span>' +
-        '<select class="select" style="flex:1;min-width:170px" data-sc-profile="' + esc(sc.key) + '">' +
-        '<option value="">' + t('跟随默认路由', 'Follow Default Route') + '</option>' +
-        profileOpts(cur.profileId) +
-        '</select>' +
-        '<select class="select" style="width:120px" data-sc-effort="' + esc(sc.key) + '">' + effortOpts(cur.effort) + '</select>' +
-        '</div>'
-      );
-    }).join('');
-
-    var logRows = state.routingLog.map(function (e) {
-      return '<tr><td>' + esc(fmtTime(e.atMs)) + '</td><td class="mono">' + esc(e.agentId) + '</td><td>' + esc(e.scenario || 'chat') + '</td><td class="mono">' + esc(e.model) + '</td><td>' + esc(String(e.attempt || 1)) + '</td><td>' + (e.ok ? '<span class="badge badge-success">OK</span>' : '<span class="badge badge-danger">' + esc(e.error || 'ERR') + '</span>') + '</td></tr>';
-    }).join('');
-
-    var presetsHtml = (state.modelPresets || []).map(function (pr) {
-      var provId = 'prov-' + pr.id;
-      var existingProv = providers.find(function (p) { return p.id === provId; });
-      var connected = Boolean(existingProv && (!pr.requiresKey || existingProv.hasApiKey));
-      var keyBadge = pr.requiresKey
-        ? '<span class="badge">' + t('需 API Key', 'API Key') + '</span>'
-        : '<span class="badge badge-success">' + t('免 Key 本地', 'No Key') + '</span>';
-      var connBadge = connected
-        ? '<span class="badge badge-success">' + t('已接入', 'Connected') + '</span>'
-        : (pr.badge ? '<span class="badge badge-info">' + esc(pr.badge) + '</span>' : '');
-      var modelChips = (pr.models || []).slice(0, 4).map(function (m) {
-        return '<span class="tool-chip">' + esc(m) + '</span>';
+      var logRows = state.routingLog.map(function (e) {
+        return '<tr><td>' + esc(fmtTime(e.atMs)) + '</td><td class="mono">' + esc(e.agentId) + '</td><td>' + esc(e.scenario || 'chat') + '</td><td class="mono">' + esc(e.model) + '</td><td>' + esc(String(e.attempt || 1)) + '</td><td>' + (e.ok ? '<span class="badge badge-success">OK</span>' : '<span class="badge badge-danger">' + esc(e.error || 'ERR') + '</span>') + '</td></tr>';
       }).join('');
-      return (
-        '<div class="connector-card">' +
-        '<div class="row" style="justify-content:space-between;align-items:flex-start;gap:8px">' +
-        '<div style="min-width:0">' +
-        '<div class="row" style="gap:6px"><strong>' + esc(pr.name) + '</strong>' + connBadge + keyBadge + '</div>' +
-        '<div class="mono" style="font-size:11.5px;color:var(--text-muted);margin-top:3px;overflow:hidden;text-overflow:ellipsis">' + esc(pr.baseUrl) + '</div>' +
+
+      bodyHtml =
+        '<div class="card" style="margin-bottom:14px">' +
+        '<div class="row" style="justify-content:space-between;margin-bottom:12px"><div><strong>' + t('主路由与备用链', 'Primary Route & Fallbacks') + '</strong><div style="font-size:12px;color:var(--text-muted)">' + t('仅在主模型未输出内容或失败时按顺序降级尝试备用模型', 'Fallbacks trigger sequentially only when primary emits no output') + '</div></div><button type="button" class="btn btn-sm" id="saveRoutingBtn">' + t('保存路由', 'Save Routing') + '</button></div>' +
+        '<div class="row"><span class="badge badge-info" style="min-width:74px;justify-content:center">' + t('主模型', 'Primary') + '</span><select class="select" id="defRouteProfile" style="flex:1;min-width:180px">' + profileOpts(defRoute.profileId) + '</select><select class="select" id="defRouteEffort" style="width:116px">' + effortOpts(defRoute.effort) + '</select></div>' +
+        fallbacksHtml +
+        '<div class="row" style="margin-top:12px;justify-content:flex-end"><button type="button" class="btn btn-secondary btn-sm" id="addFallbackBtn">+ ' + t('添加备用模型', 'Add Fallback') + '</button></div>' +
         '</div>' +
+
+        '<div class="section-head"><span class="section-title">' + t('6 大场景专属路由', '6 Scenario Routes') + '</span></div>' +
+        '<div class="scenario-grid" style="margin-bottom:16px">' + scenariosHtml + '</div>' +
+
+        '<div class="section-head">' +
+        '<span class="section-title">' + t('路由日志', 'Routing Log') + '</span>' +
+        '<button type="button" class="btn btn-secondary btn-sm" id="toggleRoutingLogBtn">' + (state.routingLogOpen ? t('收起日志', 'Collapse Log') : t('展开日志', 'Show Routing Log')) + '</button>' +
         '</div>' +
-        '<div style="font-size:12px;color:var(--text-secondary)">' + esc(t(pr.descriptionZh || pr.description || '', pr.description || '')) + '</div>' +
-        (modelChips ? '<div class="tool-chips">' + modelChips + '</div>' : '') +
-        '<div class="row" style="margin-top:auto;padding-top:6px;justify-content:flex-end">' +
-        '<button type="button" class="btn btn-sm" data-quick-connect-preset="' + esc(pr.id) + '">' + (connected ? t('更新 / 添加模型', 'Configure') : t('一键接入', 'Quick Connect')) + '</button>' +
-        '</div>' +
-        '</div>'
-      );
-    }).join('');
+        (state.routingLogOpen
+          ? '<div class="card-flush table-wrap"><table><thead><tr><th>' + t('时间', 'Time') + '</th><th>Bot</th><th>' + t('场景', 'Scenario') + '</th><th>' + t('模型', 'Model') + '</th><th>' + t('尝试', 'Attempt') + '</th><th>' + t('状态', 'Status') + '</th></tr></thead><tbody>' + (logRows || '<tr><td colspan="6" style="color:var(--text-muted)">' + t('暂无路由记录', 'No routing logs yet') + '</td></tr>') + '</tbody></table></div>'
+          : '');
+    } else {
+      var presetsHtml = (state.modelPresets || []).map(function (pr) {
+        var provId = 'prov-' + pr.id;
+        var existingProv = providers.find(function (p) { return p.id === provId; });
+        var connected = Boolean(existingProv && (!pr.requiresKey || existingProv.hasApiKey));
+        var keyBadge = pr.requiresKey
+          ? '<span class="badge">' + t('需 API Key', 'API Key') + '</span>'
+          : '<span class="badge badge-success">' + t('免 Key 本地', 'No Key') + '</span>';
+        var connBadge = connected
+          ? '<span class="badge badge-success">' + t('已接入', 'Connected') + '</span>'
+          : (pr.badge ? '<span class="badge badge-info">' + esc(pr.badge) + '</span>' : '');
+        var modelChips = (pr.models || []).slice(0, 4).map(function (m) {
+          return '<span class="tool-chip">' + esc(m) + '</span>';
+        }).join('');
+        return (
+          '<div class="connector-card">' +
+          '<div class="row" style="gap:10px;align-items:flex-start">' +
+          renderProviderBrandTile(pr.name, pr.baseUrl, 'sm') +
+          '<div style="min-width:0;flex:1">' +
+          '<div class="row" style="gap:6px"><strong>' + esc(pr.name) + '</strong>' + connBadge + keyBadge + '</div>' +
+          '<div class="mono" style="font-size:11.5px;color:var(--text-muted);margin-top:3px;overflow:hidden;text-overflow:ellipsis">' + esc(pr.baseUrl) + '</div>' +
+          '</div>' +
+          '</div>' +
+          '<div style="font-size:12px;color:var(--text-secondary)">' + esc(t(pr.descriptionZh || pr.description || '', pr.description || '')) + '</div>' +
+          (modelChips ? '<div class="tool-chips">' + modelChips + '</div>' : '') +
+          '<div class="row" style="margin-top:auto;padding-top:6px;justify-content:flex-end">' +
+          '<button type="button" class="btn btn-sm" data-quick-connect-preset="' + esc(pr.id) + '">' + (connected ? t('更新 / 添加模型', 'Configure') : t('一键接入', 'Quick Connect')) + '</button>' +
+          '</div>' +
+          '</div>'
+        );
+      }).join('');
+      bodyHtml =
+        '<div class="section-head"><span class="section-title">' + t('免费 / 本地模型一键接入', 'Free & Local Model Quick-Connect') + '</span><span style="font-size:12px;color:var(--text-muted)">' + t('安全追加服务与档案，不会覆盖现有默认主模型（除非勾选设为默认）', 'Safely adds providers & profiles without clobbering active defaultRoute') + '</span></div>' +
+        '<div class="connector-grid">' + (presetsHtml || '<div class="card" style="grid-column:1/-1;color:var(--text-muted)">' + t('暂无预设列表', 'No presets available') + '</div>') + '</div>';
+    }
 
     return (
       '<section data-page="models">' +
       '<div class="page-header">' +
-      '<div><h1 class="page-title">' + t('模型与路由', 'Models & Routing') + '</h1><p class="page-sub">' + t('管理上游供应商、同步模型目录、测试连通性与回退路由', 'Manage LLM providers, sync catalogs, test connectivity & fallback routing') + '</p></div>' +
-      '<button type="button" class="btn" id="saveRoutingBtn">' + t('保存路由配置', 'Save Routing') + '</button>' +
-      '</div>' +
-
-      '<div class="section-head"><span class="section-title">' + t('免费 / 本地模型一键接入', 'Free & Local Model Quick-Connect') + '</span><span style="font-size:12px;color:var(--text-muted)">' + t('安全追加服务与档案，不会覆盖现有默认主模型（除非勾选设为默认）', 'Safely adds providers & profiles without clobbering active defaultRoute') + '</span></div>' +
-      '<div class="connector-grid" style="margin-bottom:18px">' +
-      (presetsHtml || '<div class="card" style="grid-column:1/-1;color:var(--text-muted)">' + t('暂无预设列表', 'No presets available') + '</div>') +
-      '</div>' +
-
-      '<div class="section-head"><span class="section-title">' + t('模型服务', 'Model Providers') + '</span><button type="button" class="btn btn-secondary btn-sm" id="addProviderBtn">+ ' + t('添加服务', 'Add Provider') + '</button></div>' +
-      '<div class="card-flush">' + providersHtml + '</div>' +
-
-      '<div class="section-head"><span class="section-title">' + t('模型档案', 'Model Profiles') + '</span><button type="button" class="btn btn-secondary btn-sm" id="addProfileBtn">+ ' + t('添加档案', 'Add Profile') + '</button></div>' +
-      '<div class="card-flush">' + profilesHtml + '</div>' +
-
-      '<div class="section-head"><span class="section-title">' + t('默认路由', 'Default Route') + '</span></div>' +
-      '<div class="card">' +
-      '<div class="row">' +
-      '<span style="width:92px;font-size:13px;font-weight:600">' + t('主模型', 'Primary') + '</span>' +
-      '<select class="select" id="defRouteProfile" style="flex:1;min-width:180px">' + profileOpts(defRoute.profileId) + '</select>' +
-      '<select class="select" id="defRouteEffort" style="width:120px">' + effortOpts(defRoute.effort) + '</select>' +
-      '</div>' +
-      fallbacksHtml +
-      '<div class="row" style="margin-top:12px">' +
-      '<span style="font-size:12px;color:var(--text-muted)">' + t('仅在主模型未输出任何内容时，才会按顺序尝试备用模型。', 'Fallbacks are tried in order only if the primary model emits no output.') + '</span>' +
-      '<span class="spacer"></span>' +
-      '<button type="button" class="btn btn-secondary btn-sm" id="addFallbackBtn">+ ' + t('添加备用模型', 'Add Fallback') + '</button>' +
+      '<div><h1 class="page-title">' + t('模型配置', 'Models & Routing') + '</h1><p class="page-sub">' + t('统一管理服务商通道、模型档案、测试连通性与场景路由', 'Manage providers, model profiles, connectivity tests & scenario routing') + '</p></div>' +
+      '<div class="row" style="gap:8px">' +
+      '<button type="button" class="btn btn-secondary btn-sm" id="reloadModelsBtn">' + t('重载配置', 'Reload') + '</button>' +
+      '<button type="button" class="btn btn-sm" id="addProviderBtn">+ ' + t('添加服务商', 'Add Provider') + '</button>' +
       '</div>' +
       '</div>' +
-
-      '<div class="section-head"><span class="section-title">' + t('6 大场景专用路由', '6 Scenario Routes') + '</span></div>' +
-      '<div class="card">' + scenariosHtml + '</div>' +
-
-      '<div class="section-head">' +
-      '<span class="section-title">' + t('路由日志', 'Routing Log') + '</span>' +
-      '<button type="button" class="btn btn-secondary btn-sm" id="toggleRoutingLogBtn">' + (state.routingLogOpen ? t('收起日志', 'Collapse Log') : t('展开日志', 'Show Routing Log')) + '</button>' +
-      '</div>' +
-      (state.routingLogOpen
-        ? '<div class="card-flush table-wrap"><table><thead><tr><th>' + t('时间', 'Time') + '</th><th>Bot</th><th>' + t('场景', 'Scenario') + '</th><th>' + t('模型', 'Model') + '</th><th>' + t('尝试', 'Attempt') + '</th><th>' + t('状态', 'Status') + '</th></tr></thead><tbody>' + (logRows || '<tr><td colspan="6" style="color:var(--text-muted)">' + t('暂无路由记录', 'No routing logs yet') + '</td></tr>') + '</tbody></table></div>'
-        : '') +
+      heroHtml +
+      subTabsHtml +
+      bodyHtml +
       '</section>'
     );
   }
@@ -1965,6 +2058,58 @@ export const ADMIN_SCRIPTS = `
       render();
     };
 
+    var subTabBtns = document.querySelectorAll('[data-models-subtab]');
+    for (var st = 0; st < subTabBtns.length; st++) {
+      subTabBtns[st].onclick = function () {
+        state.modelsSubTab = this.getAttribute('data-models-subtab') || 'providers';
+        render();
+      };
+    }
+
+    var searchModelsEl = document.getElementById('modelsSearchInput');
+    if (searchModelsEl) searchModelsEl.oninput = function () {
+      state.modelsSearch = this.value;
+      render();
+      var nextIn = document.getElementById('modelsSearchInput');
+      if (nextIn) { nextIn.focus(); nextIn.setSelectionRange(nextIn.value.length, nextIn.value.length); }
+    };
+
+    var reloadBtn = document.getElementById('reloadModelsBtn');
+    if (reloadBtn) reloadBtn.onclick = async function () {
+      try {
+        await api('/model/reload', { method: 'POST', body: '{}' });
+        await loadModels();
+        toast(t('已触发配置重载', 'Model reload triggered'), 'info');
+        render();
+      } catch (e) { toast(e.message, 'danger'); }
+    };
+
+    var heroEffortBtns = document.querySelectorAll('[data-hero-effort]');
+    for (var he = 0; he < heroEffortBtns.length; he++) {
+      heroEffortBtns[he].onclick = async function () {
+        var ef = this.getAttribute('data-hero-effort') || 'default';
+        var cfg = JSON.parse(JSON.stringify(state.modelResp.config));
+        var fallbackId = cfg.profiles[0] ? cfg.profiles[0].id : '';
+        cfg.defaultRoute = cfg.defaultRoute || { profileId: fallbackId, effort: ef, fallbacks: [] };
+        cfg.defaultRoute.effort = ef;
+        await saveCfg(cfg);
+      };
+    }
+
+    var heroTestBtn = document.getElementById('testDefaultModelBtn');
+    if (heroTestBtn) heroTestBtn.onclick = async function () {
+      var cfg = state.modelResp && state.modelResp.config;
+      var pid = cfg && cfg.defaultRoute && cfg.defaultRoute.profileId;
+      if (!pid) return;
+      this.disabled = true;
+      try {
+        state.profileTestResults[pid] = await api('/model/test', { method: 'POST', body: JSON.stringify({ profileId: pid }) });
+      } catch (e) {
+        state.profileTestResults[pid] = { ok: false, error: e.message };
+      }
+      render();
+    };
+
     var saveBtn = document.getElementById('saveRoutingBtn');
     if (saveBtn) saveBtn.onclick = async function () {
       try {
@@ -2009,6 +2154,22 @@ export const ADMIN_SCRIPTS = `
         var idx = Number(this.getAttribute('data-del-fb'));
         state.modelResp.config.defaultRoute.fallbacks.splice(idx, 1);
         render();
+      };
+    }
+
+    var addProfForBtns = document.querySelectorAll('[data-add-profile-for]');
+    for (var ap = 0; ap < addProfForBtns.length; ap++) {
+      addProfForBtns[ap].onclick = function () {
+        openProfileModal(null, this.getAttribute('data-add-profile-for'));
+      };
+    }
+
+    var editProfBtns = document.querySelectorAll('[data-edit-profile]');
+    for (var epf = 0; epf < editProfBtns.length; epf++) {
+      editProfBtns[epf].onclick = function () {
+        var prId = this.getAttribute('data-edit-profile');
+        var prof = (state.modelResp.config.profiles || []).find(function (p) { return p.id === prId; });
+        if (prof) openProfileModal(prof, prof.providerId);
       };
     }
 
@@ -2232,34 +2393,58 @@ export const ADMIN_SCRIPTS = `
     });
   }
 
-  function openProfileModal() {
+  function openProfileModal(existing, defaultProviderId) {
     var providers = state.modelResp.config.providers || [];
+    var chosenProvId = (existing && existing.providerId) || defaultProviderId || (providers[0] && providers[0].id) || '';
+    var curCtx = (existing && existing.contextWindowTokens) || 128000;
+    var curSum = (existing && existing.summaryThresholdTokens) || Math.round(curCtx * 0.75);
+    var ctxChips = [64, 128, 200, 1000].map(function (k) {
+      return '<button type="button" class="pill-btn" data-ctx-k="' + k + '">' + (k >= 1000 ? '1M' : k + 'K') + '</button>';
+    }).join('');
     var body =
       '<form id="profileModalForm">' +
       '<div class="field-group"><label class="field-label">' + t('所属模型服务', 'Provider') + '</label><select class="select" id="prfProvider">' +
-      providers.map(function (p) { return '<option value="' + esc(p.id) + '">' + esc(p.name) + '</option>'; }).join('') +
+      providers.map(function (p) { return '<option value="' + esc(p.id) + '"' + (p.id === chosenProvId ? ' selected' : '') + '>' + esc(p.name) + '</option>'; }).join('') +
       '</select></div>' +
-      '<div class="field-group"><label class="field-label">' + t('档案显示名称', 'Profile Name') + '</label><input class="input" id="prfName" placeholder="GPT-4o / Claude Sonnet" required /></div>' +
-      '<div class="field-group"><label class="field-label">Model ID</label><input class="input mono" id="prfModel" placeholder="gpt-4o" required /></div>' +
-      '<div class="row" style="justify-content:flex-end;margin-top:16px"><button type="submit" class="btn">' + t('添加档案', 'Add Profile') + '</button></div>' +
+      '<div class="field-group"><label class="field-label">' + t('档案显示名称', 'Profile Name') + '</label><input class="input" id="prfName" value="' + esc(existing ? existing.name : '') + '" placeholder="GPT-4o / Claude Sonnet" required /></div>' +
+      '<div class="field-group"><label class="field-label">Model ID</label><input class="input mono" id="prfModel" value="' + esc(existing ? existing.model : '') + '" placeholder="gpt-4o" required /></div>' +
+      '<div class="field-group"><div class="row" style="justify-content:space-between;margin-bottom:6px"><label class="field-label" style="margin:0">' + t('上下文窗口 (Tokens)', 'Context Window') + '</label><div class="row" style="gap:4px">' + ctxChips + '</div></div>' +
+      '<div class="row"><input class="input mono" id="prfCtx" type="number" min="4096" step="1024" style="flex:1" value="' + esc(String(curCtx)) + '" /><input class="input mono" id="prfSum" type="number" min="2048" step="1024" style="flex:1" value="' + esc(String(curSum)) + '" title="' + t('自动摘要阈值', 'Summary threshold') + '" /></div></div>' +
+      '<div class="row" style="justify-content:flex-end;margin-top:16px"><button type="submit" class="btn">' + (existing ? t('保存修改', 'Save Changes') : t('添加档案', 'Add Profile')) + '</button></div>' +
       '</form>';
-    openModal(t('添加模型档案', 'Add Model Profile'), body, function (close) {
+    openModal(existing ? t('编辑模型档案', 'Edit Model Profile') : t('添加模型档案', 'Add Model Profile'), body, function (close) {
+      var chipBtns = document.querySelectorAll('[data-ctx-k]');
+      for (var ci = 0; ci < chipBtns.length; ci++) {
+        chipBtns[ci].onclick = function () {
+          var k = Number(this.getAttribute('data-ctx-k') || 128);
+          var tokens = k * 1000;
+          document.getElementById('prfCtx').value = String(tokens);
+          document.getElementById('prfSum').value = String(Math.round(tokens * 0.75));
+        };
+      }
       document.getElementById('profileModalForm').onsubmit = async function (e) {
         e.preventDefault();
         var cfg = JSON.parse(JSON.stringify(state.modelResp.config));
-        cfg.profiles.push({
-          id: 'prof-' + Date.now().toString(36),
+        var ctxVal = Number(document.getElementById('prfCtx').value) || 128000;
+        var sumVal = Number(document.getElementById('prfSum').value) || Math.round(ctxVal * 0.75);
+        var nextItem = {
+          id: existing ? existing.id : ('prof-' + Date.now().toString(36)),
           name: document.getElementById('prfName').value.trim(),
           providerId: document.getElementById('prfProvider').value,
           model: document.getElementById('prfModel').value.trim(),
-          efforts: ['low', 'medium', 'high'],
-          contextWindowTokens: 128000,
-          summaryThresholdTokens: 96000
-        });
+          efforts: (existing && existing.efforts) || ['low', 'medium', 'high'],
+          contextWindowTokens: ctxVal,
+          summaryThresholdTokens: sumVal
+        };
+        if (existing) {
+          cfg.profiles = cfg.profiles.map(function (p) { return p.id === existing.id ? nextItem : p; });
+        } else {
+          cfg.profiles.push(nextItem);
+        }
         try {
           state.modelResp = await api('/model', { method: 'PUT', body: JSON.stringify(cfg) });
           close();
-          toast(t('模型档案已添加', 'Profile added'), 'success');
+          toast(existing ? t('模型档案已保存', 'Profile updated') : t('模型档案已添加', 'Profile added'), 'success');
           render();
         } catch (err) { toast(err.message, 'danger'); }
       };

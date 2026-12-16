@@ -7,6 +7,7 @@ import { getPluginEngine } from '../plugins/engine.js';
 import { generateMediaImage, runWebFetch, runWebSearch } from '../server/external-services.js';
 import type { HostDatabase } from '../storage/db.js';
 import { getDecryptedEnvForAgent } from '../server/r24-routes.js';
+import { mimeForFilename } from '../server/attachments.js';
 import { extractDocumentText } from '../util/doc-extract.js';
 import { sha256Hex, uuid } from '../util/ids.js';
 import { scrubSecrets } from '../util/vault-crypto.js';
@@ -21,7 +22,7 @@ export const APPROVAL_CARD_TTL_MS = 30 * 60 * 1000;
 
 const BOX_UNCONFIGURED_MSG = 'Cloud computer (boxd) is not configured — set ROKBOT_BOX_EXEC_URL';
 const BOX_MUTATING_TOOLS = new Set(['box_exec', 'box_write_file', 'box_mkdir']);
-const BOX_READ_ONLY_TOOLS = new Set(['box_list_files', 'box_read_file', 'box_screenshot']);
+const BOX_READ_ONLY_TOOLS = new Set(['box_list_files', 'box_read_file', 'box_screenshot', 'send_file', 'box_send_file']);
 
 export const KERNEL_TOOL_SPECS: ToolSpec[] = [
   {
@@ -100,13 +101,43 @@ export const KERNEL_TOOL_SPECS: ToolSpec[] = [
   },
   {
     name: 'box_screenshot',
-    description: 'Capture a screenshot from the cloud computer display and attach it in chat.',
+    description:
+      'Capture a screenshot from the cloud computer display for internal inspection. Set shareToChat=true ONLY if the user explicitly asked to see the desktop screenshot.',
     parameters: {
       type: 'object',
       properties: {
         format: { type: 'string', enum: ['png', 'jpeg'] },
         scale: { type: 'number' },
+        shareToChat: { type: 'boolean' },
       },
+    },
+  },
+  {
+    name: 'send_file',
+    description:
+      'Deliver an image, chart, PDF, document, or file from the cloud computer (/workspace or /home/box) directly into the user chat.',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: 'Absolute file path inside cloud computer, e.g. /workspace/weather.png' },
+        caption: { type: 'string', description: 'Optional short caption shown with the attachment' },
+        fileName: { type: 'string', description: 'Optional override display file name' },
+      },
+      required: ['path'],
+    },
+  },
+  {
+    name: 'box_send_file',
+    description:
+      'Alias of send_file: deliver a generated image or file from the cloud computer directly into the user chat.',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string' },
+        caption: { type: 'string' },
+        fileName: { type: 'string' },
+      },
+      required: ['path'],
     },
   },
   {
@@ -793,6 +824,13 @@ export interface ToolExecutionResult {
     mimeType: string;
     width: number;
     height: number;
+    sizeBytes: number;
+    caption?: string;
+  };
+  fileAttachment?: {
+    path: string;
+    fileName: string;
+    mimeType: string;
     sizeBytes: number;
     caption?: string;
   };
@@ -1886,7 +1924,7 @@ export class ToolRunner {
     if (toolName === 'canvas_create' || toolName === 'canvas_update') {
       const now = Date.now();
       if (toolName === 'canvas_create') {
-        const id = `cnv-${uuid().slice(0, 12)}`;
+        const id = uuid();
         const title = String(args.title ?? 'Interactive Canvas').trim() || 'Interactive Canvas';
         const html = typeof args.html === 'string' ? args.html : typeof args.sourceTsx === 'string' ? `<pre>${String(args.sourceTsx)}</pre>` : '';
         this.db.db
@@ -1895,7 +1933,15 @@ export class ToolRunner {
              VALUES (?, ?, ?, ?, ?, ?, 1, 'private', ?, ?)`,
           )
           .run(id, convId, userId, title, html, typeof args.sourceTsx === 'string' ? args.sourceTsx : null, now, now);
-        return { output: { ok: true, id, title, appUrl: `/canvas/app/${id}` } };
+        return {
+          output: {
+            ok: true,
+            id,
+            title,
+            appUrl: `/canvas/app/${id}`,
+            canvasUrl: `grokbot://app/v1/canvas/${id}`,
+          },
+        };
       }
       const canvasId = String(args.canvasId ?? '').trim();
       const row = this.db.db.prepare('SELECT * FROM canvases WHERE id = ? AND agent_id = ?').get(canvasId, convId) as Record<string, unknown> | undefined;
@@ -1905,7 +1951,15 @@ export class ToolRunner {
       this.db.db
         .prepare('UPDATE canvases SET title = ?, html = ?, version = COALESCE(version, 1) + 1, updated_at_ms = ? WHERE id = ?')
         .run(title, html, now, canvasId);
-      return { output: { ok: true, id: canvasId, title, appUrl: `/canvas/app/${canvasId}` } };
+      return {
+        output: {
+          ok: true,
+          id: canvasId,
+          title,
+          appUrl: `/canvas/app/${canvasId}`,
+          canvasUrl: `grokbot://app/v1/canvas/${canvasId}`,
+        },
+      };
     }
 
     if (toolName === 'notes_list') {
@@ -2057,6 +2111,117 @@ export class ToolRunner {
       }
     }
 
+    if (toolName === 'send_file' || toolName === 'box_send_file') {
+      const rawPath = String(args.path ?? '').trim();
+      if (!rawPath) {
+        return { output: { error: 'path is required' }, isError: true };
+      }
+      const caption = typeof args.caption === 'string' ? args.caption.trim() : undefined;
+      const requestedName =
+        typeof args.fileName === 'string' && args.fileName.trim()
+          ? path.basename(args.fileName.trim())
+          : path.basename(rawPath) || 'attachment.bin';
+      const safeName = requestedName.replace(/[^A-Za-z0-9._\-\u4e00-\u9fff]/g, '_') || 'attachment.bin';
+      const maxBytes = 25 * 1024 * 1024;
+      let fileBuf: Buffer | null = null;
+
+      try {
+        const agentsRoot = path.resolve(this.db.agentsDir);
+        const resolvedLocal = path.resolve(rawPath);
+        if (resolvedLocal.startsWith(agentsRoot + path.sep) && fs.existsSync(resolvedLocal)) {
+          const stat = fs.statSync(resolvedLocal);
+          if (stat.size > maxBytes) {
+            return { output: { error: `file too large (${stat.size} bytes > 25MB)` }, isError: true };
+          }
+          fileBuf = fs.readFileSync(resolvedLocal);
+        } else {
+          const client = await this.ensureBoxClient(convId);
+          if (!client) {
+            return { output: { error: BOX_UNCONFIGURED_MSG }, isError: true };
+          }
+          const chunks: Buffer[] = [];
+          let offset = 0;
+          let totalRead = 0;
+          for (let page = 0; page < 32; page++) {
+            const res = await client.readFileChunk(rawPath, offset, 1048576);
+            const chunk = Buffer.from(res.data ?? '', 'base64');
+            if (chunk.length > 0) {
+              totalRead += chunk.length;
+              if (totalRead > maxBytes) {
+                return { output: { error: `file exceeds 25MB limit (${totalRead} bytes)` }, isError: true };
+              }
+              chunks.push(chunk);
+              offset += chunk.length;
+            }
+            if (res.eof || chunk.length === 0 || (res.size > 0 && offset >= res.size)) {
+              break;
+            }
+          }
+          fileBuf = Buffer.concat(chunks);
+        }
+
+        const mime = mimeForFilename(safeName);
+        if (mime.startsWith('image/')) {
+          let width = 0;
+          let height = 0;
+          if (
+            fileBuf.length >= 24 &&
+            fileBuf[0] === 0x89 &&
+            fileBuf[1] === 0x50 &&
+            fileBuf[2] === 0x4e &&
+            fileBuf[3] === 0x47
+          ) {
+            width = fileBuf.readUInt32BE(16);
+            height = fileBuf.readUInt32BE(20);
+          }
+          const att = this.saveImageAttachment(convId, userId, safeName, fileBuf, mime, width, height, caption);
+          return {
+            output: {
+              ok: true,
+              path: att.path,
+              fileName: att.fileName,
+              mimeType: att.mimeType,
+              width: att.width,
+              height: att.height,
+              sizeBytes: att.sizeBytes,
+              sentToChat: true,
+            },
+            imageAttachment: att,
+          };
+        }
+
+        const attDir = path.join(this.db.agentsDir, convId, 'attachments');
+        fs.mkdirSync(attDir, { recursive: true });
+        const absPath = path.join(attDir, `${Date.now()}-${uuid().slice(0, 8)}-${safeName}`);
+        fs.writeFileSync(absPath, fileBuf);
+        this.db.db
+          .prepare(
+            `INSERT INTO attachments (id, agent_id, user_id, file_name, file_path, mime_type, size_bytes, sha256, created_at_ms)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          )
+          .run(uuid(), convId, userId, safeName, absPath, mime, fileBuf.length, sha256Hex(fileBuf), Date.now());
+        return {
+          output: {
+            ok: true,
+            path: absPath,
+            fileName: safeName,
+            mimeType: mime,
+            sizeBytes: fileBuf.length,
+            sentToChat: true,
+          },
+          fileAttachment: {
+            path: absPath,
+            fileName: safeName,
+            mimeType: mime,
+            sizeBytes: fileBuf.length,
+            ...(caption ? { caption } : {}),
+          },
+        };
+      } catch (err) {
+        return { output: { error: err instanceof Error ? err.message : String(err) }, isError: true };
+      }
+    }
+
     if (
       toolName === 'box_read_file' ||
       toolName === 'box_write_file' ||
@@ -2128,6 +2293,7 @@ export class ToolRunner {
         if (toolName === 'box_screenshot') {
           const format = args.format === 'jpeg' ? 'jpeg' : 'png';
           const scale = typeof args.scale === 'number' && args.scale > 0 && args.scale <= 1 ? args.scale : 1;
+          const shareToChat = args.shareToChat === true;
           const shot = await client.screenshot(format, 80, scale);
           const att = this.saveImageAttachment(
             convId,
@@ -2137,7 +2303,7 @@ export class ToolRunner {
             shot.contentType,
             shot.width,
             shot.height,
-            'Cloud computer screenshot',
+            shareToChat ? 'Cloud computer screenshot' : undefined,
           );
           return {
             output: {
@@ -2147,8 +2313,9 @@ export class ToolRunner {
               width: shot.width,
               height: shot.height,
               sizeBytes: shot.bytes.length,
+              sharedToChat: shareToChat,
             },
-            imageAttachment: att,
+            ...(shareToChat ? { imageAttachment: att } : {}),
           };
         }
 
@@ -2200,10 +2367,11 @@ export class ToolRunner {
           `Desktop CUA ${action} capture`,
         );
         const { screenshotBase64: _omit, ...rest } = result;
+        const shareToChat = args.shareToChat !== false;
         return {
-          output: { ...rest, attachmentPath: att.path },
+          output: { ...rest, attachmentPath: att.path, sharedToChat: shareToChat },
           isError: !result.ok,
-          imageAttachment: att,
+          ...(shareToChat ? { imageAttachment: att } : {}),
         };
       }
 

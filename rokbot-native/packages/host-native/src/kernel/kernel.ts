@@ -1940,7 +1940,7 @@ export class AgentKernel {
         ...(author ? { author } : {}),
         message: {
           type: 'image',
-          content: execRes.imageAttachment.caption ?? 'Generated image attachment',
+          content: execRes.imageAttachment.caption ?? '',
           attachments: [
             {
               kind: 'image',
@@ -1956,6 +1956,31 @@ export class AgentKernel {
         timestampMs: Date.now(),
       });
       this.bus.publish('transcript', { type: 'appended', agentId, entry: imgEntry }, { ownerUserId, agentId });
+    }
+
+    if (execRes.fileAttachment) {
+      const fileEntry = this.db.appendTranscriptEntry(agentId, {
+        kind: 'send-message',
+        id: `file-${uuid().slice(0, 12)}`,
+        streaming: false,
+        requestId,
+        ...(author ? { author } : {}),
+        message: {
+          type: 'file',
+          content: execRes.fileAttachment.caption ?? '',
+          attachments: [
+            {
+              kind: 'file',
+              path: execRes.fileAttachment.path,
+              fileName: execRes.fileAttachment.fileName,
+              mimeType: execRes.fileAttachment.mimeType,
+              sizeBytes: execRes.fileAttachment.sizeBytes,
+            },
+          ],
+        },
+        timestampMs: Date.now(),
+      });
+      this.bus.publish('transcript', { type: 'appended', agentId, entry: fileEntry }, { ownerUserId, agentId });
     }
 
     if (execRes.handoffCard) {

@@ -254,14 +254,19 @@ export function extractCanvasTargets(
   }
 
   if (text) {
-    const re = /(?:rokbot-canvas:\/\/[^\s<>)"']+|(?:grokbot|rokbot):\/\/canvas\/[^\s<>)"']+|https?:\/\/[^\s<>)"']*\/canvas(?:es)?\/[^\s<>)"']+)/gi;
+    const re = /(?:rokbot-canvas:\/\/[^\s<>)"']+|(?:grokbot|rokbot):\/\/(?:app\/v\d+\/)?canvas\/[A-Za-z0-9_-]+|canvas:\/\/[A-Za-z0-9_-]+|(?:https?:\/\/[^\s<>)"']+)?\/canvas(?:es)?\/(?:app\/)?[A-Za-z0-9_-]+)/gi;
     let m: RegExpExecArray | null;
     while ((m = re.exec(text)) !== null) {
-      const url = m[0];
-      if (!seen.has(url)) {
-        seen.add(url);
-        const slug = url.split('/').filter(Boolean).pop() || 'Canvas';
-        targets.push({ id: slug, title: slug, url });
+      const rawUrl = m[0];
+      const slug = rawUrl.split('/').filter(Boolean).pop() || 'Canvas';
+      if (!seen.has(slug) && !seen.has(rawUrl)) {
+        seen.add(slug);
+        seen.add(rawUrl);
+        const appUrl =
+          rawUrl.startsWith('http://') || rawUrl.startsWith('https://') || rawUrl.startsWith('/')
+            ? rawUrl
+            : `/canvas/app/${slug}`;
+        targets.push({ id: slug, title: slug, url: appUrl });
       }
     }
   }
@@ -272,10 +277,43 @@ export function extractCanvasTargets(
 const CanvasPreviewCard: React.FC<{ target: CanvasPreviewTarget }> = ({ target }) => {
   const lang = useSessionStore((s) => s.lang);
   const [modalOpen, setModalOpen] = useState(false);
+  const [fetchedTitle, setFetchedTitle] = useState<string | null>(null);
+  const [fetchedHtml, setFetchedHtml] = useState<string | null>(null);
 
+  useEffect(() => {
+    if (target.html) return;
+    if (!/^(?:[0-9a-f-]{36}|cnv-[A-Za-z0-9-]+)$/i.test(target.id)) return;
+    let cancelled = false;
+    void api
+      .getCanvas(target.id)
+      .then((res) => {
+        if (cancelled) return;
+        const row = (res as { canvas?: { title?: string; html?: string }; title?: string; html?: string }).canvas ?? res;
+        if (row.title) setFetchedTitle(String(row.title));
+        if (row.html) setFetchedHtml(String(row.html));
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [target.id, target.html]);
+
+  useEffect(() => {
+    const onOpenCanvas = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ canvasId?: string }>).detail;
+      if (detail?.canvasId && detail.canvasId.toLowerCase() === target.id.toLowerCase()) {
+        setModalOpen(true);
+      }
+    };
+    window.addEventListener('rokbot:open-canvas', onOpenCanvas);
+    return () => window.removeEventListener('rokbot:open-canvas', onOpenCanvas);
+  }, [target.id]);
+
+  const effectiveTitle = fetchedTitle || target.title;
+  const effectiveHtml = target.html || fetchedHtml || undefined;
   const srcDoc = useMemo(
-    () => (target.html ? buildSandboxedHtmlSrcDoc(target.html) : undefined),
-    [target.html],
+    () => (effectiveHtml ? buildSandboxedHtmlSrcDoc(effectiveHtml) : undefined),
+    [effectiveHtml],
   );
   const resolvedUrl = target.url ? api.transport.assetUrl(target.url) : undefined;
 
@@ -290,14 +328,14 @@ const CanvasPreviewCard: React.FC<{ target: CanvasPreviewTarget }> = ({ target }
         <div className="relative aspect-[708/372] w-full overflow-hidden bg-[var(--rok-bg-surface-2)]">
           {srcDoc ? (
             <iframe
-              title={target.title}
+              title={effectiveTitle}
               sandbox="allow-scripts"
               srcDoc={srcDoc}
               className="w-[200%] h-[200%] origin-top-left scale-50 border-0 pointer-events-none"
             />
           ) : resolvedUrl ? (
             <iframe
-              title={target.title}
+              title={effectiveTitle}
               sandbox="allow-scripts"
               src={resolvedUrl}
               className="w-[200%] h-[200%] origin-top-left scale-50 border-0 pointer-events-none"
@@ -312,7 +350,7 @@ const CanvasPreviewCard: React.FC<{ target: CanvasPreviewTarget }> = ({ target }
         <div className="px-3.5 py-2.5 flex items-center justify-between gap-2 border-t border-[var(--rok-border-subtle)] bg-[var(--rok-bg-card)]">
           <div className="min-w-0">
             <div className="text-[13.5px] font-semibold text-[var(--rok-text-primary)] truncate">
-              {target.title}
+              {effectiveTitle}
             </div>
             <div className="text-[11.5px] text-[var(--rok-text-muted)]">
               {bi('交互式画布 · 点击打开', 'Interactive Canvas · Tap to open', lang)}
@@ -328,7 +366,7 @@ const CanvasPreviewCard: React.FC<{ target: CanvasPreviewTarget }> = ({ target }
       <Modal
         open={modalOpen}
         onClose={() => setModalOpen(false)}
-        title={target.title}
+        title={effectiveTitle}
         maxWidthClass="max-w-4xl"
         testId="canvas-interactive-modal"
       >

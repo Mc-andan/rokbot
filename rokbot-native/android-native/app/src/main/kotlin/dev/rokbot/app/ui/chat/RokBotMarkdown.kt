@@ -143,7 +143,10 @@ val LocalInAppLinkHandler = staticCompositionLocalOf<((String) -> Boolean)?> { n
 
 fun isInAppDeepLinkUrl(url: String): Boolean {
     val lower = url.trim().lowercase()
-    return lower.startsWith("grokbot://") || lower.startsWith("rokbot://") || lower.startsWith("rokbot-local://")
+    return lower.startsWith("grokbot://") ||
+        lower.startsWith("rokbot://") ||
+        lower.startsWith("rokbot-local://") ||
+        lower.startsWith("canvas://")
 }
 
 private val TASK_LINE_REGEX = Regex("^(\\s*)[-*+]\\s+\\[([ xX])]\\s+(.*)$")
@@ -153,8 +156,8 @@ private val INLINE_MATH_REGEX = Regex("(?<!\\\\)\\$(?!\\s)([^\\n$]+?)(?<!\\s)\\$
 private val HEADING_LINE_REGEX = Regex("^\\s{0,3}(#{1,6})\\s+(.*?)(?:\\s+#+)?\\s*$")
 private val BULLET_LINE_REGEX = Regex("^(\\s*)[-*+]\\s+(.*)$")
 private val ORDERED_LINE_REGEX = Regex("^(\\s*)(\\d{1,3}[.)])\\s+(.*)$")
-private val MD_LINK_REGEX = Regex("\\[([^\\]\\n]+)]\\(((?:https?://|grokbot://|rokbot://|rokbot-local://)[^)\\s]+)\\)")
-private val BARE_URL_REGEX = Regex("(https?://|grokbot://|rokbot://|rokbot-local://)[^\\s<>\\[\\]\"']+")
+private val MD_LINK_REGEX = Regex("\\[([^\\]\\n]+)]\\(((?:https?://|grokbot://|rokbot://|rokbot-local://|canvas://)[^)\\s]+)\\)")
+private val BARE_URL_REGEX = Regex("(https?://|grokbot://|rokbot://|rokbot-local://|canvas://)[^\\s<>\\[\\]\"']+")
 private val MENTION_TOKEN_REGEX = Regex("@[\\p{L}\\p{N}_.\\-·]+")
 private val NUMERIC_CELL_REGEX = Regex("^[+-]?[$€£¥]?\\s*\\d[\\d,]*(?:\\.\\d+)?%?\\s*$")
 

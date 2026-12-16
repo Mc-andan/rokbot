@@ -740,6 +740,16 @@ function mapAnchorToSettingsSection(anchor?: string): SettingsAnchor {
 }
 
 export function routeInAppDeepLink(rawHref: string): boolean {
+  const canvasMatch =
+    /^(?:canvas:\/\/|(?:grokbot|rokbot):\/\/(?:app\/v\d+\/)?canvas\/)([A-Za-z0-9][A-Za-z0-9_-]{5,63})/i.exec(
+      rawHref.trim(),
+    ) || /\/canvas\/app\/([A-Za-z0-9][A-Za-z0-9_-]{5,63})/i.exec(rawHref.trim());
+  if (canvasMatch?.[1] && typeof window !== 'undefined') {
+    window.dispatchEvent(
+      new CustomEvent('rokbot:open-canvas', { detail: { canvasId: canvasMatch[1] } }),
+    );
+    return true;
+  }
   if (dispatchRokBotOAuthCallbackUrl(rawHref)) {
     return true;
   }
@@ -1001,7 +1011,9 @@ export const MarkdownContent: React.FC<{
             pre: ({ children }) => <>{children}</>,
             a: ({ href, children }) => {
               const isInApp = Boolean(
-                href && /^(?:grokbot|rokbot|rokbot-local):\/\//i.test(href),
+                href &&
+                  (/^(?:grokbot|rokbot|rokbot-local|canvas):\/\//i.test(href) ||
+                    /\/canvas\/app\/[A-Za-z0-9][A-Za-z0-9_-]{5,63}/i.test(href)),
               );
               if (isInApp && href) {
                 return (

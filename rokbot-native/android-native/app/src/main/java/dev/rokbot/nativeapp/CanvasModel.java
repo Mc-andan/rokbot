@@ -19,21 +19,36 @@ final class CanvasModel {
     private CanvasModel() {}
 
     static final ZoneId BEIJING = ZoneId.of("Asia/Shanghai");
-    private static final Pattern ID = Pattern.compile("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$");
-    private static final Pattern APP_PATH = Pattern.compile("^/canvas/app/([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})/?$");
+    private static final Pattern ID = Pattern.compile("^[A-Za-z0-9][A-Za-z0-9_-]{5,63}$");
+    private static final Pattern APP_PATH = Pattern.compile("^/canvas/app/([A-Za-z0-9][A-Za-z0-9_-]{5,63})/?$");
     private static final Pattern PUBLIC_PATH = Pattern.compile("^/canvas/[A-Za-z0-9_-]{43}/?$");
 
     static boolean isCanvasId(String value) {
-        return value != null && ID.matcher(value).matches();
+        return value != null && !value.contains("..") && ID.matcher(value).matches();
     }
 
-    /** The canvas id of an in-app canvas link on any Host address, or null. */
+    /** The canvas id of an in-app canvas link on any Host address or custom scheme, or null. */
     static String appLinkId(String url) {
         if (url == null || url.length() > 2048) return null;
         try {
-            URI uri = new URI(url.trim());
+            String trimmed = url.trim();
+            if (trimmed.regionMatches(true, 0, "canvas://", 0, "canvas://".length())) {
+                String id = trimmed.substring("canvas://".length()).split("[/?#]", 2)[0];
+                return isCanvasId(id) ? id.toLowerCase(Locale.ROOT) : null;
+            }
+            if (trimmed.startsWith("/canvas/app/")) {
+                Matcher rel = APP_PATH.matcher(trimmed.split("[?#]", 2)[0]);
+                return rel.matches() ? rel.group(1).toLowerCase(Locale.ROOT) : null;
+            }
+            URI uri = new URI(trimmed);
             String scheme = uri.getScheme();
-            if (scheme == null || !(scheme.equalsIgnoreCase("http") || scheme.equalsIgnoreCase("https"))) return null;
+            if (scheme == null) return null;
+            if (scheme.equalsIgnoreCase("grokbot") || scheme.equalsIgnoreCase("rokbot")) {
+                String full = (uri.getAuthority() == null ? "" : uri.getAuthority()) + (uri.getRawPath() == null ? "" : uri.getRawPath());
+                Matcher deep = Pattern.compile("^(?:app/v\\d+/)?canvas/([A-Za-z0-9][A-Za-z0-9_-]{5,63})/?$", Pattern.CASE_INSENSITIVE).matcher(full);
+                return deep.matches() ? deep.group(1).toLowerCase(Locale.ROOT) : null;
+            }
+            if (!(scheme.equalsIgnoreCase("http") || scheme.equalsIgnoreCase("https"))) return null;
             if (uri.getRawUserInfo() != null || uri.getHost() == null) return null;
             String path = uri.getRawPath();
             if (path == null) return null;

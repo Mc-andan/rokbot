@@ -1617,15 +1617,36 @@ object TranscriptNormalizer {
         val pathRegex = Regex("""(/[^"\s<>]+\.(?:png|jpg|jpeg|webp))""", RegexOption.IGNORE_CASE)
         val dataUrlRegex = Regex("""(data:image/[a-zA-Z0-9+.-]+;base64,[A-Za-z0-9+/=]+)""")
         for (tc in toolGroup.items) {
-            val combined = "${tc.inputJson}\n${tc.outputJson.orEmpty()}"
-            for (m in dataUrlRegex.findAll(combined)) {
+            val lowerName = tc.name.lowercase()
+            if (
+                lowerName in setOf(
+                    "box_exec",
+                    "box_gui_action",
+                    "box_write_file",
+                    "box_read_file",
+                    "box_list_files",
+                    "box_mkdir",
+                    "box_screenshot",
+                    "send_file",
+                    "box_send_file",
+                    "generate_demo_image"
+                )
+            ) {
+                continue
+            }
+            val outputOnly = tc.outputJson.orEmpty()
+            if (outputOnly.isBlank()) continue
+            for (m in dataUrlRegex.findAll(outputOnly)) {
                 val url = m.groupValues[1]
                 if (seen.add(url)) {
                     out.add(AttachmentRef(kind = "image", dataUrl = url, fileName = "screenshot.png", mimeType = "image/png"))
                 }
             }
-            for (m in pathRegex.findAll(combined)) {
+            val isExplicitScreenshotTool = lowerName.contains("screenshot") || lowerName.contains("cua")
+            for (m in pathRegex.findAll(outputOnly)) {
                 val path = m.groupValues[1]
+                if (!path.startsWith("/data/agents/") && !isExplicitScreenshotTool) continue
+                if (path.startsWith("/127.0.0.1:") || path.startsWith("/localhost:")) continue
                 if (seen.add(path)) {
                     val name = path.substringAfterLast('/').ifBlank { "screenshot.png" }
                     val mime = when {

@@ -231,11 +231,11 @@ data class CanvasLinkRef(
 )
 
 private val CANVAS_DEEP_LINK_REGEX = Regex(
-    """(?:grokbot|rokbot)://(?:app/v\d+/)?canvas/([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|[A-Za-z0-9_-]{6,64})""",
+    """(?:(?:grokbot|rokbot)://(?:app/v\d+/)?canvas/|canvas://)([A-Za-z0-9][A-Za-z0-9_-]{5,63})""",
     RegexOption.IGNORE_CASE
 )
 private val CANVAS_HTTP_LINK_REGEX = Regex(
-    """https?://[^\s<>()\[\]"']+/canvas/app/([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})""",
+    """(?:https?://[^\s<>()\[\]"']+)?/canvas/app/([A-Za-z0-9][A-Za-z0-9_-]{5,63})""",
     RegexOption.IGNORE_CASE
 )
 
@@ -1637,6 +1637,7 @@ private fun ImageFanPile(
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
     val haptics = rememberRokBotHaptics()
+    val tableDragLock = LocalTableHorizontalDragLock.current
     var frontIndex by remember(imageRefs) { mutableIntStateOf(0) }
     var leanSign by remember(imageRefs) { mutableFloatStateOf(1f) }
     val dragOffsetAnim = remember { Animatable(0f) }
@@ -1655,43 +1656,58 @@ private fun ImageFanPile(
                     var totalDx = 0f
                     var totalDy = 0f
                     var dragging = false
-                    while (true) {
-                        val ev = awaitPointerEvent()
-                        val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
-                        if (!ch.pressed) break
-                        val dx = ch.position.x - ch.previousPosition.x
-                        val dy = ch.position.y - ch.previousPosition.y
-                        if (!dragging) {
-                            totalDx += dx
-                            totalDy += dy
-                            if (abs(totalDy) > turnActivationPx && abs(totalDy) > abs(totalDx)) {
-                                break
-                            }
-                            if (abs(totalDx) >= turnActivationPx && abs(totalDx) > abs(totalDy) * 1.2f) {
-                                dragging = true
+                    var detentFired = false
+                    try {
+                        while (true) {
+                            val ev = awaitPointerEvent()
+                            val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                            if (!ch.pressed) break
+                            val dx = ch.position.x - ch.previousPosition.x
+                            val dy = ch.position.y - ch.previousPosition.y
+                            if (!dragging) {
+                                totalDx += dx
+                                totalDy += dy
+                                if (abs(totalDy) > turnActivationPx && abs(totalDy) > abs(totalDx)) {
+                                    break
+                                }
+                                if (abs(totalDx) >= turnActivationPx && abs(totalDx) > abs(totalDy) * 1.2f) {
+                                    dragging = true
+                                    tableDragLock?.value = true
+                                    haptics.tick()
+                                    ch.consume()
+                                    val live = totalDx.coerceIn(-commitTravelPx * 1.6f, commitTravelPx * 1.6f)
+                                    leanSign = if (live < 0f) -1f else 1f
+                                    scope.launch { dragOffsetAnim.snapTo(live) }
+                                }
+                            } else {
                                 ch.consume()
-                                val live = totalDx.coerceIn(-commitTravelPx * 1.6f, commitTravelPx * 1.6f)
-                                leanSign = if (live < 0f) -1f else 1f
-                                scope.launch { dragOffsetAnim.snapTo(live) }
+                                val next = (dragOffsetAnim.value + dx).coerceIn(-commitTravelPx * 1.6f, commitTravelPx * 1.6f)
+                                if (abs(next) > 4f) leanSign = if (next < 0f) -1f else 1f
+                                if (!detentFired && abs(next) >= commitTravelPx) {
+                                    detentFired = true
+                                    haptics.lightClick()
+                                } else if (detentFired && abs(next) < commitTravelPx) {
+                                    detentFired = false
+                                }
+                                scope.launch { dragOffsetAnim.snapTo(next) }
                             }
-                        } else {
-                            ch.consume()
-                            val next = (dragOffsetAnim.value + dx).coerceIn(-commitTravelPx * 1.6f, commitTravelPx * 1.6f)
-                            if (abs(next) > 4f) leanSign = if (next < 0f) -1f else 1f
-                            scope.launch { dragOffsetAnim.snapTo(next) }
                         }
-                    }
-                    if (dragging) {
-                        val finalDx = dragOffsetAnim.value
-                        if (finalDx <= -commitTravelPx) {
-                            haptics.tick()
-                            frontIndex = (frontIndex + 1) % imageRefs.size
-                        } else if (finalDx >= commitTravelPx) {
-                            haptics.tick()
-                            frontIndex = (frontIndex - 1 + imageRefs.size) % imageRefs.size
+                        if (dragging) {
+                            val finalDx = dragOffsetAnim.value
+                            if (finalDx <= -commitTravelPx) {
+                                haptics.tick()
+                                frontIndex = (frontIndex + 1) % imageRefs.size
+                            } else if (finalDx >= commitTravelPx) {
+                                haptics.tick()
+                                frontIndex = (frontIndex - 1 + imageRefs.size) % imageRefs.size
+                            }
+                            scope.launch {
+                                dragOffsetAnim.animateTo(0f, spring(dampingRatio = 0.82f, stiffness = 380f))
+                            }
                         }
-                        scope.launch {
-                            dragOffsetAnim.animateTo(0f, spring(dampingRatio = 0.82f, stiffness = 380f))
+                    } finally {
+                        if (dragging) {
+                            tableDragLock?.value = false
                         }
                     }
                 }

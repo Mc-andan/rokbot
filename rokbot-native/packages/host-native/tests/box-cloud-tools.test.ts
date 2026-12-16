@@ -427,11 +427,26 @@ describe('Cloud Computer box_* Tools, VncProxy WS/Assets, BoxManager Port Mappin
     const listRes = await tools.execute('main', adminUserId, 'box_list_files', { path: '/workspace/demo' });
     expect((listRes.output as { entries: { name: string }[] }).entries.map((e) => e.name)).toContain('note.txt');
 
-    // Screenshot saves image attachment
-    const shotRes = await tools.execute('main', adminUserId, 'box_screenshot', { format: 'png', scale: 1 });
+    // Default screenshot inspects desktop without spamming chat; shareToChat=true attaches in chat
+    const shotInternalRes = await tools.execute('main', adminUserId, 'box_screenshot', { format: 'png', scale: 1 });
+    expect(shotInternalRes.imageAttachment).toBeUndefined();
+    expect(fs.existsSync((shotInternalRes.output as { path: string }).path)).toBe(true);
+
+    const shotRes = await tools.execute('main', adminUserId, 'box_screenshot', { format: 'png', scale: 1, shareToChat: true });
     expect(shotRes.imageAttachment).toBeTruthy();
     expect(shotRes.imageAttachment!.mimeType).toBe('image/png');
     expect(fs.existsSync(shotRes.imageAttachment!.path)).toBe(true);
+
+    // send_file delivers non-image and image files from box to chat, and canvas_create returns UUID + canvasUrl
+    const sendNoteRes = await tools.execute('main', adminUserId, 'send_file', { path: '/workspace/demo/note.txt', caption: 'Note' });
+    expect((sendNoteRes as { fileAttachment?: { fileName: string; path: string } }).fileAttachment?.fileName).toBe('note.txt');
+    expect(fs.existsSync((sendNoteRes as { fileAttachment: { path: string } }).fileAttachment.path)).toBe(true);
+
+    const cnvRes = await tools.execute('main', adminUserId, 'canvas_create', { title: 'Weather', html: '<h1>OK</h1>' });
+    const cnvOut = cnvRes.output as { id: string; canvasUrl: string; appUrl: string };
+    expect(cnvOut.id).toMatch(/^[0-9a-f-]{36}$/);
+    expect(cnvOut.canvasUrl).toBe(`grokbot://app/v1/canvas/${cnvOut.id}`);
+    expect(cnvOut.appUrl).toBe(`/canvas/app/${cnvOut.id}`);
 
     // GUI actions + open_url
     expect((await tools.execute('main', adminUserId, 'box_gui_action', { action: 'screen' })).output).toEqual({

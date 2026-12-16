@@ -2755,6 +2755,7 @@ fun ChatScreen(
                                         var totalDx = 0f
                                         var totalDy = 0f
                                         var peeking = false
+                                        var peekDetentFired = false
                                         var rawPeek = 0f
                                         while (true) {
                                             val event = awaitPointerEvent()
@@ -2775,6 +2776,9 @@ fun ChatScreen(
                                                 }
                                                 return@awaitEachGesture
                                             }
+                                            if (!peeking && change.isConsumed) {
+                                                return@awaitEachGesture
+                                            }
                                             val dx = change.position.x - change.previousPosition.x
                                             val dy = change.position.y - change.previousPosition.y
                                             if (!peeking) {
@@ -2790,14 +2794,27 @@ fun ChatScreen(
                                                     peeking = true
                                                     swipeController.activeMode = TranscriptSwipeMode.LEFT_PEEK
                                                     swipeController.peekSettleJob?.cancel()
+                                                    if (homeState.hapticsEnabled) RokBotHaptics.tick(hostView)
                                                     change.consume()
                                                     rawPeek = (-totalDx - activationPx).coerceAtLeast(0f)
-                                                    swipeController.peekOffsetPx = computeSwipePeekPx(rawPeek, density.density, maxPeekPx)
+                                                    val peekPx = computeSwipePeekPx(rawPeek, density.density, maxPeekPx)
+                                                    swipeController.peekOffsetPx = peekPx
+                                                    if (!peekDetentFired && abs(peekPx) >= maxPeekPx * 0.65f) {
+                                                        peekDetentFired = true
+                                                        if (homeState.hapticsEnabled) RokBotHaptics.lightClick(hostView)
+                                                    }
                                                 }
                                             } else {
                                                 change.consume()
                                                 rawPeek = (rawPeek - dx).coerceAtLeast(0f)
-                                                swipeController.peekOffsetPx = computeSwipePeekPx(rawPeek, density.density, maxPeekPx)
+                                                val peekPx = computeSwipePeekPx(rawPeek, density.density, maxPeekPx)
+                                                swipeController.peekOffsetPx = peekPx
+                                                if (!peekDetentFired && abs(peekPx) >= maxPeekPx * 0.65f) {
+                                                    peekDetentFired = true
+                                                    if (homeState.hapticsEnabled) RokBotHaptics.lightClick(hostView)
+                                                } else if (peekDetentFired && abs(peekPx) < maxPeekPx * 0.45f) {
+                                                    peekDetentFired = false
+                                                }
                                             }
                                         }
                                         if (peeking) {
@@ -5934,6 +5951,7 @@ private fun TranscriptEntryRowWrapper(
                                                 swipeController?.quoteSettleJob?.cancel()
                                                 localQuoteSettleJob?.cancel()
                                                 pressed = false
+                                                if (hapticsEnabled) RokBotHaptics.tick(view)
                                                 change.consume()
                                                 rawDrag = (totalDx - activationPx).coerceAtLeast(0f)
                                                 val visual = computeSwipeQuotePx(rawDrag, density.density, quoteMaxLimitPx)
@@ -6566,7 +6584,8 @@ private fun extractItemCopyText(item: NormalizedChatItem): String {
 private fun extractCanvasIdFromLink(rawUrl: String): String? {
     val trimmed = rawUrl.trim()
     val patterns = listOf(
-        Regex("^(?:grokbot|rokbot)://(?:app/v1/)?canvas/([^/?#\\s]+)", RegexOption.IGNORE_CASE),
+        Regex("^canvas://([^/?#\\s]+)", RegexOption.IGNORE_CASE),
+        Regex("^(?:grokbot|rokbot)://(?:app/v\\d+/)?canvas/([^/?#\\s]+)", RegexOption.IGNORE_CASE),
         Regex("/canvas/app/([^/?#\\s]+)", RegexOption.IGNORE_CASE)
     )
     for (p in patterns) {

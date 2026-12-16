@@ -1079,19 +1079,42 @@ data class LocalStatusResponse(
 )
 
 @Serializable
+data class ModelProviderInfo(
+    val id: String = "",
+    val name: String = "",
+    val apiFormat: String = "openai",
+    val baseUrl: String = "",
+    val hasApiKey: Boolean = false
+)
+
+@Serializable
 data class ModelProfileInfo(
     val id: String = "",
     val name: String = "",
     val providerId: String = "",
-    val model: String = ""
+    val model: String = "",
+    val contextWindowTokens: Int = 128000
 )
 
 @Serializable
 data class ModelConfigPublic(
     val version: Int = 1,
+    val providers: List<ModelProviderInfo> = emptyList(),
     val profiles: List<ModelProfileInfo> = emptyList(),
     val defaultRoute: RouteInfo? = null,
-    val botRoutes: Map<String, RouteInfo> = emptyMap()
+    val botRoutes: Map<String, RouteInfo> = emptyMap(),
+    val scenarioRoutes: Map<String, RouteInfo> = emptyMap()
+)
+
+@Serializable
+data class ModelTestResponse(
+    val ok: Boolean = false,
+    val latencyMs: Long = 0L,
+    val reply: String? = null,
+    val replyPreview: String? = null,
+    val model: String? = null,
+    val message: String? = null,
+    val error: String? = null
 )
 
 @Serializable

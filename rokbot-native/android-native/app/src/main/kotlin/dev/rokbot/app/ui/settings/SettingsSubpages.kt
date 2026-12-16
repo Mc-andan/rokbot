@@ -11,6 +11,7 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -43,6 +44,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
@@ -57,6 +59,9 @@ import androidx.core.content.FileProvider
 import dev.rokbot.app.NativeActivityLauncher
 import dev.rokbot.app.R
 import dev.rokbot.app.data.model.ModelGetResponse
+import dev.rokbot.app.data.model.ModelProfileInfo
+import dev.rokbot.app.data.model.ModelProviderInfo
+import dev.rokbot.app.data.model.ModelTestResponse
 import dev.rokbot.app.data.model.QuickPhrase
 import dev.rokbot.app.data.model.SuggestionSettings
 import dev.rokbot.app.data.repo.ChatRepository
@@ -2193,6 +2198,35 @@ fun ConnectorsSubpage(
     )
 }
 
+private fun resolveProviderBrand(name: String, baseUrl: String = ""): Pair<Color, String> {
+    val hay = "$name $baseUrl".lowercase()
+    return when {
+        "openai" in hay || "gpt" in hay -> Color(0xFF10A37F) to "OA"
+        "anthropic" in hay || "claude" in hay -> Color(0xFFD97757) to "CL"
+        "deepseek" in hay || "ds" in hay -> Color(0xFF4D6BFE) to "DS"
+        "gemini" in hay || "google" in hay -> Color(0xFF2563EB) to "GM"
+        "groq" in hay -> Color(0xFFF55036) to "GQ"
+        "openrouter" in hay -> Color(0xFF6366F1) to "OR"
+        "silicon" in hay -> Color(0xFF7C3AED) to "SF"
+        "ollama" in hay || "11434" in hay -> Color(0xFF18181B) to "OL"
+        "lm studio" in hay || "1234" in hay -> Color(0xFF0284C7) to "LM"
+        "demo" in hay -> Color(0xFF0EA5E9) to "DM"
+        else -> Color(0xFF3F3F46) to (name.trim().take(2).uppercase().ifEmpty { "AI" })
+    }
+}
+
+private data class ScenarioMeta(val key: String, val zh: String, val en: String)
+
+private val MODEL_SCENARIO_LIST = listOf(
+    ScenarioMeta("suggestions", "输入框建议", "Input suggestions"),
+    ScenarioMeta("compaction", "上下文压缩", "Context compaction"),
+    ScenarioMeta("memory", "记忆提取", "Memory extraction"),
+    ScenarioMeta("autoReview", "自动审核", "Auto review"),
+    ScenarioMeta("subagent", "子 Agent 执行", "Subagent execution"),
+    ScenarioMeta("automation", "定时任务", "Automations")
+)
+
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ModelSettingsSubpage(
     repository: ChatRepository,
@@ -2214,6 +2248,11 @@ fun ModelSettingsSubpage(
     var isLoading by remember { mutableStateOf(true) }
     var loadError by remember { mutableStateOf<String?>(null) }
     var busyProfileId by remember { mutableStateOf<String?>(null) }
+    var testingProfileId by remember { mutableStateOf<String?>(null) }
+    var testResults by remember { mutableStateOf<Map<String, ModelTestResponse>>(emptyMap()) }
+    var heroTestStatus by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
+    var scenariosExpanded by remember { mutableStateOf(false) }
+    var activeScenarioPicker by remember { mutableStateOf<ScenarioMeta?>(null) }
 
     fun reload() {
         scope.launch {
@@ -2231,16 +2270,71 @@ fun ModelSettingsSubpage(
 
     LaunchedEffect(Unit) { reload() }
 
+    val providers = modelResp?.config?.providers.orEmpty()
+    val providerById = remember(providers) { providers.associateBy { it.id } }
     val profiles = modelResp?.config?.profiles.orEmpty()
-    val defaultProfileId = modelResp?.config?.defaultRoute?.profileId.orEmpty()
+    val defaultRoute = modelResp?.config?.defaultRoute
+    val defaultProfileId = defaultRoute?.profileId.orEmpty()
+    val activeEffort = defaultRoute?.effort?.ifBlank { "default" } ?: "default"
     val defaultProfile = profiles.firstOrNull { it.id == defaultProfileId }
+    val defaultProvider = defaultProfile?.let { providerById[it.providerId] }
+    val scenarioRoutes = modelResp?.config?.scenarioRoutes.orEmpty()
+    val customScenarioCount = MODEL_SCENARIO_LIST.count { !scenarioRoutes[it.key]?.profileId.isNullOrBlank() }
+
+    fun runProfileTest(profId: String, fromHero: Boolean) {
+        if (testingProfileId != null) return
+        testingProfileId = profId
+        if (fromHero) heroTestStatus = null
+        scope.launch {
+            val res = runCatching { repository.api.testModelProfile(profId) }
+            res.onSuccess { resp ->
+                testResults = testResults + (profId to resp)
+                if (fromHero || profId == defaultProfileId) {
+                    val preview = resp.replyPreview?.takeIf { it.isNotBlank() }
+                        ?: resp.reply?.takeIf { it.isNotBlank() }
+                        ?: resp.model.orEmpty()
+                    val msg = if (resp.ok) {
+                        if (isZh) "响应正常 (${resp.latencyMs}ms)${if (preview.isNotBlank()) " · $preview" else ""}"
+                        else "OK (${resp.latencyMs}ms)${if (preview.isNotBlank()) " · $preview" else ""}"
+                    } else {
+                        resp.error ?: resp.message ?: if (isZh) "模型测试未通过" else "Model test failed"
+                    }
+                    heroTestStatus = resp.ok to msg
+                }
+                if (resp.ok) haptics.confirm() else haptics.reject()
+            }.onFailure { err ->
+                val msg = err.message ?: (if (isZh) "测试失败" else "Test failed")
+                testResults = testResults + (profId to ModelTestResponse(ok = false, error = msg))
+                if (fromHero || profId == defaultProfileId) heroTestStatus = false to msg
+                haptics.reject()
+            }
+            testingProfileId = null
+        }
+    }
+
+    fun switchDefault(profileId: String, effort: String) {
+        if (!isAdmin || busyProfileId != null) return
+        busyProfileId = profileId
+        scope.launch {
+            val ok = repository.api.setDefaultModelRoute(profileId, effort)
+            busyProfileId = null
+            if (ok) {
+                haptics.confirm()
+                repository.refreshHomeFromHost()
+                reload()
+            } else {
+                haptics.reject()
+                Toast.makeText(context, if (isZh) "更新模型配置失败" else "Failed to update model config", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
 
     SubpageScaffold(
-        title = tr("模型", "Model"),
+        title = tr("模型", "Models"),
         onBack = onBack,
         trailingAction = {
-            TextButton(onClick = { NativeActivityLauncher.launchModels(context) }) {
-                Text(tr("高级路由", "Routing"), color = colors.blueAccent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            IconButton(onClick = { haptics.tick(); reload() }) {
+                Icon(Icons.Rounded.Refresh, contentDescription = tr("刷新", "Refresh"), tint = colors.textSecondary)
             }
         }
     ) {
@@ -2248,7 +2342,7 @@ fun ModelSettingsSubpage(
             modifier = Modifier
                 .weight(1f)
                 .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             if (isLoading) {
                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
@@ -2256,7 +2350,7 @@ fun ModelSettingsSubpage(
 
             if (loadError != null) {
                 Surface(
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(14.dp),
                     color = colors.danger.copy(alpha = 0.1f),
                     border = BorderStroke(RokBotSize.border, colors.danger.copy(alpha = 0.35f)),
                     modifier = Modifier.fillMaxWidth()
@@ -2268,101 +2362,440 @@ fun ModelSettingsSubpage(
                 }
             }
 
-            // Current Default Model Status
+            // 1. Hero Active Model Card
+            val (heroColor, heroGlyph) = resolveProviderBrand(
+                defaultProvider?.name ?: defaultProfile?.name ?: "AI",
+                defaultProvider?.baseUrl.orEmpty()
+            )
             InsetGroup {
-                Row(
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(14.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = colors.blueAccent.copy(alpha = 0.14f),
-                        modifier = Modifier.size(40.dp)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = colors.blueAccent)
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = heroColor,
+                            modifier = Modifier.size(42.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text(heroGlyph, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                            }
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(tr("当前默认模型", "Active Default"), color = colors.textMuted, fontSize = 11.5.sp)
+                                Surface(
+                                    shape = RoundedCornerShape(RokBotRadius.pill),
+                                    color = if (defaultProfile != null) colors.success.copy(alpha = 0.14f) else colors.warning.copy(alpha = 0.14f)
+                                ) {
+                                    Text(
+                                        text = if (defaultProfile != null) tr("已就绪", "Active") else tr("未指定", "Unset"),
+                                        color = if (defaultProfile != null) colors.success else colors.warning,
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+                            Text(
+                                text = defaultProfile?.name?.ifBlank { defaultProfile.model }
+                                    ?: if (modelResp?.configured == true) tr("已配置", "Configured") else tr("尚未配置默认模型", "Not configured"),
+                                color = colors.textPrimary,
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            val subLine = listOfNotNull(
+                                defaultProvider?.name?.takeIf { it.isNotBlank() },
+                                defaultProfile?.model?.takeIf { it.isNotBlank() }
+                            ).joinToString(" · ")
+                            if (subLine.isNotBlank()) {
+                                Text(
+                                    text = subLine,
+                                    color = colors.textSecondary,
+                                    fontSize = 12.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                        if (defaultProfile != null) {
+                            Spacer(Modifier.width(8.dp))
+                            val isHeroTesting = testingProfileId == defaultProfile.id
+                            Surface(
+                                onClick = { if (!isHeroTesting) { haptics.tick(); runProfileTest(defaultProfile.id, fromHero = true) } },
+                                shape = RoundedCornerShape(RokBotRadius.pill),
+                                color = colors.textPrimary
+                            ) {
+                                Text(
+                                    text = if (isHeroTesting) tr("测试中…", "Testing…") else tr("测试模型", "Test"),
+                                    color = colors.bgCard,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                                )
+                            }
                         }
                     }
-                    Spacer(Modifier.width(12.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = tr("当前默认模型", "Active Default Model"),
-                            color = colors.textSecondary,
-                            fontSize = 12.sp
-                        )
-                        Text(
-                            text = defaultProfile?.name?.ifBlank { defaultProfile.model }
-                                ?: if (modelResp?.configured == true) tr("已配置", "Configured") else tr("尚未配置默认模型", "Not configured yet"),
-                            color = colors.textPrimary,
-                            fontSize = 15.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+
+                    // Inline Reasoning Effort Pills
+                    if (defaultProfile != null && isAdmin) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(tr("推理强度", "Reasoning effort"), color = colors.textSecondary, fontSize = 12.sp)
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(RokBotRadius.pill))
+                                    .background(colors.bgSurface2)
+                                    .padding(3.dp),
+                                horizontalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                listOf(
+                                    "default" to tr("默认", "Auto"),
+                                    "low" to tr("低", "Low"),
+                                    "medium" to tr("中", "Med"),
+                                    "high" to tr("高", "High")
+                                ).forEach { (efKey, efLabel) ->
+                                    val selected = activeEffort == efKey
+                                    Surface(
+                                        onClick = {
+                                            if (!selected) {
+                                                haptics.tick()
+                                                switchDefault(defaultProfile.id, efKey)
+                                            }
+                                        },
+                                        shape = RoundedCornerShape(RokBotRadius.pill),
+                                        color = if (selected) colors.bgCard else Color.Transparent
+                                    ) {
+                                        Text(
+                                            text = efLabel,
+                                            color = if (selected) colors.textPrimary else colors.textMuted,
+                                            fontSize = 11.5.sp,
+                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
-                    if (!isAdmin) {
-                        Surface(shape = RoundedCornerShape(RokBotRadius.pill), color = colors.bgSurface2) {
+
+                    heroTestStatus?.let { (ok, msg) ->
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = (if (ok) colors.success else colors.danger).copy(alpha = 0.12f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
                             Text(
-                                text = tr("只读", "Read-only"),
-                                color = colors.textMuted,
-                                fontSize = 11.sp,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                text = msg,
+                                color = if (ok) colors.success else colors.danger,
+                                fontSize = 12.sp,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
                             )
                         }
                     }
                 }
             }
 
-            // Configured Profiles List
+            // 2. Provider-Grouped Model Cards
             if (profiles.isNotEmpty()) {
-                SectionLabel(tr("已配置的模型档案 (${profiles.size})", "Configured Profiles (${profiles.size})"))
-                InsetGroup {
-                    profiles.forEachIndexed { idx, prof ->
-                        if (idx > 0) InsetDivider()
-                        val isDefault = prof.id == defaultProfileId
-                        InsetNavRow(
-                            title = prof.name.ifBlank { prof.model },
-                            subtitle = "${prof.model} · ${prof.providerId}",
-                            leadingIcon = if (isDefault) Icons.Rounded.CheckCircle else Icons.Rounded.Memory,
-                            trailingText = if (isDefault) tr("默认", "Default") else if (isAdmin) tr("设为默认", "Set Default") else null,
-                            trailingIcon = if (busyProfileId == prof.id) Icons.Rounded.Sync else null,
-                            enabled = isAdmin && busyProfileId == null,
-                            onClick = {
-                                if (!isDefault && isAdmin) {
-                                    busyProfileId = prof.id
-                                    scope.launch {
-                                        val ok = repository.api.setDefaultModelRoute(prof.id)
-                                        busyProfileId = null
-                                        if (ok) {
-                                            haptics.confirm()
-                                            repository.refreshHomeFromHost()
-                                            reload()
-                                        } else {
-                                            haptics.reject()
-                                            Toast.makeText(context, if (isZh) "切换默认模型失败" else "Failed to set default model", Toast.LENGTH_SHORT).show()
-                                        }
-                                    }
+                val groupedByProvider = remember(profiles, providers) {
+                    val ordered = mutableListOf<Pair<ModelProviderInfo?, List<ModelProfileInfo>>>()
+                    providers.forEach { prov ->
+                        val items = profiles.filter { it.providerId == prov.id }
+                        if (items.isNotEmpty()) ordered += prov to items
+                    }
+                    val knownIds = providers.map { it.id }.toSet()
+                    val orphans = profiles.filter { it.providerId !in knownIds }
+                    if (orphans.isNotEmpty()) ordered += null to orphans
+                    ordered
+                }
+
+                SectionLabel(tr("可用模型 (${profiles.size})", "Available Models (${profiles.size})"))
+                groupedByProvider.forEach { (prov, items) ->
+                    val pName = prov?.name?.ifBlank { prov.id } ?: tr("其他模型", "Other Models")
+                    val (pColor, pGlyph) = resolveProviderBrand(pName, prov?.baseUrl.orEmpty())
+                    InsetGroup {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(colors.bgSurface2.copy(alpha = 0.55f))
+                                .padding(horizontal = 14.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Surface(shape = RoundedCornerShape(7.dp), color = pColor, modifier = Modifier.size(22.dp)) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(pGlyph, color = Color.White, fontSize = 9.5.sp, fontWeight = FontWeight.Bold)
                                 }
                             }
+                            Spacer(Modifier.width(8.dp))
+                            Text(pName, color = colors.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                            if (prov != null) {
+                                Text(prov.apiFormat, color = colors.textMuted, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                            }
+                        }
+                        items.forEach { prof ->
+                            InsetDivider()
+                            val isDefault = prof.id == defaultProfileId
+                            val testRes = testResults[prof.id]
+                            val isTesting = testingProfileId == prof.id
+                            val isSwitching = busyProfileId == prof.id
+                            val ctxK = (prof.contextWindowTokens.coerceAtLeast(1000) / 1000)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable(enabled = isAdmin && !isDefault && busyProfileId == null) {
+                                        haptics.tick()
+                                        switchDefault(prof.id, activeEffort)
+                                    }
+                                    .padding(horizontal = 14.dp, vertical = 11.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = when {
+                                        isSwitching -> Icons.Rounded.Sync
+                                        isDefault -> Icons.Rounded.CheckCircle
+                                        else -> Icons.Rounded.RadioButtonUnchecked
+                                    },
+                                    contentDescription = null,
+                                    tint = if (isDefault) colors.blueAccent else colors.textMuted,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Spacer(Modifier.width(10.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = prof.name.ifBlank { prof.model },
+                                        color = colors.textPrimary,
+                                        fontSize = 14.sp,
+                                        fontWeight = if (isDefault) FontWeight.SemiBold else FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = prof.model,
+                                            color = colors.textMuted,
+                                            fontSize = 11.5.sp,
+                                            fontFamily = FontFamily.Monospace,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false)
+                                        )
+                                        Text(
+                                            text = if (ctxK >= 1000) "1M" else "${ctxK}K",
+                                            color = colors.textMuted,
+                                            fontSize = 10.5.sp
+                                        )
+                                    }
+                                }
+                                Spacer(Modifier.width(8.dp))
+                                if (testRes != null) {
+                                    Surface(
+                                        shape = RoundedCornerShape(RokBotRadius.pill),
+                                        color = (if (testRes.ok) colors.success else colors.danger).copy(alpha = 0.12f)
+                                    ) {
+                                        Text(
+                                            text = if (testRes.ok) "${testRes.latencyMs}ms" else tr("失败", "Err"),
+                                            color = if (testRes.ok) colors.success else colors.danger,
+                                            fontSize = 10.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                                        )
+                                    }
+                                    Spacer(Modifier.width(6.dp))
+                                }
+                                Surface(
+                                    onClick = { if (!isTesting) { haptics.tick(); runProfileTest(prof.id, fromHero = false) } },
+                                    shape = RoundedCornerShape(RokBotRadius.pill),
+                                    color = colors.bgSurface2
+                                ) {
+                                    Text(
+                                        text = if (isTesting) "…" else tr("测试", "Test"),
+                                        color = colors.textSecondary,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 3. Collapsible Scenario Routing
+            InsetGroup {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            haptics.tick()
+                            scenariosExpanded = !scenariosExpanded
+                        }
+                        .padding(horizontal = 14.dp, vertical = 13.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Rounded.Tune, contentDescription = null, tint = colors.textSecondary, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        text = tr("场景专属路由", "Scenario Routes"),
+                        color = colors.textPrimary,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Surface(shape = RoundedCornerShape(RokBotRadius.pill), color = colors.bgSurface2) {
+                        Text(
+                            text = if (customScenarioCount > 0) {
+                                if (isZh) "$customScenarioCount 项自定义" else "$customScenarioCount custom"
+                            } else tr("全部沿用默认", "All default"),
+                            color = colors.textMuted,
+                            fontSize = 11.sp,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                         )
+                    }
+                    Spacer(Modifier.width(6.dp))
+                    Icon(
+                        imageVector = if (scenariosExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                        contentDescription = null,
+                        tint = colors.textMuted,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                AnimatedVisibility(visible = scenariosExpanded) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        MODEL_SCENARIO_LIST.forEach { sc ->
+                            InsetDivider()
+                            val curPid = scenarioRoutes[sc.key]?.profileId.orEmpty()
+                            val curProf = profiles.firstOrNull { it.id == curPid }
+                            InsetNavRow(
+                                title = tr(sc.zh, sc.en),
+                                subtitle = curProf?.name?.ifBlank { curProf.model } ?: tr("沿用默认主模型", "Follow primary model"),
+                                leadingIcon = Icons.Rounded.Route,
+                                trailingText = if (curProf != null) tr("更换", "Change") else null,
+                                enabled = isAdmin,
+                                onClick = {
+                                    haptics.tick()
+                                    activeScenarioPicker = sc
+                                }
+                            )
+                        }
                     }
                 }
             }
 
             Text(
                 text = tr(
-                    "免费 / 本地模型预设与 Provider 密钥请在 Host 管理后台（/admin/）中管理。",
-                    "Free & local model presets and provider keys are managed in Host Admin (/admin/)."
+                    "新增服务商、API Key 与免费预设模型请在 Host 管理后台（/admin/）中配置。",
+                    "Providers, API keys, and free presets are managed in Host Admin (/admin/)."
                 ),
                 color = colors.textMuted,
-                fontSize = 12.5.sp,
-                lineHeight = 18.sp,
-                modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp)
+                fontSize = 12.sp,
+                lineHeight = 17.sp,
+                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
             )
 
             Spacer(Modifier.height(24.dp))
+        }
+    }
+
+    activeScenarioPicker?.let { scenario ->
+        ModalBottomSheet(
+            onDismissRequest = { activeScenarioPicker = null },
+            containerColor = colors.bgCard
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = tr("选择「${scenario.zh}」模型", "Model for ${scenario.en}"),
+                    color = colors.textPrimary,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                val currentPid = scenarioRoutes[scenario.key]?.profileId.orEmpty()
+                Surface(
+                    onClick = {
+                        val targetKey = scenario.key
+                        activeScenarioPicker = null
+                        scope.launch {
+                            if (repository.api.setScenarioModelRoute(targetKey, null)) {
+                                haptics.confirm()
+                                reload()
+                            } else haptics.reject()
+                        }
+                    },
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (currentPid.isEmpty()) colors.blueAccent.copy(alpha = 0.1f) else colors.bgSurface2,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(modifier = Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(tr("沿用默认主模型", "Follow Default Route"), color = colors.textPrimary, fontSize = 14.sp, modifier = Modifier.weight(1f))
+                        if (currentPid.isEmpty()) {
+                            Icon(Icons.Rounded.Check, contentDescription = null, tint = colors.blueAccent, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                }
+                profiles.forEach { prof ->
+                    val selected = prof.id == currentPid
+                    val provName = providerById[prof.providerId]?.name.orEmpty()
+                    Surface(
+                        onClick = {
+                            val targetKey = scenario.key
+                            activeScenarioPicker = null
+                            scope.launch {
+                                if (repository.api.setScenarioModelRoute(targetKey, prof.id)) {
+                                    haptics.confirm()
+                                    reload()
+                                } else haptics.reject()
+                            }
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (selected) colors.blueAccent.copy(alpha = 0.1f) else colors.bgSurface2,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(modifier = Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(prof.name.ifBlank { prof.model }, color = colors.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    text = listOfNotNull(provName.takeIf { it.isNotBlank() }, prof.model).joinToString(" · "),
+                                    color = colors.textMuted,
+                                    fontSize = 11.5.sp,
+                                    fontFamily = FontFamily.Monospace
+                                )
+                            }
+                            if (selected) {
+                                Icon(Icons.Rounded.Check, contentDescription = null, tint = colors.blueAccent, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+            }
         }
     }
 }

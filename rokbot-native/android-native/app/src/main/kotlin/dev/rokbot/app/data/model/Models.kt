@@ -781,6 +781,7 @@ data class AutomationItem(
 
 @Serializable
 data class AutomationWebhookCredential(
+    val id: String = "",
     val automationId: String = "",
     val webhookId: String = "",
     val url: String = "",
@@ -789,6 +790,9 @@ data class AutomationWebhookCredential(
     val key: String = "",
     val header: String = ""
 ) {
+    val resolvedWebhookId: String
+        get() = webhookId.ifBlank { id }
+
     val resolvedUrl: String
         get() = webhookUrl.ifBlank { url }
 
@@ -1743,6 +1747,63 @@ data class WebhookLogsResponse(
     val ok: Boolean = true,
     val logs: List<WebhookDeliveryLog> = emptyList()
 )
+
+@Serializable
+data class BotToolPermissions(
+    val agentId: String = "",
+    val defaultLevel: String = "ask",
+    val tools: Map<String, String> = emptyMap(),
+    val connectors: Map<String, String> = emptyMap(),
+    val updatedAtMs: Long? = null
+)
+
+@Serializable
+data class BotToolPermissionsResponse(
+    val ok: Boolean = true,
+    val permissions: BotToolPermissions? = null,
+    val agentId: String = "",
+    val defaultLevel: String = "ask",
+    val tools: Map<String, String> = emptyMap(),
+    val connectors: Map<String, String> = emptyMap(),
+    val updatedAtMs: Long? = null
+) {
+    fun resolve(fallbackAgentId: String = ""): BotToolPermissions {
+        val nested = permissions
+        return if (nested != null) {
+            nested.copy(agentId = nested.agentId.ifBlank { fallbackAgentId })
+        } else {
+            BotToolPermissions(
+                agentId = agentId.ifBlank { fallbackAgentId },
+                defaultLevel = defaultLevel.ifBlank { "ask" },
+                tools = tools,
+                connectors = connectors,
+                updatedAtMs = updatedAtMs
+            )
+        }
+    }
+}
+
+@Serializable
+data class AgentDraftData(
+    val agentId: String = "",
+    val text: String = "",
+    val replyTo: String? = null,
+    val updatedAtMs: Long? = null
+)
+
+@Serializable
+data class AgentDraftResponse(
+    val ok: Boolean = true,
+    val agentId: String = "",
+    val text: String = "",
+    val replyTo: String? = null,
+    val updatedAtMs: Long? = null,
+    val draft: AgentDraftData? = null
+) {
+    fun resolvedText(): String = draft?.text?.takeIf { text.isBlank() } ?: text
+    fun resolvedReplyTo(): String? = replyTo ?: draft?.replyTo
+    fun resolvedUpdatedAtMs(): Long? = updatedAtMs ?: draft?.updatedAtMs
+}
 
 // ---- Wave 5 Deep Parity DTOs ----
 

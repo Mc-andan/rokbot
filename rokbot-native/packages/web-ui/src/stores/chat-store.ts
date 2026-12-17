@@ -270,6 +270,7 @@ const streamFlushPacer = new StreamFlushPacer({
   relaxWeight: 0.25,
 });
 let draftTimers: Record<string, ReturnType<typeof setTimeout>> = {};
+let remoteDraftTimers: Record<string, ReturnType<typeof setTimeout>> = {};
 
 function flushDeltaBuffer(): void {
   if (deltaBuffer.length === 0) return;
@@ -534,6 +535,35 @@ export const useChatStore = create<ChatState>((set, get) => ({
         unreadDividerEntryIdByAgent: { ...s.unreadDividerEntryIdByAgent, [agentId]: dividerId },
       }));
 
+      // Hydrate empty local draft from Host cross-device draft store (best-effort)
+      const localNow = get().draftByAgent[agentId]?.text?.trim() ?? '';
+      if (!cachedDraft?.text?.trim() && !localNow && typeof api.getAgentDraft === 'function') {
+        void api
+          .getAgentDraft(agentId)
+          .then((remote) => {
+            const remoteText = typeof remote?.text === 'string' ? remote.text : '';
+            const currentLocal = get().draftByAgent[agentId]?.text?.trim() ?? '';
+            if (remoteText.trim() && !currentLocal) {
+              const hydrated: AgentDraft = {
+                text: remoteText,
+                attachments: get().draftByAgent[agentId]?.attachments ?? [],
+                ...(remote.replyTo
+                  ? { quote: { entryId: remote.replyTo, excerpt: '' } }
+                  : get().draftByAgent[agentId]?.quote
+                    ? { quote: get().draftByAgent[agentId]!.quote }
+                    : {}),
+                updatedAt: remote.updatedAtMs ?? Date.now(),
+              };
+              set((s) => ({
+                draftByAgent: { ...s.draftByAgent, [agentId]: hydrated },
+              }));
+              useSessionStore.getState().cache?.writeDraft(agentId, hydrated);
+              useRosterStore.getState().refreshDraftPreviews();
+            }
+          })
+          .catch(() => undefined);
+      }
+
       // Navigation signals per API_CONTRACT §2.3
       void api.markAgentRead(agentId).catch(() => undefined);
       void api.markAgentViewed(agentId).catch(() => undefined);
@@ -646,6 +676,25 @@ export const useChatStore = create<ChatState>((set, get) => ({
     draftTimers[agentId] = setTimeout(() => {
       get().flushDraftSave(agentId);
     }, 300);
+
+    if (remoteDraftTimers[agentId]) {
+      clearTimeout(remoteDraftTimers[agentId]);
+      delete remoteDraftTimers[agentId];
+    }
+    if (text === '') {
+      if (typeof api.clearAgentDraft === 'function') {
+        void api.clearAgentDraft(agentId).catch(() => undefined);
+      }
+    } else if (typeof api.saveAgentDraft === 'function') {
+      remoteDraftTimers[agentId] = setTimeout(() => {
+        delete remoteDraftTimers[agentId];
+        const latest = get().draftByAgent[agentId];
+        if (!latest || !latest.text) return;
+        void api
+          .saveAgentDraft(agentId, latest.text, latest.quote?.entryId ?? null)
+          .catch(() => undefined);
+      }, 1200);
+    }
   },
 
   setQuote: (agentId, quote) => {
@@ -773,6 +822,10 @@ export const useChatStore = create<ChatState>((set, get) => ({
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('rokbot:user-sent', { detail: { agentId, clientNonce } }));
     }
+    if (remoteDraftTimers[agentId]) {
+      clearTimeout(remoteDraftTimers[agentId]);
+      delete remoteDraftTimers[agentId];
+    }
     useSessionStore.getState().cache?.writeDraft(agentId, null);
     useRosterStore.getState().refreshDraftPreviews();
 
@@ -784,6 +837,9 @@ export const useChatStore = create<ChatState>((set, get) => ({
         ...(attachmentPaths.length > 0 ? { attachmentPaths, attachmentNames } : {}),
         ...(draft.quote?.entryId ? { replyTo: draft.quote.entryId } : {}),
       });
+      if (typeof api.clearAgentDraft === 'function') {
+        void api.clearAgentDraft(agentId).catch(() => undefined);
+      }
     } catch (err) {
       // Normative send pipeline: verify promptAcceptanceStatus before moving to outbox
       let accepted = false;

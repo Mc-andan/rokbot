@@ -5958,6 +5958,29 @@ private struct ToolCallCard: View {
 
     @State private var expanded = false
     @State private var copiedJson = false
+    @State private var copiedCommand = false
+    @State private var copiedOutput = false
+
+    private var extractedCommand: String? {
+        if let cmd = entry.toolInput?["command"]?.text ?? entry.toolInput?["cmd"]?.text,
+           !cmd.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return cmd
+        }
+        return nil
+    }
+
+    private var extractedExitCode: Int? {
+        guard let raw = result?.toolOutput?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty else { return nil }
+        if raw.hasPrefix("{"),
+           let data = raw.data(using: .utf8),
+           let json = try? JSONValue.decode(data) {
+            if let code = json["exitCode"]?.int ?? json["exit_code"]?.int {
+                return code
+            }
+        }
+        return nil
+    }
 
     private var formattedInputJSON: String? {
         guard let inp = entry.toolInput,
@@ -5982,6 +6005,7 @@ private struct ToolCallCard: View {
     var body: some View {
         let isError = result?.toolIsError ?? false
         let status = result != nil ? (isError ? "error" : "done") : (entry.toolStatus ?? "running")
+        let exitCode = extractedExitCode
 
         VStack(alignment: .leading, spacing: 8) {
             Button {
@@ -5997,6 +6021,16 @@ private struct ToolCallCard: View {
                     Text(entry.toolName ?? "tool")
                         .font(.system(size: 13, weight: .semibold, design: .monospaced))
                         .foregroundStyle(p.textPrimary)
+                    if let exitCode {
+                        let zero = exitCode == 0
+                        Text("exit \(exitCode)")
+                            .font(.system(size: 10.5, weight: .bold, design: .monospaced))
+                            .foregroundStyle(zero ? p.success : p.danger)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background((zero ? p.success : p.danger).opacity(0.14))
+                            .clipShape(Capsule())
+                    }
                     Spacer()
                     if status == "running" {
                         ProgressView().scaleEffect(0.75)
@@ -6025,6 +6059,39 @@ private struct ToolCallCard: View {
 
             if expanded {
                 VStack(alignment: .leading, spacing: 6) {
+                    if let cmd = extractedCommand {
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack {
+                                Text(L10n.t("命令", "Command"))
+                                    .font(.system(size: 10.5, weight: .semibold))
+                                    .foregroundStyle(p.textMuted)
+                                Spacer()
+                                Button {
+                                    RokBotHaptics.tick()
+                                    UIPasteboard.general.string = cmd
+                                    copiedCommand = true
+                                    Task {
+                                        try? await Task.sleep(nanoseconds: 1_400_000_000)
+                                        await MainActor.run { copiedCommand = false }
+                                    }
+                                } label: {
+                                    Label(copiedCommand ? L10n.t("已复制", "Copied") : L10n.t("复制命令", "Copy command"), systemImage: copiedCommand ? "checkmark" : "doc.on.doc")
+                                        .font(.system(size: 10.5, weight: .semibold))
+                                        .foregroundStyle(copiedCommand ? p.success : p.textSecondary)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            Text(cmd)
+                                .font(.system(size: 12, design: .monospaced))
+                                .foregroundStyle(p.textPrimary)
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .padding(10)
+                        .background(p.bgSurface2)
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+
                     if let jsonStr = formattedInputJSON {
                         ZStack(alignment: .topTrailing) {
                             Text(jsonStr)
@@ -6057,14 +6124,35 @@ private struct ToolCallCard: View {
                         }
                     }
                     if let out = result?.toolOutput, !out.hasPrefix("data:image/") {
-                        Text(out)
-                            .font(.system(size: 12, design: .monospaced))
-                            .foregroundStyle(isError ? p.danger : p.textPrimary)
-                            .textSelection(.enabled)
-                            .padding(10)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(p.bgSurface2)
-                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        ZStack(alignment: .topTrailing) {
+                            Text(out)
+                                .font(.system(size: 12, design: .monospaced))
+                                .foregroundStyle(isError ? p.danger : p.textPrimary)
+                                .textSelection(.enabled)
+                                .padding(10)
+                                .padding(.trailing, 30)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(p.bgSurface2)
+                                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+                            Button {
+                                RokBotHaptics.tick()
+                                UIPasteboard.general.string = out
+                                copiedOutput = true
+                                Task {
+                                    try? await Task.sleep(nanoseconds: 1_400_000_000)
+                                    await MainActor.run { copiedOutput = false }
+                                }
+                            } label: {
+                                Image(systemName: copiedOutput ? "checkmark" : "doc.on.doc")
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                    .foregroundStyle(copiedOutput ? p.success : p.textSecondary)
+                                    .frame(width: 28, height: 28)
+                            }
+                            .buttonStyle(.plain)
+                            .padding(4)
+                            .accessibilityLabel(L10n.t("复制输出", "Copy output"))
+                        }
                     }
                 }
             }

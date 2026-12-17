@@ -696,6 +696,44 @@ export class RokBotApi {
     return this.transport.rpc('createAgentFromTemplate', body);
   }
 
+  async getAgentDraft(
+    agentId: string,
+  ): Promise<{ text: string; replyTo?: string | null; updatedAtMs?: number }> {
+    const r = await this.transport.request<{
+      ok?: boolean;
+      text?: string;
+      replyTo?: string | null;
+      updatedAtMs?: number;
+    }>({
+      method: 'GET',
+      path: `/local/agents/${encodeURIComponent(agentId)}/draft`,
+    });
+    return {
+      text: typeof r.data?.text === 'string' ? r.data.text : '',
+      replyTo: r.data?.replyTo ?? null,
+      updatedAtMs: typeof r.data?.updatedAtMs === 'number' ? r.data.updatedAtMs : undefined,
+    };
+  }
+
+  async saveAgentDraft(
+    agentId: string,
+    text: string,
+    replyTo?: string | null,
+  ): Promise<void> {
+    await this.transport.request({
+      method: 'PUT',
+      path: `/local/agents/${encodeURIComponent(agentId)}/draft`,
+      body: { text, ...(replyTo !== undefined ? { replyTo } : {}) },
+    });
+  }
+
+  async clearAgentDraft(agentId: string): Promise<void> {
+    await this.transport.request({
+      method: 'DELETE',
+      path: `/local/agents/${encodeURIComponent(agentId)}/draft`,
+    });
+  }
+
   markAgentViewed(id: string): Promise<null> {
     return this.transport.rpc('markAgentViewed', { id });
   }
@@ -1469,6 +1507,15 @@ export class RokBotApi {
       path: `/local/canvases/${encodeURIComponent(id)}`,
     });
     return r.data;
+  }
+
+  async getCanvasFrameHtml(id: string): Promise<string> {
+    const r = await this.transport.request<string>({
+      method: 'GET',
+      path: `/canvas/app/${encodeURIComponent(id)}/frame`,
+      responseType: 'text',
+    });
+    return typeof r.data === 'string' ? r.data : '';
   }
 
   async deleteCanvas(id: string): Promise<void> {

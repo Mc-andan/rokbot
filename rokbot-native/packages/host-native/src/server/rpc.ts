@@ -230,6 +230,9 @@ const MEMBER_ALLOWED_METHODS = new Set([
   'getPendingForms',
   'getPendingWidgets',
   'SetGrokBotMcpToolPermissions',
+  'SetRokBotMcpToolPermissions',
+  'GetGrokBotMcpToolPermissions',
+  'GetRokBotMcpToolPermissions',
   'setBotModelRoute',
 ]);
 
@@ -963,7 +966,7 @@ export class RpcRouter {
         const attachmentNames = args.attachmentNames !== undefined ? strArray(args, 'attachmentNames', method) : undefined;
         const replyTo = optStr(args, 'replyTo', method);
         const directAddressedAcceptance = optBool(args, 'directAddressedAcceptance', method);
-        return this.deps.kernel.sendPrompt({
+        const res = this.deps.kernel.sendPrompt({
           agentId,
           userId: auth.user.id,
           clientNonce,
@@ -973,6 +976,15 @@ export class RpcRouter {
           replyTo,
           directAddressedAcceptance,
         });
+        if (prompt.trim().length > 0 || (attachmentPaths?.length ?? 0) > 0) {
+          this.deps.db.setJsonScope(`draft:${auth.user.id}:${agentId}`, {
+            agentId,
+            text: '',
+            replyTo: null,
+            updatedAtMs: Date.now(),
+          });
+        }
+        return res;
       }
 
       case 'promptAcceptanceStatus': {
@@ -1228,7 +1240,12 @@ export class RpcRouter {
       case 'discardDraft': {
         const agentId = str(args, 'agentId', method, { min: 1 });
         this.deps.auth.assertAgentAccess(auth, agentId);
-        this.deps.db.setJsonScope(`draft:${auth.user.id}:${agentId}`, { text: '', updatedAtMs: Date.now() });
+        this.deps.db.setJsonScope(`draft:${auth.user.id}:${agentId}`, {
+          agentId,
+          text: '',
+          replyTo: null,
+          updatedAtMs: Date.now(),
+        });
         return null;
       }
 
@@ -1236,7 +1253,18 @@ export class RpcRouter {
         const agentId = optStr(args, 'agentId', method) ?? str(args, 'id', method, { min: 1 });
         this.deps.auth.assertAgentAccess(auth, agentId);
         const text = optStr(args, 'text', method) ?? '';
-        const draft = { agentId, text, updatedAtMs: Date.now() };
+        if (Buffer.byteLength(text, 'utf8') > 64 * 1024) {
+          throw badRequest(`${method}: draft text exceeds 64 KB`);
+        }
+        let replyTo: string | null = null;
+        if (args.replyTo !== undefined && args.replyTo !== null) {
+          if (typeof args.replyTo !== 'string') {
+            throw badRequest(`${method}: replyTo must be a string or null`);
+          }
+          const trimmed = args.replyTo.trim();
+          replyTo = trimmed ? trimmed.slice(0, 256) : null;
+        }
+        const draft = { agentId, text, replyTo, updatedAtMs: Date.now() };
         this.deps.db.setJsonScope(`draft:${auth.user.id}:${agentId}`, draft);
         return { ok: true, draft };
       }
@@ -1244,11 +1272,17 @@ export class RpcRouter {
       case 'getDraft': {
         const agentId = optStr(args, 'agentId', method) ?? str(args, 'id', method, { min: 1 });
         this.deps.auth.assertAgentAccess(auth, agentId);
-        const draft = this.deps.db.getJsonScope<{ text?: string; updatedAtMs?: number }>(
+        const draft = this.deps.db.getJsonScope<{ text?: string; replyTo?: string | null; updatedAtMs?: number }>(
           `draft:${auth.user.id}:${agentId}`,
-          { text: '', updatedAtMs: 0 },
+          { text: '', replyTo: null, updatedAtMs: 0 },
         );
-        return { ok: true, agentId, text: draft.text ?? '', updatedAtMs: draft.updatedAtMs ?? 0 };
+        return {
+          ok: true,
+          agentId,
+          text: draft.text ?? '',
+          replyTo: draft.replyTo ?? null,
+          updatedAtMs: draft.updatedAtMs ?? 0,
+        };
       }
 
       case 'setAgentInstructions': {
@@ -2000,13 +2034,22 @@ export class RpcRouter {
         });
       }
 
-      case 'SetGrokBotMcpToolPermissions': {
+      case 'SetGrokBotMcpToolPermissions':
+      case 'SetRokBotMcpToolPermissions': {
         const agentId = optStr(args, 'agentId', method) ?? optStr(args, 'id', method) ?? 'main';
         this.deps.auth.assertAgentAccess(auth, agentId);
         const permissions = this.deps.connectors.setBotToolPermissions(
           agentId,
           args as Parameters<ConnectorsManager['setBotToolPermissions']>[1],
         );
+        return { ok: true, permissions };
+      }
+
+      case 'GetGrokBotMcpToolPermissions':
+      case 'GetRokBotMcpToolPermissions': {
+        const agentId = optStr(args, 'agentId', method) ?? optStr(args, 'id', method) ?? 'main';
+        this.deps.auth.assertAgentAccess(auth, agentId);
+        const permissions = this.deps.connectors.getBotToolPermissions(agentId);
         return { ok: true, permissions };
       }
 

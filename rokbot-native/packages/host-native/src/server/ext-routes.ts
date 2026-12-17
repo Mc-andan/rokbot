@@ -9,6 +9,7 @@ import {
   quickConnectPreset,
   type QuickConnectBody,
 } from '../kernel/model-presets.js';
+import type { AutomationScheduler } from '../kernel/scheduler.js';
 import type { HostDatabase } from '../storage/db.js';
 import { badRequest, forbidden, notFound, readJson, sendJson } from '../util/http.js';
 import { newToken, uuid } from '../util/ids.js';
@@ -17,6 +18,7 @@ import type { HotReloadResult, HotReloadScope } from './app.js';
 export interface ExtRouteDeps {
   db: HostDatabase;
   auth: AuthService;
+  scheduler?: AutomationScheduler;
   hotReloadConfig?: (scope: HotReloadScope, changedAgentId?: string) => HotReloadResult;
 }
 
@@ -230,7 +232,7 @@ export async function handleExtRoutes(
     if (!row) throw notFound(`webhook not found: ${webhookId}`);
     assertWebhookAccess(deps, auth, row);
 
-    await readJson(req, 32 * 1024).catch(() => ({}));
+    const body = ((await readJson(req, 32 * 1024).catch(() => ({}))) ?? {}) as Record<string, unknown>;
     if (row.target_url) {
       const delivery = await deliverOutboundWebhook(
         deps.db,
@@ -247,27 +249,82 @@ export async function handleExtRoutes(
       return true;
     }
 
-    const now = Date.now();
     const deliveryId = uuid();
-    deps.db.db
-      .prepare('UPDATE webhooks SET last_delivery_at_ms = ?, last_status = 200 WHERE id = ?')
-      .run(now, webhookId);
-    deps.db.db
-      .prepare(
-        `INSERT INTO webhook_deliveries
-         (id, webhook_id, automation_id, status_code, ok, signature_valid, latency_ms, error, payload_json, received_at_ms)
-         VALUES (?, ?, ?, 200, 1, 1, 1, NULL, ?, ?)`,
-      )
-      .run(
-        deliveryId,
-        webhookId,
-        row.automation_id ? String(row.automation_id) : null,
-        JSON.stringify({ event: 'test', inboundOnly: true }),
-        now,
-      );
+    const automationId = row.automation_id ? String(row.automation_id) : null;
+    const payloadObj =
+      body.payload && typeof body.payload === 'object' && !Array.isArray(body.payload)
+        ? (body.payload as Record<string, unknown>)
+        : { event: 'test', inboundOnly: true };
+    const payloadJson = JSON.stringify(payloadObj).slice(0, 16_384);
+
+    const recordInboundDelivery = (statusCode: number, ok: boolean, latencyMs: number, error: string | null) => {
+      const ts = Date.now();
+      deps.db.db
+        .prepare('UPDATE webhooks SET last_delivery_at_ms = ?, last_status = ? WHERE id = ?')
+        .run(ts, statusCode, webhookId);
+      deps.db.db
+        .prepare(
+          `INSERT INTO webhook_deliveries
+           (id, webhook_id, automation_id, status_code, ok, signature_valid, latency_ms, error, payload_json, received_at_ms)
+           VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?)`,
+        )
+        .run(deliveryId, webhookId, automationId, statusCode, ok ? 1 : 0, latencyMs, error, payloadJson, ts);
+      return { id: deliveryId, webhookId, statusCode, ok, latencyMs, error };
+    };
+
+    if (!row.enabled) {
+      const delivery = recordInboundDelivery(409, false, 0, 'webhook is disabled');
+      sendJson(res, 409, { ok: false, error: 'webhook is disabled', delivery });
+      return true;
+    }
+
+    if (automationId) {
+      const auto = deps.db.db
+        .prepare('SELECT id, agent_id, enabled FROM automations WHERE id = ?')
+        .get(automationId) as { id: string; agent_id: string; enabled: number } | undefined;
+      if (!auto) {
+        const delivery = recordInboundDelivery(404, false, 0, 'routine not found');
+        sendJson(res, 404, { ok: false, error: 'routine not found', delivery });
+        return true;
+      }
+      if (!auto.enabled) {
+        const delivery = recordInboundDelivery(409, false, 0, 'routine is paused');
+        sendJson(res, 409, { ok: false, error: 'routine is paused', delivery });
+        return true;
+      }
+    }
+
+    const shouldTrigger = body.trigger !== false;
+    const start = Date.now();
+    let triggered = false;
+    if (shouldTrigger && row.agent_id && automationId && deps.scheduler) {
+      try {
+        triggered = await deps.scheduler.triggerNow(
+          String(row.agent_id),
+          automationId,
+          { rawBody: payloadJson, parsed: payloadObj, contentType: 'application/json' },
+          'webhook-test',
+        );
+      } catch (err) {
+        const errMsg = err instanceof Error ? err.message : String(err);
+        const latencyMs = Math.max(1, Date.now() - start);
+        const delivery = recordInboundDelivery(500, false, latencyMs, errMsg.slice(0, 500));
+        sendJson(res, 500, { ok: false, error: errMsg, delivery });
+        return true;
+      }
+      if (!triggered) {
+        const latencyMs = Math.max(1, Date.now() - start);
+        const delivery = recordInboundDelivery(404, false, latencyMs, 'routine not found');
+        sendJson(res, 404, { ok: false, error: 'routine not found', delivery });
+        return true;
+      }
+    }
+
+    const latencyMs = Math.max(1, Date.now() - start);
+    const delivery = recordInboundDelivery(200, true, latencyMs, null);
     sendJson(res, 200, {
       ok: true,
-      delivery: { id: deliveryId, webhookId, statusCode: 200, ok: true, latencyMs: 1, error: null },
+      delivery: { ...delivery, triggered },
     });
     return true;
   }

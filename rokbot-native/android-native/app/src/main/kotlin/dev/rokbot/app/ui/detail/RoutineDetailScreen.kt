@@ -19,7 +19,9 @@ import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Public
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
@@ -36,6 +38,9 @@ import androidx.compose.ui.unit.sp
 import dev.rokbot.app.data.model.AutomationItem
 import dev.rokbot.app.data.model.AutomationWebhookCredential
 import dev.rokbot.app.data.model.RoutineRunRecord
+import dev.rokbot.app.data.model.WebhookDeliveryLog
+import dev.rokbot.app.data.remote.HostEventDecoder
+import dev.rokbot.app.data.remote.HostHttpException
 import dev.rokbot.app.data.repo.ChatRepository
 import dev.rokbot.app.ui.components.InsetDivider
 import dev.rokbot.app.ui.components.InsetGroup
@@ -59,6 +64,51 @@ internal sealed interface RoutineTestRunStatus {
     data class Running(override val message: String) : RoutineTestRunStatus
     data class Success(override val message: String) : RoutineTestRunStatus
     data class Error(override val message: String) : RoutineTestRunStatus
+}
+
+internal fun parseWebhookTestError(err: Throwable, isZh: Boolean): String {
+    val statusCode = (err as? HostHttpException)?.statusCode
+    val rawMsg = err.message.orEmpty().trim()
+    val extracted = if (rawMsg.startsWith("{")) {
+        runCatching {
+            val obj = HostEventDecoder.json
+                .parseToJsonElement(rawMsg) as? kotlinx.serialization.json.JsonObject
+            (obj?.get("error") as? kotlinx.serialization.json.JsonPrimitive)?.content
+                ?: (obj?.get("message") as? kotlinx.serialization.json.JsonPrimitive)?.content
+                ?: rawMsg
+        }.getOrDefault(rawMsg)
+    } else {
+        rawMsg
+    }
+    return when {
+        extracted.contains("routine is paused", ignoreCase = true) ->
+            if (isZh) "例行任务已暂停，恢复后再测试（routine is paused）" else "Routine is paused (HTTP ${statusCode ?: 409})"
+        extracted.contains("webhook is disabled", ignoreCase = true) ->
+            if (isZh) "Webhook 已停用，启用后再测试（webhook is disabled）" else "Webhook is disabled (HTTP ${statusCode ?: 409})"
+        statusCode == 409 && extracted.isNotBlank() ->
+            if (isZh) "Webhook 冲突（409）：$extracted" else "$extracted (HTTP 409)"
+        statusCode == 404 ->
+            if (isZh) "未找到对应的 Webhook（404）" else "Webhook not found (HTTP 404)"
+        extracted.isNotBlank() -> extracted
+        else -> if (isZh) "Webhook 测试失败" else "Webhook test failed"
+    }
+}
+
+internal fun resolveWebhookIdForCredential(cred: AutomationWebhookCredential): String {
+    val direct = cred.resolvedWebhookId.trim()
+    if (direct.isNotBlank()) return direct
+    val url = cred.resolvedUrl.trim()
+    val patterns = listOf(
+        Regex("""/webhooks/trigger/([^/?#]+)"""),
+        Regex("""/hooks/v1/([^/?#]+)"""),
+        Regex("""/automations/webhook/([^/?#]+)"""),
+        Regex("""/webhooks/(?!trigger(?:[/?#]|$))([^/?#]+)""")
+    )
+    for (pattern in patterns) {
+        val candidate = pattern.find(url)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+        if (candidate.isNotBlank()) return candidate
+    }
+    return ""
 }
 
 @Composable
@@ -95,6 +145,14 @@ internal fun RoutineDetailScreen(
     var showSecret by remember(routine.id) { mutableStateOf(false) }
     var showHeader by remember(routine.id) { mutableStateOf(false) }
     var reloadKey by remember { mutableIntStateOf(0) }
+
+    var webhookTesting by remember(routine.id) { mutableStateOf(false) }
+    var webhookTestBanner by remember(routine.id) { mutableStateOf<RoutineTestRunStatus?>(null) }
+    var webhookLogsExpanded by remember(routine.id) { mutableStateOf(false) }
+    var webhookLogsLoading by remember(routine.id) { mutableStateOf(false) }
+    var webhookLogsError by remember(routine.id) { mutableStateOf<String?>(null) }
+    var webhookLogs by remember(routine.id) { mutableStateOf<List<WebhookDeliveryLog>>(emptyList()) }
+    var expandedWebhookLogIds by remember(routine.id) { mutableStateOf<Set<String>>(emptySet()) }
 
     var runs by remember(routine.id) { mutableStateOf<List<RoutineRunRecord>>(emptyList()) }
     var runsNextCursor by remember(routine.id) { mutableStateOf<String?>(null) }
@@ -495,6 +553,355 @@ internal fun RoutineDetailScreen(
                 lineHeight = 16.sp,
                 modifier = Modifier.padding(horizontal = 4.dp)
             )
+
+            val cred = credential
+            val resolvedWebhookId = if (cred != null) resolveWebhookIdForCredential(cred) else ""
+            if (resolvedWebhookId.isNotBlank()) {
+                fun loadWebhookLogs() {
+                    scope.launch {
+                        webhookLogsLoading = true
+                        webhookLogsError = null
+                        runCatching { repository.api.getWebhookLogs(resolvedWebhookId) }
+                            .onSuccess { webhookLogs = it }
+                            .onFailure { err ->
+                                webhookLogsError = err.message?.takeIf { it.isNotBlank() }
+                                    ?: if (isZh) "无法加载投递日志" else "Couldn't load delivery logs"
+                            }
+                        webhookLogsLoading = false
+                    }
+                }
+
+                // Test Webhook button + inline status banner
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Button(
+                        enabled = !webhookTesting && !isActionBusy,
+                        onClick = {
+                            webhookTesting = true
+                            webhookTestBanner = RoutineTestRunStatus.Running(
+                                if (isZh) "正在发送测试 Webhook…" else "Sending test webhook…"
+                            )
+                            scope.launch {
+                                runCatching { repository.api.testWebhook(resolvedWebhookId) }
+                                    .onSuccess { res ->
+                                        val delivery = res.delivery
+                                        val latency = formatRunDuration(delivery?.latencyMs)
+                                        val code = delivery?.statusCode
+                                        if (res.ok && (delivery == null || delivery.ok)) {
+                                            haptics.confirm()
+                                            val suffix = listOfNotNull(
+                                                code?.let { "HTTP $it" },
+                                                latency
+                                            ).joinToString(" · ")
+                                            webhookTestBanner = RoutineTestRunStatus.Success(
+                                                if (suffix.isNotBlank()) {
+                                                    if (isZh) "Webhook 测试成功（$suffix）" else "Test webhook succeeded ($suffix)"
+                                                } else {
+                                                    if (isZh) "Webhook 测试成功" else "Test webhook succeeded"
+                                                }
+                                            )
+                                        } else {
+                                            haptics.reject()
+                                            val errDetail = delivery?.error?.takeIf { it.isNotBlank() }
+                                                ?: code?.let { "HTTP $it" }
+                                                ?: if (isZh) "投递未成功" else "Delivery failed"
+                                            webhookTestBanner = RoutineTestRunStatus.Error(errDetail)
+                                        }
+                                        if (webhookLogsExpanded) loadWebhookLogs()
+                                    }
+                                    .onFailure { err ->
+                                        haptics.reject()
+                                        webhookTestBanner = RoutineTestRunStatus.Error(
+                                            parseWebhookTestError(err, isZh)
+                                        )
+                                        if (webhookLogsExpanded) loadWebhookLogs()
+                                    }
+                                webhookTesting = false
+                            }
+                        },
+                        shape = RoundedCornerShape(RokBotRadius.md),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = colors.blueAccent.copy(alpha = 0.14f),
+                            contentColor = colors.blueAccent
+                        ),
+                        elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp)
+                    ) {
+                        if (webhookTesting) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(14.dp),
+                                strokeWidth = 2.dp,
+                                color = colors.blueAccent
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.PlayArrow,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = tr("测试 Webhook", "Test Webhook"),
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+
+                webhookTestBanner?.let { status ->
+                    val bannerColor = when (status) {
+                        is RoutineTestRunStatus.Running -> colors.blueAccent
+                        is RoutineTestRunStatus.Success -> colors.success
+                        is RoutineTestRunStatus.Error -> colors.danger
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(RokBotRadius.md),
+                        color = bannerColor.copy(alpha = 0.11f),
+                        border = BorderStroke(0.5.dp, bannerColor.copy(alpha = 0.35f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            when (status) {
+                                is RoutineTestRunStatus.Running -> CircularProgressIndicator(
+                                    modifier = Modifier.size(14.dp),
+                                    strokeWidth = 2.dp,
+                                    color = bannerColor
+                                )
+                                is RoutineTestRunStatus.Success -> Icon(
+                                    imageVector = Icons.Rounded.Check,
+                                    contentDescription = null,
+                                    tint = bannerColor,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                is RoutineTestRunStatus.Error -> Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = null,
+                                    tint = bannerColor,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                            Text(
+                                text = status.message,
+                                color = colors.textPrimary,
+                                fontSize = 12.5.sp,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (status !is RoutineTestRunStatus.Running) {
+                                IconButton(
+                                    onClick = { webhookTestBanner = null },
+                                    modifier = Modifier.size(22.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Close,
+                                        contentDescription = tr("关闭", "Dismiss"),
+                                        tint = colors.textMuted,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Collapsible Delivery Logs card
+                InsetGroup {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    haptics.tick()
+                                    val next = !webhookLogsExpanded
+                                    webhookLogsExpanded = next
+                                    if (next) loadWebhookLogs()
+                                }
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.History,
+                                contentDescription = null,
+                                tint = colors.blueAccent,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = tr("投递日志", "Delivery Logs"),
+                                color = colors.textPrimary,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (webhookLogsExpanded) {
+                                IconButton(
+                                    enabled = !webhookLogsLoading,
+                                    onClick = {
+                                        haptics.tick()
+                                        loadWebhookLogs()
+                                    },
+                                    modifier = Modifier.size(28.dp)
+                                ) {
+                                    if (webhookLogsLoading) {
+                                        CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Refresh,
+                                            contentDescription = tr("刷新", "Refresh"),
+                                            tint = colors.blueAccent,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
+                            }
+                            Icon(
+                                imageVector = if (webhookLogsExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                contentDescription = null,
+                                tint = colors.textMuted,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+
+                        AnimatedVisibility(visible = webhookLogsExpanded) {
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                InsetDivider()
+                                when {
+                                    webhookLogsLoading && webhookLogs.isEmpty() -> {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(16.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                        ) {
+                                            CircularProgressIndicator(modifier = Modifier.size(15.dp), strokeWidth = 2.dp)
+                                            Text(
+                                                tr("正在加载投递日志…", "Loading delivery logs…"),
+                                                color = colors.textSecondary,
+                                                fontSize = 13.sp
+                                            )
+                                        }
+                                    }
+                                    !webhookLogsError.isNullOrBlank() && webhookLogs.isEmpty() -> {
+                                        Text(
+                                            text = webhookLogsError.orEmpty(),
+                                            color = colors.danger,
+                                            fontSize = 12.5.sp,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(16.dp)
+                                        )
+                                    }
+                                    webhookLogs.isEmpty() -> {
+                                        Text(
+                                            text = tr("暂无 Webhook 投递记录。", "No delivery logs yet."),
+                                            color = colors.textMuted,
+                                            fontSize = 13.sp,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(16.dp)
+                                        )
+                                    }
+                                    else -> {
+                                        webhookLogs.forEachIndexed { idx, log ->
+                                            if (idx > 0) InsetDivider()
+                                            val logKey = log.id.ifBlank { "$idx:${log.receivedAtMs}" }
+                                            val payloadExpanded = logKey in expandedWebhookLogIds
+                                            val statusColor = if (log.ok) colors.success else colors.danger
+                                            val statusLabel = if (log.statusCode > 0) {
+                                                "${log.statusCode} ${if (log.ok) "OK" else "ERR"}"
+                                            } else if (log.ok) {
+                                                "OK"
+                                            } else {
+                                                tr("失败", "Failed")
+                                            }
+                                            Column(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clickable(enabled = !log.payloadJson.isNullOrBlank()) {
+                                                        haptics.tick()
+                                                        expandedWebhookLogIds = if (payloadExpanded) {
+                                                            expandedWebhookLogIds - logKey
+                                                        } else {
+                                                            expandedWebhookLogIds + logKey
+                                                        }
+                                                    }
+                                                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                                ) {
+                                                    Surface(
+                                                        shape = RoundedCornerShape(RokBotRadius.pill),
+                                                        color = statusColor.copy(alpha = 0.14f)
+                                                    ) {
+                                                        Text(
+                                                            text = statusLabel,
+                                                            color = statusColor,
+                                                            fontSize = 11.sp,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                                        )
+                                                    }
+                                                    Text(
+                                                        text = formatRunTimestamp(log.receivedAtMs),
+                                                        color = colors.textSecondary,
+                                                        fontSize = 12.sp,
+                                                        modifier = Modifier.weight(1f)
+                                                    )
+                                                    formatRunDuration(log.latencyMs)?.let { lat ->
+                                                        Text(
+                                                            text = lat,
+                                                            color = colors.textMuted,
+                                                            fontSize = 11.5.sp
+                                                        )
+                                                    }
+                                                    if (!log.payloadJson.isNullOrBlank()) {
+                                                        Icon(
+                                                            imageVector = if (payloadExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                                            contentDescription = null,
+                                                            tint = colors.textMuted,
+                                                            modifier = Modifier.size(16.dp)
+                                                        )
+                                                    }
+                                                }
+                                                if (!log.error.isNullOrBlank()) {
+                                                    Text(
+                                                        text = log.error,
+                                                        color = colors.danger,
+                                                        fontSize = 12.sp
+                                                    )
+                                                }
+                                                AnimatedVisibility(visible = payloadExpanded && !log.payloadJson.isNullOrBlank()) {
+                                                    Text(
+                                                        text = log.payloadJson.orEmpty(),
+                                                        color = colors.textPrimary,
+                                                        fontSize = 11.5.sp,
+                                                        fontFamily = FontFamily.Monospace,
+                                                        lineHeight = 16.sp,
+                                                        modifier = Modifier.padding(top = 4.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         // Recent Runs (paginated via GET /local/automations/:id/runs + Load More + Rerun)

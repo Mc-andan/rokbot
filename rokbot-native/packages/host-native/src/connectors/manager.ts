@@ -908,17 +908,93 @@ export class ConnectorsManager {
     agentId: string,
     patch: {
       defaultLevel?: ToolPermissionLevel;
-      tools?: Record<string, ToolPermissionLevel>;
-      connectors?: Record<string, ToolPermissionLevel>;
+      tools?: Record<string, ToolPermissionLevel | '' | 'inherit' | null>;
+      connectors?: Record<string, ToolPermissionLevel | '' | 'inherit' | null>;
+      toolName?: string;
+      serverId?: string;
+      connectorId?: string;
+      permission?: ToolPermissionLevel | '' | 'inherit' | null;
     },
   ): BotToolPermissions {
+    const DANGEROUS_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+    const isPlainObj = (val: unknown): val is Record<string, unknown> =>
+      Boolean(val) && typeof val === 'object' && !Array.isArray(val);
+    const isValidLevel = (v: unknown): v is ToolPermissionLevel =>
+      v === 'allow' || v === 'ask' || v === 'deny';
+
     const cur = this.getBotToolPermissions(agentId);
     const nextDefault = patch.defaultLevel ?? cur.defaultLevel;
-    if (!['allow', 'ask', 'deny'].includes(nextDefault)) {
-      throw new HttpError(400, `invalid defaultLevel: ${nextDefault}`);
+    if (!isValidLevel(nextDefault)) {
+      throw new HttpError(400, `invalid defaultLevel: ${String(nextDefault)}`);
     }
-    const nextTools = { ...cur.tools, ...(patch.tools ?? {}) };
-    const nextConnectors = { ...cur.connectors, ...(patch.connectors ?? {}) };
+    if (patch.tools !== undefined && !isPlainObj(patch.tools)) {
+      throw new HttpError(400, 'tools must be a plain object');
+    }
+    if (patch.connectors !== undefined && !isPlainObj(patch.connectors)) {
+      throw new HttpError(400, 'connectors must be a plain object');
+    }
+
+    const nextTools: Record<string, ToolPermissionLevel> = {};
+    for (const [k, v] of Object.entries(cur.tools)) {
+      if (!DANGEROUS_KEYS.has(k) && isValidLevel(v)) nextTools[k] = v;
+    }
+    const nextConnectors: Record<string, ToolPermissionLevel> = {};
+    for (const [k, v] of Object.entries(cur.connectors)) {
+      if (!DANGEROUS_KEYS.has(k) && isValidLevel(v)) nextConnectors[k] = v;
+    }
+
+    const applyMapPatch = (
+      target: Record<string, ToolPermissionLevel>,
+      incoming: Record<string, unknown>,
+      label: string,
+    ) => {
+      for (const [rawKey, rawVal] of Object.entries(incoming)) {
+        if (DANGEROUS_KEYS.has(rawKey)) continue;
+        const key = rawKey.trim();
+        if (!key || DANGEROUS_KEYS.has(key)) continue;
+        if (rawVal === null || rawVal === '' || rawVal === 'inherit') {
+          delete target[key];
+        } else if (isValidLevel(rawVal)) {
+          target[key] = rawVal;
+        } else {
+          throw new HttpError(400, `invalid ${label} permission level for ${key}: ${String(rawVal)}`);
+        }
+      }
+    };
+
+    if (patch.tools) applyMapPatch(nextTools, patch.tools, 'tools');
+    if (patch.connectors) applyMapPatch(nextConnectors, patch.connectors, 'connectors');
+
+    if (patch.permission !== undefined) {
+      const perm = patch.permission;
+      if (perm !== null && perm !== '' && perm !== 'inherit' && !isValidLevel(perm)) {
+        throw new HttpError(400, `invalid permission level: ${String(perm)}`);
+      }
+      const rawToolName = typeof patch.toolName === 'string' ? patch.toolName.trim() : '';
+      const cid =
+        typeof patch.connectorId === 'string' && patch.connectorId.trim()
+          ? patch.connectorId.trim()
+          : typeof patch.serverId === 'string' && patch.serverId.trim()
+            ? patch.serverId.trim()
+            : '';
+      if (rawToolName) {
+        const normalizedTool = rawToolName.includes(':') ? rawToolName.replace(/:/g, '__') : rawToolName;
+        if (!DANGEROUS_KEYS.has(normalizedTool)) {
+          if (perm === null || perm === '' || perm === 'inherit') {
+            delete nextTools[normalizedTool];
+          } else {
+            nextTools[normalizedTool] = perm;
+          }
+        }
+      } else if (cid && !DANGEROUS_KEYS.has(cid)) {
+        if (perm === null || perm === '' || perm === 'inherit') {
+          delete nextConnectors[cid];
+        } else {
+          nextConnectors[cid] = perm;
+        }
+      }
+    }
+
     const now = Date.now();
     this.db.db
       .prepare(
@@ -1069,9 +1145,13 @@ export class ConnectorsManager {
     const cmdText = args ? JSON.stringify(args) : '';
     const botPerms = this.getBotToolPermissions(agentId);
 
-    // 1. Explicit per-bot tool override (supports both raw tool name and qualified name)
+    // 1. Explicit per-bot tool override (supports raw, connector-qualified, and conn_-prefixed names)
     const rawTool = toolName.includes('__') ? toolName.split('__').slice(1).join('__') : toolName;
-    const explicitTool = botPerms.tools[toolName] ?? botPerms.tools[rawTool];
+    const explicitTool =
+      botPerms.tools[toolName] ??
+      (connectorId ? botPerms.tools[`${connectorId}__${rawTool}`] : undefined) ??
+      (connectorId ? botPerms.tools[`conn_${connectorId}__${rawTool}`] : undefined) ??
+      botPerms.tools[rawTool];
     if (explicitTool) {
       const reason = `Bot tool override (${explicitTool})`;
       this.recordAudit({ agentId, requestId, toolName, command: cmdText, decision: explicitTool, reason });

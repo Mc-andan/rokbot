@@ -165,6 +165,7 @@ class ChatRepository(
     private val explicitlyUnreadAgents = ConcurrentHashMap.newKeySet<String>()
     private val localReadWatermarks = ConcurrentHashMap<String, Long>()
     private val lastMarkReadSentAt = ConcurrentHashMap<String, Long>()
+    private val pendingDraftSyncJobs = ConcurrentHashMap<String, Job>()
 
     @Volatile
     private var activeAgentId: String? = null
@@ -1758,7 +1759,33 @@ class ChatRepository(
     // ---- Drafts ----
 
     suspend fun loadDraft(agentId: String): DraftEntity? {
-        return db.draftDao().getDraft(HostKeyHelper.scopedKey(currentHostId, agentId))
+        val key = HostKeyHelper.scopedKey(currentHostId, agentId)
+        val local = db.draftDao().getDraft(key)
+        val hasLocalContent = local != null && (
+            local.text.isNotBlank() ||
+                !local.quoteEntryId.isNullOrBlank() ||
+                (local.attachmentsJson.isNotBlank() && local.attachmentsJson != "[]")
+            )
+        if (hasLocalContent) return local
+
+        val remote = runCatching { api.getAgentDraft(agentId) }.getOrNull()
+        val remoteText = remote?.resolvedText().orEmpty()
+        val remoteReplyTo = remote?.resolvedReplyTo()?.takeIf { it.isNotBlank() }
+        if (remoteText.isNotBlank() || remoteReplyTo != null) {
+            val hydrated = DraftEntity(
+                draftKey = key,
+                hostId = currentHostId,
+                agentId = agentId,
+                text = remoteText,
+                quoteEntryId = remoteReplyTo,
+                quoteExcerpt = null,
+                attachmentsJson = "[]",
+                updatedAt = remote?.resolvedUpdatedAtMs() ?: System.currentTimeMillis()
+            )
+            runCatching { db.draftDao().upsertDraft(hydrated) }
+            return hydrated
+        }
+        return local
     }
 
     suspend fun saveDraft(
@@ -1771,6 +1798,7 @@ class ChatRepository(
         val key = HostKeyHelper.scopedKey(currentHostId, agentId)
         if (text.isBlank() && quoteEntryId == null && attachments.isEmpty()) {
             db.draftDao().deleteDraft(key)
+            scheduleRemoteDraftSync(key, agentId, text = "", replyTo = null)
             return
         }
         db.draftDao().upsertDraft(
@@ -1785,6 +1813,7 @@ class ChatRepository(
                 updatedAt = System.currentTimeMillis()
             )
         )
+        scheduleRemoteDraftSync(key, agentId, text = text, replyTo = quoteEntryId)
     }
 
     /**
@@ -1806,7 +1835,34 @@ class ChatRepository(
     }
 
     suspend fun clearDraft(agentId: String) {
-        db.draftDao().deleteDraft(HostKeyHelper.scopedKey(currentHostId, agentId))
+        val key = HostKeyHelper.scopedKey(currentHostId, agentId)
+        db.draftDao().deleteDraft(key)
+        pendingDraftSyncJobs.remove(key)?.cancel()
+        scope.launch {
+            withContext(NonCancellable) {
+                runCatching { api.clearAgentDraft(agentId) }
+            }
+        }
+    }
+
+    private fun scheduleRemoteDraftSync(
+        key: String,
+        agentId: String,
+        text: String,
+        replyTo: String?
+    ) {
+        pendingDraftSyncJobs.remove(key)?.cancel()
+        val job = scope.launch {
+            delay(800L)
+            runCatching {
+                if (text.isBlank() && replyTo.isNullOrBlank()) {
+                    api.clearAgentDraft(agentId)
+                } else {
+                    api.saveAgentDraft(agentId, text, replyTo)
+                }
+            }
+        }
+        pendingDraftSyncJobs[key] = job
     }
 
     // ---- Sending & Split Outbox Lanes (Text Lane vs Attachment Upload Lane) ----

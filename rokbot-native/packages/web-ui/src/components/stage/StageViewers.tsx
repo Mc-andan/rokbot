@@ -1,18 +1,25 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { unzipSync, strFromU8 } from 'fflate';
 import {
+  Check,
   Code,
+  Copy,
   ExternalLink,
   FileSpreadsheet,
   FileText,
   GitCompare,
+  Globe,
+  Lock,
   MessageSquarePlus,
+  RefreshCw,
   Send,
   X,
 } from 'lucide-react';
+import type { CanvasMetadata } from '@rokbot/protocol';
 import { bi } from '@/lib/i18n';
 import { useSessionStore } from '@/stores/session-store';
 import { useUiStore, type StageItem } from '@/stores/ui-store';
+import { api } from '@/transport';
 import { MarkdownContent } from '@/components/chat/MarkdownContent';
 
 function base64ToUint8Array(base64: string): Uint8Array {
@@ -169,18 +176,116 @@ function buildSandboxedSvgSrcDoc(rawSvg: string): string {
   return `<!doctype html><html><head><meta charset="utf-8">${cspTag}</head><body style="margin:0;display:flex;align-items:center;justify-content:center;min-height:100vh;background:transparent;">${safeSvg}</body></html>`;
 }
 
+function extractStageCanvasId(item: StageItem): string | null {
+  if (item.kind !== 'canvas' || item.language === 'html') return null;
+  if (item.id.startsWith('cnv-')) return item.id;
+  if (item.id.startsWith('canvas-')) {
+    const candidate = item.id.slice('canvas-'.length);
+    if (candidate.startsWith('cnv-') || /^[0-9a-f-]{12,}$/i.test(candidate)) return candidate;
+  }
+  if (item.url) {
+    const m = /\/canvas\/app\/([^/?#]+)/.exec(item.url);
+    if (m?.[1]) return decodeURIComponent(m[1]);
+  }
+  return null;
+}
+
 export const StageViewerPane: React.FC<{
   item: StageItem;
   onClose?: () => void;
 }> = ({ item, onClose }) => {
   const lang = useSessionStore((s) => s.lang);
+  const activeAccount = useSessionStore((s) => s.activeAccount);
   const setPendingComposerQuote = useUiStore((s) => s.setPendingComposerQuote);
   const pushToast = useUiStore((s) => s.pushToast);
+  const taskProgressRevision = useUiStore((s) => s.taskProgressRevision);
 
   const [selectedQuote, setSelectedQuote] = useState('');
   const [commentText, setCommentText] = useState('');
   const [activeSheetIdx, setActiveSheetIdx] = useState(0);
   const [showSource, setShowSource] = useState(false);
+  const [reloadNonce, setReloadNonce] = useState(0);
+  const [canvasMeta, setCanvasMeta] = useState<(CanvasMetadata & { html?: string }) | null>(null);
+  const [fetchedCanvasHtml, setFetchedCanvasHtml] = useState<string | null>(null);
+  const [canvasLoading, setCanvasLoading] = useState(false);
+  const [copiedPublicUrl, setCopiedPublicUrl] = useState(false);
+
+  const stageCanvasId = useMemo(() => extractStageCanvasId(item), [item]);
+
+  const refreshStageCanvas = useCallback(async () => {
+    if (!stageCanvasId) return;
+    setCanvasLoading(true);
+    try {
+      const res = await api.getCanvas(stageCanvasId);
+      const next = (res?.canvas ?? null) as (CanvasMetadata & { html?: string }) | null;
+      if (next) setCanvasMeta(next);
+      const inlineHtml = next?.html ?? (res as { html?: string })?.html;
+      if (typeof inlineHtml === 'string' && inlineHtml) {
+        setFetchedCanvasHtml(inlineHtml);
+      } else if (typeof api.getCanvasFrameHtml === 'function') {
+        const html = await api.getCanvasFrameHtml(stageCanvasId).catch(() => '');
+        if (html) setFetchedCanvasHtml(html);
+      }
+    } catch {
+      // ignore fetch errors offline
+    } finally {
+      setCanvasLoading(false);
+    }
+  }, [stageCanvasId]);
+
+  useEffect(() => {
+    setCanvasMeta(null);
+    setFetchedCanvasHtml(null);
+    setCopiedPublicUrl(false);
+    if (!stageCanvasId) return;
+    void refreshStageCanvas();
+  }, [stageCanvasId, refreshStageCanvas]);
+
+  useEffect(() => {
+    if (item.kind !== 'canvas' || item.language === 'html' || taskProgressRevision === 0) return;
+    setReloadNonce((n) => n + 1);
+    void refreshStageCanvas();
+  }, [taskProgressRevision, item.kind, item.language, refreshStageCanvas]);
+
+  const handleToggleCanvasVisibility = async () => {
+    if (!stageCanvasId) return;
+    const nextVis = canvasMeta?.visibility === 'public' ? 'private' : 'public';
+    try {
+      const res = await api.setCanvasVisibility(stageCanvasId, nextVis);
+      if (res?.canvas) setCanvasMeta(res.canvas);
+      pushToast(
+        nextVis === 'public'
+          ? bi('已设为公开分享', 'Canvas is now public', lang)
+          : bi('已设为私密', 'Canvas is now private', lang),
+        'success',
+      );
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : bi('更新失败', 'Update failed', lang), 'danger');
+    }
+  };
+
+  const handleCopyPublicCanvasUrl = async () => {
+    const raw = canvasMeta?.publicUrl;
+    if (!raw) return;
+    const base =
+      activeAccount?.gatewayUrl?.replace(/\/+$/, '') ||
+      (typeof window !== 'undefined' && window.location.protocol.startsWith('http')
+        ? window.location.origin
+        : '');
+    const full = /^https?:\/\//i.test(raw)
+      ? raw
+      : base
+        ? `${base}${raw.startsWith('/') ? raw : `/${raw}`}`
+        : raw;
+    try {
+      await navigator.clipboard?.writeText(full);
+      setCopiedPublicUrl(true);
+      setTimeout(() => setCopiedPublicUrl(false), 1500);
+      pushToast(bi('已复制公开链接', 'Public URL copied', lang), 'success');
+    } catch {
+      pushToast(bi('复制失败', 'Copy failed', lang), 'danger');
+    }
+  };
 
   const diffRows = useMemo(() => {
     if (item.kind !== 'diff') return [];
@@ -246,6 +351,63 @@ export const StageViewerPane: React.FC<{
           </div>
         </div>
         <div className="flex items-center gap-1 shrink-0">
+          {item.kind === 'canvas' && item.language !== 'html' && (
+            <button
+              type="button"
+              data-testid="stage-refresh-btn"
+              onClick={() => {
+                setReloadNonce((n) => n + 1);
+                void refreshStageCanvas();
+              }}
+              aria-label={bi('刷新', 'Refresh', lang)}
+              title={bi('刷新', 'Refresh', lang)}
+              className="w-7 h-7 rounded-full hover:bg-[var(--rok-bg-surface-2)] flex items-center justify-center text-[var(--rok-text-secondary)] cursor-pointer"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+            </button>
+          )}
+          {stageCanvasId && (
+            <>
+              <button
+                type="button"
+                data-testid="stage-canvas-visibility-btn"
+                onClick={() => void handleToggleCanvasVisibility()}
+                aria-label={
+                  canvasMeta?.visibility === 'public'
+                    ? bi('设为私密', 'Make private', lang)
+                    : bi('设为公开', 'Make public', lang)
+                }
+                title={
+                  canvasMeta?.visibility === 'public'
+                    ? bi('已公开 · 点击设为私密', 'Public · Click to make private', lang)
+                    : bi('私密 · 点击公开分享', 'Private · Click to share publicly', lang)
+                }
+                className="w-7 h-7 rounded-full hover:bg-[var(--rok-bg-surface-2)] flex items-center justify-center text-[var(--rok-text-secondary)] cursor-pointer"
+              >
+                {canvasMeta?.visibility === 'public' ? (
+                  <Globe className="w-3.5 h-3.5 text-[var(--rok-blue-accent)]" />
+                ) : (
+                  <Lock className="w-3.5 h-3.5" />
+                )}
+              </button>
+              {canvasMeta?.visibility === 'public' && canvasMeta.publicUrl && (
+                <button
+                  type="button"
+                  data-testid="stage-canvas-copy-public-btn"
+                  onClick={() => void handleCopyPublicCanvasUrl()}
+                  aria-label={bi('复制公开链接', 'Copy Public Link', lang)}
+                  title={bi('复制公开链接', 'Copy Public Link', lang)}
+                  className="w-7 h-7 rounded-full hover:bg-[var(--rok-bg-surface-2)] flex items-center justify-center text-[var(--rok-text-secondary)] cursor-pointer"
+                >
+                  {copiedPublicUrl ? (
+                    <Check className="w-3.5 h-3.5 text-[var(--rok-success)]" />
+                  ) : (
+                    <Copy className="w-3.5 h-3.5" />
+                  )}
+                </button>
+              )}
+            </>
+          )}
           {(item.kind === 'svg' || item.kind === 'mermaid' || item.kind === 'canvas') && (
             <button
               type="button"
@@ -421,7 +583,7 @@ export const StageViewerPane: React.FC<{
           <div data-testid="stage-canvas-viewer" className="rounded-[12px] overflow-hidden border border-[var(--rok-border-subtle)] bg-white dark:bg-[#111]">
             {showSource ? (
               <pre className="p-3 text-[12px] font-mono whitespace-pre-wrap break-all max-h-[420px] overflow-auto">
-                {item.content ?? item.url ?? ''}
+                {fetchedCanvasHtml ?? item.content ?? item.url ?? ''}
               </pre>
             ) : item.language === 'html' ? (
               <iframe
@@ -431,15 +593,32 @@ export const StageViewerPane: React.FC<{
                 srcDoc={buildSandboxedHtmlSrcDoc(item.content ?? '')}
                 className="w-full h-[420px] border-0 bg-white"
               />
-            ) : (
-              <iframe
-                title={item.title}
-                sandbox="allow-scripts"
-                src={item.content ? undefined : item.url}
-                srcDoc={item.content || undefined}
-                className="w-full h-[420px] border-0"
-              />
-            )}
+            ) : (() => {
+              const resolvedCanvasHtml = fetchedCanvasHtml ?? item.content ?? null;
+              if (stageCanvasId && resolvedCanvasHtml === null) {
+                return (
+                  <div
+                    data-testid="stage-canvas-loading"
+                    className="w-full h-[420px] flex items-center justify-center text-[13px] text-[var(--rok-text-muted)]"
+                  >
+                    {canvasLoading
+                      ? bi('正在加载画布…', 'Loading canvas…', lang)
+                      : bi('画布内容暂不可用', 'Canvas preview unavailable', lang)}
+                  </div>
+                );
+              }
+              return (
+                <iframe
+                  key={reloadNonce}
+                  data-testid="stage-canvas-iframe"
+                  title={item.title}
+                  sandbox="allow-scripts"
+                  src={stageCanvasId || resolvedCanvasHtml !== null ? undefined : item.url}
+                  srcDoc={resolvedCanvasHtml ?? undefined}
+                  className="w-full h-[420px] border-0"
+                />
+              );
+            })()}
           </div>
         )}
 

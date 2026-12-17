@@ -135,6 +135,7 @@ export type DesktopMenuCommand =
   | 'cua-emergency-stop'
   | 'open-host-admin'
   | 'settings'
+  | 'shortcuts'
   | 'toggle-right-panel';
 
 export type DesktopUpdateTrack = 'stable' | 'beta';

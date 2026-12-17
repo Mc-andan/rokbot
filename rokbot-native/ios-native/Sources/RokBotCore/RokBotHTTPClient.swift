@@ -958,6 +958,21 @@ public actor RokBotHTTPClient {
         return CanvasItem(json: json)
     }
 
+    public func setCanvasVisibility(id: String, visibility: String) async throws -> CanvasItem {
+        let json = try await sendJSON(
+            "POST",
+            path: "/local/canvases/\(urlEscaped(id))/visibility",
+            body: .object(["visibility": .string(visibility)])
+        )
+        if let inner = json["canvas"], let item = CanvasItem(json: inner) {
+            return item
+        }
+        if let item = CanvasItem(json: json) {
+            return item
+        }
+        throw RokBotError.invalidResponse("Missing canvas in setCanvasVisibility response")
+    }
+
     public func fetchCanvasFrameHTML(canvasId: String, theme: String = "light") async throws -> String? {
         guard let base = await currentBaseURL() else { return nil }
         guard var comps = URLComponents(url: base.appendingPathComponent("canvas/app/\(canvasId)/frame"), resolvingAgainstBaseURL: false) else { return nil }
@@ -1041,6 +1056,62 @@ public actor RokBotHTTPClient {
 
     public func forceModelReload() async throws -> JSONValue {
         try await sendJSON("POST", path: "/local/model/reload/force", body: .object([:]), includeAdmin: true)
+    }
+
+    // MARK: - Cross-Device Per-Bot Draft Sync (Round 4 Track D4)
+
+    public struct RemoteAgentDraft: Sendable, Equatable {
+        public var agentId: String
+        public var text: String
+        public var replyTo: String?
+        public var updatedAtMs: Double
+
+        public init(agentId: String, text: String, replyTo: String? = nil, updatedAtMs: Double = 0) {
+            self.agentId = agentId
+            self.text = text
+            self.replyTo = replyTo
+            self.updatedAtMs = updatedAtMs
+        }
+
+        public init?(json: JSONValue, fallbackAgentId: String = "") {
+            let draftObj = json["draft"]?.object != nil ? json["draft"]! : json
+            guard let text = draftObj["text"]?.string else { return nil }
+            self.init(
+                agentId: draftObj["agentId"]?.text ?? fallbackAgentId,
+                text: text,
+                replyTo: draftObj["replyTo"]?.text,
+                updatedAtMs: draftObj["updatedAtMs"]?.double ?? 0
+            )
+        }
+    }
+
+    public func getAgentDraft(agentId: String) async throws -> RemoteAgentDraft? {
+        let json = try await getJSON("/local/agents/\(urlEscaped(agentId))/draft")
+        return RemoteAgentDraft(json: json, fallbackAgentId: agentId)
+    }
+
+    @discardableResult
+    public func saveAgentDraft(agentId: String, text: String, replyTo: String? = nil) async throws -> RemoteAgentDraft? {
+        var body: [String: JSONValue] = ["text": .string(text)]
+        if let replyTo, !replyTo.isEmpty {
+            body["replyTo"] = .string(replyTo)
+        } else {
+            body["replyTo"] = .null
+        }
+        let json = try await sendJSON(
+            "PUT",
+            path: "/local/agents/\(urlEscaped(agentId))/draft",
+            body: .object(body)
+        )
+        return RemoteAgentDraft(json: json, fallbackAgentId: agentId)
+    }
+
+    public func clearAgentDraft(agentId: String) async throws {
+        _ = try await sendJSON(
+            "DELETE",
+            path: "/local/agents/\(urlEscaped(agentId))/draft",
+            body: nil
+        )
     }
 
     // MARK: - Activity Inbox & RerunFromCard (Track D3)

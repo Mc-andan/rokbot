@@ -1223,6 +1223,67 @@ enum VoiceMemoTranscriptState: Equatable {
 
 @MainActor
 @Observable
+final class VoiceMemoPlaybackCoordinator {
+    static let shared = VoiceMemoPlaybackCoordinator()
+
+    private(set) var activeMemoId: String?
+    var autoAdvanceEnabled: Bool = false
+
+    private struct Registration {
+        let id: String
+        var pause: () -> Void
+        var play: () -> Void
+    }
+
+    private var entries: [Registration] = []
+
+    func register(id: String, pause: @escaping () -> Void, play: @escaping () -> Void) {
+        if let idx = entries.firstIndex(where: { $0.id == id }) {
+            entries[idx].pause = pause
+            entries[idx].play = play
+        } else {
+            entries.append(Registration(id: id, pause: pause, play: play))
+        }
+    }
+
+    func unregister(id: String) {
+        entries.removeAll { $0.id == id }
+        if activeMemoId == id {
+            activeMemoId = nil
+        }
+    }
+
+    func activate(id: String) {
+        if let current = activeMemoId, current != id,
+           let match = entries.first(where: { $0.id == current }) {
+            match.pause()
+        }
+        activeMemoId = id
+    }
+
+    func deactivate(id: String) {
+        if activeMemoId == id {
+            activeMemoId = nil
+        }
+    }
+
+    func handleEnded(id: String) {
+        let wasActive = activeMemoId == id
+        if wasActive {
+            activeMemoId = nil
+        }
+        guard autoAdvanceEnabled,
+              let idx = entries.firstIndex(where: { $0.id == id }),
+              idx + 1 < entries.count else {
+            return
+        }
+        let next = entries[idx + 1]
+        next.play()
+    }
+}
+
+@MainActor
+@Observable
 final class VoiceMemoLivePlaybackState {
     var currentTime: Double = 0
     var duration: Double = 0
@@ -1614,6 +1675,12 @@ struct VoiceMemoPellet: View {
     @State private var cachedTranscript: String? = nil
     @State private var tempSynthURL: URL? = nil
     @State private var livePlayback = VoiceMemoLivePlaybackState()
+    @State private var fallbackInstanceId = UUID().uuidString
+    private var coordinator: VoiceMemoPlaybackCoordinator { VoiceMemoPlaybackCoordinator.shared }
+
+    private var memoId: String {
+        att?.id ?? att?.path ?? att?.dataUrl ?? fallbackInstanceId
+    }
 
     private var resolvedPresetTranscript: String? {
         if let cached = cachedTranscript?.trimmingCharacters(in: .whitespacesAndNewlines), !cached.isEmpty {
@@ -1782,6 +1849,30 @@ struct VoiceMemoPellet: View {
                 }
             }
 
+            if isPlaying || coordinator.activeMemoId == memoId {
+                HStack(spacing: 6) {
+                    Button {
+                        RokBotHaptics.tick()
+                        withAnimation(.spring(response: 0.24, dampingFraction: 0.82)) {
+                            coordinator.autoAdvanceEnabled.toggle()
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: coordinator.autoAdvanceEnabled ? "infinity.circle.fill" : "infinity.circle")
+                                .font(.system(size: 11, weight: .semibold))
+                            Text(L10n.t("自动连播下一条", "Auto-play next"))
+                                .font(.system(size: 11, weight: .semibold))
+                        }
+                        .foregroundStyle(coordinator.autoAdvanceEnabled ? palette.blueAccent : palette.textSecondary)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4)
+                        .background(coordinator.autoAdvanceEnabled ? palette.blueAccent.opacity(0.12) : palette.bgSurface2)
+                        .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
             if let loadError, !loadError.isEmpty {
                 Button {
                     RokBotHaptics.lightClick()
@@ -1819,6 +1910,20 @@ struct VoiceMemoPellet: View {
             .presentationCornerRadius(RokBotRadius.sheet)
         }
         .onAppear {
+            coordinator.register(
+                id: memoId,
+                pause: {
+                    player?.pause()
+                    isPlaying = false
+                },
+                play: {
+                    Task {
+                        if !isPlaying {
+                            await togglePlayback()
+                        }
+                    }
+                }
+            )
             livePlayback.duration = duration
             livePlayback.seekHandler = { fraction in
                 Task { await seek(fraction: fraction) }
@@ -1844,7 +1949,10 @@ struct VoiceMemoPellet: View {
             }
             await preloadDurationIfNeeded()
         }
-        .onDisappear { cleanupPlayer() }
+        .onDisappear {
+            coordinator.unregister(id: memoId)
+            cleanupPlayer()
+        }
     }
 
     private func preloadDurationIfNeeded() async {
@@ -1899,6 +2007,7 @@ struct VoiceMemoPellet: View {
                         streamPlayer.seek(to: .zero)
                         streamPlayer.pause()
                         currentTime = 0
+                        coordinator.handleEnded(id: memoId)
                     }
                 }
             }
@@ -1913,14 +2022,20 @@ struct VoiceMemoPellet: View {
             if isPlaying {
                 player.pause()
                 isPlaying = false
+                coordinator.deactivate(id: memoId)
             } else {
+                coordinator.activate(id: memoId)
                 loadError = nil
                 player.playImmediately(atRate: speed)
                 isPlaying = true
             }
             return
         }
-        guard let p = await ensurePlayerLoaded() else { return }
+        coordinator.activate(id: memoId)
+        guard let p = await ensurePlayerLoaded() else {
+            coordinator.deactivate(id: memoId)
+            return
+        }
         p.playImmediately(atRate: speed)
         isPlaying = true
     }

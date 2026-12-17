@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { AlertCircle, AlertTriangle, Captions, Check, Copy, Download, Loader2, Pause, Play, RefreshCw } from 'lucide-react';
 import { bi } from '@/lib/i18n';
 import { Modal } from '@/components/common/Modal';
@@ -358,6 +358,63 @@ export const WaveformScrubBars: React.FC<WaveformBarsProps> = ({
   );
 };
 
+export class AudioPlaybackCoordinator {
+  private activeId: string | null = null;
+  private entries = new Map<string, { pause: () => void; play: () => void }>();
+  private order: string[] = [];
+
+  register(id: string, handlers: { pause: () => void; play: () => void }): () => void {
+    if (!this.entries.has(id)) {
+      this.order.push(id);
+    }
+    this.entries.set(id, handlers);
+    return () => {
+      this.entries.delete(id);
+      this.order = this.order.filter((x) => x !== id);
+      if (this.activeId === id) {
+        this.activeId = null;
+      }
+    };
+  }
+
+  activate(id: string): void {
+    if (this.activeId && this.activeId !== id) {
+      const prev = this.entries.get(this.activeId);
+      prev?.pause();
+    }
+    this.activeId = id;
+  }
+
+  deactivate(id: string): void {
+    if (this.activeId === id) {
+      this.activeId = null;
+    }
+  }
+
+  playNext(currentId: string): boolean {
+    const idx = this.order.indexOf(currentId);
+    if (idx < 0 || idx + 1 >= this.order.length) return false;
+    const nextId = this.order[idx + 1]!;
+    const next = this.entries.get(nextId);
+    if (!next) return false;
+    this.activate(nextId);
+    next.play();
+    return true;
+  }
+
+  getActiveId(): string | null {
+    return this.activeId;
+  }
+
+  reset(): void {
+    this.activeId = null;
+    this.entries.clear();
+    this.order = [];
+  }
+}
+
+export const audioPlaybackCoordinator = new AudioPlaybackCoordinator();
+
 export interface AudioWaveformBubbleProps {
   src: string;
   name: string;
@@ -383,10 +440,14 @@ export const AudioWaveformBubble: React.FC<AudioWaveformBubbleProps> = ({
   onOpenTranscript,
   onDownload,
 }) => {
+  const instanceId = useId();
   const audioRef = useRef<HTMLAudioElement>(null);
   const [playing, setPlaying] = useState(false);
   const [audioError, setAudioError] = useState(false);
   const [karaokeOpen, setKaraokeOpen] = useState(false);
+  const [autoPlayNext, setAutoPlayNext] = useState(false);
+  const autoPlayNextRef = useRef(false);
+  autoPlayNextRef.current = autoPlayNext;
   const [duration, setDuration] = useState(() =>
     durationMs && Number.isFinite(durationMs) && durationMs > 0 ? durationMs / 1000 : 0,
   );
@@ -394,6 +455,73 @@ export const AudioWaveformBubble: React.FC<AudioWaveformBubbleProps> = ({
   const [speed, setSpeed] = useState<WaveformSpeed>(1);
   const [inlineModalOpen, setInlineModalOpen] = useState(false);
   const [ttsPlaying, setTtsPlaying] = useState(false);
+  const speedRef = useRef<WaveformSpeed>(1);
+  speedRef.current = speed;
+  const transcriptRef = useRef(transcript);
+  transcriptRef.current = transcript;
+  const srcRef = useRef(src);
+  srcRef.current = src;
+
+  const pauseInstance = useCallback(() => {
+    const el = audioRef.current;
+    if (el && !el.paused) {
+      el.pause();
+    }
+    setPlaying(false);
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.cancel();
+    }
+    setTtsPlaying(false);
+  }, []);
+
+  const startInstance = useCallback(() => {
+    const curSrc = srcRef.current;
+    const curTranscript = transcriptRef.current;
+    const isTts = Boolean(voiceMemo && !curSrc && curTranscript && curTranscript.trim().length > 0);
+    if (isTts && curTranscript) {
+      if (
+        typeof window !== 'undefined' &&
+        'speechSynthesis' in window &&
+        typeof SpeechSynthesisUtterance !== 'undefined'
+      ) {
+        const utt = new SpeechSynthesisUtterance(curTranscript);
+        utt.rate = speedRef.current;
+        utt.onend = () => {
+          setTtsPlaying(false);
+          audioPlaybackCoordinator.deactivate(instanceId);
+          if (autoPlayNextRef.current) {
+            audioPlaybackCoordinator.playNext(instanceId);
+          }
+        };
+        utt.onerror = () => {
+          setTtsPlaying(false);
+          audioPlaybackCoordinator.deactivate(instanceId);
+        };
+        window.speechSynthesis.cancel();
+        window.speechSynthesis.speak(utt);
+        setTtsPlaying(true);
+      } else {
+        setTtsPlaying(true);
+      }
+      return;
+    }
+    const el = audioRef.current;
+    if (!el || !curSrc) return;
+    setAudioError(false);
+    el.playbackRate = speedRef.current;
+    void el.play().catch(() => {
+      setAudioError(true);
+      setPlaying(false);
+      audioPlaybackCoordinator.deactivate(instanceId);
+    });
+  }, [instanceId, voiceMemo]);
+
+  useEffect(() => {
+    return audioPlaybackCoordinator.register(instanceId, {
+      pause: pauseInstance,
+      play: startInstance,
+    });
+  }, [instanceId, pauseInstance, startInstance]);
 
   useEffect(() => {
     setAudioError(false);
@@ -425,32 +553,27 @@ export const AudioWaveformBubble: React.FC<AudioWaveformBubbleProps> = ({
           window.speechSynthesis.cancel();
         }
         setTtsPlaying(false);
+        audioPlaybackCoordinator.deactivate(instanceId);
         return;
       }
-      if (typeof window !== 'undefined' && 'speechSynthesis' in window && typeof SpeechSynthesisUtterance !== 'undefined') {
-        const utt = new SpeechSynthesisUtterance(transcript);
-        utt.rate = speed;
-        utt.onend = () => setTtsPlaying(false);
-        utt.onerror = () => setTtsPlaying(false);
-        window.speechSynthesis.cancel();
-        window.speechSynthesis.speak(utt);
-        setTtsPlaying(true);
-      } else {
-        setTtsPlaying(true);
-      }
+      audioPlaybackCoordinator.activate(instanceId);
+      startInstance();
       return;
     }
     const el = audioRef.current;
     if (!el || !src) return;
     setAudioError(false);
     if (el.paused) {
+      audioPlaybackCoordinator.activate(instanceId);
       el.playbackRate = speed;
       void el.play().catch(() => {
         setAudioError(true);
         setPlaying(false);
+        audioPlaybackCoordinator.deactivate(instanceId);
       });
     } else {
       el.pause();
+      audioPlaybackCoordinator.deactivate(instanceId);
     }
   };
 
@@ -458,11 +581,13 @@ export const AudioWaveformBubble: React.FC<AudioWaveformBubbleProps> = ({
     const el = audioRef.current;
     if (!el || !src) return;
     setAudioError(false);
+    audioPlaybackCoordinator.activate(instanceId);
     el.load();
     el.playbackRate = speed;
     void el.play().catch(() => {
       setAudioError(true);
       setPlaying(false);
+      audioPlaybackCoordinator.deactivate(instanceId);
     });
   };
 
@@ -530,17 +655,26 @@ export const AudioWaveformBubble: React.FC<AudioWaveformBubbleProps> = ({
               }}
               onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
               onPlay={() => {
+                audioPlaybackCoordinator.activate(instanceId);
                 setAudioError(false);
                 setPlaying(true);
               }}
-              onPause={() => setPlaying(false)}
+              onPause={() => {
+                setPlaying(false);
+                audioPlaybackCoordinator.deactivate(instanceId);
+              }}
               onError={() => {
                 setPlaying(false);
                 setAudioError(true);
+                audioPlaybackCoordinator.deactivate(instanceId);
               }}
               onEnded={() => {
                 setPlaying(false);
                 setCurrentTime(0);
+                audioPlaybackCoordinator.deactivate(instanceId);
+                if (autoPlayNextRef.current) {
+                  audioPlaybackCoordinator.playNext(instanceId);
+                }
               }}
             />
           )}
@@ -613,6 +747,24 @@ export const AudioWaveformBubble: React.FC<AudioWaveformBubbleProps> = ({
               </button>
             )}
           </div>
+
+          {effectivePlaying && (
+            <div className="mt-1 px-1 flex items-center justify-end">
+              <button
+                type="button"
+                data-testid="voice-memo-autoplay-toggle"
+                aria-pressed={autoPlayNext}
+                onClick={() => setAutoPlayNext((v) => !v)}
+                className={`h-5 px-2 rounded-full text-[10.5px] font-medium cursor-pointer transition ${
+                  autoPlayNext
+                    ? 'bg-[var(--rok-blue-accent)]/15 text-[var(--rok-blue-accent)]'
+                    : 'bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-muted)] hover:text-[var(--rok-text-primary)]'
+                }`}
+              >
+                {bi('连续播放下一条', 'Auto-play next', lang)}
+              </button>
+            </div>
+          )}
 
           {audioError && (
             <div
@@ -687,15 +839,26 @@ export const AudioWaveformBubble: React.FC<AudioWaveformBubbleProps> = ({
               if (Number.isFinite(d) && d > 0) setDuration(d);
             }}
             onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
-            onPlay={() => setPlaying(true)}
-            onPause={() => setPlaying(false)}
+            onPlay={() => {
+              audioPlaybackCoordinator.activate(instanceId);
+              setPlaying(true);
+            }}
+            onPause={() => {
+              setPlaying(false);
+              audioPlaybackCoordinator.deactivate(instanceId);
+            }}
             onError={() => {
               setPlaying(false);
               setAudioError(true);
+              audioPlaybackCoordinator.deactivate(instanceId);
             }}
             onEnded={() => {
               setPlaying(false);
               setCurrentTime(0);
+              audioPlaybackCoordinator.deactivate(instanceId);
+              if (autoPlayNextRef.current) {
+                audioPlaybackCoordinator.playNext(instanceId);
+              }
             }}
           />
         )}
@@ -737,6 +900,24 @@ export const AudioWaveformBubble: React.FC<AudioWaveformBubbleProps> = ({
             </span>
             <span className="truncate max-w-[115px] ml-2 font-sans">{name}</span>
           </div>
+          {effectivePlaying && (
+            <div className="mt-1 px-1 flex items-center justify-end">
+              <button
+                type="button"
+                data-testid="voice-memo-autoplay-toggle"
+                aria-pressed={autoPlayNext}
+                onClick={() => setAutoPlayNext((v) => !v)}
+                className={`h-5 px-2 rounded-full text-[10.5px] font-medium cursor-pointer transition ${
+                  autoPlayNext
+                    ? 'bg-[var(--rok-blue-accent)]/15 text-[var(--rok-blue-accent)]'
+                    : 'bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-muted)] hover:text-[var(--rok-text-primary)]'
+                }`}
+              >
+                {bi('连续播放下一条', 'Auto-play next', lang)}
+              </button>
+            </div>
+          )}
+
           {audioError && (
             <button
               type="button"

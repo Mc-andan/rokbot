@@ -1890,6 +1890,41 @@ class HostApiService(
         return arr.mapNotNull { runCatching { json.decodeFromJsonElement<ConnectorToolItem>(it) }.getOrNull() }
     }
 
+    suspend fun getBotToolPermissions(agentId: String): BotToolPermissions {
+        val raw = requestRaw(
+            "GET",
+            "/local/agents/${encodeSegment(agentId)}/tool-permissions",
+            null,
+            20L
+        )
+        return decodeBotToolPermissionsResponse(raw, agentId)
+            ?: BotToolPermissions(agentId = agentId)
+    }
+
+    suspend fun putBotToolPermissions(
+        agentId: String,
+        permissions: BotToolPermissions
+    ): BotToolPermissions {
+        val body = buildJsonObject {
+            put("agentId", agentId)
+            put("defaultLevel", permissions.defaultLevel)
+            putJsonObject("tools") {
+                permissions.tools.forEach { (k, v) -> put(k, v) }
+            }
+            putJsonObject("connectors") {
+                permissions.connectors.forEach { (k, v) -> put(k, v) }
+            }
+        }
+        val raw = requestRaw(
+            "PUT",
+            "/local/agents/${encodeSegment(agentId)}/tool-permissions",
+            body.toString(),
+            20L
+        )
+        return decodeBotToolPermissionsResponse(raw, agentId)
+            ?: permissions.copy(agentId = agentId)
+    }
+
     suspend fun setBotConnectorToolPermission(
         agentId: String,
         connectorId: String,
@@ -1903,10 +1938,18 @@ class HostApiService(
             put("toolName", toolName)
             put("permission", permission)
         }
-        return runCatching {
-            requestRaw("PUT", "/local/agents/${encodeSegment(agentId)}/tool-permissions", body.toString(), 20L)
-        }.isSuccess ||
-            runCatching { postJsonRaw("/local/mobile-rpc/SetRokBotMcpToolPermissions", body) }.isSuccess ||
+        val primary = runCatching {
+            val raw = requestRaw(
+                "PUT",
+                "/local/agents/${encodeSegment(agentId)}/tool-permissions",
+                body.toString(),
+                20L
+            )
+            val parsed = decodeBotToolPermissionsResponse(raw, agentId)
+            parsed != null || raw.isBlank()
+        }.getOrDefault(false)
+        if (primary) return true
+        return runCatching { postJsonRaw("/local/mobile-rpc/SetRokBotMcpToolPermissions", body) }.isSuccess ||
             runCatching {
                 rpcUnit("toggleMcpToolDisabled", buildJsonObject {
                     put("serverId", connectorId)
@@ -2201,6 +2244,38 @@ class HostApiService(
 
     suspend fun getWebhookLogs(id: String): List<WebhookDeliveryLog> {
         return getJson<WebhookLogsResponse>("/local/webhooks/${encodeSegment(id)}/logs").logs
+    }
+
+    // ---- Cross-device Agent Drafts ----
+
+    suspend fun getAgentDraft(agentId: String): AgentDraftResponse {
+        val raw = requestRaw("GET", "/local/agents/${encodeSegment(agentId)}/draft", null, 15L)
+        if (raw.isBlank()) return AgentDraftResponse(ok = true, agentId = agentId)
+        return json.decodeFromString<AgentDraftResponse>(raw)
+    }
+
+    suspend fun saveAgentDraft(
+        agentId: String,
+        text: String,
+        replyTo: String? = null
+    ): AgentDraftResponse {
+        val body = buildJsonObject {
+            put("text", text)
+            if (!replyTo.isNullOrBlank()) {
+                put("replyTo", replyTo)
+            } else {
+                put("replyTo", JsonNull)
+            }
+        }
+        val raw = requestRaw("PUT", "/local/agents/${encodeSegment(agentId)}/draft", body.toString(), 15L)
+        if (raw.isBlank()) return AgentDraftResponse(ok = true, agentId = agentId, text = text, replyTo = replyTo)
+        return json.decodeFromString<AgentDraftResponse>(raw)
+    }
+
+    suspend fun clearAgentDraft(agentId: String): Boolean {
+        return runCatching {
+            requestRaw("DELETE", "/local/agents/${encodeSegment(agentId)}/draft", null, 15L)
+        }.isSuccess
     }
 
     // ---- Wave 5 Deep Parity Endpoints ----
@@ -2808,4 +2883,18 @@ class HostApiService(
 
     private fun encodeSegment(value: String): String =
         URLEncoder.encode(value, StandardCharsets.UTF_8.name()).replace("+", "%20")
+
+    companion object {
+        fun decodeBotToolPermissionsResponse(
+            raw: String,
+            fallbackAgentId: String = ""
+        ): BotToolPermissions? {
+            if (raw.isBlank()) return null
+            return runCatching {
+                val parsed = HostEventDecoder.json.decodeFromString<BotToolPermissionsResponse>(raw)
+                if (!parsed.ok) return null
+                parsed.resolve(fallbackAgentId)
+            }.getOrNull()
+        }
+    }
 }

@@ -1185,6 +1185,7 @@ export class HostServer {
         const handledExt = await handleExtRoutes(req, res, url, auth, {
           db: this.db,
           auth: this.auth,
+          scheduler: this.scheduler,
           hotReloadConfig: (scope, changedAgentId) => this.hotReloadConfig(scope, changedAgentId),
         });
         if (handledExt) return;

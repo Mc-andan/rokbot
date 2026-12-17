@@ -26,6 +26,7 @@ import {
   Pencil,
   Pin,
   Plus,
+  RotateCw,
   Search,
   Settings,
   Square,
@@ -45,6 +46,7 @@ import {
   useRosterStore,
   type RosterGroupKey,
 } from '@/stores/roster-store';
+import { useOutboxStore } from '@/stores/outbox-store';
 import { useSessionStore } from '@/stores/session-store';
 import { useUiStore } from '@/stores/ui-store';
 import { api } from '@/transport';
@@ -237,6 +239,16 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
 
   const [newMenuOpen, setNewMenuOpen] = useState(false);
   const newMenuContainerRef = useRef<HTMLDivElement>(null);
+  const [outboxOpen, setOutboxOpen] = useState(false);
+  const outboxContainerRef = useRef<HTMLDivElement>(null);
+  const outboxItems = useOutboxStore((s) => s.items);
+  const failedOutboxItems = useMemo(
+    () =>
+      outboxItems.filter(
+        (item) => Boolean(item.permanentError) || item.attempts > 1 || Boolean(item.lastError),
+      ),
+    [outboxItems],
+  );
   const [filterOpen, setFilterOpen] = useState(false);
   const [menuAgent, setMenuAgent] = useState<{ agent: AgentSummary; x: number; y: number } | null>(
     null,
@@ -1075,6 +1087,108 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
               <AlertTriangle className="w-3.5 h-3.5" />
               <span>{trays.length}</span>
             </button>
+          )}
+          {failedOutboxItems.length > 0 && (
+            <div ref={outboxContainerRef} className="relative">
+              <button
+                type="button"
+                data-testid="sidebar-outbox-badge"
+                onClick={() => setOutboxOpen((v) => !v)}
+                aria-expanded={outboxOpen}
+                aria-label={bi('待重发失败消息', 'Failed outbox messages', lang)}
+                title={bi('待重发失败消息', 'Failed outbox messages', lang)}
+                className="rok-titlebar-no-drag h-7 px-2 rounded-full bg-[var(--rok-danger)]/14 hover:bg-[var(--rok-danger)]/22 text-[var(--rok-danger)] flex items-center gap-1 text-[11px] font-semibold transition cursor-pointer"
+              >
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                <span className="tabular-nums">{failedOutboxItems.length}</span>
+              </button>
+              {outboxOpen && (
+                <div
+                  data-testid="sidebar-outbox-popover"
+                  className="rok-pop-glass rok-popover-spring absolute left-0 top-9 w-72 rounded-[16px] p-2.5 z-50 bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] shadow-[var(--rok-shadow-popover)] space-y-2"
+                >
+                  <div className="flex items-center justify-between gap-2 px-1">
+                    <span className="text-[11.5px] font-semibold text-[var(--rok-text-primary)]">
+                      {bi(
+                        `发送失败 (${failedOutboxItems.length})`,
+                        `Failed Sends (${failedOutboxItems.length})`,
+                        lang,
+                      )}
+                    </span>
+                    <button
+                      type="button"
+                      data-testid="sidebar-outbox-retry-all"
+                      onClick={() => {
+                        void (async () => {
+                          for (const it of failedOutboxItems) {
+                            await useOutboxStore.getState().retryItem(it.id, true);
+                          }
+                          if (useOutboxStore.getState().items.length === 0) {
+                            setOutboxOpen(false);
+                          }
+                        })();
+                      }}
+                      className="h-6 px-2.5 rounded-full bg-[var(--rok-blue-accent)]/12 hover:bg-[var(--rok-blue-accent)]/20 text-[var(--rok-blue-accent)] text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <RotateCw className="w-3 h-3" />
+                      <span>{bi('全部重试', 'Retry All', lang)}</span>
+                    </button>
+                  </div>
+                  <div className="max-h-60 overflow-y-auto divide-y divide-[var(--rok-border-subtle)]">
+                    {failedOutboxItems.map((item) => {
+                      const targetBot = agentMap.get(item.agentId);
+                      return (
+                        <div
+                          key={item.id}
+                          data-testid={`sidebar-outbox-item-${item.id}`}
+                          className="py-2 px-1 space-y-1.5"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => {
+                              selectAgent(item.agentId);
+                              setOutboxOpen(false);
+                            }}
+                            className="w-full text-left cursor-pointer hover:opacity-80"
+                          >
+                            <div className="text-[12px] font-semibold text-[var(--rok-text-primary)] truncate">
+                              {targetBot?.name || item.agentId}
+                            </div>
+                            <div className="text-[11.5px] text-[var(--rok-text-secondary)] truncate">
+                              {item.prompt || bi('[附件]', '[Attachment]', lang)}
+                            </div>
+                            {item.lastError && (
+                              <div className="text-[10.5px] text-[var(--rok-danger)] truncate">
+                                {item.lastError}
+                              </div>
+                            )}
+                          </button>
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              data-testid={`sidebar-outbox-retry-${item.id}`}
+                              onClick={() => void useOutboxStore.getState().retryItem(item.id, true)}
+                              className="h-6 px-2 rounded-full bg-[var(--rok-bg-surface-2)] hover:bg-[var(--rok-border)] text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <RotateCw className="w-2.5 h-2.5" />
+                              <span>{bi('重试', 'Retry', lang)}</span>
+                            </button>
+                            <button
+                              type="button"
+                              data-testid={`sidebar-outbox-discard-${item.id}`}
+                              onClick={() => useOutboxStore.getState().discardItem(item.id)}
+                              className="h-6 px-2 rounded-full hover:bg-[var(--rok-danger)]/12 text-[var(--rok-danger)] text-[11px] font-medium cursor-pointer"
+                            >
+                              {bi('丢弃', 'Discard', lang)}
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
           )}
         </div>
 

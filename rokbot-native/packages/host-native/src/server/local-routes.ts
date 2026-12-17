@@ -1594,6 +1594,16 @@ export async function handleLocalRoute(
       )
       .run(id, agentId, auth.user.id, title, html, sourceTsx, publishedAtMs, vis, token, now, now);
     const created = deps.db.db.prepare('SELECT * FROM canvases WHERE id = ?').get(id) as Record<string, unknown>;
+    const ag = deps.db.getAgentRecord(agentId);
+    deps.bus.publish(
+      'task-progress',
+      {
+        agentId,
+        snapshot: deps.db.getAgentProgressSnapshot(agentId),
+        canvasUpdated: { id, title, version: 1, visibility: vis, updatedAtMs: now },
+      },
+      { ownerUserId: ag?.ownerUserId ?? auth.user.id, agentId },
+    );
     sendJson(res, 201, { ok: true, canvas: mapCanvasRow(created) });
     return true;
   }
@@ -1605,6 +1615,25 @@ export async function handleLocalRoute(
     const row = deps.db.db.prepare('SELECT * FROM canvases WHERE id = ?').get(canvasId) as Record<string, unknown> | undefined;
     if (!row) throw notFound('canvas not found');
     deps.auth.assertAgentAccess(auth, String(row.agent_id));
+    const emitCanvasUpdate = (updatedRow: Record<string, unknown>) => {
+      const targetAgentId = String(updatedRow.agent_id);
+      const ag = deps.db.getAgentRecord(targetAgentId);
+      deps.bus.publish(
+        'task-progress',
+        {
+          agentId: targetAgentId,
+          snapshot: deps.db.getAgentProgressSnapshot(targetAgentId),
+          canvasUpdated: {
+            id: String(updatedRow.id),
+            title: String(updatedRow.title ?? 'Canvas'),
+            version: Number(updatedRow.version ?? 1),
+            visibility: String(updatedRow.visibility ?? 'private'),
+            updatedAtMs: Number(updatedRow.updated_at_ms ?? Date.now()),
+          },
+        },
+        { ownerUserId: ag?.ownerUserId ?? auth.user.id, agentId: targetAgentId },
+      );
+    };
 
     if (!sub && method === 'GET') {
       sendJson(res, 200, { canvas: mapCanvasRow(row) });
@@ -1630,6 +1659,7 @@ export async function handleLocalRoute(
         .prepare('UPDATE canvases SET title = ?, html = ?, source_tsx = ?, version = COALESCE(version, 1) + 1, updated_at_ms = ? WHERE id = ?')
         .run(nextTitle, nextHtml, nextSourceTsx, Date.now(), canvasId);
       const updated = deps.db.db.prepare('SELECT * FROM canvases WHERE id = ?').get(canvasId) as Record<string, unknown>;
+      emitCanvasUpdate(updated);
       sendJson(res, 200, { ok: true, canvas: mapCanvasRow(updated) });
       return true;
     }
@@ -1652,6 +1682,7 @@ export async function handleLocalRoute(
         .prepare('UPDATE canvases SET visibility = ?, public_token = ?, published_at_ms = ?, updated_at_ms = ? WHERE id = ?')
         .run(vis, token, pubAt, Date.now(), canvasId);
       const updated = deps.db.db.prepare('SELECT * FROM canvases WHERE id = ?').get(canvasId) as Record<string, unknown>;
+      emitCanvasUpdate(updated);
       sendJson(res, 200, { canvas: mapCanvasRow(updated) });
       return true;
     }
@@ -1666,6 +1697,7 @@ export async function handleLocalRoute(
         .prepare("UPDATE canvases SET visibility = 'public', public_token = ?, published_at_ms = COALESCE(published_at_ms, ?), updated_at_ms = ? WHERE id = ?")
         .run(token, now, now, canvasId);
       const updated = deps.db.db.prepare('SELECT * FROM canvases WHERE id = ?').get(canvasId) as Record<string, unknown>;
+      emitCanvasUpdate(updated);
       sendJson(res, 200, { canvas: mapCanvasRow(updated) });
       return true;
     }
@@ -2872,7 +2904,7 @@ export async function handleLocalRoute(
     return true;
   }
 
-  const agentSubMatch = /^\/local\/agents\/([^/]+)(\/model|\/memory|\/tool-permissions|\/voice-nudge|\/proactive(?:\/test)?)?$/.exec(pathname);
+  const agentSubMatch = /^\/local\/agents\/([^/]+)(\/model|\/memory|\/tool-permissions|\/voice-nudge|\/draft|\/proactive(?:\/test)?)?$/.exec(pathname);
   if (agentSubMatch) {
     const agentId = decodeURIComponent(agentSubMatch[1]!);
     const sub = agentSubMatch[2] ?? '';
@@ -3028,6 +3060,59 @@ export async function handleLocalRoute(
             body as Parameters<ConnectorsManager['setBotToolPermissions']>[1],
           ),
         );
+        return true;
+      }
+    }
+
+    if (sub === '/draft') {
+      const draftScope = `draft:${auth.user.id}:${agentId}`;
+      if (method === 'GET') {
+        const draft = deps.db.getJsonScope<{ text?: string; replyTo?: string | null; updatedAtMs?: number }>(
+          draftScope,
+          { text: '', replyTo: null, updatedAtMs: 0 },
+        );
+        sendJson(res, 200, {
+          ok: true,
+          agentId,
+          text: draft.text ?? '',
+          replyTo: draft.replyTo ?? null,
+          updatedAtMs: draft.updatedAtMs ?? 0,
+        });
+        return true;
+      }
+      if (method === 'PUT') {
+        const body = (await readJson(req, 128 * 1024)) as Record<string, unknown>;
+        if (typeof body.text !== 'string') {
+          throw badRequest('text must be a string');
+        }
+        if (Buffer.byteLength(body.text, 'utf8') > 64 * 1024) {
+          throw badRequest('draft text exceeds 64 KB');
+        }
+        if (body.replyTo !== undefined && body.replyTo !== null && typeof body.replyTo !== 'string') {
+          throw badRequest('replyTo must be a string or null');
+        }
+        const replyTo =
+          typeof body.replyTo === 'string' && body.replyTo.trim()
+            ? body.replyTo.trim().slice(0, 256)
+            : null;
+        const draft = {
+          agentId,
+          text: body.text,
+          replyTo,
+          updatedAtMs: Date.now(),
+        };
+        deps.db.setJsonScope(draftScope, draft);
+        sendJson(res, 200, { ok: true, draft });
+        return true;
+      }
+      if (method === 'DELETE') {
+        deps.db.setJsonScope(draftScope, {
+          agentId,
+          text: '',
+          replyTo: null,
+          updatedAtMs: Date.now(),
+        });
+        sendJson(res, 200, { ok: true, agentId });
         return true;
       }
     }
@@ -3466,6 +3551,13 @@ export async function handleLocalRoute(
         agentId,
         body as Parameters<ConnectorsManager['setBotToolPermissions']>[1],
       );
+      sendJson(res, 200, { ok: true, permissions });
+      return true;
+    }
+    if (rpcMethod === 'GetRokBotMcpToolPermissions' || rpcMethod === 'GetGrokBotMcpToolPermissions') {
+      const agentId = typeof body.agentId === 'string' && body.agentId.trim() ? body.agentId.trim() : 'main';
+      deps.auth.assertAgentAccess(auth, agentId);
+      const permissions = deps.connectors.getBotToolPermissions(agentId);
       sendJson(res, 200, { ok: true, permissions });
       return true;
     }

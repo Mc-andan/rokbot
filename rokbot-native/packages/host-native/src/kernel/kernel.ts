@@ -353,6 +353,19 @@ export class AgentKernel {
             );
           }
         },
+        onCanvasUpdated: ({ agentId, userId, canvasId, title, version, visibility, updatedAtMs }) => {
+          const ag = this.db.getAgentRecord(agentId);
+          const ownerUserId = ag?.ownerUserId ?? userId;
+          this.bus.publish(
+            'task-progress',
+            {
+              agentId,
+              snapshot: this.db.getAgentProgressSnapshot(agentId),
+              canvasUpdated: { id: canvasId, title, version, visibility, updatedAtMs },
+            },
+            { ownerUserId, agentId },
+          );
+        },
       },
     );
     this.db.onTaskCompleted = (agentId, task) => {

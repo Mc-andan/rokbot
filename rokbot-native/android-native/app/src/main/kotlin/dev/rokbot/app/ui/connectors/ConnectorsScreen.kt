@@ -1,8 +1,11 @@
 package dev.rokbot.app.ui.connectors
 
 import android.widget.Toast
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -26,6 +29,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.rokbot.app.NativeActivityLauncher
 import dev.rokbot.app.data.model.AgentSummary
+import dev.rokbot.app.data.model.BotToolPermissions
 import dev.rokbot.app.data.model.ConnectorAccount
 import dev.rokbot.app.data.model.ConnectorInfo
 import dev.rokbot.app.data.model.CuaDriverStatus
@@ -96,6 +100,15 @@ internal sealed interface UnifiedSheetTarget {
 /**
  * Unified Plugins & Connectors entry point. Signature preserved for `MainActivity` & `SettingsSubpages`.
  */
+private val BUILTIN_POLICY_TOOLS: List<Pair<String, String>> = listOf(
+    "exec" to "Shell exec",
+    "box_exec" to "Box exec",
+    "box_screenshot" to "Box screenshot",
+    "cua_click" to "CUA click",
+    "cua_type" to "CUA type",
+    "http_request" to "HTTP request"
+)
+
 @Composable
 fun ConnectorsScreen(
     repository: ChatRepository,
@@ -103,12 +116,348 @@ fun ConnectorsScreen(
     onBack: () -> Unit,
     onOpenComputers: (() -> Unit)? = null
 ) {
-    UnifiedMarketplaceScreen(
-        repository = repository,
-        initialAgentId = initialAgentId,
-        onBack = onBack,
-        onOpenComputers = onOpenComputers
-    )
+    val homeState by repository.homeState.collectAsState()
+    val agents = homeState.agents
+    val showPolicyDock = !initialAgentId.isNullOrBlank() || agents.isNotEmpty()
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .then(if (showPolicyDock) Modifier.consumeWindowInsets(WindowInsets.navigationBars) else Modifier)
+        ) {
+            UnifiedMarketplaceScreen(
+                repository = repository,
+                initialAgentId = initialAgentId,
+                onBack = onBack,
+                onOpenComputers = onOpenComputers
+            )
+        }
+        if (showPolicyDock) {
+            BotToolPolicyDock(
+                repository = repository,
+                agents = agents,
+                initialAgentId = initialAgentId
+            )
+        }
+    }
+}
+
+@Composable
+private fun BotToolPolicyDock(
+    repository: ChatRepository,
+    agents: List<AgentSummary>,
+    initialAgentId: String?
+) {
+    val colors = RokBotPalette
+    val isZh = LocalIsChinese.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val haptics = rememberRokBotHaptics()
+
+    var expanded by remember(initialAgentId) { mutableStateOf(!initialAgentId.isNullOrBlank()) }
+    var selectedBotId by remember(initialAgentId, agents) {
+        mutableStateOf(
+            initialAgentId?.takeIf { it.isNotBlank() }
+                ?: agents.firstOrNull()?.id.orEmpty()
+        )
+    }
+    var policy by remember(selectedBotId) {
+        mutableStateOf(BotToolPermissions(agentId = selectedBotId))
+    }
+    var connectors by remember { mutableStateOf<List<ConnectorInfo>>(emptyList()) }
+    var loading by remember { mutableStateOf(false) }
+    var saving by remember { mutableStateOf(false) }
+    var statusText by remember { mutableStateOf<String?>(null) }
+
+    fun loadPolicyAndConnectors(agentId: String) {
+        if (agentId.isBlank()) return
+        scope.launch {
+            loading = true
+            statusText = null
+            val permsRes = runCatching { repository.api.getBotToolPermissions(agentId) }
+            val connRes = runCatching { repository.api.listConnectorsStrict(context) }
+            permsRes.onSuccess { policy = it }
+            connRes.onSuccess { connectors = it.filter { c -> c.installed } }
+            loading = false
+        }
+    }
+
+    LaunchedEffect(selectedBotId, expanded) {
+        if (expanded && selectedBotId.isNotBlank()) {
+            loadPolicyAndConnectors(selectedBotId)
+        }
+    }
+
+    fun persistPolicy(next: BotToolPermissions, label: String) {
+        if (selectedBotId.isBlank() || saving) return
+        val previous = policy
+        policy = next
+        saving = true
+        haptics.tick()
+        scope.launch {
+            val saved = runCatching { repository.api.putBotToolPermissions(selectedBotId, next) }
+            saving = false
+            saved.onSuccess {
+                policy = it
+                statusText = label
+            }.onFailure { err ->
+                policy = previous
+                statusText = err.message ?: if (isZh) "策略保存失败" else "Failed to save policy"
+            }
+        }
+    }
+
+    val activeAgentName = agents.firstOrNull { it.id == selectedBotId }?.name
+        ?: selectedBotId.ifBlank { tr("选择 Bot", "Select Bot") }
+
+    Surface(
+        color = colors.bgCard,
+        tonalElevation = 0.dp,
+        shadowElevation = 4.dp,
+        border = BorderStroke(0.5.dp, colors.borderSubtle),
+        modifier = Modifier
+            .fillMaxWidth()
+            .animateContentSize()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable {
+                        haptics.tick()
+                        expanded = !expanded
+                    },
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Security,
+                    contentDescription = null,
+                    tint = colors.blueAccent,
+                    modifier = Modifier.size(18.dp)
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = tr("Bot 工具策略", "Bot Tool Policy"),
+                        color = colors.textPrimary,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = "$activeAgentName · ${tr("默认", "Default")}: ${policy.defaultLevel.uppercase()}",
+                        color = colors.textSecondary,
+                        fontSize = 11.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                if (loading || saving) {
+                    CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                }
+                Icon(
+                    imageVector = if (expanded) Icons.Rounded.ExpandMore else Icons.Rounded.ExpandLess,
+                    contentDescription = null,
+                    tint = colors.textMuted,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+
+            AnimatedVisibility(visible = expanded) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 310.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    if (agents.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            agents.forEach { bot ->
+                                FilterChip(
+                                    selected = bot.id == selectedBotId,
+                                    onClick = {
+                                        haptics.tick()
+                                        selectedBotId = bot.id
+                                    },
+                                    label = { Text(bot.name, fontSize = 12.sp, maxLines = 1) },
+                                    shape = RoundedCornerShape(RokBotRadius.pill)
+                                )
+                            }
+                        }
+                    }
+
+                    // Default Policy row
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            text = tr("默认策略", "Default Policy"),
+                            color = colors.textSecondary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                        PermissionLevelPillRow(
+                            current = policy.defaultLevel,
+                            onSelect = { level ->
+                                persistPolicy(
+                                    policy.copy(defaultLevel = level),
+                                    if (isZh) "默认策略：$level" else "Default Policy: $level"
+                                )
+                            }
+                        )
+                    }
+
+                    // Per-connector overrides
+                    if (connectors.isNotEmpty()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = tr("连接器权限覆盖", "Connector Overrides"),
+                                color = colors.textSecondary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                            connectors.forEach { conn ->
+                                val current = policy.connectors[conn.id] ?: "default"
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = conn.name.ifBlank { conn.id },
+                                        color = colors.textPrimary,
+                                        fontSize = 12.5.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f).padding(end = 8.dp)
+                                    )
+                                    PermissionLevelPillRow(
+                                        current = current,
+                                        includeDefault = true,
+                                        onSelect = { level ->
+                                            val updated = policy.connectors.toMutableMap()
+                                            if (level == "default") updated.remove(conn.id) else updated[conn.id] = level
+                                            persistPolicy(
+                                                policy.copy(connectors = updated),
+                                                "${conn.name.ifBlank { conn.id }} · $level"
+                                            )
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Key built-in & CUA tool overrides
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = tr("内置与桌面工具策略", "Built-in & CUA Tool Overrides"),
+                            color = colors.textSecondary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                        BUILTIN_POLICY_TOOLS.forEach { (toolId, label) ->
+                            val current = policy.tools[toolId] ?: "default"
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                    Text(
+                                        text = toolId,
+                                        color = colors.textPrimary,
+                                        fontSize = 12.sp,
+                                        fontFamily = FontFamily.Monospace,
+                                        maxLines = 1
+                                    )
+                                    Text(
+                                        text = label,
+                                        color = colors.textMuted,
+                                        fontSize = 10.5.sp,
+                                        maxLines = 1
+                                    )
+                                }
+                                PermissionLevelPillRow(
+                                    current = current,
+                                    includeDefault = true,
+                                    onSelect = { level ->
+                                        val updated = policy.tools.toMutableMap()
+                                        if (level == "default") updated.remove(toolId) else updated[toolId] = level
+                                        persistPolicy(
+                                            policy.copy(tools = updated),
+                                            "$toolId · $level"
+                                        )
+                                    }
+                                )
+                            }
+                        }
+                    }
+
+                    if (!statusText.isNullOrBlank()) {
+                        Text(
+                            text = statusText.orEmpty(),
+                            color = colors.blueAccent,
+                            fontSize = 11.5.sp
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PermissionLevelPillRow(
+    current: String,
+    includeDefault: Boolean = false,
+    onSelect: (String) -> Unit
+) {
+    val colors = RokBotPalette
+    val options = buildList {
+        if (includeDefault) add("default" to tr("默认", "Default"))
+        add("allow" to tr("允许", "Allow"))
+        add("ask" to tr("询问", "Ask"))
+        add("deny" to tr("禁止", "Deny"))
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+        options.forEach { (key, label) ->
+            val selected = current.equals(key, ignoreCase = true)
+            Surface(
+                onClick = { onSelect(key) },
+                shape = RoundedCornerShape(RokBotRadius.pill),
+                color = when {
+                    selected && key == "deny" -> colors.danger.copy(alpha = 0.18f)
+                    selected && key == "allow" -> colors.accent
+                    selected -> colors.blueAccent.copy(alpha = 0.18f)
+                    else -> colors.bgSurface2
+                }
+            ) {
+                Text(
+                    text = label,
+                    color = when {
+                        selected && key == "deny" -> colors.danger
+                        selected && key == "allow" -> colors.accentText
+                        selected -> colors.blueAccent
+                        else -> colors.textSecondary
+                    },
+                    fontSize = 11.sp,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                )
+            }
+        }
+    }
 }
 
 @Composable
@@ -349,6 +698,22 @@ private fun ConnectorDetailSheetContent(
     var tools by remember(connector) { mutableStateOf(connector.tools) }
     var selectedBotId by remember { mutableStateOf(initialAgentId ?: agents.firstOrNull()?.id.orEmpty()) }
     val permState = remember(connector.id, selectedBotId) { mutableStateMapOf<String, String>() }
+
+    LaunchedEffect(selectedBotId, connector.id) {
+        if (selectedBotId.isNotBlank()) {
+            runCatching { repository.api.getBotToolPermissions(selectedBotId) }
+                .onSuccess { perms ->
+                    connector.tools.forEach { t ->
+                        val resolved = perms.tools[t.name]
+                            ?: perms.tools["${connector.id}:${t.name}"]
+                            ?: perms.connectors[connector.id]
+                        if (!resolved.isNullOrBlank()) {
+                            permState[t.name] = resolved
+                        }
+                    }
+                }
+        }
+    }
 
     var accounts by remember(connector) { mutableStateOf(connector.accounts) }
     var accountsLoading by remember { mutableStateOf(false) }

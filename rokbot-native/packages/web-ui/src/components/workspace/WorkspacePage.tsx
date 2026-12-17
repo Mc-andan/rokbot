@@ -192,6 +192,7 @@ export const WorkspacePage: React.FC = () => {
       else if (cmd === 'new-group') setNewGroupOpen(true);
       else if (cmd === 'search') setSearchOpen(true);
       else if (cmd === 'settings') openSettings('account');
+      else if (cmd === 'shortcuts') setShortcutsOpen(true);
       else if (cmd === 'toggle-right-panel') toggleRightPanel();
       else if (cmd === 'open-host-admin') {
         void openHostAdminUrl(activeAccount?.gatewayUrl);

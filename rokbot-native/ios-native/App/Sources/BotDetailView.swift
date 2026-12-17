@@ -771,7 +771,7 @@ struct BotDetailView: View {
             }
         }
         .sheet(isPresented: $showRoutinesSheet) {
-            RoutinesSheet(vm: vm)
+            RoutinesSheet(vm: vm, session: session)
         }
         .sheet(isPresented: $showLibrarySheet) {
             LibraryFilesSheet(vm: vm, http: session.http)
@@ -2521,6 +2521,7 @@ private func routineTriggerType(for item: JSONValue) -> String {
 
 private struct RoutinesSheet: View {
     @Bindable var vm: BotDetailViewModel
+    let session: AppSessionViewModel
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var scheme
     @State private var showEditor = false
@@ -2592,7 +2593,7 @@ private struct RoutinesSheet: View {
             .navigationTitle(L10n.t("例行任务", "Routines"))
             .navigationBarTitleDisplayMode(.inline)
             .navigationDestination(for: String.self) { routineId in
-                RoutineDetailView(vm: vm, routineId: routineId)
+                RoutineDetailView(vm: vm, session: session, routineId: routineId)
                     .enableInteractivePopGesture()
             }
             .toolbar {
@@ -2621,6 +2622,7 @@ private struct RoutinesSheet: View {
 
 private struct RoutineDetailView: View {
     @Bindable var vm: BotDetailViewModel
+    let session: AppSessionViewModel
     let routineId: String
 
     @Environment(\.dismiss) private var dismiss
@@ -2635,6 +2637,16 @@ private struct RoutineDetailView: View {
     @State private var showDeleteConfirm: Bool = false
     @State private var copiedField: String? = nil
     @State private var expandedRunIds: Set<String> = []
+    @State private var isTestingWebhook: Bool = false
+    @State private var webhookTestResult: (ok: Bool, statusCode: Int?, latencyMs: Int?, message: String)? = nil
+    @State private var showDeliveryLogs: Bool = false
+    @State private var deliveryLogs: [WebhookDeliveryLog] = []
+    @State private var isLoadingLogs: Bool = false
+    @State private var expandedLogIds: Set<String> = []
+
+    private var webhookId: String {
+        credential?["webhookId"]?.text ?? credential?["id"]?.text ?? ""
+    }
 
     private var item: JSONValue? {
         vm.automations.first(where: { $0["id"]?.text == routineId })
@@ -2834,6 +2846,136 @@ private struct RoutineDetailView: View {
                     .font(.system(size: 12.5))
                     .foregroundStyle(p.textSecondary)
                     .padding(.horizontal, 4)
+
+                    if !webhookId.isEmpty {
+                        VStack(alignment: .leading, spacing: 10) {
+                            HStack(spacing: 10) {
+                                Button {
+                                    RokBotHaptics.tick()
+                                    Task { await runWebhookTest() }
+                                } label: {
+                                    HStack(spacing: 6) {
+                                        if isTestingWebhook {
+                                            ProgressView().scaleEffect(0.75)
+                                        } else {
+                                            Image(systemName: "antenna.radiowaves.left.and.right")
+                                                .font(.system(size: 13, weight: .semibold))
+                                        }
+                                        Text(isTestingWebhook ? L10n.t("正在测试…", "Testing…") : L10n.t("测试 Webhook", "Test Webhook"))
+                                            .font(.system(size: 13.5, weight: .semibold))
+                                    }
+                                    .foregroundStyle(p.blueAccent)
+                                    .padding(.horizontal, 14)
+                                    .frame(height: 36)
+                                    .background(p.blueAccent.opacity(0.12))
+                                    .clipShape(Capsule())
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(isTestingWebhook)
+
+                                Button {
+                                    RokBotHaptics.tick()
+                                    withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) {
+                                        showDeliveryLogs.toggle()
+                                    }
+                                    if showDeliveryLogs {
+                                        Task { await loadWebhookDeliveryLogs() }
+                                    }
+                                } label: {
+                                    HStack(spacing: 5) {
+                                        Image(systemName: "list.bullet.rectangle")
+                                            .font(.system(size: 12.5, weight: .semibold))
+                                        Text(L10n.t("投递日志", "Delivery Logs"))
+                                            .font(.system(size: 13.5, weight: .semibold))
+                                        Image(systemName: "chevron.down")
+                                            .font(.system(size: 10.5, weight: .semibold))
+                                            .rotationEffect(.degrees(showDeliveryLogs ? 180 : 0))
+                                    }
+                                    .foregroundStyle(p.textPrimary)
+                                    .padding(.horizontal, 14)
+                                    .frame(height: 36)
+                                    .background(p.bgSurface2)
+                                    .clipShape(Capsule())
+                                    .overlay(Capsule().stroke(p.borderSubtle, lineWidth: 0.75))
+                                }
+                                .buttonStyle(.plain)
+
+                                Spacer()
+                            }
+
+                            if let res = webhookTestResult {
+                                HStack(spacing: 8) {
+                                    Image(systemName: res.ok ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                                        .font(.system(size: 14))
+                                        .foregroundStyle(res.ok ? p.success : p.danger)
+                                    if let code = res.statusCode {
+                                        Text("HTTP \(code)")
+                                            .font(.system(size: 11.5, weight: .bold, design: .monospaced))
+                                            .foregroundStyle(res.ok ? p.success : p.danger)
+                                    }
+                                    if let ms = res.latencyMs {
+                                        Text("\(ms) ms")
+                                            .font(.system(size: 11.5, design: .monospaced))
+                                            .foregroundStyle(p.textMuted)
+                                    }
+                                    Text(res.message)
+                                        .font(.system(size: 12.5))
+                                        .foregroundStyle(p.textPrimary)
+                                        .lineLimit(2)
+                                    Spacer()
+                                }
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 9)
+                                .background((res.ok ? p.success : p.danger).opacity(0.10))
+                                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            }
+
+                            if showDeliveryLogs {
+                                RokBotCardGroup {
+                                    VStack(spacing: 0) {
+                                        HStack {
+                                            Text(L10n.t("最近投递记录", "Recent Deliveries"))
+                                                .font(.system(size: 12.5, weight: .semibold))
+                                                .foregroundStyle(p.textSecondary)
+                                            Spacer()
+                                            if isLoadingLogs {
+                                                ProgressView().scaleEffect(0.75)
+                                            } else {
+                                                Button {
+                                                    RokBotHaptics.tick()
+                                                    Task { await loadWebhookDeliveryLogs() }
+                                                } label: {
+                                                    Label(L10n.t("刷新", "Refresh"), systemImage: "arrow.clockwise")
+                                                        .font(.system(size: 12, weight: .semibold))
+                                                        .foregroundStyle(p.blueAccent)
+                                                }
+                                                .buttonStyle(.plain)
+                                            }
+                                        }
+                                        .padding(.horizontal, 14)
+                                        .padding(.vertical, 10)
+
+                                        RokBotDivider()
+
+                                        if deliveryLogs.isEmpty {
+                                            Text(isLoadingLogs
+                                                 ? L10n.t("正在加载日志…", "Loading delivery logs…")
+                                                 : L10n.t("暂无投递日志", "No webhook deliveries yet"))
+                                                .font(.system(size: 13))
+                                                .foregroundStyle(p.textSecondary)
+                                                .frame(maxWidth: .infinity, alignment: .leading)
+                                                .padding(14)
+                                        } else {
+                                            ForEach(Array(deliveryLogs.prefix(15).enumerated()), id: \.element.id) { idx, log in
+                                                if idx > 0 { RokBotDivider() }
+                                                webhookLogRow(log, palette: p)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
 
                 // Action Bar: 暂停/恢复 · 测试 · 编辑 · 删除
@@ -3164,8 +3306,106 @@ private struct RoutineDetailView: View {
         defer { isLoadingCred = false }
         do {
             credential = try await vm.fetchAutomationWebhookCredential(automationId: routineId)
+            if !webhookId.isEmpty {
+                await loadWebhookDeliveryLogs()
+            }
         } catch {
             credError = error.localizedDescription
+        }
+    }
+
+    private func runWebhookTest() async {
+        guard !webhookId.isEmpty, !isTestingWebhook else { return }
+        isTestingWebhook = true
+        defer { isTestingWebhook = false }
+        do {
+            let delivery = try await session.http.testWebhook(id: webhookId)
+            let code = delivery?.statusCode ?? 200
+            let isOk = (200...299).contains(code) && (delivery?.error?.isEmpty ?? true)
+            webhookTestResult = (
+                ok: isOk,
+                statusCode: code,
+                latencyMs: delivery?.latencyMs,
+                message: delivery?.error ?? (isOk ? L10n.t("Webhook 测试成功", "Webhook delivered") : L10n.t("投递失败", "Delivery failed"))
+            )
+            if isOk { RokBotHaptics.confirm() } else { RokBotHaptics.reject() }
+            await loadWebhookDeliveryLogs()
+        } catch let err as RokBotError {
+            RokBotHaptics.reject()
+            webhookTestResult = (ok: false, statusCode: err.statusCode, latencyMs: nil, message: err.localizedDescription)
+            await loadWebhookDeliveryLogs()
+        } catch {
+            RokBotHaptics.reject()
+            webhookTestResult = (ok: false, statusCode: nil, latencyMs: nil, message: error.localizedDescription)
+        }
+    }
+
+    private func loadWebhookDeliveryLogs() async {
+        guard !webhookId.isEmpty else { return }
+        isLoadingLogs = true
+        defer { isLoadingLogs = false }
+        if let fetched = try? await session.http.getWebhookLogs(id: webhookId) {
+            deliveryLogs = fetched
+        }
+    }
+
+    @ViewBuilder
+    private func webhookLogRow(_ log: WebhookDeliveryLog, palette p: RokBotPalette) -> some View {
+        let isExp = expandedLogIds.contains(log.id)
+        let isOk = log.ok || (200...299).contains(log.statusCode)
+        let statusTint = isOk ? p.success : p.danger
+        let timeLabel = log.receivedAtMs > 0
+            ? Date(timeIntervalSince1970: log.receivedAtMs / 1000).formatted(date: .omitted, time: .shortened)
+            : ""
+
+        VStack(alignment: .leading, spacing: 0) {
+            Button {
+                RokBotHaptics.tick()
+                if isExp {
+                    expandedLogIds.remove(log.id)
+                } else {
+                    expandedLogIds.insert(log.id)
+                }
+            } label: {
+                HStack(spacing: 8) {
+                    Text("HTTP \(log.statusCode)")
+                        .font(.system(size: 11, weight: .bold, design: .monospaced))
+                        .foregroundStyle(statusTint)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(statusTint.opacity(0.12))
+                        .clipShape(Capsule())
+                    if let ms = log.latencyMs, ms > 0 {
+                        Text("\(ms) ms")
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(p.textMuted)
+                    }
+                    Text(log.error ?? (isOk ? "OK" : L10n.t("失败", "Error")))
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(p.textPrimary)
+                        .lineLimit(1)
+                    Spacer()
+                    if !timeLabel.isEmpty {
+                        Text(timeLabel)
+                            .font(.system(size: 11))
+                            .foregroundStyle(p.textMuted)
+                    }
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if isExp, let preview = log.payloadJson, !preview.isEmpty {
+                Text(preview)
+                    .font(.system(size: 11.5, design: .monospaced))
+                    .foregroundStyle(p.textSecondary)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(10)
+                    .background(p.bgSurface2.opacity(0.6))
+            }
         }
     }
 }

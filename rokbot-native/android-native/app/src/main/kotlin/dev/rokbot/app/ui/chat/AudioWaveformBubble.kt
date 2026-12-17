@@ -60,7 +60,105 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.LinkedHashMap
 import kotlin.math.abs
+
+internal object AudioBubbleCoordinator {
+    private data class Entry(
+        val onStart: () -> Unit,
+        val onPause: () -> Unit
+    )
+
+    private val lock = Any()
+    private val entries = LinkedHashMap<String, Entry>()
+    private var activeKey: String? = null
+    private val _autoAdvanceEnabled = MutableStateFlow(false)
+    val autoAdvanceEnabled: StateFlow<Boolean> = _autoAdvanceEnabled.asStateFlow()
+    private val _activeMemoKey = MutableStateFlow<String?>(null)
+    val activeMemoKey: StateFlow<String?> = _activeMemoKey.asStateFlow()
+
+    fun register(memoKey: String, onStart: () -> Unit, onPause: () -> Unit) {
+        synchronized(lock) {
+            entries[memoKey] = Entry(onStart = onStart, onPause = onPause)
+        }
+    }
+
+    fun unregister(memoKey: String) {
+        synchronized(lock) {
+            entries.remove(memoKey)
+            if (activeKey == memoKey) {
+                activeKey = null
+                _activeMemoKey.value = null
+            }
+        }
+    }
+
+    fun activate(memoKey: String) {
+        val previousPause: (() -> Unit)? = synchronized(lock) {
+            val prevKey = activeKey
+            val pause = if (prevKey != null && prevKey != memoKey) entries[prevKey]?.onPause else null
+            activeKey = memoKey
+            _activeMemoKey.value = memoKey
+            pause
+        }
+        previousPause?.invoke()
+    }
+
+    fun pauseActive(memoKey: String? = null) {
+        val pause: (() -> Unit)? = synchronized(lock) {
+            val key = activeKey ?: return@synchronized null
+            if (memoKey != null && key != memoKey) return@synchronized null
+            activeKey = null
+            _activeMemoKey.value = null
+            entries[key]?.onPause
+        }
+        pause?.invoke()
+    }
+
+    fun onPlaybackEnded(memoKey: String): Boolean {
+        val nextAction: (() -> Unit)? = synchronized(lock) {
+            if (activeKey == memoKey) {
+                activeKey = null
+                _activeMemoKey.value = null
+            }
+            if (!_autoAdvanceEnabled.value) return@synchronized null
+            val keys = entries.keys.toList()
+            val idx = keys.indexOf(memoKey)
+            val nextKey = if (idx >= 0 && idx + 1 < keys.size) keys[idx + 1] else null
+            if (nextKey != null) {
+                activeKey = nextKey
+                _activeMemoKey.value = nextKey
+                entries[nextKey]?.onStart
+            } else {
+                null
+            }
+        }
+        if (nextAction != null) {
+            nextAction.invoke()
+            return true
+        }
+        return false
+    }
+
+    fun setAutoAdvanceEnabled(enabled: Boolean) {
+        _autoAdvanceEnabled.value = enabled
+    }
+
+    fun toggleAutoAdvance(): Boolean {
+        val next = !_autoAdvanceEnabled.value
+        _autoAdvanceEnabled.value = next
+        return next
+    }
+
+    internal fun resetForTest() {
+        synchronized(lock) {
+            entries.clear()
+            activeKey = null
+            _activeMemoKey.value = null
+            _autoAdvanceEnabled.value = false
+        }
+    }
+}
 
 private val BASE_WAVEFORM_PATTERN = floatArrayOf(
     0.32f, 0.56f, 0.44f, 0.85f, 0.62f, 0.48f, 0.94f, 0.72f, 0.51f, 0.36f, 0.78f, 0.92f,
@@ -252,6 +350,9 @@ fun AudioWaveformBubble(
         "$agentId:${ref.resolvedPath ?: ref.resolvedName}"
     }
     val latestOnOpenTranscript by rememberUpdatedState(onOpenTranscript)
+    val autoAdvanceEnabled by AudioBubbleCoordinator.autoAdvanceEnabled.collectAsState()
+    val latestPlayerInstance by rememberUpdatedState(playerInstance)
+    val latestLoading by rememberUpdatedState(loading)
 
     suspend fun loadOrSynthesizeAudio() {
         loading = true
@@ -293,11 +394,35 @@ fun AudioWaveformBubble(
         }
     }
 
+    DisposableEffect(memoKey) {
+        AudioBubbleCoordinator.register(
+            memoKey = memoKey,
+            onStart = {
+                AudioBubbleCoordinator.activate(memoKey)
+                val p = latestPlayerInstance
+                if (p != null) {
+                    p.play()
+                } else if (!latestLoading) {
+                    scope.launch { loadOrSynthesizeAudio() }
+                }
+            },
+            onPause = {
+                latestPlayerInstance?.let { p ->
+                    if (p.isPlaying) p.pause()
+                }
+            }
+        )
+        onDispose {
+            AudioBubbleCoordinator.unregister(memoKey)
+        }
+    }
+
     DisposableEffect(streamSpec) {
         val spec = streamSpec
         if (spec == null) {
             onDispose {}
         } else {
+            AudioBubbleCoordinator.activate(memoKey)
             val player = createStreamingExoPlayer(context, spec.first, spec.second).apply {
                 setPlaybackSpeed(speed)
                 playWhenReady = true
@@ -305,6 +430,9 @@ fun AudioWaveformBubble(
             val listener = object : Player.Listener {
                 override fun onIsPlayingChanged(playing: Boolean) {
                     isPlaying = playing
+                    if (playing) {
+                        AudioBubbleCoordinator.activate(memoKey)
+                    }
                 }
 
                 override fun onPlaybackStateChanged(playbackState: Int) {
@@ -313,6 +441,7 @@ fun AudioWaveformBubble(
                         player.seekTo(0)
                         player.pause()
                         positionMs = 0L
+                        AudioBubbleCoordinator.onPlaybackEnded(memoKey)
                     }
                     if (player.duration > 0) durationMs = player.duration
                 }
@@ -396,8 +525,15 @@ fun AudioWaveformBubble(
                             haptics.tick()
                             val p = playerInstance
                             if (p != null) {
-                                if (p.isPlaying) p.pause() else p.play()
+                                if (p.isPlaying) {
+                                    p.pause()
+                                    AudioBubbleCoordinator.pauseActive(memoKey)
+                                } else {
+                                    AudioBubbleCoordinator.activate(memoKey)
+                                    p.play()
+                                }
                             } else if (!loading) {
+                                AudioBubbleCoordinator.activate(memoKey)
                                 scope.launch { loadOrSynthesizeAudio() }
                             }
                         },
@@ -570,6 +706,37 @@ fun AudioWaveformBubble(
                         style = TextStyle(fontFeatureSettings = "tnum"),
                         maxLines = 1,
                         overflow = TextOverflow.Clip
+                    )
+                }
+            }
+        }
+
+        // Auto-play next compact toggle while active
+        if (isActivePlayback) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp),
+                horizontalArrangement = Arrangement.End
+            ) {
+                Surface(
+                    onClick = {
+                        haptics.tick()
+                        AudioBubbleCoordinator.toggleAutoAdvance()
+                    },
+                    shape = RoundedCornerShape(999.dp),
+                    color = if (autoAdvanceEnabled) colors.blueAccent.copy(alpha = 0.14f) else colors.bgSurface2
+                ) {
+                    Text(
+                        text = if (autoAdvanceEnabled) {
+                            tr("自动连播：开", "Auto-play next: On")
+                        } else {
+                            tr("自动连播", "Auto-play next")
+                        },
+                        color = if (autoAdvanceEnabled) colors.blueAccent else colors.textSecondary,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                     )
                 }
             }

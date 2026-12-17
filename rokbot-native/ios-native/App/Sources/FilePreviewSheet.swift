@@ -971,9 +971,15 @@ struct CanvasInteractiveSheet: View {
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.openURL) private var openURL
 
     @State private var html: String?
     @State private var reloadNonce = 0
+    @State private var isLoading = false
+    @State private var loadError: String?
+    @State private var canvasMeta: CanvasItem?
+    @State private var isUpdatingVisibility = false
+    @State private var statusBanner: String?
 
     init(title: String, initialHTML: String?, ref: CanvasLinkExtractor.CanvasRef, http: RokBotHTTPClient) {
         self.title = title
@@ -986,55 +992,215 @@ struct CanvasInteractiveSheet: View {
     var body: some View {
         let p = RokBotPalette.forScheme(scheme)
         NavigationStack {
-            Group {
-                if let html, !html.isEmpty {
-                    DoubleSandboxedHTMLWebView(
-                        rawHTML: html,
-                        isDark: scheme == .dark,
-                        interactive: true,
-                        scaleToFitPreview: false
-                    )
-                    .id(reloadNonce)
-                } else {
-                    VStack(spacing: 12) {
-                        ProgressView()
-                        Text(L10n.t("正在加载画布…", "Loading Canvas…"))
-                            .font(.subheadline)
-                            .foregroundStyle(p.textSecondary)
+            VStack(spacing: 0) {
+                if let statusBanner {
+                    HStack(spacing: 6) {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: 12))
+                            .foregroundStyle(p.success)
+                        Text(statusBanner)
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(p.textPrimary)
+                        Spacer()
                     }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background(p.bgSurface2)
+                }
+
+                Group {
+                    if let html, !html.isEmpty {
+                        DoubleSandboxedHTMLWebView(
+                            rawHTML: html,
+                            isDark: scheme == .dark,
+                            interactive: true,
+                            scaleToFitPreview: false
+                        )
+                        .id(reloadNonce)
+                    } else if isLoading {
+                        VStack(spacing: 12) {
+                            ProgressView()
+                            Text(L10n.t("正在加载画布…", "Loading Canvas…"))
+                                .font(.subheadline)
+                                .foregroundStyle(p.textSecondary)
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else {
+                        VStack(spacing: 14) {
+                            Image(systemName: "exclamationmark.triangle")
+                                .font(.system(size: 30, weight: .light))
+                                .foregroundStyle(p.danger)
+                            Text(loadError ?? L10n.t("无法加载画布内容", "Unable to load canvas"))
+                                .font(.subheadline)
+                                .foregroundStyle(p.textSecondary)
+                                .multilineTextAlignment(.center)
+                                .padding(.horizontal, 28)
+                            Button {
+                                RokBotHaptics.tick()
+                                Task { await loadCanvas(forceReload: true) }
+                            } label: {
+                                Label(L10n.t("重试", "Retry"), systemImage: "arrow.clockwise")
+                                    .font(.system(size: 14, weight: .semibold))
+                            }
+                            .buttonStyle(.borderedProminent)
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
                 }
             }
             .background(p.bgPaper.ignoresSafeArea())
-            .navigationTitle(title)
+            .navigationTitle(canvasMeta?.title.isEmpty == false ? (canvasMeta?.title ?? title) : title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(L10n.t("关闭", "Close")) { dismiss() }
                 }
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    if ref.canvasId != nil || canvasMeta != nil || ref.publicToken != nil {
+                        Menu {
+                            if let cid = ref.canvasId ?? canvasMeta?.id {
+                                let isPublic = (canvasMeta?.visibility ?? "private") == "public"
+                                Button {
+                                    Task {
+                                        await toggleVisibility(canvasId: cid, next: isPublic ? "private" : "public")
+                                    }
+                                } label: {
+                                    Label(
+                                        isPublic
+                                            ? L10n.t("设为私密 (Private)", "Make Private")
+                                            : L10n.t("公开分享 (Public)", "Make Public"),
+                                        systemImage: isPublic ? "lock" : "globe"
+                                    )
+                                }
+                                .disabled(isUpdatingVisibility)
+                            }
+
+                            if (canvasMeta?.visibility ?? "private") == "public" || ref.publicToken != nil {
+                                Button {
+                                    Task { await copyPublicLink() }
+                                } label: {
+                                    Label(L10n.t("复制公开链接", "Copy Public Link"), systemImage: "link")
+                                }
+                            }
+
+                            Button {
+                                Task { await openCanvasInSafari() }
+                            } label: {
+                                Label(L10n.t("在 Safari 中打开", "Open in Safari"), systemImage: "safari")
+                            }
+                        } label: {
+                            Image(systemName: "square.and.arrow.up")
+                        }
+                        .accessibilityLabel(L10n.t("分享与可见性", "Share & visibility"))
+                    }
+
                     Button {
                         RokBotHaptics.tick()
-                        reloadNonce += 1
+                        Task { await loadCanvas(forceReload: true) }
                     } label: {
                         Image(systemName: "arrow.clockwise")
                     }
+                    .disabled(isLoading)
                 }
             }
             .task {
-                if html == nil || html?.isEmpty == true {
-                    let theme = scheme == .dark ? "dark" : "light"
-                    if let cid = ref.canvasId {
-                        if let fetched = try? await http.fetchCanvasFrameHTML(canvasId: cid, theme: theme), !fetched.isEmpty {
-                            html = fetched
-                        } else if let detail = try? await http.getCanvas(id: cid), looksLikeCompiledHTML(detail.html) {
-                            html = detail.html
-                        }
-                    } else if let tok = ref.publicToken {
-                        html = try? await http.fetchPublicCanvasHTML(token: tok, theme: theme)
-                    }
-                }
+                await loadCanvas(forceReload: html == nil || html?.isEmpty == true)
             }
         }
+    }
+
+    private func loadCanvas(forceReload: Bool) async {
+        isLoading = true
+        loadError = nil
+        defer { isLoading = false }
+        let theme = scheme == .dark ? "dark" : "light"
+
+        if let cid = ref.canvasId {
+            if let meta = try? await http.getCanvas(id: cid) {
+                canvasMeta = meta
+            }
+            if forceReload || (html == nil || html?.isEmpty == true) {
+                if let fetched = try? await http.fetchCanvasFrameHTML(canvasId: cid, theme: theme), !fetched.isEmpty {
+                    html = fetched
+                    reloadNonce += 1
+                    return
+                }
+                if let metaHtml = canvasMeta?.html, looksLikeCompiledHTML(metaHtml) {
+                    html = metaHtml
+                    reloadNonce += 1
+                    return
+                }
+                if let detail = try? await http.getCanvas(id: cid) {
+                    canvasMeta = detail
+                    if looksLikeCompiledHTML(detail.html) {
+                        html = detail.html
+                        reloadNonce += 1
+                        return
+                    }
+                }
+                if html == nil || html?.isEmpty == true {
+                    loadError = L10n.t("画布加载失败，请检查网络连接", "Failed to load canvas content")
+                }
+            }
+        } else if let tok = ref.publicToken {
+            if forceReload || (html == nil || html?.isEmpty == true) {
+                if let fetched = try? await http.fetchPublicCanvasHTML(token: tok, theme: theme), !fetched.isEmpty {
+                    html = fetched
+                    reloadNonce += 1
+                } else if html == nil || html?.isEmpty == true {
+                    loadError = L10n.t("公开画布不可用或已撤销", "Public canvas unavailable")
+                }
+            }
+        } else if html == nil || html?.isEmpty == true {
+            loadError = L10n.t("缺少画布标识", "Missing canvas reference")
+        }
+    }
+
+    private func toggleVisibility(canvasId: String, next: String) async {
+        guard !isUpdatingVisibility else { return }
+        isUpdatingVisibility = true
+        defer { isUpdatingVisibility = false }
+        do {
+            let updated = try await http.setCanvasVisibility(id: canvasId, visibility: next)
+            canvasMeta = updated
+            RokBotHaptics.confirm()
+            statusBanner = next == "public"
+                ? L10n.t("已设为公开分享", "Canvas is now public")
+                : L10n.t("已设为仅自己可见", "Canvas is now private")
+        } catch {
+            RokBotHaptics.reject()
+            statusBanner = error.localizedDescription
+        }
+    }
+
+    private func resolveCanvasExternalURL() async -> URL? {
+        let base = await http.currentBaseURL()
+        let rawPath: String? = {
+            if let pub = canvasMeta?.publicUrl, !pub.isEmpty { return pub }
+            if let tok = ref.publicToken, !tok.isEmpty { return "/canvas/\(tok)" }
+            if let app = canvasMeta?.appUrl, !app.isEmpty { return app }
+            if let cid = ref.canvasId ?? canvasMeta?.id { return "/canvas/app/\(cid)" }
+            return nil
+        }()
+        guard let rawPath else { return nil }
+        if let direct = URL(string: rawPath), direct.scheme != nil {
+            return direct
+        }
+        guard let base else { return nil }
+        let normalized = rawPath.hasPrefix("/") ? rawPath : "/\(rawPath)"
+        return URL(string: normalized, relativeTo: base)?.absoluteURL
+    }
+
+    private func copyPublicLink() async {
+        guard let url = await resolveCanvasExternalURL() else { return }
+        UIPasteboard.general.string = url.absoluteString
+        RokBotHaptics.confirm()
+        statusBanner = L10n.t("已复制公开链接", "Public link copied")
+    }
+
+    private func openCanvasInSafari() async {
+        guard let url = await resolveCanvasExternalURL() else { return }
+        RokBotHaptics.tick()
+        openURL(url)
     }
 }

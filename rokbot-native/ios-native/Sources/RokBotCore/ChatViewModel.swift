@@ -259,6 +259,8 @@ public final class ChatViewModel {
     private var hostId: String = ""
     private var lastViewedAtOnOpen: Double = 0
     private var draftSaveTask: Task<Void, Never>?
+    private var remoteDraftSyncTask: Task<Void, Never>?
+    private var isHydratingRemoteDraft = false
     private var completionTask: Task<Void, Never>?
     private var ghostCache = GhostCompletionLRUCache(capacity: 64)
     private var dismissedGhostDraft: String?
@@ -479,6 +481,23 @@ public final class ChatViewModel {
             mergeOutboxIntoEntries()
         }
 
+        if composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && quote == nil && attachments.isEmpty {
+            if let remote = try? await http.getAgentDraft(agentId: agentId),
+               !remote.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+               composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                isHydratingRemoteDraft = true
+                composerText = remote.text
+                if let replyId = remote.replyTo, !replyId.isEmpty {
+                    let excerpt = entries.first(where: { $0.id == replyId })?.content ?? ""
+                    quote = DraftQuote(entryId: replyId, excerpt: String(excerpt.prefix(120)))
+                }
+                isHydratingRemoteDraft = false
+                if !hostId.isEmpty {
+                    try? await store.saveDraft(AgentDraft(text: composerText, quote: quote, attachments: []), hostId: hostId, agentId: agentId)
+                }
+            }
+        }
+
         session.registerChatListeners(
             transcript: { [weak self] event in
                 self?.handleSSE(event)
@@ -601,6 +620,10 @@ public final class ChatViewModel {
             await store.deleteDraft(hostId: hostId, agentId: agentId)
             await session.home.refreshDraftIndicator(for: agentId)
         }
+        remoteDraftSyncTask?.cancel()
+        Task { [http, agentId] in
+            try? await http.clearAgentDraft(agentId: agentId)
+        }
 
         let task = Task { @MainActor [weak self] in
             guard let self else { return }
@@ -718,6 +741,8 @@ public final class ChatViewModel {
             await store.deleteDraft(hostId: hostId, agentId: agentId)
             await session.home.refreshDraftIndicator(for: agentId)
         }
+        remoteDraftSyncTask?.cancel()
+        try? await http.clearAgentDraft(agentId: agentId)
     }
 
     public func stopRun() async {
@@ -1486,11 +1511,32 @@ public final class ChatViewModel {
             guard !Task.isCancelled else { return }
             await self?.saveDraftNow()
         }
+        guard !isHydratingRemoteDraft else { return }
+        remoteDraftSyncTask?.cancel()
+        remoteDraftSyncTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            guard !Task.isCancelled else { return }
+            await self?.syncRemoteDraftNow()
+        }
     }
 
     private func flushDraftSaveSync() {
         draftSaveTask?.cancel()
+        remoteDraftSyncTask?.cancel()
         Task { await saveDraftNow() }
+    }
+
+    private func syncRemoteDraftNow() async {
+        let trimmed = composerText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty && quote == nil {
+            try? await http.clearAgentDraft(agentId: agentId)
+        } else {
+            _ = try? await http.saveAgentDraft(
+                agentId: agentId,
+                text: composerText,
+                replyTo: quote?.entryId
+            )
+        }
     }
 
     private func saveDraftNow() async {

@@ -49,6 +49,8 @@ import {
   type ComputerNodeInfo,
   type ContextOverviewItem,
   type RoutineRunRecord,
+  type WebhookDeliveryLog,
+  type WebhookTestDelivery,
 } from '@/transport';
 import {
   AudioNowPlayingModal,
@@ -141,6 +143,12 @@ export const RoutinesSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
   const [expandedRunIds, setExpandedRunIds] = useState<Record<string, boolean>>({});
   const [testingRun, setTestingRun] = useState(false);
   const [testStatus, setTestStatus] = useState<{ ok: boolean; text: string } | null>(null);
+  const [testingWebhook, setTestingWebhook] = useState(false);
+  const [webhookTestDelivery, setWebhookTestDelivery] = useState<WebhookTestDelivery | null>(null);
+  const [webhookTestError, setWebhookTestError] = useState<string | null>(null);
+  const [webhookLogsOpen, setWebhookLogsOpen] = useState(false);
+  const [webhookLogsLoading, setWebhookLogsLoading] = useState(false);
+  const [webhookLogs, setWebhookLogs] = useState<WebhookDeliveryLog[]>([]);
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
 
@@ -226,6 +234,10 @@ export const RoutinesSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
     setShowSecret(false);
     setShowHeader(false);
     setWebhookCred(null);
+    setWebhookTestDelivery(null);
+    setWebhookTestError(null);
+    setWebhookLogsOpen(false);
+    setWebhookLogs([]);
     setRuns([]);
     setExpandedRunIds({});
     setTestStatus(null);
@@ -237,7 +249,18 @@ export const RoutinesSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
     void api
       .getAutomationWebhookCredential(agentId, selectedRoutine.id)
       .then((cred) => {
-        if (!cancelled) setWebhookCred(cred);
+        if (!cancelled) {
+          setWebhookCred(cred);
+          const wid = cred?.webhookId || selectedRoutine.webhook?.id;
+          if (wid && typeof api.getWebhookLogs === 'function') {
+            void api
+              .getWebhookLogs(wid)
+              .then((logs) => {
+                if (!cancelled) setWebhookLogs(Array.isArray(logs) ? logs : []);
+              })
+              .catch(() => undefined);
+          }
+        }
       })
       .catch(() => {
         if (!cancelled) setWebhookCred(null);
@@ -249,6 +272,44 @@ export const RoutinesSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
       cancelled = true;
     };
   }, [agentId, selectedRoutine?.id, selectedTriggerType, loadRuns]);
+
+  const loadWebhookLogs = useCallback(async (webhookId: string) => {
+    if (!webhookId || typeof api.getWebhookLogs !== 'function') return;
+    setWebhookLogsLoading(true);
+    try {
+      const logs = await api.getWebhookLogs(webhookId);
+      setWebhookLogs(Array.isArray(logs) ? logs : []);
+    } catch {
+      setWebhookLogs([]);
+    } finally {
+      setWebhookLogsLoading(false);
+    }
+  }, []);
+
+  const handleTestWebhook = async (webhookId: string) => {
+    if (!webhookId || testingWebhook) return;
+    setTestingWebhook(true);
+    setWebhookTestDelivery(null);
+    setWebhookTestError(null);
+    try {
+      const res = await api.testWebhook(webhookId);
+      const delivery = res?.delivery ?? { ok: Boolean(res?.ok), statusCode: res?.ok ? 200 : 500 };
+      setWebhookTestDelivery(delivery);
+      if (delivery.ok) {
+        pushToast(bi('Webhook 测试投递成功', 'Webhook test delivered', lang), 'success');
+      } else {
+        pushToast(delivery.error || bi('Webhook 测试未通过', 'Webhook test failed', lang), 'warning');
+      }
+      await loadWebhookLogs(webhookId);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : bi('Webhook 测试失败', 'Webhook test failed', lang);
+      setWebhookTestError(msg);
+      pushToast(msg, 'danger');
+      await loadWebhookLogs(webhookId);
+    } finally {
+      setTestingWebhook(false);
+    }
+  };
 
   const handleSerializedToggle = (routineId: string, nextEnabled: boolean) => {
     const previous = routines.find((r) => r.id === routineId)?.enabled ?? !nextEnabled;
@@ -559,6 +620,7 @@ export const RoutinesSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
   // 1:1 RoutineDetail view
   if (selectedRoutine && formMode === 'closed') {
     const isWebhook = selectedTriggerType === 'webhook';
+    const resolvedWebhookId = webhookCred?.webhookId || selectedRoutine.webhook?.id || '';
     const rawUrl = webhookCred?.url || webhookCred?.webhookUrl || (selectedRoutine.webhook?.id ? `/webhooks/trigger/${selectedRoutine.webhook.id}` : '');
     const fullUrl = rawUrl ? resolveGatewayFullUrl(rawUrl) : '';
     const secretVal = webhookCred?.secret || webhookCred?.key || '';
@@ -772,6 +834,127 @@ export const RoutinesSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
                     lang,
                   )}
                 </p>
+
+                {resolvedWebhookId && (
+                  <div className="pt-2 border-t border-[var(--rok-border-subtle)] space-y-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        data-testid="routine-webhook-test-btn"
+                        disabled={testingWebhook}
+                        onClick={() => void handleTestWebhook(resolvedWebhookId)}
+                        className="h-7 px-3 rounded-full bg-[var(--rok-blue-accent)]/12 hover:bg-[var(--rok-blue-accent)]/20 text-[var(--rok-blue-accent)] text-[11.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                      >
+                        {testingWebhook ? (
+                          <Loader2 className="w-3 h-3 animate-spin" />
+                        ) : (
+                          <Play className="w-3 h-3" />
+                        )}
+                        <span>{bi('测试 Webhook', 'Test Webhook', lang)}</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        data-testid="routine-webhook-logs-toggle"
+                        aria-expanded={webhookLogsOpen}
+                        onClick={() => {
+                          const next = !webhookLogsOpen;
+                          setWebhookLogsOpen(next);
+                          if (next) void loadWebhookLogs(resolvedWebhookId);
+                        }}
+                        className="h-7 px-3 rounded-full bg-[var(--rok-bg-surface-2)] hover:bg-[var(--rok-border)] text-[var(--rok-text-secondary)] text-[11.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <span>
+                          {bi('投递日志', 'Delivery Logs', lang)}
+                          {webhookLogs.length > 0 ? ` (${webhookLogs.length})` : ''}
+                        </span>
+                        <ChevronDown
+                          className={`w-3 h-3 transition-transform ${webhookLogsOpen ? 'rotate-180' : ''}`}
+                        />
+                      </button>
+                    </div>
+
+                    {(webhookTestDelivery || webhookTestError) && (
+                      <div
+                        data-testid="routine-webhook-test-result"
+                        className={`px-2.5 py-1.5 rounded-lg text-[11.5px] flex items-center justify-between gap-2 ${
+                          webhookTestDelivery?.ok
+                            ? 'bg-[var(--rok-success)]/12 text-[var(--rok-success)]'
+                            : 'bg-[var(--rok-danger)]/12 text-[var(--rok-danger)]'
+                        }`}
+                      >
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span className="font-mono font-semibold shrink-0">
+                            HTTP {webhookTestDelivery?.statusCode ?? (webhookTestDelivery?.ok ? 200 : 409)}
+                          </span>
+                          <span className="truncate">
+                            {webhookTestError ||
+                              webhookTestDelivery?.error ||
+                              (webhookTestDelivery?.ok
+                                ? bi('投递成功', 'Delivered', lang)
+                                : bi('投递失败', 'Failed', lang))}
+                          </span>
+                        </div>
+                        {typeof webhookTestDelivery?.latencyMs === 'number' && (
+                          <span className="font-mono text-[10.5px] shrink-0">
+                            {webhookTestDelivery.latencyMs}ms
+                          </span>
+                        )}
+                      </div>
+                    )}
+
+                    {webhookLogsOpen && (
+                      <div
+                        data-testid="routine-webhook-logs"
+                        className="rounded-lg bg-[var(--rok-bg-surface-2)]/60 border border-[var(--rok-border-subtle)] divide-y divide-[var(--rok-border-subtle)] max-h-56 overflow-y-auto"
+                      >
+                        {webhookLogsLoading ? (
+                          <div className="p-2.5 text-[11.5px] text-[var(--rok-text-muted)]">
+                            {bi('加载日志…', 'Loading logs…', lang)}
+                          </div>
+                        ) : webhookLogs.length === 0 ? (
+                          <div className="p-2.5 text-[11.5px] text-[var(--rok-text-muted)]">
+                            {bi('暂无投递记录', 'No webhook deliveries yet', lang)}
+                          </div>
+                        ) : (
+                          webhookLogs.map((log) => (
+                            <div key={log.id} className="p-2 space-y-1 text-[11px]">
+                              <div className="flex items-center justify-between gap-2">
+                                <div className="flex items-center gap-1.5">
+                                  <span
+                                    className={`px-1.5 py-0 rounded font-mono font-semibold ${
+                                      log.ok
+                                        ? 'bg-[var(--rok-success)]/15 text-[var(--rok-success)]'
+                                        : 'bg-[var(--rok-danger)]/15 text-[var(--rok-danger)]'
+                                    }`}
+                                  >
+                                    {log.statusCode}
+                                  </span>
+                                  {typeof log.latencyMs === 'number' && (
+                                    <span className="font-mono text-[var(--rok-text-muted)]">
+                                      {log.latencyMs}ms
+                                    </span>
+                                  )}
+                                </div>
+                                <span className="text-[10.5px] text-[var(--rok-text-muted)]">
+                                  {formatListTime(log.receivedAtMs, lang)}
+                                </span>
+                              </div>
+                              {log.error && (
+                                <div className="text-[var(--rok-danger)] truncate">{log.error}</div>
+                              )}
+                              {log.payloadJson && (
+                                <pre className="m-0 p-1.5 rounded bg-[var(--rok-bg-card)] text-[10px] font-mono text-[var(--rok-text-secondary)] overflow-x-auto max-h-16">
+                                  {log.payloadJson.slice(0, 240)}
+                                </pre>
+                              )}
+                            </div>
+                          ))
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
               </>
             )}
           </div>
@@ -2097,24 +2280,77 @@ export const ComputerSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
 
 export const CanvasSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
   const lang = useSessionStore((s) => s.lang);
+  const activeAccount = useSessionStore((s) => s.activeAccount);
+  const pushToast = useUiStore((s) => s.pushToast);
+  const taskProgressRevision = useUiStore((s) => s.taskProgressRevision);
   const [canvases, setCanvases] = useState<CanvasMetadata[]>([]);
-  const [selectedCanvas, setSelectedCanvas] = useState<CanvasMetadata | null>(null);
+  const [selectedCanvas, setSelectedCanvas] = useState<(CanvasMetadata & { html?: string }) | null>(null);
+  const [selectedCanvasHtml, setSelectedCanvasHtml] = useState<string>('');
+  const [copiedCanvasId, setCopiedCanvasId] = useState<string | null>(null);
 
-  const load = () => {
+  const loadSelectedFrame = useCallback((c: CanvasMetadata & { html?: string }) => {
+    void api
+      .getCanvas(c.id)
+      .then(async (r) => {
+        const nextCanvas = (r?.canvas ?? c) as CanvasMetadata & { html?: string };
+        const inlineHtml = nextCanvas.html ?? (r as { html?: string })?.html;
+        setSelectedCanvas(nextCanvas);
+        if (typeof inlineHtml === 'string' && inlineHtml) {
+          setSelectedCanvasHtml(inlineHtml);
+        } else if (typeof api.getCanvasFrameHtml === 'function') {
+          const frameHtml = await api.getCanvasFrameHtml(c.id).catch(() => '');
+          setSelectedCanvasHtml(frameHtml);
+        }
+      })
+      .catch(() => undefined);
+  }, []);
+
+  const load = useCallback(() => {
     void api
       .listCanvases(agentId)
-      .then((r) => setCanvases(r.canvases ?? []))
+      .then((r) => {
+        const list = r.canvases ?? [];
+        setCanvases(list);
+      })
       .catch(() => setCanvases([]));
-  };
+  }, [agentId]);
 
-  useEffect(load, [agentId]);
+  useEffect(() => {
+    load();
+  }, [load, taskProgressRevision]);
+
+  useEffect(() => {
+    if (!selectedCanvas?.id || taskProgressRevision === 0) return;
+    loadSelectedFrame(selectedCanvas);
+  }, [taskProgressRevision, selectedCanvas?.id, loadSelectedFrame]);
 
   const openCanvas = (c: CanvasMetadata) => {
     setSelectedCanvas(c);
-    void api
-      .getCanvas(c.id)
-      .then((r) => setSelectedCanvas(r.canvas))
-      .catch(() => undefined);
+    setSelectedCanvasHtml('');
+    loadSelectedFrame(c);
+  };
+
+  const resolvePublicCanvasUrl = (publicUrl: string): string => {
+    if (/^https?:\/\//i.test(publicUrl)) return publicUrl;
+    const base =
+      activeAccount?.gatewayUrl?.replace(/\/+$/, '') ||
+      (typeof window !== 'undefined' && window.location.protocol.startsWith('http')
+        ? window.location.origin
+        : '');
+    return base ? `${base}${publicUrl.startsWith('/') ? publicUrl : `/${publicUrl}`}` : publicUrl;
+  };
+
+  const handleCopyPublicUrl = async (c: CanvasMetadata) => {
+    if (!c.publicUrl) return;
+    const fullUrl = resolvePublicCanvasUrl(c.publicUrl);
+    try {
+      await navigator.clipboard?.writeText(fullUrl);
+      setCopiedCanvasId(c.id);
+      setTimeout(() => setCopiedCanvasId((cur) => (cur === c.id ? null : cur)), 1500);
+      pushToast(bi('已复制公开链接', 'Public URL copied', lang), 'success');
+    } catch {
+      pushToast(bi('复制失败', 'Copy failed', lang), 'danger');
+    }
   };
 
   return (
@@ -2158,6 +2394,22 @@ export const CanvasSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
                     <Lock className="w-3.5 h-3.5" />
                   )}
                 </button>
+                {c.visibility === 'public' && c.publicUrl && (
+                  <button
+                    type="button"
+                    data-testid="canvas-copy-public-url"
+                    onClick={() => void handleCopyPublicUrl(c)}
+                    className="w-7 h-7 rounded-full hover:bg-[var(--rok-bg-surface-2)] flex items-center justify-center cursor-pointer"
+                    title={bi('复制公开链接', 'Copy Public Link', lang)}
+                    aria-label={bi('复制公开链接', 'Copy Public Link', lang)}
+                  >
+                    {copiedCanvasId === c.id ? (
+                      <Check className="w-3.5 h-3.5 text-[var(--rok-success)]" />
+                    ) : (
+                      <Copy className="w-3.5 h-3.5" />
+                    )}
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => openCanvas(c)}
@@ -2181,9 +2433,10 @@ export const CanvasSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
       {selectedCanvas && (
         <div className="rounded-[14px] border border-[var(--rok-border)] overflow-hidden h-64 bg-white">
           <iframe
+            data-testid="canvas-preview-iframe"
             title="Canvas Preview"
-            sandbox="allow-scripts allow-same-origin"
-            src={api.transport.assetUrl(selectedCanvas.appUrl)}
+            sandbox="allow-scripts"
+            srcDoc={selectedCanvasHtml || undefined}
             className="w-full h-full border-0"
           />
         </div>

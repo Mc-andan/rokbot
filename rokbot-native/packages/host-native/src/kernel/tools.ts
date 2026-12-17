@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { BoxdClient, BoxManager } from '../box/client.js';
@@ -902,6 +903,15 @@ export interface ToolRunnerHooks {
   runSubagentFn?: RunSubagentFn;
   onTasksChanged?: (agentId: string) => void;
   onSkillReview?: (agentId: string, reviewId: string) => void;
+  onCanvasUpdated?: (evt: {
+    agentId: string;
+    userId: string;
+    canvasId: string;
+    title: string;
+    version: number;
+    visibility: string;
+    updatedAtMs: number;
+  }) => void;
   fetchImpl?: FetchLike;
 }
 
@@ -991,7 +1001,13 @@ export class ToolRunner {
 
     if (this.connectors) {
       for (const { connector, tool, qualifiedName } of this.connectors.listEnabledConnectorTools()) {
-        if (botPerms?.tools[tool.name] === 'deny' || botPerms?.connectors[connector.id] === 'deny') {
+        const explicitToolPerm =
+          botPerms?.tools[qualifiedName] ??
+          botPerms?.tools[`${connector.id}__${tool.name}`] ??
+          botPerms?.tools[`conn_${connector.id}__${tool.name}`] ??
+          botPerms?.tools[tool.name];
+        const effectivePerm = explicitToolPerm ?? botPerms?.connectors[connector.id];
+        if (effectivePerm === 'deny') {
           continue;
         }
         const exposedName = seen.has(tool.name) ? qualifiedName : tool.name;
@@ -2012,7 +2028,10 @@ export class ToolRunner {
       if (toolName === 'canvas_create') {
         const id = uuid();
         const title = String(args.title ?? 'Interactive Canvas').trim() || 'Interactive Canvas';
-        const visibility = args.visibility === 'public' ? 'public' : 'private';
+        const requestedVis = args.visibility === 'public' ? 'public' : 'private';
+        const settings = this.db.getHostSettings(userId) as Record<string, unknown>;
+        const coercedPrivate = requestedVis === 'public' && settings.publicCanvasSharingEnabled === false;
+        const visibility = coercedPrivate ? 'private' : requestedVis;
         const sourceTsx = typeof args.sourceTsx === 'string' && args.sourceTsx.trim() ? args.sourceTsx : null;
         let html = typeof args.html === 'string' ? args.html : '';
         if (sourceTsx) {
@@ -2029,18 +2048,31 @@ export class ToolRunner {
         if (!html.trim()) {
           return { output: { error: 'canvas_create requires non-empty html or sourceTsx' }, isError: true };
         }
+        const publicToken = visibility === 'public' ? randomBytes(32).toString('base64url') : null;
+        const publishedAtMs = visibility === 'public' ? now : null;
         this.db.db
           .prepare(
-            `INSERT INTO canvases (id, agent_id, user_id, title, html, source_tsx, version, visibility, created_at_ms, updated_at_ms)
-             VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`,
+            `INSERT INTO canvases (id, agent_id, user_id, title, html, source_tsx, version, published_at_ms, visibility, public_token, created_at_ms, updated_at_ms)
+             VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)`,
           )
-          .run(id, convId, userId, title, html, sourceTsx, visibility, now, now);
+          .run(id, convId, userId, title, html, sourceTsx, publishedAtMs, visibility, publicToken, now, now);
+        this.hooks.onCanvasUpdated?.({
+          agentId: convId,
+          userId,
+          canvasId: id,
+          title,
+          version: 1,
+          visibility,
+          updatedAtMs: now,
+        });
         return {
           output: {
             ok: true,
             id,
             title,
             visibility,
+            ...(publicToken ? { publicUrl: `/canvas/${publicToken}` } : {}),
+            ...(coercedPrivate ? { visibilityNotice: 'Public canvas sharing is disabled by host settings' } : {}),
             appUrl: `/canvas/app/${id}`,
             canvasUrl: `grokbot://app/v1/canvas/${id}`,
           },
@@ -2050,7 +2082,10 @@ export class ToolRunner {
       const row = this.db.db.prepare('SELECT * FROM canvases WHERE id = ? AND agent_id = ?').get(canvasId, convId) as Record<string, unknown> | undefined;
       if (!row) return { output: { error: `canvas not found: ${canvasId}` }, isError: true };
       const title = typeof args.title === 'string' && args.title.trim() ? args.title.trim() : String(row.title);
-      const visibility = args.visibility === 'public' || args.visibility === 'private' ? args.visibility : String(row.visibility ?? 'private');
+      const requestedVis = args.visibility === 'public' || args.visibility === 'private' ? args.visibility : String(row.visibility ?? 'private');
+      const settings = this.db.getHostSettings(userId) as Record<string, unknown>;
+      const coercedPrivate = requestedVis === 'public' && settings.publicCanvasSharingEnabled === false;
+      const visibility = coercedPrivate ? 'private' : requestedVis;
       const hasNewTsx = typeof args.sourceTsx === 'string' && args.sourceTsx.trim().length > 0;
       const nextSourceTsx = hasNewTsx ? String(args.sourceTsx) : (typeof row.source_tsx === 'string' ? row.source_tsx : null);
       let html = typeof args.html === 'string' ? args.html : String(row.html ?? '');
@@ -2065,15 +2100,41 @@ export class ToolRunner {
           };
         }
       }
+      const publicToken =
+        visibility === 'public'
+          ? typeof row.public_token === 'string' && row.public_token
+            ? row.public_token
+            : randomBytes(32).toString('base64url')
+          : null;
+      const publishedAtMs =
+        visibility === 'public'
+          ? typeof row.published_at_ms === 'number'
+            ? row.published_at_ms
+            : now
+          : null;
+      const nextVersion = Number(row.version ?? 1) + 1;
       this.db.db
-        .prepare('UPDATE canvases SET title = ?, html = ?, source_tsx = ?, visibility = ?, version = COALESCE(version, 1) + 1, updated_at_ms = ? WHERE id = ?')
-        .run(title, html, nextSourceTsx, visibility, now, canvasId);
+        .prepare(
+          'UPDATE canvases SET title = ?, html = ?, source_tsx = ?, visibility = ?, public_token = ?, published_at_ms = ?, version = ?, updated_at_ms = ? WHERE id = ?',
+        )
+        .run(title, html, nextSourceTsx, visibility, publicToken, publishedAtMs, nextVersion, now, canvasId);
+      this.hooks.onCanvasUpdated?.({
+        agentId: convId,
+        userId,
+        canvasId,
+        title,
+        version: nextVersion,
+        visibility,
+        updatedAtMs: now,
+      });
       return {
         output: {
           ok: true,
           id: canvasId,
           title,
           visibility,
+          ...(publicToken ? { publicUrl: `/canvas/${publicToken}` } : {}),
+          ...(coercedPrivate ? { visibilityNotice: 'Public canvas sharing is disabled by host settings' } : {}),
           appUrl: `/canvas/app/${canvasId}`,
           canvasUrl: `grokbot://app/v1/canvas/${canvasId}`,
         },

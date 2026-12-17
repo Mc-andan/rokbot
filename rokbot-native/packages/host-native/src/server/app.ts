@@ -35,6 +35,7 @@ import {
 import { uuid } from '../util/ids.js';
 import { RateLimiter } from '../util/rate-limit.js';
 import { handleAdminApi } from './admin-routes.js';
+import { ROKBOT_FAVICON_SVG } from './admin-ui-svg.js';
 import { ADMIN_HTML } from './admin-ui.js';
 import { handleAiServerRoute } from './aiserver-routes.js';
 import { AttachmentService, serveRangeFile } from './attachments.js';
@@ -375,6 +376,16 @@ export class HostServer {
       if (pathname === '/' && method === 'GET') {
         res.writeHead(302, { Location: this.auth.isInitialized() ? '/web/' : '/admin/' });
         res.end();
+        return;
+      }
+
+      if ((pathname === '/favicon.svg' || pathname === '/favicon.ico') && (method === 'GET' || method === 'HEAD')) {
+        res.writeHead(200, {
+          'Content-Type': 'image/svg+xml; charset=utf-8',
+          'Cache-Control': 'public, max-age=3600',
+          'X-Content-Type-Options': 'nosniff',
+        });
+        res.end(method === 'HEAD' ? undefined : ROKBOT_FAVICON_SVG);
         return;
       }
 
@@ -1236,7 +1247,7 @@ export class HostServer {
 
     // Fallback clean HTML when web-ui/dist is not built yet
     const placeholder = `<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><title>RokBot Web UI</title></head>
+<html lang="en"><head><meta charset="utf-8"><title>RokBot Web UI</title><link rel="icon" type="image/svg+xml" href="/favicon.svg" /></head>
 <body style="font-family:system-ui,sans-serif;max-width:520px;margin:64px auto;padding:0 16px">
   <h2>RokBot Host Ready</h2>
   <p>Web UI dist was not found at <code>${this.webDistDir}</code>.</p>

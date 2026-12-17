@@ -2333,7 +2333,7 @@ export class VncProxy {
 
     if (parsed.asset.endsWith('.html')) {
       const baseHtml = `<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><title>RokBot Box Viewer (${parsed.slot})</title>
+<html lang="en"><head><meta charset="utf-8"><title>RokBot Box Viewer (${parsed.slot})</title><link rel="icon" type="image/svg+xml" href="/favicon.svg" />
 <style>body{margin:0;background:#111318;color:#e5e7eb;font:14px/1.5 system-ui,sans-serif;display:grid;place-items:center;height:100vh}
 .card{padding:24px 28px;border:1px solid #2a2f3a;border-radius:14px;background:#1a1e26;max-width:460px;text-align:center}
 code{background:#0f1217;padding:2px 6px;border-radius:6px}</style></head>

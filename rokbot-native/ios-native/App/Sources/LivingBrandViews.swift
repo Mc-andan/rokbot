@@ -32,27 +32,66 @@ struct RokBotLivingLogo: View {
 
     var body: some View {
         let p = RokBotPalette.forScheme(scheme)
+        let badgeSize = size * 0.80
+        let cornerRadius = badgeSize * 0.28
+
         TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: reduceMotion)) { timeline in
             let t = reduceMotion ? 0.0 : timeline.date.timeIntervalSinceReferenceDate
-            Canvas { ctx, canvasSize in
-                drawLogo(ctx: &ctx, size: canvasSize, time: t, palette: p)
+            let period = max(0.35, state.cycleDuration)
+            let phase = (t / period) * 2.0 * .pi
+            let breathe: CGFloat = switch state {
+            case .idle: 1.0 + 0.022 * sin(phase)
+            case .connecting: 1.0 + 0.036 * sin(phase)
+            case .thinking: 1.0 + 0.045 * sin(phase)
+            case .success: 1.04
+            case .error: 1.0
+            }
+            let shakeX: CGFloat = state == .error ? CGFloat(sin(phase * 3.0) * size * 0.035) : 0
+
+            ZStack {
+                Canvas { ctx, canvasSize in
+                    drawOrbitAndAura(ctx: &ctx, size: canvasSize, phase: phase, breathe: breathe, shakeX: shakeX, palette: p)
+                }
+
+                Image("rokbot-icon-192")
+                    .resizable()
+                    .interpolation(.high)
+                    .scaledToFill()
+                    .frame(width: badgeSize, height: badgeSize)
+                    .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                            .stroke(p.isDark ? Color.white.opacity(0.16) : Color.black.opacity(0.10), lineWidth: 1)
+                    )
+                    .shadow(
+                        color: state == .error ? Color(rokHex: "#DC2626").opacity(0.35) : Color.black.opacity(0.14),
+                        radius: size * 0.10,
+                        y: size * 0.04
+                    )
+                    .scaleEffect(breathe)
+                    .offset(x: shakeX)
             }
         }
         .frame(width: size, height: size)
         .accessibilityLabel("RokBot")
     }
 
-    private func drawLogo(ctx: inout GraphicsContext, size: CGSize, time: Double, palette p: RokBotPalette) {
+    private func drawOrbitAndAura(
+        ctx: inout GraphicsContext,
+        size: CGSize,
+        phase: Double,
+        breathe: CGFloat,
+        shakeX: CGFloat,
+        palette p: RokBotPalette
+    ) {
         let w = size.width
         let h = size.height
         let s = min(w, h)
         let cx = w / 2
         let cy = h / 2
-        let period = max(0.35, state.cycleDuration)
-        let phase = (time / period) * 2.0 * .pi
 
         let haloColor: Color = switch state {
-        case .idle: Color(rokHex: "#38BDF8")
+        case .idle: Color(rokHex: "#0A84FF")
         case .connecting: Color(rokHex: "#2563EB")
         case .thinking: Color(rokHex: "#06B6D4")
         case .success: p.success
@@ -60,20 +99,11 @@ struct RokBotLivingLogo: View {
         }
 
         let beaconColor: Color = switch state {
-        case .idle, .connecting: Color(rokHex: "#38BDF8")
+        case .idle, .connecting: Color(rokHex: "#0A84FF")
         case .thinking: Color(rokHex: "#22D3EE")
         case .success: p.success
         case .error: p.danger
         }
-
-        let breathe = switch state {
-        case .idle: 1.0 + 0.022 * sin(phase)
-        case .connecting: 1.0 + 0.036 * sin(phase)
-        case .thinking: 1.0 + 0.045 * sin(phase)
-        case .success: 1.04
-        case .error: 1.0
-        }
-        let shakeX: CGFloat = state == .error ? CGFloat(sin(phase * 3.0) * s * 0.035) : 0
 
         // 1. Soft breathing aurora glow
         let auraRadius = s * 0.50 * breathe
@@ -94,7 +124,7 @@ struct RokBotLivingLogo: View {
             let orbitRect = CGRect(x: cx - orbitR, y: cy - orbitR, width: orbitR * 2, height: orbitR * 2)
             ctx.stroke(
                 Path(ellipseIn: orbitRect),
-                with: .color(haloColor.opacity(0.20)),
+                with: .color(haloColor.opacity(0.22)),
                 lineWidth: max(1.5, s * 0.032)
             )
             let startDeg = (phase * (state == .connecting ? 1.4 : 1.0)) * 180.0 / .pi
@@ -119,107 +149,6 @@ struct RokBotLivingLogo: View {
                 lineWidth: max(1.4, s * 0.032)
             )
         }
-
-        // 3. Option C "Pebble Spark" warm porcelain frosted squircle badge
-        var badgeCtx = ctx
-        badgeCtx.translateBy(x: cx + shakeX, y: cy)
-        badgeCtx.scaleBy(x: breathe, y: breathe)
-        badgeCtx.translateBy(x: -cx, y: -cy)
-
-        let tileSize = s * 0.80
-        let tileRect = CGRect(x: cx - tileSize / 2, y: cy - tileSize / 2, width: tileSize, height: tileSize)
-        let tileRadius = tileSize * (236.0 / 1024.0)
-        let tilePath = Path(roundedRect: tileRect, cornerRadius: tileRadius, style: .continuous)
-
-        let tileStart = p.isDark ? Color(rokHex: "#27292E") : Color(rokHex: "#FAF7EF")
-        let tileEnd = p.isDark ? Color(rokHex: "#191B20") : Color(rokHex: "#E8E1D2")
-        badgeCtx.fill(
-            tilePath,
-            with: .linearGradient(
-                Gradient(colors: [tileStart, tileEnd]),
-                startPoint: CGPoint(x: tileRect.minX + tileSize * 0.21, y: tileRect.minY),
-                endPoint: CGPoint(x: tileRect.minX + tileSize * 0.80, y: tileRect.maxY)
-            )
-        )
-        badgeCtx.stroke(
-            tilePath,
-            with: .color(p.isDark ? Color(rokHex: "#38BDF8").opacity(0.28) : Color.white.opacity(0.88)),
-            lineWidth: max(1.0, tileSize * 0.012)
-        )
-
-        // 4. Symmetric ceramic obsidian pebble (Option C SVG path: M 512 172 C 740 172 ...)
-        let sc = (tileSize / 1024.0) * 0.86
-        let ox = cx - 8.0 * (tileSize / 1024.0) - 512.0 * sc
-        let oy = cy + 2.0 * (tileSize / 1024.0) - 512.0 * sc
-        func pt(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
-            CGPoint(x: ox + x * sc, y: oy + y * sc)
-        }
-
-        var chassis = Path()
-        chassis.move(to: pt(512, 172))
-        chassis.addCurve(to: pt(862, 522), control1: pt(740, 172), control2: pt(862, 294))
-        chassis.addCurve(to: pt(512, 872), control1: pt(862, 750), control2: pt(740, 872))
-        chassis.addCurve(to: pt(162, 522), control1: pt(284, 872), control2: pt(162, 750))
-        chassis.addCurve(to: pt(512, 172), control1: pt(162, 294), control2: pt(284, 172))
-        chassis.closeSubpath()
-
-        badgeCtx.fill(
-            chassis,
-            with: .radialGradient(
-                Gradient(colors: [Color(rokHex: "#4B4E57"), Color(rokHex: "#2C2E34"), Color(rokHex: "#121317")]),
-                center: pt(428, 396),
-                startRadius: 12 * sc,
-                endRadius: 520 * sc
-            )
-        )
-        badgeCtx.stroke(
-            chassis,
-            with: .linearGradient(
-                Gradient(colors: [Color(rokHex: "#6A6E7A").opacity(0.65), Color(rokHex: "#58534A").opacity(0.45)]),
-                startPoint: pt(240, 200),
-                endPoint: pt(780, 840)
-            ),
-            style: StrokeStyle(lineWidth: max(1.0, 14.0 * sc), lineJoin: .round)
-        )
-
-        // 5. Signature +18° tilted warm ivory capsule eyes
-        let eyeW = max(2.2, 116.0 * sc)
-        let blink: CGFloat = (state == .idle && sin(phase * 0.5) > 0.96) ? 0.14 : (state == .error ? 0.54 : 1.0)
-        let eyeH = max(2.0, 256.0 * sc * blink)
-        let eyeColor: Color = state == .error ? Color(rokHex: "#FEE2E2") : Color(rokHex: "#FFFAF0")
-
-        let gazeX: CGFloat = (state == .connecting || state == .thinking) ? CGFloat(sin(phase) * 20.0 * sc) : 0
-        let gazeY: CGFloat = state == .thinking ? -16.0 * sc : 0
-        let leftCenter = pt(392, 522)
-        let rightCenter = pt(632, 522)
-        drawTiltedEye(ctx: &badgeCtx, cx: leftCenter.x + gazeX, cy: leftCenter.y + gazeY, w: eyeW, h: eyeH, degrees: 18, color: eyeColor)
-        drawTiltedEye(ctx: &badgeCtx, cx: rightCenter.x + gazeX, cy: rightCenter.y + gazeY, w: eyeW, h: eyeH, degrees: 18, color: eyeColor)
-
-        // 6. Signature Cobalt/Sky Spark orb at (852, 182)
-        let bCenter = pt(852, 182)
-        let bPulse = 1.0 + 0.14 * sin(phase * 1.5)
-        let bR = max(2.2, 50.0 * sc * bPulse)
-        badgeCtx.fill(
-            Path(ellipseIn: CGRect(x: bCenter.x - bR * 1.5, y: bCenter.y - bR * 1.5, width: bR * 3.0, height: bR * 3.0)),
-            with: .color(beaconColor.opacity(0.30))
-        )
-        badgeCtx.fill(
-            Path(ellipseIn: CGRect(x: bCenter.x - bR, y: bCenter.y - bR, width: bR * 2, height: bR * 2)),
-            with: .radialGradient(
-                Gradient(colors: [Color(rokHex: "#8AE2FF"), beaconColor, Color(rokHex: "#0055C4")]),
-                center: CGPoint(x: bCenter.x - bR * 0.28, y: bCenter.y - bR * 0.28),
-                startRadius: 0,
-                endRadius: bR * 1.2
-            )
-        )
-    }
-
-    private func drawTiltedEye(ctx: inout GraphicsContext, cx: CGFloat, cy: CGFloat, w: CGFloat, h: CGFloat, degrees: Double, color: Color) {
-        var copy = ctx
-        copy.translateBy(x: cx, y: cy)
-        copy.rotate(by: .degrees(degrees))
-        let r = CGRect(x: -w / 2, y: -h / 2, width: w, height: h)
-        copy.fill(Path(roundedRect: r, cornerRadius: w / 2), with: .color(color))
     }
 }
 
@@ -232,87 +161,19 @@ struct RokBotMascotTile: View {
 
     var body: some View {
         let isDark = scheme == .dark
-        Canvas { ctx, canvasSize in
-            let s = min(canvasSize.width, canvasSize.height)
-            let cx = canvasSize.width / 2
-            let cy = canvasSize.height / 2
-            let tileRect = CGRect(x: cx - s / 2, y: cy - s / 2, width: s, height: s)
-            let tileRadius = s * (236.0 / 1024.0)
-            let tilePath = Path(roundedRect: tileRect, cornerRadius: tileRadius, style: .continuous)
-
-            let tileStart = isDark ? Color(rokHex: "#27292E") : Color(rokHex: "#FAF7EF")
-            let tileEnd = isDark ? Color(rokHex: "#191B20") : Color(rokHex: "#E8E1D2")
-            ctx.fill(
-                tilePath,
-                with: .linearGradient(
-                    Gradient(colors: [tileStart, tileEnd]),
-                    startPoint: CGPoint(x: tileRect.minX + s * 0.21, y: tileRect.minY),
-                    endPoint: CGPoint(x: tileRect.minX + s * 0.80, y: tileRect.maxY)
-                )
+        let cornerRadius = size * 0.28
+        Image("rokbot-icon-192")
+            .resizable()
+            .interpolation(.high)
+            .scaledToFill()
+            .frame(width: size, height: size)
+            .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .stroke(isDark ? Color.white.opacity(0.15) : Color.black.opacity(0.08), lineWidth: 1)
             )
-            ctx.stroke(
-                tilePath,
-                with: .color(isDark ? Color(rokHex: "#38BDF8").opacity(0.28) : Color.white.opacity(0.88)),
-                lineWidth: max(1.0, s * 0.012)
-            )
-
-            let sc = (s / 1024.0) * 0.86
-            let ox = cx - 8.0 * (s / 1024.0) - 512.0 * sc
-            let oy = cy + 2.0 * (s / 1024.0) - 512.0 * sc
-            func pt(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
-                CGPoint(x: ox + x * sc, y: oy + y * sc)
-            }
-
-            var chassis = Path()
-            chassis.move(to: pt(512, 172))
-            chassis.addCurve(to: pt(862, 522), control1: pt(740, 172), control2: pt(862, 294))
-            chassis.addCurve(to: pt(512, 872), control1: pt(862, 750), control2: pt(740, 872))
-            chassis.addCurve(to: pt(162, 522), control1: pt(284, 872), control2: pt(162, 750))
-            chassis.addCurve(to: pt(512, 172), control1: pt(162, 294), control2: pt(284, 172))
-            chassis.closeSubpath()
-
-            ctx.fill(
-                chassis,
-                with: .radialGradient(
-                    Gradient(colors: [Color(rokHex: "#4B4E57"), Color(rokHex: "#2C2E34"), Color(rokHex: "#121317")]),
-                    center: pt(428, 396),
-                    startRadius: 12 * sc,
-                    endRadius: 520 * sc
-                )
-            )
-            ctx.stroke(
-                chassis,
-                with: .color(Color(rokHex: "#58534A").opacity(0.5)),
-                style: StrokeStyle(lineWidth: max(1.0, 14.0 * sc), lineJoin: .round)
-            )
-
-            let eyeW = max(1.8, 116.0 * sc)
-            let eyeH = max(1.8, 256.0 * sc)
-            let eyeColor = Color(rokHex: "#FFFAF0")
-
-            func eye(_ c: CGPoint, _ h: CGFloat) {
-                var copy = ctx
-                copy.translateBy(x: c.x, y: c.y)
-                copy.rotate(by: .degrees(18))
-                copy.fill(Path(roundedRect: CGRect(x: -eyeW / 2, y: -h / 2, width: eyeW, height: h), cornerRadius: eyeW / 2), with: .color(eyeColor))
-            }
-            eye(pt(392, 522), eyeH)
-            eye(pt(632, 522), eyeH)
-
-            let bCenter = pt(852, 182)
-            let bR = max(1.8, 50.0 * sc)
-            ctx.fill(
-                Path(ellipseIn: CGRect(x: bCenter.x - bR, y: bCenter.y - bR, width: bR * 2, height: bR * 2)),
-                with: .radialGradient(
-                    Gradient(colors: [Color(rokHex: "#8AE2FF"), Color(rokHex: "#1890FF"), Color(rokHex: "#0055C4")]),
-                    center: CGPoint(x: bCenter.x - bR * 0.28, y: bCenter.y - bR * 0.28),
-                    startRadius: 0,
-                    endRadius: bR * 1.2
-                )
-            )
-        }
-        .frame(width: size, height: size)
-        .accessibilityHidden(true)
+            .shadow(color: Color.black.opacity(0.12), radius: size * 0.12, y: size * 0.05)
+            .accessibilityHidden(true)
     }
 }
 

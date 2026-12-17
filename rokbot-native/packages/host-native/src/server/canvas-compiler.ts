@@ -276,6 +276,7 @@ export async function compileCanvasTsx(source: string, title = 'Interactive Canv
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${safeTitle}</title>
+<link rel="icon" type="image/svg+xml" href="/favicon.svg" />
 <style>
   html,body{margin:0;padding:0;min-height:100%;font-family:system-ui,-apple-system,sans-serif;}
   html[data-theme="dark"],html[data-theme="dark"] body{background:#141414;color:#F5F5F7;}
@@ -323,6 +324,7 @@ export function renderSandboxedCanvasFrame(
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${safeTitle}</title>
+<link rel="icon" type="image/svg+xml" href="/favicon.svg" />
 <style>html,body{margin:0;padding:0;background:${bg};color:${fg};font-family:system-ui,-apple-system,sans-serif;}</style>
 </head>
 <body>${withNonce}</body>
@@ -353,6 +355,7 @@ export function renderCanvasShellHtml(params: {
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${safeTitle}</title>
+<link rel="icon" type="image/svg+xml" href="/favicon.svg" />
 <style>
   html,body{margin:0;padding:0;height:100%;display:flex;flex-direction:column;background:${bg};color:${fg};font-family:system-ui,-apple-system,sans-serif}
   header{display:flex;align-items:center;justify-content:space-between;padding:8px 14px;border-bottom:1px solid ${border};font-size:13px;font-weight:600}

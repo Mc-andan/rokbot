@@ -12,10 +12,9 @@ import android.graphics.Shader;
 import android.graphics.drawable.Drawable;
 
 /**
- * The RokBot logo exactly as assets/logo/rokbot-logo.svg draws it, as vectors in a 1024 x 1024
- * design box: a 30%-radius tile with a 160 deg #F4FBFE -> #C9EEF7 gradient, a soft white inner rim
- * and a faint teal hairline edge, carrying the dark RokBot head (chassis, slanted eyes and the cyan
- * status node) at {@link #GLYPH_SCALE} of the tile.
+ * The RokBot Option C ("Pebble Spark") logo matching rokbot-logo.svg, drawn as vectors in a
+ * 1024 x 1024 design box: a 30%-radius warm porcelain tile (#FAF7EF -> #E8E1D2) carrying the
+ * matte-obsidian pebble chassis, +18 deg capsule eyes, and cobalt sapphire spark at {@link #GLYPH_SCALE}.
  */
 final class RokBotLogo {
     private RokBotLogo() {}

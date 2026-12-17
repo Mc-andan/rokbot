@@ -578,7 +578,7 @@ public class NotificationService extends Service {
         fillPaint.setColor(Color.WHITE);
         fillPaint.setStyle(Paint.Style.FILL);
 
-        // RokBot silhouette of assets/logo/rokbot-logo.svg (RokBotLogo), eyes and status node cut out.
+        // RokBot Option C ("Pebble Spark") silhouette of rokbot-logo.svg, +18 deg eye cutouts and shoulder spark.
         Path head = RokBotLogo.chassisPath();
         android.graphics.Matrix toIcon = new android.graphics.Matrix();
         toIcon.setScale(s, s);
@@ -590,16 +590,16 @@ public class NotificationService extends Service {
         clearPaint.setStyle(Paint.Style.FILL);
 
         canvas.save();
-        canvas.rotate(-26f, 376f * s, 564f * s);
-        canvas.drawRoundRect(new RectF(304f * s, 396f * s, 448f * s, 732f * s), 72f * s, 72f * s, clearPaint);
+        canvas.rotate(18f, 392f * s, 522f * s);
+        canvas.drawRoundRect(new RectF(334f * s, 394f * s, 450f * s, 650f * s), 58f * s, 58f * s, clearPaint);
         canvas.restore();
 
         canvas.save();
-        canvas.rotate(-26f, 648f * s, 504f * s);
-        canvas.drawRoundRect(new RectF(576f * s, 370f * s, 720f * s, 638f * s), 72f * s, 72f * s, clearPaint);
+        canvas.rotate(18f, 632f * s, 522f * s);
+        canvas.drawRoundRect(new RectF(574f * s, 394f * s, 690f * s, 650f * s), 58f * s, 58f * s, clearPaint);
         canvas.restore();
 
-        canvas.drawCircle(768f * s, 144f * s, 42f * s, clearPaint);
+        canvas.drawCircle(852f * s, 182f * s, 50f * s, fillPaint);
 
         Icon icon = Icon.createWithBitmap(bmp);
         sCachedSmallIcon = icon;

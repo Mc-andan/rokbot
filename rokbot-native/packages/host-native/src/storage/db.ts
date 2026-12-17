@@ -2102,15 +2102,53 @@ export class HostDatabase {
     error: string | null;
     updatedAt: string;
   } {
-    const cur = this.getModelConfigRow();
-    const revision = cur.revision + 1;
-    const updatedAt = new Date().toISOString();
-    this.db
-      .prepare(
-        'UPDATE model_config SET config_json = ?, revision = ?, reload_status = ?, reload_error = ?, updated_at_iso = ? WHERE id = 1',
-      )
-      .run(JSON.stringify(config), revision, status, error, updatedAt);
-    return { revision, status, error, updatedAt };
+    const res = this.mutateModelConfig(() => ({ config, status, error }));
+    return {
+      revision: res.revision,
+      status: res.status,
+      error: res.error,
+      updatedAt: res.updatedAt,
+    };
+  }
+
+  mutateModelConfig<T = void>(
+    updater: (config: ModelRoutingConfig) => {
+      config: ModelRoutingConfig;
+      result?: T;
+      status?: string;
+      error?: string | null;
+    },
+  ): {
+    revision: number;
+    status: string;
+    error: string | null;
+    updatedAt: string;
+    config: ModelRoutingConfig;
+    result: T;
+  } {
+    const tx = this.db.transaction(() => {
+      const cur = this.getModelConfigRow();
+      const cloned = JSON.parse(JSON.stringify(cur.config)) as ModelRoutingConfig;
+      const out = updater(cloned);
+      const revision = cur.revision + 1;
+      const status = out.status ?? 'ok';
+      const error = out.error ?? null;
+      const updatedAt = new Date().toISOString();
+      this.db
+        .prepare(
+          'UPDATE model_config SET config_json = ?, revision = ?, reload_status = ?, reload_error = ?, updated_at_iso = ? WHERE id = 1',
+        )
+        .run(JSON.stringify(out.config), revision, status, error, updatedAt);
+      return {
+        revision,
+        status,
+        error,
+        updatedAt,
+        config: out.config,
+        result: out.result as T,
+      };
+    });
+    return tx();
   }
 
   /* ----------------------------- Usage Ledger ---------------------------- */

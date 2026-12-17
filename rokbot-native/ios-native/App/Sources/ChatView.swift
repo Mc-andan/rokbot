@@ -89,6 +89,7 @@ private struct ChatContentView: View {
     @State private var vncPayload: VNCLaunchPayload? = nil
     @State private var isOpeningVNC = false
     @State private var showContextSheet = false
+    @State private var showQuickModelSheet = false
     @State private var lightboxSession: LightboxSessionState?
     @State private var timestampPeekOffset: CGFloat = 0
     @State private var scrollViewportHeight: CGFloat = 0
@@ -913,6 +914,11 @@ private struct ChatContentView: View {
             }
             .sheet(isPresented: $showContextSheet) {
                 ContextInspectorSheet(agentId: agentId, session: session)
+            }
+            .sheet(isPresented: $showQuickModelSheet) {
+                QuickModelSwitcherSheet(vm: vm)
+                    .presentationDetents([.medium, .large])
+                    .presentationCornerRadius(RokBotRadius.sheet)
             }
             .sheet(item: $activeVoiceReceipt) { receipt in
                 VoiceCallTranscriptSheet(
@@ -2668,6 +2674,132 @@ private struct ChatContentView: View {
         }
     }
 
+    @ViewBuilder
+    private func quickModelComposerStrip(palette p: RokBotPalette, accent: Color) -> some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                if vm.isGroupChat {
+                    Button {
+                        RokBotHaptics.lightClick()
+                        session.showToast(L10n.t("群聊中每位发言助手将按各自配置路由模型", "In group chats, each speaking bot uses its own configured model route."))
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "person.2.wave.2")
+                                .font(.system(size: 10.5, weight: .medium))
+                                .foregroundStyle(p.textMuted)
+                            Text(L10n.t("按发言助手路由模型", "Per-speaker model"))
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(p.textSecondary)
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(p.bgSurface2.opacity(0.85))
+                        .clipShape(Capsule())
+                        .overlay(Capsule().stroke(p.borderSubtle, lineWidth: 0.75))
+                    }
+                    .buttonStyle(RokBotTactileButtonStyle())
+                    .accessibilityLabel(L10n.t("群聊按发言助手路由模型", "Per-speaker model"))
+                } else if let summary = vm.modelSummary, !summary.profiles.isEmpty {
+                    let profile = vm.effectiveModelProfile
+                    let routeInfo = vm.effectiveModelRoute
+
+                    Button {
+                        RokBotHaptics.lightClick()
+                        showQuickModelSheet = true
+                    } label: {
+                        HStack(spacing: 5) {
+                            if vm.modelSwitchBusy {
+                                ProgressView()
+                                    .controlSize(.mini)
+                            } else {
+                                Circle()
+                                    .fill(routeInfo.isCustom ? accent : p.textMuted.opacity(0.65))
+                                    .frame(width: 6, height: 6)
+                            }
+
+                            Text(vm.activeModelDisplayLabel)
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundStyle(p.textPrimary)
+                                .lineLimit(1)
+
+                            if let effort = vm.activeEffortDisplayLabel {
+                                Text(effort)
+                                    .font(.system(size: 10.5, weight: .semibold))
+                                    .foregroundStyle(accent)
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 1.5)
+                                    .background(accent.opacity(0.14))
+                                    .clipShape(Capsule())
+                            }
+
+                            if let profile, profile.authType == "oauth" || profile.authType == "api-key" {
+                                Text(profile.authBadgeLabel)
+                                    .font(.system(size: 9.5, weight: .bold))
+                                    .foregroundStyle(profile.authType == "oauth" ? p.success : p.blueAccent)
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 1.5)
+                                    .background((profile.authType == "oauth" ? p.success : p.blueAccent).opacity(0.12))
+                                    .clipShape(Capsule())
+                            }
+
+                            Image(systemName: "chevron.up.chevron.down")
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .foregroundStyle(p.textMuted)
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(p.bgSurface2)
+                        .clipShape(Capsule())
+                        .overlay(
+                            Capsule().stroke(
+                                routeInfo.isCustom ? accent.opacity(0.45) : p.borderSubtle,
+                                lineWidth: 0.75
+                            )
+                        )
+                    }
+                    .buttonStyle(RokBotTactileButtonStyle())
+                    .disabled(vm.modelSwitchBusy)
+                    .accessibilityLabel(L10n.t("切换模型", "Switch model"))
+                } else {
+                    Button {
+                        Task { await session.loadModelSummary() }
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "sparkles")
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(p.textMuted)
+                            Text(L10n.t("未配置模型", "No model configured"))
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(p.textSecondary)
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(p.bgSurface2.opacity(0.75))
+                        .clipShape(Capsule())
+                    }
+                    .buttonStyle(RokBotTactileButtonStyle())
+                }
+
+                if let notice = vm.modelSwitchNotice {
+                    HStack(spacing: 4) {
+                        Image(systemName: notice.isError ? "exclamationmark.triangle.fill" : (notice.isNextTurn ? "clock.arrow.circlepath" : "checkmark.circle.fill"))
+                            .font(.system(size: 10.5, weight: .semibold))
+                        Text(notice.message)
+                            .font(.system(size: 11, weight: .medium))
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(notice.isError ? p.danger : (notice.isNextTurn ? Color.orange : p.success))
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 4.5)
+                    .background((notice.isError ? p.danger : (notice.isNextTurn ? Color.orange : p.success)).opacity(0.12))
+                    .clipShape(Capsule())
+                    .transition(.opacity.combined(with: .scale(scale: 0.95)))
+                }
+            }
+            .padding(.horizontal, 14)
+        }
+    }
+
     private func composerBar(palette p: RokBotPalette) -> some View {
         let accent = botTint.enabled ? botTint.strong : p.blueAccent
 
@@ -2768,6 +2900,7 @@ private struct ChatContentView: View {
             }
 
             if editingEntry == nil {
+                quickModelComposerStrip(palette: p, accent: accent)
                 PluginSlotRenderer(
                     slot: PluginSlotLocation.chatComposerActions,
                     agentId: agentId,
@@ -10039,6 +10172,213 @@ private struct RemoteAttachmentImage: View {
                 }
             }
             loadFailed = true
+        }
+    }
+}
+
+private struct QuickModelSwitcherSheet: View {
+    @Bindable var vm: ChatViewModel
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.botTint) private var botTint
+    @State private var searchQuery = ""
+
+    var body: some View {
+        let p = RokBotPalette.forScheme(scheme)
+        let accent = botTint.enabled ? botTint.strong : p.blueAccent
+        let summary = vm.modelSummary
+        let effective = vm.effectiveModelRoute
+        let activeProfile = vm.effectiveModelProfile
+        let defaultProfile = summary?.profile(for: summary?.defaultRoute?.profileId)
+        let groups = summary?.groupedProfiles(matching: searchQuery) ?? []
+
+        NavigationStack {
+            List {
+                if let notice = vm.modelSwitchNotice {
+                    Section {
+                        HStack(spacing: 8) {
+                            Image(systemName: notice.isError ? "exclamationmark.triangle.fill" : (notice.isNextTurn ? "clock.arrow.circlepath" : "checkmark.circle.fill"))
+                                .foregroundStyle(notice.isError ? p.danger : (notice.isNextTurn ? Color.orange : p.success))
+                            Text(notice.message)
+                                .font(.system(size: 13.5, weight: .medium))
+                                .foregroundStyle(p.textPrimary)
+                        }
+                    }
+                }
+
+                // Active Route & Effort Selector
+                if let activeProfile, let route = effective.route {
+                    Section {
+                        VStack(alignment: .leading, spacing: 10) {
+                            HStack(spacing: 8) {
+                                Text(activeProfile.name)
+                                    .font(.system(size: 15, weight: .semibold))
+                                    .foregroundStyle(p.textPrimary)
+                                if activeProfile.authType == "oauth" || activeProfile.authType == "api-key" {
+                                    Text(activeProfile.authBadgeLabel)
+                                        .font(.system(size: 10, weight: .bold))
+                                        .foregroundStyle(activeProfile.authType == "oauth" ? p.success : p.blueAccent)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background((activeProfile.authType == "oauth" ? p.success : p.blueAccent).opacity(0.14))
+                                        .clipShape(Capsule())
+                                }
+                                Spacer()
+                                Text(effective.isCustom ? L10n.t("助手专属", "Custom") : L10n.t("继承默认", "Inherited"))
+                                    .font(.system(size: 11, weight: .medium))
+                                    .foregroundStyle(effective.isCustom ? accent : p.textMuted)
+                            }
+
+                            Text("\(activeProfile.providerName) · \(activeProfile.model)")
+                                .font(.system(size: 12))
+                                .foregroundStyle(p.textSecondary)
+
+                            if activeProfile.supportedEfforts.count > 1 {
+                                VStack(alignment: .leading, spacing: 6) {
+                                    Text(L10n.t("推理强度", "Reasoning Effort"))
+                                        .font(.system(size: 11.5, weight: .semibold))
+                                        .foregroundStyle(p.textMuted)
+                                    ScrollView(.horizontal, showsIndicators: false) {
+                                        HStack(spacing: 6) {
+                                            ForEach(activeProfile.supportedEfforts, id: \.self) { effort in
+                                                let selected = route.effort == effort
+                                                Button {
+                                                    RokBotHaptics.tick()
+                                                    Task {
+                                                        _ = try? await vm.switchModelRoute(
+                                                            profileId: route.profileId,
+                                                            effort: effort
+                                                        )
+                                                    }
+                                                } label: {
+                                                    Text(ModelSummaryProfile.effortLabel(effort))
+                                                        .font(.system(size: 12, weight: selected ? .semibold : .medium))
+                                                        .foregroundStyle(selected ? .white : p.textPrimary)
+                                                        .padding(.horizontal, 10)
+                                                        .padding(.vertical, 5)
+                                                        .background(selected ? accent : p.bgSurface2)
+                                                        .clipShape(Capsule())
+                                                }
+                                                .buttonStyle(.plain)
+                                                .disabled(vm.modelSwitchBusy)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        .padding(.vertical, 4)
+                    } header: {
+                        Text(L10n.t("当前模型与推理强度", "Active Route & Effort"))
+                    }
+                }
+
+                // Use Host Default option
+                if searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Section {
+                        Button {
+                            RokBotHaptics.confirm()
+                            Task {
+                                if let result = try? await vm.switchModelRoute(profileId: nil), !result.isNextTurn {
+                                    dismiss()
+                                }
+                            }
+                        } label: {
+                            HStack(spacing: 10) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(L10n.t("使用主机默认路由", "Use Host Default"))
+                                        .font(.system(size: 14.5, weight: .medium))
+                                        .foregroundStyle(p.textPrimary)
+                                    if let defaultProfile {
+                                        Text("\(defaultProfile.name) · \(ModelSummaryProfile.effortLabel(summary?.defaultRoute?.effort ?? "default"))")
+                                            .font(.system(size: 12))
+                                            .foregroundStyle(p.textSecondary)
+                                    }
+                                }
+                                Spacer()
+                                if !effective.isCustom {
+                                    Image(systemName: "checkmark")
+                                        .font(.system(size: 13, weight: .semibold))
+                                        .foregroundStyle(accent)
+                                }
+                            }
+                        }
+                        .disabled(vm.modelSwitchBusy)
+                    }
+                }
+
+                // Provider-grouped Profiles
+                if groups.isEmpty {
+                    ContentUnavailableView(
+                        L10n.t("未找到匹配模型", "No matching models"),
+                        systemImage: "magnifyingglass"
+                    )
+                } else {
+                    ForEach(groups) { group in
+                        Section(group.providerName) {
+                            ForEach(group.profiles) { prof in
+                                let isSelected = effective.isCustom && effective.route?.profileId == prof.id
+                                let isInherited = !effective.isCustom && effective.route?.profileId == prof.id
+                                Button {
+                                    RokBotHaptics.confirm()
+                                    Task {
+                                        let nextEffort = isSelected ? effective.route?.effort : "default"
+                                        if let result = try? await vm.switchModelRoute(profileId: prof.id, effort: nextEffort),
+                                           !result.isNextTurn {
+                                            dismiss()
+                                        }
+                                    }
+                                } label: {
+                                    HStack(spacing: 10) {
+                                        VStack(alignment: .leading, spacing: 3) {
+                                            HStack(spacing: 6) {
+                                                Text(prof.name)
+                                                    .font(.system(size: 14.5, weight: .medium))
+                                                    .foregroundStyle(p.textPrimary)
+                                                if prof.authType == "oauth" || prof.authType == "api-key" {
+                                                    Text(prof.authBadgeLabel)
+                                                        .font(.system(size: 9.5, weight: .bold))
+                                                        .foregroundStyle(prof.authType == "oauth" ? p.success : p.blueAccent)
+                                                        .padding(.horizontal, 5)
+                                                        .padding(.vertical, 1.5)
+                                                        .background((prof.authType == "oauth" ? p.success : p.blueAccent).opacity(0.12))
+                                                        .clipShape(Capsule())
+                                                }
+                                            }
+                                            Text(prof.model)
+                                                .font(.system(size: 12))
+                                                .foregroundStyle(p.textSecondary)
+                                                .lineLimit(1)
+                                        }
+                                        Spacer()
+                                        if isSelected {
+                                            Image(systemName: "checkmark")
+                                                .font(.system(size: 13, weight: .semibold))
+                                                .foregroundStyle(accent)
+                                        } else if isInherited {
+                                            Text(L10n.t("默认", "Default"))
+                                                .font(.system(size: 11, weight: .medium))
+                                                .foregroundStyle(p.textMuted)
+                                        }
+                                    }
+                                }
+                                .disabled(vm.modelSwitchBusy)
+                            }
+                        }
+                    }
+                }
+            }
+            .searchable(text: $searchQuery, prompt: L10n.t("搜索模型或提供商", "Search models or providers"))
+            .navigationTitle(L10n.t("切换模型", "Switch Model"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(L10n.t("关闭", "Close")) { dismiss() }
+                }
+            }
+            .task {
+                await vm.refreshModelSummaryIfNeeded()
+            }
         }
     }
 }

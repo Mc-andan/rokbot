@@ -26,7 +26,8 @@ import {
 import { BOT_AVATAR_STYLES, type BotAvatarStyleId } from '@rokbot/design-tokens';
 import type {
   AgentSummary,
-  ModelProfile,
+  EffortLevel,
+  ModelSummaryProfile,
   UsageReportResponse,
   WorkflowSummary,
 } from '@rokbot/protocol';
@@ -272,6 +273,9 @@ async function fileToResizedPngBase64(file: File, targetSize = 256): Promise<str
 
 export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }) => {
   const lang = useSessionStore((s) => s.lang);
+  const modelSummary = useSessionStore((s) => s.modelSummary);
+  const loadModelSummary = useSessionStore((s) => s.loadModelSummary);
+  const switchBotModelRoute = useSessionStore((s) => s.switchBotModelRoute);
   const agents = useRosterStore((s) => s.agents);
   const selectedAgentId = useRosterStore((s) => s.selectedAgentId);
   const loadAgents = useRosterStore((s) => s.loadAgents);
@@ -307,9 +311,13 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
   const [cropInitialSrc, setCropInitialSrc] = useState<string | null>(null);
   const [cropperOpen, setCropperOpen] = useState(false);
 
-  const [profiles, setProfiles] = useState<ModelProfile[]>([]);
-  const [defaultProfileId, setDefaultProfileId] = useState('');
-  const [botProfileId, setBotProfileId] = useState('');
+  const [fallbackSummary, setFallbackSummary] = useState<{
+    profiles: ModelSummaryProfile[];
+    defaultProfileId: string;
+    defaultEffort: EffortLevel;
+    botRoutes: Record<string, { profileId: string; effort?: EffortLevel }>;
+  } | null>(null);
+  const [modelUpdating, setModelUpdating] = useState(false);
   const [memberAddOpen, setMemberAddOpen] = useState(false);
 
   const [contextDetail, setContextDetail] = useState<ContextOverviewItem | null>(null);
@@ -371,22 +379,51 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
 
   useEffect(() => {
     if (!agent || agent.isGroup) {
-      setProfiles([]);
-      setBotProfileId('');
-      setDefaultProfileId('');
+      setFallbackSummary(null);
       return;
     }
-    void api
-      .getModelConfig()
-      .then((res) => {
-        setProfiles(res.config.profiles ?? []);
-        setDefaultProfileId(res.config.defaultRoute?.profileId ?? '');
-        const route = res.config.botRoutes?.[agent.id];
-        setBotProfileId(route?.profileId ?? '');
-      })
-      .catch(() => undefined);
+    let cancelled = false;
+    void loadModelSummary().then((summary) => {
+      if (cancelled || summary) return;
+      void api
+        .getModelConfig()
+        .then((res) => {
+          if (cancelled) return;
+          const providerMap = new Map(
+            (res.config.providers ?? []).map((pr) => [pr.id, pr]),
+          );
+          const mappedProfiles: ModelSummaryProfile[] = (res.config.profiles ?? []).map((p) => {
+            const prov = providerMap.get(p.providerId);
+            return {
+              id: p.id,
+              name: p.name,
+              providerId: p.providerId,
+              providerName: prov?.name ?? p.providerId,
+              model: p.model,
+              authType: prov?.authType ?? 'api-key',
+              ...(p.efforts ? { efforts: p.efforts } : {}),
+              ...(p.contextWindowTokens !== undefined
+                ? { contextWindowTokens: p.contextWindowTokens }
+                : {}),
+              ...(p.summaryThresholdTokens !== undefined
+                ? { summaryThresholdTokens: p.summaryThresholdTokens }
+                : {}),
+            };
+          });
+          setFallbackSummary({
+            profiles: mappedProfiles,
+            defaultProfileId: res.config.defaultRoute?.profileId ?? '',
+            defaultEffort: (res.config.defaultRoute?.effort ?? 'default') as EffortLevel,
+            botRoutes: res.config.botRoutes ?? {},
+          });
+        })
+        .catch(() => undefined);
+    });
     loadContext();
-  }, [agent, loadContext]);
+    return () => {
+      cancelled = true;
+    };
+  }, [agent, loadContext, loadModelSummary]);
 
   useEffect(() => {
     if (!agent || agent.isGroup) {
@@ -573,23 +610,66 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
     }
   };
 
-  const handleRouteChange = async (profileId: string) => {
-    setBotProfileId(profileId);
+  const summaryProfiles: ModelSummaryProfile[] =
+    modelSummary?.profiles ?? fallbackSummary?.profiles ?? [];
+  const summaryDefaultProfileId =
+    modelSummary?.defaultRoute?.profileId ?? fallbackSummary?.defaultProfileId ?? '';
+  const summaryDefaultEffort: EffortLevel = (
+    modelSummary?.defaultRoute?.effort ??
+    fallbackSummary?.defaultEffort ??
+    'default'
+  ) as EffortLevel;
+  const currentBotRoute =
+    modelSummary?.botRoutes?.[agent.id] ?? fallbackSummary?.botRoutes?.[agent.id] ?? null;
+  const botProfileId = currentBotRoute?.profileId ?? '';
+  const botEffort: EffortLevel = (currentBotRoute?.effort ?? summaryDefaultEffort) as EffortLevel;
+
+  const activeProfile =
+    summaryProfiles.find((p) => p.id === botProfileId) ??
+    summaryProfiles.find((p) => p.id === summaryDefaultProfileId) ??
+    null;
+
+  const handleRouteChange = async (profileId: string, effortOverride?: EffortLevel) => {
+    if (modelUpdating) return;
+    setModelUpdating(true);
     try {
-      const current = await api.getModelConfig();
-      const nextBotRoutes = { ...(current.config.botRoutes ?? {}) };
-      if (!profileId) {
-        delete nextBotRoutes[agent.id];
-      } else {
-        nextBotRoutes[agent.id] = { profileId, effort: 'default', fallbacks: [] };
-      }
-      await api.updateModelConfig({
-        ...current.config,
-        botRoutes: nextBotRoutes,
+      const targetProf = profileId
+        ? summaryProfiles.find((p) => p.id === profileId) ?? null
+        : null;
+      const nextEffort = effortOverride ?? botEffort;
+      const compatibleEffort =
+        targetProf?.efforts && targetProf.efforts.length > 0 && !targetProf.efforts.includes(nextEffort)
+          ? 'default'
+          : nextEffort;
+      const res = await switchBotModelRoute(agent.id, {
+        profileId: profileId || null,
+        ...(profileId ? { effort: compatibleEffort } : {}),
       });
-      pushToast(bi('模型路由已更新', 'Bot model route updated', lang), 'success');
+      if (fallbackSummary && !modelSummary) {
+        setFallbackSummary((prev) => {
+          if (!prev) return prev;
+          const nextBotRoutes = { ...prev.botRoutes };
+          if (res.route) {
+            nextBotRoutes[agent.id] = res.route;
+          } else if (!profileId) {
+            delete nextBotRoutes[agent.id];
+          } else {
+            nextBotRoutes[agent.id] = { profileId, effort: compatibleEffort };
+          }
+          return { ...prev, botRoutes: nextBotRoutes };
+        });
+      }
+      const label = targetProf?.model || targetProf?.name || bi('默认路由', 'Default route', lang);
+      pushToast(
+        res.applied === 'next_turn'
+          ? bi('模型路由已保存，下一轮生效', 'Model route saved — applied for next turn', lang)
+          : bi(`模型已切换至 ${label}`, `Switched to ${label}`, lang),
+        'success',
+      );
     } catch (err) {
       pushToast(err instanceof Error ? err.message : 'Update failed', 'danger');
+    } finally {
+      setModelUpdating(false);
     }
   };
 
@@ -678,17 +758,12 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
     }
   };
 
-  const activeProfile =
-    profiles.find((p) => p.id === botProfileId) ??
-    profiles.find((p) => p.id === defaultProfileId) ??
-    null;
-
   const activeModelSummary = botProfileId
     ? activeProfile
-      ? `${activeProfile.name} (${activeProfile.model})`
+      ? `${activeProfile.name} (${activeProfile.model})${activeProfile.authType === 'oauth' ? ' · OAuth' : ''}`
       : bi('自定义路由', 'Custom route', lang)
     : activeProfile
-      ? `${bi('默认', 'Default', lang)} · ${activeProfile.name}`
+      ? `${bi('默认', 'Default', lang)} · ${activeProfile.name}${activeProfile.authType === 'oauth' ? ' · OAuth' : ''}`
       : bi('跟随默认路由', 'Follow default route', lang);
 
   const agentUsageItem = usageReport?.dimensions?.agent?.find((d) => d.key === agent.id);
@@ -1105,23 +1180,81 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
         {/* Drill-down: Model & Appearance */}
         {!isSubTabActive && localSubView === 'model' && (
           <div data-testid="detail-model-subview" className="space-y-4">
-            <div className="p-3.5 rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] space-y-2">
-              <label className="block text-[12.5px] font-semibold text-[var(--rok-text-secondary)]">
-                {bi('专属模型路由', 'Model Route', lang)}
-              </label>
-              <select
-                data-testid="detail-model-select"
-                value={botProfileId}
-                onChange={(e) => void handleRouteChange(e.target.value)}
-                className="w-full h-9 px-3 rounded-[10px] bg-[var(--rok-bg-surface-2)] text-[13px] outline-none"
-              >
-                <option value="">{bi('跟随默认路由', 'Follow default route', lang)}</option>
-                {profiles.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name} ({p.model})
-                  </option>
-                ))}
-              </select>
+            <div className="p-3.5 rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] space-y-3">
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="block text-[12.5px] font-semibold text-[var(--rok-text-secondary)]">
+                    {bi('专属模型路由', 'Model Route', lang)}
+                  </label>
+                  {activeProfile?.authType && activeProfile.authType !== 'none' && (
+                    <span
+                      className={`px-2 py-0.5 rounded-full text-[10.5px] font-semibold ${
+                        activeProfile.authType === 'oauth'
+                          ? 'bg-[var(--rok-success)]/14 text-[var(--rok-success)]'
+                          : 'bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-muted)]'
+                      }`}
+                    >
+                      {activeProfile.authType === 'oauth' ? 'OAuth' : 'API Key'}
+                    </span>
+                  )}
+                </div>
+                <select
+                  data-testid="detail-model-select"
+                  disabled={modelUpdating}
+                  value={botProfileId}
+                  onChange={(e) => void handleRouteChange(e.target.value)}
+                  className="w-full h-9 px-3 rounded-[10px] bg-[var(--rok-bg-surface-2)] text-[13px] outline-none disabled:opacity-60"
+                >
+                  <option value="">{bi('跟随默认路由', 'Follow default route', lang)}</option>
+                  {summaryProfiles.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name} ({p.model}){p.authType === 'oauth' ? ' · OAuth' : ''}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {(botProfileId || summaryDefaultProfileId) && (
+                <div className="pt-2.5 border-t border-[var(--rok-border-subtle)] flex items-center justify-between gap-2 flex-wrap">
+                  <span className="text-[12px] font-medium text-[var(--rok-text-secondary)]">
+                    {bi('推理强度', 'Effort', lang)}
+                  </span>
+                  <div className="inline-flex items-center gap-0.5 p-0.5 rounded-full bg-[var(--rok-bg-surface-2)]">
+                    {(
+                      activeProfile?.efforts && activeProfile.efforts.length > 0
+                        ? (activeProfile.efforts.includes('default')
+                            ? activeProfile.efforts
+                            : (['default', ...activeProfile.efforts] as EffortLevel[]))
+                        : (['default', 'low', 'medium', 'high'] as EffortLevel[])
+                    ).map((ef) => (
+                      <button
+                        key={ef}
+                        type="button"
+                        data-testid={`detail-model-effort-${ef}`}
+                        disabled={modelUpdating}
+                        onClick={() =>
+                          void handleRouteChange(botProfileId || summaryDefaultProfileId, ef)
+                        }
+                        className={`h-6 px-2.5 rounded-full text-[11px] font-semibold transition cursor-pointer ${
+                          botEffort === ef
+                            ? 'bg-[var(--rok-bg-card)] text-[var(--rok-text-primary)] shadow-xs'
+                            : 'text-[var(--rok-text-muted)] hover:text-[var(--rok-text-primary)]'
+                        }`}
+                      >
+                        {ef === 'default'
+                          ? bi('默认', 'Default', lang)
+                          : ef === 'low'
+                            ? bi('低', 'Low', lang)
+                            : ef === 'medium'
+                              ? bi('中', 'Med', lang)
+                              : ef === 'high'
+                                ? bi('高', 'High', lang)
+                                : ef}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
 
             <div

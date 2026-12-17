@@ -2199,22 +2199,33 @@ private fun DisplayMathCard(
                     .heightIn(min = 38.dp, max = 140.dp)
             )
         }
-        if (scrollState.value > 0) {
+        val fadeRampPx = with(LocalDensity.current) { 16.dp.toPx() }.coerceAtLeast(1f)
+        val leadingAlpha = (scrollState.value.toFloat() / fadeRampPx).coerceIn(0f, 1f)
+        val trailingAlpha = ((scrollState.maxValue - scrollState.value).toFloat() / fadeRampPx).coerceIn(0f, 1f)
+        if (leadingAlpha > 0.01f) {
             Box(
                 modifier = Modifier
                     .align(Alignment.CenterStart)
-                    .width(18.dp)
+                    .width(20.dp)
                     .matchParentSize()
-                    .background(Brush.horizontalGradient(listOf(sand.quaternaryFill, Color.Transparent)))
+                    .background(
+                        Brush.horizontalGradient(
+                            listOf(sand.quaternaryFill.copy(alpha = sand.quaternaryFill.alpha * leadingAlpha), Color.Transparent)
+                        )
+                    )
             )
         }
-        if (scrollState.value < scrollState.maxValue) {
+        if (trailingAlpha > 0.01f) {
             Box(
                 modifier = Modifier
                     .align(Alignment.CenterEnd)
-                    .width(18.dp)
+                    .width(20.dp)
                     .matchParentSize()
-                    .background(Brush.horizontalGradient(listOf(Color.Transparent, sand.quaternaryFill)))
+                    .background(
+                        Brush.horizontalGradient(
+                            listOf(Color.Transparent, sand.quaternaryFill.copy(alpha = sand.quaternaryFill.alpha * trailingAlpha))
+                        )
+                    )
             )
         }
     }

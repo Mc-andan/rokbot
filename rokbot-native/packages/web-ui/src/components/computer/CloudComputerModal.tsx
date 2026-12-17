@@ -53,6 +53,7 @@ export interface QuickKeyDef {
 export const QUICK_KEYS: ReadonlyArray<QuickKeyDef> = [
   { id: 'esc', label: 'Esc', keys: ['Escape'], keysyms: [0xff1b] },
   { id: 'tab', label: 'Tab', keys: ['Tab'], keysyms: [0xff09] },
+  { id: 'enter', label: 'Enter', keys: ['Return'], keysyms: [0xff0d] },
   { id: 'left', label: '←', keys: ['Left'], keysyms: [0xff51] },
   { id: 'up', label: '↑', keys: ['Up'], keysyms: [0xff52] },
   { id: 'down', label: '↓', keys: ['Down'], keysyms: [0xff53] },
@@ -180,6 +181,7 @@ export const CloudComputerModal: React.FC = () => {
     'connecting' | 'connected' | 'reconnecting' | 'reconnected' | 'disconnected' | 'error'
   >('connecting');
   const [holdFrameUrl, setHoldFrameUrl] = useState<string | null>(null);
+  const [latencyMs, setLatencyMs] = useState<number | null>(null);
   const [reloadNonce, setReloadNonce] = useState(0);
   const [watchHintActive, setWatchHintActive] = useState(false);
 
@@ -213,6 +215,7 @@ export const CloudComputerModal: React.FC = () => {
   }>({ ctrl: false, alt: false, meta: false });
 
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const controlToolbarRef = useRef<HTMLDivElement | null>(null);
   const initialViewOnlyRef = useRef(true);
   const initialPointerModeRef = useRef<VncPointerMode>(pointerMode);
   const interactiveRef = useRef(false);
@@ -320,6 +323,7 @@ export const CloudComputerModal: React.FC = () => {
     setActiveWindowIndex(computerModal.windowIndex);
     setVncPhase('connecting');
     setHoldFrameUrl(null);
+    setLatencyMs(null);
     setWatchHintActive(false);
     setMoreOpen(false);
     setClipboardOpen(false);
@@ -448,6 +452,16 @@ export const CloudComputerModal: React.FC = () => {
         setPointerMode(data.pointerMode);
       }
 
+      const rawLatency =
+        typeof data.latencyMs === 'number'
+          ? data.latencyMs
+          : typeof data.rttMs === 'number'
+            ? data.rttMs
+            : null;
+      if (rawLatency !== null && Number.isFinite(rawLatency) && rawLatency >= 0) {
+        setLatencyMs(Math.round(rawLatency));
+      }
+
       const copiedText =
         typeof data.text === 'string' && data.event === 'copySelection'
           ? data.text
@@ -496,6 +510,19 @@ export const CloudComputerModal: React.FC = () => {
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
   }, [computerModal, interactive, helpOpen, clipboardOpen, keysOpen, moreOpen, handleMinimize]);
+
+  useEffect(() => {
+    if (!moreOpen && !clipboardOpen && !keysOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (controlToolbarRef.current && !controlToolbarRef.current.contains(e.target as Node)) {
+        setMoreOpen(false);
+        setClipboardOpen(false);
+        setKeysOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    return () => document.removeEventListener('mousedown', onPointerDown);
+  }, [moreOpen, clipboardOpen, keysOpen]);
 
   if (!computerModal) return null;
 
@@ -874,7 +901,7 @@ export const CloudComputerModal: React.FC = () => {
                 {showHoldFrameOverlay && (
                   <div
                     data-testid="computer-hold-frame-overlay"
-                    className="absolute inset-0 z-20 bg-black/60 backdrop-blur-[2px] flex flex-col items-center justify-center gap-3 p-4"
+                    className="absolute inset-0 z-20 bg-black/60 backdrop-blur-[2px] flex flex-col items-center justify-center gap-3 p-4 overflow-hidden"
                   >
                     {holdFrameUrl && (
                       <img
@@ -882,6 +909,13 @@ export const CloudComputerModal: React.FC = () => {
                         data-testid="computer-hold-frame-img"
                         alt={bi('断线前画面快照', 'Last frame snapshot', lang)}
                         className="absolute inset-0 w-full h-full object-contain opacity-45 pointer-events-none"
+                      />
+                    )}
+                    {vncPhase === 'reconnecting' && (
+                      <div
+                        data-testid="computer-hold-frame-shimmer"
+                        aria-hidden="true"
+                        className="rok-vnc-hold-shimmer absolute inset-0 pointer-events-none"
                       />
                     )}
                     <div className="relative z-10 flex flex-col items-center gap-3 px-5 py-4 rounded-[18px] bg-[#1c1c1f]/90 border border-white/15 shadow-2xl text-center">
@@ -978,6 +1012,15 @@ export const CloudComputerModal: React.FC = () => {
                       <span data-testid="computer-control-status">
                         {bi('你正在控制', "You're in control", lang)}
                       </span>
+                      {latencyMs !== null && vncPhase === 'connected' && (
+                        <span
+                          data-testid="computer-latency-pill"
+                          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-white/10 text-[10.5px] font-mono tabular-nums text-white/80"
+                        >
+                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+                          <span>{latencyMs}ms</span>
+                        </span>
+                      )}
                     </div>
                     {hasActiveHandoff ? (
                       <button
@@ -1006,6 +1049,15 @@ export const CloudComputerModal: React.FC = () => {
                       <span data-testid="computer-control-status">
                         {bi('仅观看', 'Watching', lang)}
                       </span>
+                      {latencyMs !== null && vncPhase === 'connected' && (
+                        <span
+                          data-testid="computer-latency-pill"
+                          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-white/10 text-[10.5px] font-mono tabular-nums text-white/80"
+                        >
+                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+                          <span>{latencyMs}ms</span>
+                        </span>
+                      )}
                       {watchHintActive && (
                         <span
                           data-testid="computer-watch-click-hint"
@@ -1034,7 +1086,7 @@ export const CloudComputerModal: React.FC = () => {
 
               {/* Control-mode quick toolbar: Copy, Paste, Quick Keys strip, Trackpad, Recenter, [⋯] */}
               {interactive && (
-                <div className="relative flex items-center gap-1.5">
+                <div ref={controlToolbarRef} className="relative flex items-center gap-1.5">
                   <button
                     type="button"
                     data-testid="computer-copy-selection-btn"
@@ -1133,7 +1185,7 @@ export const CloudComputerModal: React.FC = () => {
                   {moreOpen && (
                     <div
                       data-testid="computer-more-menu"
-                      className="absolute bottom-11 right-0 w-56 p-1.5 rounded-[14px] bg-[#1f1f23] border border-white/12 text-[#fcfcfc] shadow-2xl space-y-0.5"
+                      className="rok-pop-spring absolute bottom-11 right-0 w-56 p-1.5 rounded-[14px] bg-[#1f1f23] border border-white/12 text-[#fcfcfc] shadow-2xl space-y-0.5"
                     >
                       <button
                         type="button"
@@ -1281,7 +1333,7 @@ export const CloudComputerModal: React.FC = () => {
                   {clipboardOpen && (
                     <div
                       data-testid="computer-clipboard-popover"
-                      className="absolute bottom-11 right-0 w-80 p-3 rounded-[14px] bg-[#1f1f23] border border-white/15 text-[#fcfcfc] shadow-2xl space-y-2.5"
+                      className="rok-pop-spring absolute bottom-11 right-0 w-80 p-3 rounded-[14px] bg-[#1f1f23] border border-white/15 text-[#fcfcfc] shadow-2xl space-y-2.5"
                     >
                       <form onSubmit={handleSendClipboard} className="space-y-2">
                         <div className="flex items-center justify-between gap-2">
@@ -1365,7 +1417,7 @@ export const CloudComputerModal: React.FC = () => {
                   {keysOpen && (
                     <div
                       data-testid="computer-keys-popover"
-                      className="absolute bottom-11 right-0 w-[340px] max-w-[92vw] p-2.5 rounded-[14px] bg-[#1f1f23] border border-white/15 text-[#fcfcfc] shadow-2xl space-y-2"
+                      className="rok-pop-spring absolute bottom-11 right-0 w-[340px] max-w-[92vw] p-2.5 rounded-[14px] bg-[#1f1f23] border border-white/15 text-[#fcfcfc] shadow-2xl space-y-2"
                     >
                       <div data-testid="computer-quick-keys-strip" className="space-y-2">
                         <div className="flex items-center justify-between gap-1.5">
@@ -1451,11 +1503,11 @@ export const CloudComputerModal: React.FC = () => {
           role="dialog"
           aria-label={bi('云电脑快捷键与手势说明', 'Cloud Computer Shortcuts & Gestures', lang)}
           onClick={() => setHelpOpen(false)}
-          className="fixed inset-0 z-50 bg-black/55 backdrop-blur-xs flex items-center justify-center p-4"
+          className="rok-modal-backdrop fixed inset-0 z-50 bg-black/55 backdrop-blur-xs flex items-center justify-center p-4"
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md rounded-[20px] bg-[#1f1f23] border border-white/15 text-[#fcfcfc] shadow-2xl p-5 space-y-3.5"
+            className="rok-modal-pop w-full max-w-md rounded-[20px] bg-[#1f1f23] border border-white/15 text-[#fcfcfc] shadow-2xl p-5 space-y-3.5"
           >
             <div className="flex items-center justify-between gap-2">
               <div className="text-[15px] font-semibold">

@@ -1,5 +1,13 @@
 import { create } from 'zustand';
-import type { HostSettings, NotificationItem } from '@rokbot/protocol';
+import type {
+  HostSettings,
+  ModelSummaryResponse,
+  NotificationItem,
+  SetBotModelRoute,
+  SetBotModelRouteResponse,
+  SetDefaultModelRoute,
+  SetDefaultModelRouteResponse,
+} from '@rokbot/protocol';
 import {
   applyAppearance,
   readStoredAppearance,
@@ -229,6 +237,8 @@ interface SessionState {
   trays: TrayAlert[];
 
   hostSettings: HostSettings;
+  modelSummary: ModelSummaryResponse | null;
+  modelSummaryRevision: number;
   profile: { displayName?: string; avatarDataUrl?: string | null };
   notifications: NotificationItem[];
   unreadNotificationCount: number;
@@ -246,6 +256,10 @@ interface SessionState {
   removeAccount: (id: string) => Promise<void>;
   logout: (revokeOnHost?: boolean) => Promise<void>;
   refreshHostContext: () => Promise<void>;
+  loadModelSummary: () => Promise<ModelSummaryResponse | null>;
+  setModelSummaryLocal: (summary: ModelSummaryResponse | null) => void;
+  switchBotModelRoute: (agentId: string, body: SetBotModelRoute) => Promise<SetBotModelRouteResponse>;
+  switchDefaultModelRoute: (body: SetDefaultModelRoute) => Promise<SetDefaultModelRouteResponse>;
   updateHostSettings: (patch: Partial<HostSettings>) => Promise<void>;
   setAppearance: (mode: AppearanceMode) => void;
   setLocaleMode: (mode: LocaleMode) => void;
@@ -317,6 +331,7 @@ export function resetWorkspaceForAccountSwitch(opts?: {
     trays: [],
     boxDiskPressure: null,
     connectionState: 'closed',
+    modelSummary: null,
   });
 
   syncUnreadBadge(0);
@@ -339,6 +354,8 @@ export function resetWorkspaceForAccountSwitch(opts?: {
     ]);
   }
 }
+
+let inFlightModelSummary: Promise<ModelSummaryResponse | null> | null = null;
 
 export const useSessionStore = create<SessionState>((set, get) => {
   const initialAppearance = readStoredAppearance();
@@ -371,6 +388,8 @@ export const useSessionStore = create<SessionState>((set, get) => {
     trays: [],
 
     hostSettings: DEFAULT_SETTINGS,
+    modelSummary: null,
+    modelSummaryRevision: 0,
     profile: {},
     notifications: [],
     unreadNotificationCount: 0,
@@ -569,12 +588,13 @@ export const useSessionStore = create<SessionState>((set, get) => {
 
     refreshHostContext: async () => {
       if (!get().authenticated) return;
-      const [statusRes, settingsRes, profileRes, notifRes, traysRes] = await Promise.allSettled([
+      const [statusRes, settingsRes, profileRes, notifRes, traysRes, modelSummaryRes] = await Promise.allSettled([
         api.localStatus(),
         api.getHostSettings(),
         api.getProfile(),
         api.getNotifications(),
         api.getTrays(),
+        api.getModelSummary(),
       ]);
 
       set((s) => {
@@ -599,6 +619,12 @@ export const useSessionStore = create<SessionState>((set, get) => {
           return Boolean(item) && !item!.read && !isCoveredByWatermark(item!, wm);
         });
         const nextUnreadIds = Array.from(new Set([...preservedExisting, ...hydratedUnread]));
+        const nextModelSummary =
+          modelSummaryRes.status === 'fulfilled' &&
+          modelSummaryRes.value &&
+          Array.isArray(modelSummaryRes.value.profiles)
+            ? modelSummaryRes.value
+            : s.modelSummary;
         return {
           routeType: api.transport.routeType ?? s.routeType,
           needsModel: statusRes.status === 'fulfilled' ? Boolean(statusRes.value.needsModel) : s.needsModel,
@@ -606,6 +632,9 @@ export const useSessionStore = create<SessionState>((set, get) => {
             statusRes.status === 'fulfilled' ? Boolean(statusRes.value.canConfigureModel) : s.canConfigureModel,
           hostVersion: statusRes.status === 'fulfilled' ? statusRes.value.hostVersion ?? s.hostVersion : s.hostVersion,
           hostSettings: settingsRes.status === 'fulfilled' ? settingsRes.value : s.hostSettings,
+          modelSummary: nextModelSummary,
+          modelSummaryRevision:
+            nextModelSummary !== s.modelSummary ? s.modelSummaryRevision + 1 : s.modelSummaryRevision,
           profile: nextProfile,
           savedAccounts,
           notifications: nextNotifications,
@@ -614,6 +643,77 @@ export const useSessionStore = create<SessionState>((set, get) => {
           trays: traysRes.status === 'fulfilled' && Array.isArray(traysRes.value) ? traysRes.value : s.trays,
         };
       });
+    },
+
+    loadModelSummary: async () => {
+      if (inFlightModelSummary) return inFlightModelSummary;
+      inFlightModelSummary = api
+        .getModelSummary()
+        .then((summary) => {
+          if (summary && typeof summary === 'object' && Array.isArray(summary.profiles)) {
+            set((s) => ({
+              modelSummary: summary,
+              modelSummaryRevision: s.modelSummaryRevision + 1,
+            }));
+            return summary;
+          }
+          return null;
+        })
+        .catch(() => null)
+        .finally(() => {
+          inFlightModelSummary = null;
+        });
+      return inFlightModelSummary;
+    },
+
+    setModelSummaryLocal: (modelSummary) =>
+      set((s) => ({
+        modelSummary,
+        modelSummaryRevision: s.modelSummaryRevision + 1,
+      })),
+
+    switchBotModelRoute: async (agentId, body) => {
+      const res = await api.setBotModelRoute(agentId, body);
+      set((s) => {
+        if (!s.modelSummary) return {};
+        const nextBotRoutes = { ...(s.modelSummary.botRoutes ?? {}) };
+        if (res.route) {
+          nextBotRoutes[agentId] = res.route;
+        } else if (body.profileId === null) {
+          delete nextBotRoutes[agentId];
+        } else if (body.profileId) {
+          nextBotRoutes[agentId] = {
+            profileId: body.profileId,
+            effort: body.effort ?? 'default',
+            fallbacks: body.fallbacks ?? [],
+          };
+        }
+        return {
+          modelSummary: {
+            ...s.modelSummary,
+            revision: res.revision ?? s.modelSummary.revision,
+            botRoutes: nextBotRoutes,
+          },
+          modelSummaryRevision: s.modelSummaryRevision + 1,
+        };
+      });
+      return res;
+    },
+
+    switchDefaultModelRoute: async (body) => {
+      const res = await api.setDefaultModelRoute(body);
+      set((s) => {
+        if (!s.modelSummary) return {};
+        return {
+          modelSummary: {
+            ...s.modelSummary,
+            revision: res.revision ?? s.modelSummary.revision,
+            defaultRoute: res.defaultRoute ?? null,
+          },
+          modelSummaryRevision: s.modelSummaryRevision + 1,
+        };
+      });
+      return res;
     },
 
     updateHostSettings: async (patch) => {

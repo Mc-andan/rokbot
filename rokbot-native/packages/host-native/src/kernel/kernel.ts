@@ -700,6 +700,12 @@ export class AgentKernel {
     this.queues.set(agentId, next);
   }
 
+  /** Returns true if this specific agent currently has an active/queued turn. */
+  isAgentBusy(agentId: string): boolean {
+    const agent = this.db.getAgentRecord(agentId);
+    return this.queues.has(agentId) || this.activeAborts.has(agentId) || Boolean(agent?.isRunning);
+  }
+
   /** Wait until all queued turns for an agent finish (useful in tests). */
   async drainAgent(agentId: string): Promise<void> {
     const q = this.queues.get(agentId);
@@ -1469,6 +1475,9 @@ export class AgentKernel {
     });
     const author = isGroup ? { id: speaker.id, name: speaker.name, kind: 'agent' as const } : undefined;
     const agg: Usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0 };
+    const scenario = turnOpts?.role === 'automation' ? ('automation' as const) : undefined;
+    // Snapshot the turn's effective route at turn start so mid-turn bot model switches apply on next_turn only.
+    const routeSnapshot = this.router.snapshotRoute(speaker.id, scenario);
 
     const maxSteps = 16;
     for (let step = 0; step < maxSteps; step++) {
@@ -1490,11 +1499,10 @@ export class AgentKernel {
       const toolCalls: ToolCall[] = [];
       let lastCandidateInfo = { providerId: 'prov-demo', profileId: 'prof-demo', model: 'rokbot-demo-1', contextWindowTokens: 128_000 };
       const pruned = pruneToolMessagesForWindow(messages, {
-        maxContextTokens: this.router.resolveCandidates(speaker.id)[0]?.contextWindowTokens ?? 128_000,
+        maxContextTokens: this.router.resolveCandidates(speaker.id, scenario, routeSnapshot)[0]?.contextWindowTokens ?? 128_000,
       });
 
       let sawUsage = false;
-      const scenario = turnOpts?.role === 'automation' ? ('automation' as const) : undefined;
       for await (const { event, candidate } of this.router.streamWithFallback(
         speaker.id,
         {
@@ -1504,6 +1512,7 @@ export class AgentKernel {
           metadata: { agentId: convId, botId: speaker.id, botName: speaker.name, isGroup },
         },
         scenario,
+        routeSnapshot,
       )) {
         lastCandidateInfo = candidate;
 

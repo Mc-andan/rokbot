@@ -976,6 +976,29 @@ fun ChatScreen(
     var taskProgressSnapshot by remember(agentId) { mutableStateOf<TaskProgressModel.AgentProgressSnapshot?>(null) }
     var loadingTaskProgress by remember { mutableStateOf(false) }
     var activePluginSlashSheet by remember { mutableStateOf<Triple<String, String, kotlinx.serialization.json.JsonObject>?>(null) }
+    var showModelSwitcherSheet by remember { mutableStateOf(false) }
+    var isSwitchingModel by remember { mutableStateOf(false) }
+    var modelSwitchNotice by remember(agentId) { mutableStateOf<String?>(null) }
+    var modelSwitchError by remember(agentId) { mutableStateOf<String?>(null) }
+    LaunchedEffect(agentId) {
+        if (homeState.modelSummary == null) {
+            repository.refreshModelSummary()
+        }
+    }
+    LaunchedEffect(modelSwitchNotice) {
+        if (modelSwitchNotice != null) {
+            delay(2600L)
+            modelSwitchNotice = null
+        }
+    }
+    val effectiveBotModelState = remember(agentId, agent.isGroup, homeState.modelSummary, isZh) {
+        resolveEffectiveBotModelState(
+            agentId = agentId,
+            isGroup = agent.isGroup,
+            summary = homeState.modelSummary,
+            isZh = isZh
+        )
+    }
 
     // Latest draft snapshot helper (used in non-cancellable DisposableEffect & ON_STOP flushes)
     fun currentDraftAttachments(): List<DraftAttachment> = composerAttachments.map {
@@ -2217,6 +2240,9 @@ fun ChatScreen(
     BackHandler(enabled = !isBackSwipePreview && actionMenuItem == null && !showFindBar && !isMultiSelect && showTaskProgressPopover) {
         showTaskProgressPopover = false
     }
+    BackHandler(enabled = !isBackSwipePreview && actionMenuItem == null && !showFindBar && !isMultiSelect && !showTaskProgressPopover && showModelSwitcherSheet) {
+        showModelSwitcherSheet = false
+    }
     BackHandler(
         enabled = !isBackSwipePreview && actionMenuItem == null && !showFindBar && !isMultiSelect && !showTaskProgressPopover &&
             (pendingDeleteIds.isNotEmpty() || showStartFreshConfirm)
@@ -3004,8 +3030,8 @@ fun ChatScreen(
                                                     entranceProgress.animateTo(
                                                         targetValue = 1f,
                                                         animationSpec = tween(
-                                                            durationMillis = 220,
-                                                            easing = CubicBezierEasing(0f, 0f, 0.2f, 1f)
+                                                            durationMillis = 260,
+                                                            easing = CubicBezierEasing(0.33f, 1f, 0.68f, 1f)
                                                         )
                                                     )
                                                     animatedArrivalIds.remove(row.item.entryId)
@@ -3384,6 +3410,21 @@ fun ChatScreen(
                                         agentId = agentId,
                                         onInsertText = ::insertTextIntoComposer
                                     )
+                                    if (homeState.modelSummary != null || agent.isGroup) {
+                                        QuickModelTriggerChip(
+                                            state = effectiveBotModelState,
+                                            isSwitching = isSwitchingModel,
+                                            statusNotice = modelSwitchNotice,
+                                            onClick = {
+                                                RokBotHaptics.tick(hostView)
+                                                modelSwitchError = null
+                                                showModelSwitcherSheet = true
+                                                if (homeState.modelSummary == null) {
+                                                    scope.launch { repository.refreshModelSummary() }
+                                                }
+                                            }
+                                        )
+                                    }
                                     ComposerBar(
                                         agent = agent,
                                         allAgents = homeState.agents,
@@ -3967,6 +4008,61 @@ fun ChatScreen(
                         Spacer(Modifier.height(24.dp))
                     }
                 }
+            }
+
+            // Quick Model + Effort Switcher Sheet (`POST /local/agents/:id/model`)
+            if (showModelSwitcherSheet && !agent.isGroup) {
+                QuickModelSwitcherSheet(
+                    agentName = agent.name.ifBlank { agent.id },
+                    summary = homeState.modelSummary,
+                    state = effectiveBotModelState,
+                    isBusy = isSwitchingModel,
+                    errorMessage = modelSwitchError,
+                    onSelectProfile = { profileId, effort ->
+                        if (isSwitchingModel) return@QuickModelSwitcherSheet
+                        isSwitchingModel = true
+                        modelSwitchError = null
+                        scope.launch {
+                            val res = repository.switchBotModelRoute(agentId, profileId, effort)
+                            isSwitchingModel = false
+                            res.onSuccess { resp ->
+                                val targetName = homeState.modelSummary?.profiles
+                                    ?.firstOrNull { it.id == profileId }
+                                    ?.let { it.name.ifBlank { it.model } }
+                                RokBotHaptics.confirm(hostView)
+                                modelSwitchNotice = formatModelSwitchNotice(resp, targetName, isZh)
+                                showModelSwitcherSheet = false
+                            }.onFailure { err ->
+                                RokBotHaptics.reject(hostView)
+                                modelSwitchError = err.message ?: trZh(isZh, "切换模型失败", "Failed to switch model")
+                            }
+                        }
+                    },
+                    onSelectEffort = { effort ->
+                        val activeProfileId = effectiveBotModelState.activeProfile?.id ?: return@QuickModelSwitcherSheet
+                        if (isSwitchingModel) return@QuickModelSwitcherSheet
+                        isSwitchingModel = true
+                        modelSwitchError = null
+                        scope.launch {
+                            val res = repository.switchBotModelRoute(agentId, activeProfileId, effort)
+                            isSwitchingModel = false
+                            res.onSuccess { resp ->
+                                RokBotHaptics.confirm(hostView)
+                                modelSwitchNotice = formatModelSwitchNotice(resp, effectiveBotModelState.displayLabel, isZh)
+                            }.onFailure { err ->
+                                RokBotHaptics.reject(hostView)
+                                modelSwitchError = err.message ?: trZh(isZh, "切换推理深度失败", "Failed to switch effort")
+                            }
+                        }
+                    },
+                    onRefresh = {
+                        scope.launch { repository.refreshModelSummary() }
+                    },
+                    onDismiss = {
+                        modelSwitchError = null
+                        showModelSwitcherSheet = false
+                    }
+                )
             }
 
             // Inter-Bot Agent Exchange Sheet (`/api/getAgentExchange`)

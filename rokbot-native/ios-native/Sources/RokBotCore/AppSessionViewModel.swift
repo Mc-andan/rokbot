@@ -206,6 +206,8 @@ public final class AppSessionViewModel {
     public private(set) var savedAccounts: [SavedAccount] = []
     public private(set) var pluginRuntime: PluginRuntimePayload?
     public private(set) var pluginAccentHex: String?
+    public private(set) var modelSummary: ModelSummaryResponse?
+    public private(set) var modelSummaryRevision: Int = 0
 
     public var appearance: AppAppearance = .system
     public var language: AppLanguage = .system
@@ -470,6 +472,8 @@ public final class AppSessionViewModel {
         diskPressureWarning = nil
         pluginRuntime = nil
         pluginAccentHex = nil
+        modelSummary = nil
+        modelSummaryRevision += 1
 
         let deviceId = account.deviceId.isEmpty ? getOrCreateInstallId() : account.deviceId
         let user = PairUser(
@@ -574,6 +578,8 @@ public final class AppSessionViewModel {
         showOnboarding = false
         pluginRuntime = nil
         pluginAccentHex = nil
+        modelSummary = nil
+        modelSummaryRevision += 1
         home.reset()
         notifications = []
         unreadNotificationIds = []
@@ -690,6 +696,7 @@ public final class AppSessionViewModel {
             await home.applyFreshData(agents: agents, settings: settings)
             await syncCurrentAccountToStore()
             await refreshPluginRuntime()
+            await loadModelSummary()
             scheduleSnapshotSave()
             await processOutboxQueue()
         } catch {
@@ -1225,7 +1232,7 @@ public final class AppSessionViewModel {
         await stopStreams()
 
         let lastMainId = await store.loadLastEventId(hostId: profile.hostId, stream: "main")
-        let channels = "agents,agent-upserted,agent-deleted,transcript,host-settings,box-disk-pressure,forever-box,automations,workflows,outline,todos,reasoning,task-progress,mcp-servers,mcp-auth,tray"
+        let channels = "agents,agent-upserted,agent-deleted,transcript,host-settings,box-disk-pressure,forever-box,automations,workflows,outline,todos,reasoning,task-progress,mcp-servers,mcp-auth,tray,model-config"
         let main = SSEStreamClient(
             baseURL: baseURL,
             token: token,
@@ -1280,7 +1287,11 @@ public final class AppSessionViewModel {
         connectionState = .disconnected
     }
 
-    private func handleMainSSE(_ event: HostSSEEvent) async {
+    func setPairedForTesting(_ paired: Bool) {
+        isPaired = paired
+    }
+
+    func handleMainSSE(_ event: HostSSEEvent) async {
         if let id = event.id, let hostId = hostProfile?.hostId {
             try? await store.saveLastEventId(id, hostId: hostId, stream: "main")
         }
@@ -1347,9 +1358,70 @@ public final class AppSessionViewModel {
                 showToast((greeting?.isEmpty == false) ? greeting! : L10n.t("已转接通话", "Call transferred"))
             }
 
+        case "model-config":
+            Task { [weak self] in
+                await self?.loadModelSummary()
+            }
+
         default:
             activeExtrasListener?(event)
         }
+    }
+
+    // MARK: - Model Summary & Quick Routing (R1/R2)
+
+    public func loadModelSummary() async {
+        guard isPaired else { return }
+        if let summary = try? await http.getModelSummary() {
+            applyModelSummary(summary)
+        }
+    }
+
+    public func applyModelSummary(_ summary: ModelSummaryResponse) {
+        modelSummary = summary
+        modelSummaryRevision += 1
+        needsModel = summary.profiles.isEmpty
+    }
+
+    @discardableResult
+    public func switchBotModelRoute(
+        agentId: String,
+        profileId: String?,
+        effort: String? = nil
+    ) async throws -> SetBotModelRouteResult {
+        let result = try await http.setBotModelRoute(agentId: agentId, profileId: profileId, effort: effort)
+        if var summary = modelSummary {
+            if let route = result.route {
+                summary.botRoutes[agentId] = route
+            } else {
+                summary.botRoutes.removeValue(forKey: agentId)
+            }
+            if !result.revision.isEmpty {
+                summary.revision = result.revision
+            }
+            applyModelSummary(summary)
+        } else {
+            await loadModelSummary()
+        }
+        return result
+    }
+
+    @discardableResult
+    public func switchDefaultModelRoute(
+        profileId: String?,
+        effort: String? = nil
+    ) async throws -> SetDefaultModelRouteResult {
+        let result = try await http.setDefaultModelRoute(profileId: profileId, effort: effort)
+        if var summary = modelSummary {
+            summary.defaultRoute = result.defaultRoute
+            if !result.revision.isEmpty {
+                summary.revision = result.revision
+            }
+            applyModelSummary(summary)
+        } else {
+            await loadModelSummary()
+        }
+        return result
     }
 
     private func handleNotificationSSE(_ event: HostSSEEvent) async {

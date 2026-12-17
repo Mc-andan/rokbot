@@ -12,10 +12,12 @@ import {
 import type { HostDatabase } from '../storage/db.js';
 import { badRequest, forbidden, notFound, readJson, sendJson } from '../util/http.js';
 import { newToken, uuid } from '../util/ids.js';
+import type { HotReloadResult, HotReloadScope } from './app.js';
 
 export interface ExtRouteDeps {
   db: HostDatabase;
   auth: AuthService;
+  hotReloadConfig?: (scope: HotReloadScope, changedAgentId?: string) => HotReloadResult;
 }
 
 const VALID_DIRECTIONS = new Set(['outbound', 'inbound', 'both']);
@@ -104,7 +106,12 @@ export async function handleExtRoutes(
     }
     const body = (await readJson(req, 64 * 1024)) as QuickConnectBody;
     const result = quickConnectPreset(deps.db, body);
-    sendJson(res, 200, result);
+    const reloaded = deps.hotReloadConfig?.('models');
+    sendJson(res, 200, {
+      ...result,
+      pid: reloaded?.pid ?? process.pid,
+      uptimeSec: reloaded?.uptimeSec ?? Math.round(process.uptime()),
+    });
     return true;
   }
 
@@ -140,12 +147,11 @@ export async function handleExtRoutes(
     const name = typeof body.name === 'string' ? body.name.trim() : '';
     if (!name) throw badRequest('name is required');
 
-    const agentId = typeof body.agentId === 'string' && body.agentId.trim() ? body.agentId.trim() : null;
-    if (agentId) {
-      deps.auth.assertAgentAccess(auth, agentId);
-    } else if (!auth.hasAdminStepUp && auth.user.role !== 'admin') {
-      throw forbidden('admin authorization required for global webhooks');
+    const agentId = typeof body.agentId === 'string' ? body.agentId.trim() : '';
+    if (!agentId) {
+      throw badRequest('agentId is required for task webhooks');
     }
+    deps.auth.assertAgentAccess(auth, agentId);
 
     const rawTargetUrl = typeof body.targetUrl === 'string' ? body.targetUrl.trim() : '';
     const direction =

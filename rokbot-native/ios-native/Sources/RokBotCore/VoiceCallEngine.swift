@@ -262,6 +262,7 @@ public final class VoiceCallEngine {
     private var simulatorLevelTask: Task<Void, Never>?
     private var mp3MeterTask: Task<Void, Never>?
     private var callGeneration: Int = 0
+    private var recordedAssistantTurnForResponse: Bool = false
     private var audioEngine: AVAudioEngine?
     private var playerNode: AVAudioPlayerNode?
     private var speakerMixerNode: AVAudioMixerNode?
@@ -975,10 +976,15 @@ public final class VoiceCallEngine {
             if state == .botSpeaking {
                 interruptAssistant()
             }
+            userTranscript = ""
             state = .userSpeaking
         case "input_audio_buffer.speech_stopped":
             if state == .userSpeaking {
                 state = .listening
+            }
+        case "conversation.item.input_audio_transcription.delta":
+            if let delta = json["delta"]?.string, !delta.isEmpty {
+                userTranscript += delta
             }
         case "conversation.item.input_audio_transcription.completed":
             if let t = json["transcript"]?.text {
@@ -989,6 +995,7 @@ public final class VoiceCallEngine {
         case "response.created":
             botTranscript = ""
             receivedAudioForResponse = false
+            recordedAssistantTurnForResponse = false
             resetAudioTurnTracking()
         case "response.output_item.added":
             if let itemId = json["item"]?["id"]?.text ?? json["item_id"]?.text ?? json["itemId"]?.text {
@@ -1008,11 +1015,17 @@ public final class VoiceCallEngine {
             if let delta = json["delta"]?.string {
                 botTranscript += delta
             }
-        case "response.audio_transcript.done", "response.output_audio_transcript.done":
-            if let t = json["transcript"]?.text, !t.isEmpty {
+        case "response.audio_transcript.done", "response.output_audio_transcript.done", "response.text.done":
+            if let t = json["transcript"]?.text ?? json["text"]?.text, !t.isEmpty {
                 botTranscript = t
-                let nowMs = Date().timeIntervalSince1970 * 1000
-                recordedTurns.append(VoiceCallTurn(id: "a-\(recordedTurns.count)", speaker: "assistant", text: t, atMs: nowMs))
+            }
+            if !recordedAssistantTurnForResponse {
+                let clean = botTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !clean.isEmpty {
+                    recordedAssistantTurnForResponse = true
+                    let nowMs = Date().timeIntervalSince1970 * 1000
+                    recordedTurns.append(VoiceCallTurn(id: "a-\(recordedTurns.count)", speaker: "assistant", text: clean, atMs: nowMs))
+                }
             }
         case "response.audio.delta", "response.output_audio.delta":
             if let itemId = json["item_id"]?.text ?? json["itemId"]?.text {
@@ -1040,10 +1053,24 @@ public final class VoiceCallEngine {
                 playMP3ResponseAudio(mp3Data)
             }
         case "response.done":
+            if !recordedAssistantTurnForResponse {
+                let clean = botTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !clean.isEmpty {
+                    recordedAssistantTurnForResponse = true
+                    let nowMs = Date().timeIntervalSince1970 * 1000
+                    recordedTurns.append(VoiceCallTurn(id: "a-\(recordedTurns.count)", speaker: "assistant", text: clean, atMs: nowMs))
+                }
+            }
             outputLevel = 0
             speakerWaveformBins = Array(repeating: 0, count: 12)
             responseCompletedNonce += 1
             if state != .ended && state != .idle && state != .error {
+                state = .listening
+            }
+        case "response.cancelled", "output_audio_buffer.stopped":
+            outputLevel = 0
+            speakerWaveformBins = Array(repeating: 0, count: 12)
+            if state == .botSpeaking {
                 state = .listening
             }
         case "error":

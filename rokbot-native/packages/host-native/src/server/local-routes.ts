@@ -2,9 +2,14 @@ import { createHmac, randomBytes } from 'node:crypto';
 import os from 'node:os';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import {
+  EffortLevelSchema,
   isEntryDeletable,
   NOTIFICATION_SOUND_IDS,
+  RouteFallbackSchema,
+  type EffortLevel,
+  type ModelRoute,
   type NotificationSound,
+  type RouteFallback,
   type TolerantTranscriptEntry,
 } from '@rokbot/protocol';
 import { hashPassword, verifyPassword } from '../auth/passwords.js';
@@ -26,6 +31,7 @@ import { buildUsageOverview, buildUsageReport } from '../storage/usage.js';
 import { badRequest, conflict, forbidden, HttpError, notFound, parseCookies, readBody, readJson, sendJson } from '../util/http.js';
 import { newToken, sha256Hex, uuid } from '../util/ids.js';
 import { generateArtisticAvatarPng } from '../util/png.js';
+import type { HotReloadResult, HotReloadScope } from './app.js';
 import { serveRangeFile, type AttachmentService } from './attachments.js';
 import { compileCanvasTsx } from './canvas-compiler.js';
 import { generateMediaImage, getVoiceOptions, transcribeAudio } from './external-services.js';
@@ -53,6 +59,7 @@ export interface LocalDeps {
   bus: EventBus;
   router: ModelRouter;
   kernel: AgentKernel;
+  hotReloadConfig?: (scope: HotReloadScope, changedAgentId?: string) => HotReloadResult;
   boxManager: BoxManager;
   connectors: ConnectorsManager;
   cuaRelay: CuaRelay;
@@ -590,6 +597,81 @@ export async function handleLocalRoute(
   }
 
   /* ---------------------------- 2-6. Model ---------------------------- */
+  if (pathname === '/local/model/summary' && method === 'GET') {
+    const row = deps.db.getModelConfigRow();
+    const cfg = row.config;
+    const provMap = new Map(cfg.providers.map((p) => [p.id, p]));
+    const profiles = cfg.profiles.map((pr) => {
+      const prov = provMap.get(pr.providerId);
+      return {
+        id: pr.id,
+        name: pr.name,
+        providerId: pr.providerId,
+        providerName: prov?.name ?? pr.providerId,
+        model: pr.model,
+        authType: prov?.authType ?? ('api-key' as const),
+        ...(pr.efforts ? { efforts: pr.efforts } : { efforts: ['default', 'low', 'medium', 'high'] as EffortLevel[] }),
+        ...(pr.contextWindowTokens !== undefined ? { contextWindowTokens: pr.contextWindowTokens } : {}),
+        ...(pr.summaryThresholdTokens !== undefined ? { summaryThresholdTokens: pr.summaryThresholdTokens } : {}),
+      };
+    });
+    sendJson(res, 200, {
+      ok: true,
+      revision: String(row.revision),
+      defaultRoute: cfg.defaultRoute,
+      botRoutes: cfg.botRoutes ?? {},
+      profiles,
+      canEditDefaultRoute: auth.user.role === 'admin' || auth.hasAdminStepUp,
+    });
+    return true;
+  }
+
+  if (pathname === '/local/model/default-route' && method === 'POST') {
+    if (auth.user.role !== 'admin' && !auth.hasAdminStepUp) {
+      throw forbidden('admin authorization required');
+    }
+    const body = (await readJson(req, 32 * 1024)) as Record<string, unknown>;
+    if (!('profileId' in body)) {
+      throw badRequest('profileId is required (string or null)');
+    }
+    const profileId = body.profileId === null ? null : typeof body.profileId === 'string' ? body.profileId.trim() : undefined;
+    if (profileId === undefined || profileId === '') {
+      throw badRequest('profileId must be a non-empty string or null');
+    }
+    let effort: EffortLevel = 'default';
+    if (body.effort !== undefined) {
+      const parsedEffort = EffortLevelSchema.safeParse(body.effort);
+      if (!parsedEffort.success) {
+        throw badRequest(`invalid effort level: ${String(body.effort)}`);
+      }
+      effort = parsedEffort.data;
+    }
+
+    const mutated = deps.db.mutateModelConfig<ModelRoute | null>((cfg) => {
+      if (profileId !== null && !cfg.profiles.some((p) => p.id === profileId)) {
+        throw badRequest(`unknown profileId: ${profileId}`);
+      }
+      const nextDefaultRoute: ModelRoute | null =
+        profileId === null
+          ? null
+          : {
+              profileId,
+              effort: body.effort !== undefined ? effort : cfg.defaultRoute?.effort ?? 'default',
+              fallbacks: cfg.defaultRoute?.fallbacks ?? [],
+            };
+      cfg.defaultRoute = nextDefaultRoute;
+      return { config: cfg, result: nextDefaultRoute };
+    });
+
+    deps.hotReloadConfig?.('models');
+    sendJson(res, 200, {
+      ok: true,
+      defaultRoute: mutated.result,
+      revision: String(mutated.revision),
+    });
+    return true;
+  }
+
   if (pathname === '/local/model' && method === 'GET') {
     if (!auth.hasAdminStepUp) throw forbidden('admin authorization required');
     sendJson(res, 200, deps.router.getPublicResponse(true));
@@ -601,7 +683,12 @@ export async function handleLocalRoute(
     const body = (await readJson(req, 512 * 1024)) as Record<string, unknown>;
     const migrate = Boolean(body?.migrateLegacyRouting);
     const updated = deps.router.updateConfig(body, migrate);
-    sendJson(res, 200, updated);
+    const reloaded = deps.hotReloadConfig?.('models');
+    sendJson(res, 200, {
+      ...updated,
+      pid: reloaded?.pid ?? process.pid,
+      uptimeSec: reloaded?.uptimeSec ?? Math.round(process.uptime()),
+    });
     return true;
   }
 
@@ -651,9 +738,19 @@ export async function handleLocalRoute(
   if (pathname === '/local/model/reload/force' && method === 'POST') {
     deps.auth.assertAdmin(auth);
     await readJson(req, 32 * 1024);
-    const row = deps.db.getModelConfigRow();
-    const reload = deps.db.saveModelConfig(row.config, 'ok', null);
-    sendJson(res, 202, { ok: true, reload });
+    const reloaded = deps.hotReloadConfig?.('models');
+    if (reloaded?.reload) {
+      sendJson(res, 202, {
+        ok: true,
+        reload: reloaded.reload,
+        pid: reloaded.pid,
+        uptimeSec: reloaded.uptimeSec,
+      });
+    } else {
+      const row = deps.db.getModelConfigRow();
+      const reload = deps.db.saveModelConfig(row.config, 'ok', null);
+      sendJson(res, 202, { ok: true, reload, pid: process.pid, uptimeSec: Math.round(process.uptime()) });
+    }
     return true;
   }
 
@@ -2701,12 +2798,114 @@ export async function handleLocalRoute(
     }
   }
 
-  /* ---------------------- Agents PATCH, Memory, Tool Permissions & Proactive ---------------------- */
-  const agentSubMatch = /^\/local\/agents\/([^/]+)(\/memory|\/tool-permissions|\/proactive(?:\/test)?)?$/.exec(pathname);
+  /* ---------------------- Agents PATCH, Model, Memory, Tool Permissions & Proactive ---------------------- */
+  const agentSubMatch = /^\/local\/agents\/([^/]+)(\/model|\/memory|\/tool-permissions|\/proactive(?:\/test)?)?$/.exec(pathname);
   if (agentSubMatch) {
     const agentId = decodeURIComponent(agentSubMatch[1]!);
     const sub = agentSubMatch[2] ?? '';
     const rec = deps.auth.assertAgentAccess(auth, agentId);
+
+    if (sub === '/model' && (method === 'POST' || method === 'PUT')) {
+      if (rec.isGroup) {
+        throw badRequest("Group chats inherit the speaking bot's model route");
+      }
+      const body = (await readJson(req, 64 * 1024)) as Record<string, unknown>;
+      if (!('profileId' in body)) {
+        throw badRequest('profileId is required (string or null)');
+      }
+      const profileId =
+        body.profileId === null
+          ? null
+          : typeof body.profileId === 'string'
+            ? body.profileId.trim()
+            : undefined;
+      if (profileId === undefined || profileId === '') {
+        throw badRequest('profileId must be a non-empty string or null');
+      }
+
+      let effort: EffortLevel = 'default';
+      if (body.effort !== undefined) {
+        const parsedEffort = EffortLevelSchema.safeParse(body.effort);
+        if (!parsedEffort.success) {
+          throw badRequest(`invalid effort level: ${String(body.effort)}`);
+        }
+        effort = parsedEffort.data;
+      }
+
+      let fallbacks: RouteFallback[] = [];
+      if (body.fallbacks !== undefined) {
+        if (!Array.isArray(body.fallbacks) || body.fallbacks.length > 8) {
+          throw badRequest('fallbacks must be an array of at most 8 items');
+        }
+        fallbacks = body.fallbacks.map((fb) => {
+          const parsedFb = RouteFallbackSchema.safeParse(fb);
+          if (!parsedFb.success) {
+            throw badRequest('invalid fallback route entry');
+          }
+          return parsedFb.data;
+        });
+      }
+
+      const wasBusy = deps.kernel.isAgentBusy(agentId);
+
+      const mutated = deps.db.mutateModelConfig<ModelRoute | null>((cfg) => {
+        if (profileId !== null && !cfg.profiles.some((p) => p.id === profileId)) {
+          throw badRequest(`unknown profileId: ${profileId}`);
+        }
+        for (const fb of fallbacks) {
+          if (!cfg.profiles.some((p) => p.id === fb.profileId)) {
+            throw badRequest(`unknown fallback profileId: ${fb.profileId}`);
+          }
+        }
+        cfg.botRoutes = cfg.botRoutes ?? {};
+        if (profileId === null) {
+          delete cfg.botRoutes[agentId];
+          return { config: cfg, result: null };
+        }
+        const prevRoute = cfg.botRoutes[agentId];
+        const nextRoute: ModelRoute = {
+          profileId,
+          effort: body.effort !== undefined ? effort : prevRoute?.effort ?? 'default',
+          fallbacks: body.fallbacks !== undefined ? fallbacks : prevRoute?.fallbacks ?? [],
+        };
+        cfg.botRoutes[agentId] = nextRoute;
+        return { config: cfg, result: nextRoute };
+      });
+
+      const revision = String(mutated.revision);
+      if (!wasBusy) {
+        deps.hotReloadConfig?.('models', agentId);
+        deps.bus.publish(
+          'agent-upserted',
+          { activeAgentId: agentId, agent: deps.db.toAgentSummary(rec, false) },
+          { ownerUserId: rec.ownerUserId, agentId },
+        );
+        sendJson(res, 200, {
+          ok: true,
+          agentId,
+          applied: 'immediate',
+          wasBusy: false,
+          route: mutated.result,
+          revision,
+        });
+      } else {
+        deps.bus.publish('model-config', {
+          revision,
+          updatedAt: mutated.updatedAt,
+          changedAgentId: agentId,
+          scope: 'models',
+        });
+        sendJson(res, 200, {
+          ok: true,
+          agentId,
+          applied: 'next_turn',
+          wasBusy: true,
+          route: mutated.result,
+          revision,
+        });
+      }
+      return true;
+    }
 
     if (sub === '/memory') {
       if (method === 'GET') {

@@ -268,7 +268,8 @@ fun PairingScreen(
                 haptics.confirm()
                 Toast.makeText(context, if (isZh) "登录成功" else "Signed in!", Toast.LENGTH_SHORT).show()
                 delay(350L)
-                if (needsModel) {
+                val isMember = Storage.getAccountRole(context).equals("member", ignoreCase = true)
+                if (needsModel && !isMember) {
                     NativeActivityLauncher.launchModels(context)
                 }
                 onPairedSuccess()

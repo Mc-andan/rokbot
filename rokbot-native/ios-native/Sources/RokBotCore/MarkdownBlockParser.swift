@@ -546,9 +546,65 @@ public enum MarkdownBlockParser {
     private static func splitTableCells(_ line: String) -> [String] {
         var s = line.trimmingCharacters(in: .whitespaces)
         if s.hasPrefix("|") { s.removeFirst() }
-        if s.hasSuffix("|") { s.removeLast() }
-        return s.split(separator: "|", omittingEmptySubsequences: false)
-            .map { $0.trimmingCharacters(in: .whitespaces) }
+        if s.hasSuffix("|") && !s.hasSuffix("\\|") { s.removeLast() }
+
+        var cells: [String] = []
+        var current = ""
+        var idx = s.startIndex
+        var codeFenceLen = 0
+
+        while idx < s.endIndex {
+            let ch = s[idx]
+            if ch == "\\" {
+                let nextIdx = s.index(after: idx)
+                if nextIdx < s.endIndex {
+                    let nextCh = s[nextIdx]
+                    if codeFenceLen == 0 && nextCh == "|" {
+                        current.append("|")
+                        idx = s.index(after: nextIdx)
+                        continue
+                    }
+                    if codeFenceLen == 0 && nextCh == "\\" {
+                        current.append("\\")
+                        idx = s.index(after: nextIdx)
+                        continue
+                    }
+                }
+                current.append(ch)
+                idx = nextIdx
+                continue
+            }
+
+            if ch == "`" {
+                var runEnd = idx
+                var runCount = 0
+                while runEnd < s.endIndex, s[runEnd] == "`" {
+                    runCount += 1
+                    runEnd = s.index(after: runEnd)
+                }
+                if codeFenceLen == 0 {
+                    codeFenceLen = runCount
+                } else if runCount == codeFenceLen {
+                    codeFenceLen = 0
+                }
+                current.append(contentsOf: s[idx..<runEnd])
+                idx = runEnd
+                continue
+            }
+
+            if ch == "|" && codeFenceLen == 0 {
+                cells.append(current.trimmingCharacters(in: .whitespaces))
+                current.removeAll(keepingCapacity: true)
+                idx = s.index(after: idx)
+                continue
+            }
+
+            current.append(ch)
+            idx = s.index(after: idx)
+        }
+
+        cells.append(current.trimmingCharacters(in: .whitespaces))
+        return cells
     }
 
     private static func padRow(_ cells: [String], to count: Int) -> [String] {

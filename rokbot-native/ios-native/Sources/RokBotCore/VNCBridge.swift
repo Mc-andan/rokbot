@@ -28,6 +28,8 @@ public struct VNCBridgeMessage: Sendable, Equatable {
     public var watchClickPoint: VNCWatchClickPoint?
     public var hapticPreset: RokBotHapticPreset?
     public var clipboardCopied: Bool
+    public var latencyMs: Int?
+    public var errorMessage: String?
 
     public init(
         version: Int? = nil,
@@ -42,7 +44,9 @@ public struct VNCBridgeMessage: Sendable, Equatable {
         isWatchClick: Bool = false,
         watchClickPoint: VNCWatchClickPoint? = nil,
         hapticPreset: RokBotHapticPreset? = nil,
-        clipboardCopied: Bool = false
+        clipboardCopied: Bool = false,
+        latencyMs: Int? = nil,
+        errorMessage: String? = nil
     ) {
         self.version = version
         self.phase = phase
@@ -57,6 +61,8 @@ public struct VNCBridgeMessage: Sendable, Equatable {
         self.watchClickPoint = watchClickPoint
         self.hapticPreset = hapticPreset
         self.clipboardCopied = clipboardCopied
+        self.latencyMs = latencyMs
+        self.errorMessage = errorMessage
     }
 
     /// Parses a `rokbotVnc` bridge dictionary payload; returns `nil` for non-dictionary inputs or unsupported versions.
@@ -114,6 +120,13 @@ public struct VNCBridgeMessage: Sendable, Equatable {
         let hapticPreset: RokBotHapticPreset? = rawHaptic.flatMap(Self.mapHapticPreset)
 
         let clipboardCopied = eventName == "clipboardCopied" || (dict["clipboardCopied"] as? Bool == true)
+        let rawLatency = (dict["latencyMs"] as? NSNumber)?.intValue
+            ?? (dict["latencyMs"] as? Int)
+            ?? (dict["rttMs"] as? NSNumber)?.intValue
+            ?? (dict["rttMs"] as? Int)
+        let latencyMs = rawLatency.flatMap { $0 >= 0 ? $0 : nil }
+        let errorMessage = (dict["error"] as? String ?? dict["message"] as? String)
+            .flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
 
         return VNCBridgeMessage(
             version: version,
@@ -128,7 +141,9 @@ public struct VNCBridgeMessage: Sendable, Equatable {
             isWatchClick: isWatchClick,
             watchClickPoint: watchClickPoint,
             hapticPreset: hapticPreset,
-            clipboardCopied: clipboardCopied
+            clipboardCopied: clipboardCopied,
+            latencyMs: latencyMs,
+            errorMessage: errorMessage
         )
     }
 

@@ -111,6 +111,10 @@ describe('Admin UI (/admin/) cleanroom console', () => {
     expect(ADMIN_HTML).toContain('/backup/export');
     expect(ADMIN_HTML).toContain('/backup/import');
     expect(ADMIN_HTML).toContain('/webhooks');
+    expect(ADMIN_HTML).toContain('newBotWebhookForm');
+    expect(ADMIN_HTML).not.toContain('newWebhookForm');
+    expect(ADMIN_HTML).toContain('/model/oauth/catalog');
+    expect(ADMIN_HTML).toContain('oauthOnboardingPanel');
     expect(ADMIN_HTML).toContain('/web/');
   });
 

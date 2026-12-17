@@ -443,7 +443,16 @@ public final class BotProfileCardBridge {
                 return sCachedModelConfig;
             }
         }
-        JSONObject fresh = HostApiClient.getModelConfig(context, null);
+        JSONObject fresh;
+        try {
+            fresh = HostApiClient.getModelSummary(context);
+        } catch (HostApiClient.ApiException ae) {
+            if (ae.statusCode == 404 || ae.statusCode == 501) {
+                fresh = HostApiClient.getModelConfig(context, null);
+            } else {
+                throw ae;
+            }
+        }
         if (fresh != null) {
             synchronized (CACHE_LOCK) {
                 sCachedModelScope = scope;

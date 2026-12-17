@@ -3956,3 +3956,292 @@ public struct CanvasItem: Sendable, Hashable, Identifiable, Codable {
         )
     }
 }
+
+// MARK: - Model Routing & Summary (R1/R2 Parity)
+
+public struct ModelRouteFallback: Sendable, Hashable, Codable {
+    public var profileId: String
+    public var effort: String?
+
+    public init(profileId: String, effort: String? = nil) {
+        self.profileId = profileId
+        self.effort = effort
+    }
+
+    public init?(json: JSONValue) {
+        guard let profileId = json["profileId"]?.text, !profileId.isEmpty else { return nil }
+        self.init(profileId: profileId, effort: json["effort"]?.text)
+    }
+}
+
+public struct ModelRoute: Sendable, Hashable, Codable {
+    public var profileId: String
+    public var effort: String
+    public var fallbacks: [ModelRouteFallback]
+
+    public init(
+        profileId: String,
+        effort: String = "default",
+        fallbacks: [ModelRouteFallback] = []
+    ) {
+        self.profileId = profileId
+        self.effort = effort.isEmpty ? "default" : effort
+        self.fallbacks = fallbacks
+    }
+
+    public init?(json: JSONValue) {
+        guard let profileId = json["profileId"]?.text, !profileId.isEmpty else { return nil }
+        let effort = json["effort"]?.text ?? "default"
+        let fallbacks = (json["fallbacks"]?.array ?? []).compactMap(ModelRouteFallback.init(json:))
+        self.init(profileId: profileId, effort: effort, fallbacks: fallbacks)
+    }
+}
+
+public struct ModelSummaryProfile: Sendable, Hashable, Identifiable, Codable {
+    public var id: String
+    public var name: String
+    public var providerId: String
+    public var providerName: String
+    public var model: String
+    public var authType: String
+    public var efforts: [String]
+    public var contextWindowTokens: Int?
+    public var summaryThresholdTokens: Int?
+
+    public init(
+        id: String,
+        name: String,
+        providerId: String,
+        providerName: String,
+        model: String,
+        authType: String = "none",
+        efforts: [String] = [],
+        contextWindowTokens: Int? = nil,
+        summaryThresholdTokens: Int? = nil
+    ) {
+        self.id = id
+        self.name = name
+        self.providerId = providerId
+        self.providerName = providerName
+        self.model = model
+        self.authType = authType
+        self.efforts = efforts
+        self.contextWindowTokens = contextWindowTokens
+        self.summaryThresholdTokens = summaryThresholdTokens
+    }
+
+    public init?(json: JSONValue) {
+        guard let id = json["id"]?.text, !id.isEmpty else { return nil }
+        let providerId = json["providerId"]?.text ?? "custom"
+        let providerName = json["providerName"]?.text ?? providerId
+        let model = json["model"]?.text ?? id
+        let name = json["name"]?.text ?? model
+        let authType = json["authType"]?.text ?? "none"
+        let efforts = (json["efforts"]?.array ?? []).compactMap(\.text)
+        self.init(
+            id: id,
+            name: name,
+            providerId: providerId,
+            providerName: providerName,
+            model: model,
+            authType: authType,
+            efforts: efforts,
+            contextWindowTokens: json["contextWindowTokens"]?.int,
+            summaryThresholdTokens: json["summaryThresholdTokens"]?.int
+        )
+    }
+
+    public var authBadgeLabel: String {
+        switch authType.lowercased() {
+        case "oauth": return "OAuth"
+        case "api-key": return "API"
+        case "none": return "Local"
+        default: return authType
+        }
+    }
+
+    public var supportedEfforts: [String] {
+        var result = ["default"]
+        for item in efforts where !item.isEmpty && !result.contains(item) {
+            result.append(item)
+        }
+        return result
+    }
+
+    public static func effortLabel(_ effort: String) -> String {
+        switch effort.lowercased() {
+        case "default", "": return L10n.t("默认", "Default")
+        case "auto": return L10n.t("自动", "Auto")
+        case "minimal": return L10n.t("极简", "Minimal")
+        case "low": return L10n.t("低", "Low")
+        case "medium": return L10n.t("中", "Med")
+        case "high": return L10n.t("高", "High")
+        case "xhigh": return "xHigh"
+        case "max": return "Max"
+        default: return effort.capitalized
+        }
+    }
+}
+
+public struct ModelProfileGroup: Sendable, Hashable, Identifiable {
+    public var id: String { providerId }
+    public var providerId: String
+    public var providerName: String
+    public var profiles: [ModelSummaryProfile]
+
+    public init(providerId: String, providerName: String, profiles: [ModelSummaryProfile]) {
+        self.providerId = providerId
+        self.providerName = providerName
+        self.profiles = profiles
+    }
+}
+
+public struct ModelSummaryResponse: Sendable, Hashable, Codable {
+    public var ok: Bool
+    public var revision: String
+    public var defaultRoute: ModelRoute?
+    public var botRoutes: [String: ModelRoute]
+    public var profiles: [ModelSummaryProfile]
+    public var canEditDefaultRoute: Bool
+
+    public init(
+        ok: Bool = true,
+        revision: String = "",
+        defaultRoute: ModelRoute? = nil,
+        botRoutes: [String: ModelRoute] = [:],
+        profiles: [ModelSummaryProfile] = [],
+        canEditDefaultRoute: Bool = false
+    ) {
+        self.ok = ok
+        self.revision = revision
+        self.defaultRoute = defaultRoute
+        self.botRoutes = botRoutes
+        self.profiles = profiles
+        self.canEditDefaultRoute = canEditDefaultRoute
+    }
+
+    public init(json: JSONValue) {
+        let hasProtocolFields = json["ok"] != nil
+            || json["profiles"] != nil
+            || json["canEditDefaultRoute"] != nil
+            || json["defaultRoute"] != nil
+        let ok = json["ok"]?.bool ?? hasProtocolFields
+        let revision = json["revision"]?.text ?? ""
+        let defaultRoute = json["defaultRoute"].flatMap(ModelRoute.init(json:))
+        var botRoutes: [String: ModelRoute] = [:]
+        if let rawRoutes = json["botRoutes"]?.object {
+            for (agentId, val) in rawRoutes {
+                if let route = ModelRoute(json: val) {
+                    botRoutes[agentId] = route
+                }
+            }
+        }
+        let profiles = (json["profiles"]?.array ?? []).compactMap(ModelSummaryProfile.init(json:))
+        let canEdit = json["canEditDefaultRoute"]?.bool ?? false
+        self.init(
+            ok: ok,
+            revision: revision,
+            defaultRoute: defaultRoute,
+            botRoutes: botRoutes,
+            profiles: profiles,
+            canEditDefaultRoute: canEdit
+        )
+    }
+
+    public func effectiveRoute(forAgent agentId: String) -> (route: ModelRoute?, isCustom: Bool) {
+        if let custom = botRoutes[agentId] {
+            return (custom, true)
+        }
+        return (defaultRoute, false)
+    }
+
+    public func profile(for profileId: String?) -> ModelSummaryProfile? {
+        guard let profileId, !profileId.isEmpty else { return nil }
+        return profiles.first(where: { $0.id == profileId })
+    }
+
+    public func groupedProfiles(matching query: String = "") -> [ModelProfileGroup] {
+        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let filtered = needle.isEmpty ? profiles : profiles.filter { profile in
+            profile.name.lowercased().contains(needle)
+                || profile.model.lowercased().contains(needle)
+                || profile.providerName.lowercased().contains(needle)
+                || profile.providerId.lowercased().contains(needle)
+                || profile.authBadgeLabel.lowercased().contains(needle)
+        }
+        var order: [String] = []
+        var grouped: [String: (name: String, items: [ModelSummaryProfile])] = [:]
+        for profile in filtered {
+            if grouped[profile.providerId] == nil {
+                order.append(profile.providerId)
+                grouped[profile.providerId] = (profile.providerName, [profile])
+            } else {
+                grouped[profile.providerId]?.items.append(profile)
+            }
+        }
+        return order.compactMap { pid in
+            guard let entry = grouped[pid] else { return nil }
+            return ModelProfileGroup(providerId: pid, providerName: entry.name, profiles: entry.items)
+        }
+    }
+}
+
+public struct SetBotModelRouteResult: Sendable, Hashable, Codable {
+    public var ok: Bool
+    public var agentId: String
+    public var applied: String
+    public var wasBusy: Bool
+    public var route: ModelRoute?
+    public var revision: String
+
+    public init(
+        ok: Bool = true,
+        agentId: String,
+        applied: String = "immediate",
+        wasBusy: Bool = false,
+        route: ModelRoute? = nil,
+        revision: String = ""
+    ) {
+        self.ok = ok
+        self.agentId = agentId
+        self.applied = applied
+        self.wasBusy = wasBusy
+        self.route = route
+        self.revision = revision
+    }
+
+    public var isNextTurn: Bool {
+        applied == "next_turn" || wasBusy
+    }
+
+    public init(json: JSONValue, fallbackAgentId: String = "") {
+        self.init(
+            ok: json["ok"]?.bool ?? true,
+            agentId: json["agentId"]?.text ?? fallbackAgentId,
+            applied: json["applied"]?.text ?? ((json["wasBusy"]?.bool ?? false) ? "next_turn" : "immediate"),
+            wasBusy: json["wasBusy"]?.bool ?? false,
+            route: json["route"].flatMap(ModelRoute.init(json:)),
+            revision: json["revision"]?.text ?? ""
+        )
+    }
+}
+
+public struct SetDefaultModelRouteResult: Sendable, Hashable, Codable {
+    public var ok: Bool
+    public var defaultRoute: ModelRoute?
+    public var revision: String
+
+    public init(ok: Bool = true, defaultRoute: ModelRoute? = nil, revision: String = "") {
+        self.ok = ok
+        self.defaultRoute = defaultRoute
+        self.revision = revision
+    }
+
+    public init(json: JSONValue) {
+        self.init(
+            ok: json["ok"]?.bool ?? true,
+            defaultRoute: json["defaultRoute"].flatMap(ModelRoute.init(json:)),
+            revision: json["revision"]?.text ?? ""
+        )
+    }
+}

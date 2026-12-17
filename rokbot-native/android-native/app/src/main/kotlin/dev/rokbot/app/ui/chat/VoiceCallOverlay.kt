@@ -2348,7 +2348,7 @@ private fun VoiceRmsWaveformCanvas(
     history: List<Float>,
     isMuted: Boolean,
     accentColor: Color,
-    barCount: Int = 18,
+    barCount: Int = 14,
     modifier: Modifier = Modifier
 ) {
     val colors = RokBotPalette
@@ -2365,8 +2365,8 @@ private fun VoiceRmsWaveformCanvas(
 
     val idlePulseTransition = rememberInfiniteTransition(label = "idle_wave_pulse")
     val idlePulse by idlePulseTransition.animateFloat(
-        initialValue = 0.15f,
-        targetValue = 0.35f,
+        initialValue = 0.18f,
+        targetValue = 0.42f,
         animationSpec = infiniteRepeatable(
             animation = tween(durationMillis = 1200, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Reverse
@@ -2379,29 +2379,46 @@ private fun VoiceRmsWaveformCanvas(
 
     Canvas(
         modifier = modifier
-            .width((barCount * 7).dp)
+            .width(((barCount.coerceAtLeast(1) * 7) - 4).coerceAtLeast(28).dp)
             .height(28.dp)
     ) {
         val count = barCount.coerceAtLeast(1)
-        val slotW = size.width / count.toFloat()
-        val barW = (slotW * 0.46f).coerceIn(2.dp.toPx(), 4.dp.toPx())
+        val barW = 3.dp.toPx()
+        val gapW = 4.dp.toPx()
+        val stride = barW + gapW
         val minH = 3.dp.toPx()
         val maxH = size.height
+        val last = (count - 1).coerceAtLeast(1).toFloat()
+        val rightFalloff = 0.7f
+        val restLevel = 0.18f
+        val swing = 0.72f
 
         for (i in 0 until count) {
-            val amplitude = when {
+            val distanceFromLeft = i.toFloat() / last
+            val leftBoost = 1f - distanceFromLeft * rightFalloff
+            val rawAmplitude = when {
                 phase == VoiceCallPhase.FAILED || (isMuted && activity != VoiceCallActivity.AGENT_SPEAKING) -> 0f
                 isRealSpeech -> {
                     val histIdx = history.size - count + i
                     val histVal = if (histIdx in history.indices) history[histIdx] else 0f
-                    maxOf(histVal, if (i == count - 1) level else 0f).coerceIn(0f, 1f)
+                    val sample = maxOf(histVal, if (i == count - 1) level else 0f).coerceIn(0f, 1f)
+                    (restLevel + sample * swing * leftBoost).coerceIn(0f, 1f)
                 }
-                activity == VoiceCallActivity.AGENT_THINKING -> idlePulse * (0.6f + 0.4f * ((i % 3) / 2f))
-                phase == VoiceCallPhase.CONNECTING || phase == VoiceCallPhase.RECONNECTING -> idlePulse * 0.7f
-                else -> 0.08f
+                activity == VoiceCallActivity.AGENT_THINKING -> {
+                    val wave = idlePulse * (0.65f + 0.35f * ((i % 3) / 2f)) * leftBoost
+                    (restLevel + wave * swing).coerceIn(0f, 1f)
+                }
+                phase == VoiceCallPhase.CONNECTING || phase == VoiceCallPhase.RECONNECTING -> {
+                    (restLevel + idlePulse * 0.45f * leftBoost).coerceIn(0f, 1f)
+                }
+                else -> restLevel
             }
-            val barH = (minH + (maxH - minH) * amplitude).coerceIn(minH, maxH)
-            val left = i * slotW + (slotW - barW) * 0.5f
+            val barH = if (phase == VoiceCallPhase.FAILED || (isMuted && activity != VoiceCallActivity.AGENT_SPEAKING)) {
+                minH
+            } else {
+                (rawAmplitude * maxH).coerceIn(minH, maxH)
+            }
+            val left = i * stride
             val top = (size.height - barH) * 0.5f
             drawRoundRect(
                 color = barColor,

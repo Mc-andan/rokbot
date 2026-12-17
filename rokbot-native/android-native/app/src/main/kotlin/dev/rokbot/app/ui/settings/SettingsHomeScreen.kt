@@ -355,12 +355,20 @@ fun SettingsHomeScreen(
 
             // 4. AI
             SectionLabel("AI")
+            val activeDefaultModelLabel = remember(state.modelSummary) {
+                val summary = state.modelSummary
+                val defaultProfileId = summary?.defaultRoute?.profileId.orEmpty()
+                summary?.profiles?.firstOrNull { it.id == defaultProfileId }?.let { prof ->
+                    prof.name.ifBlank { prof.model }
+                }
+            }
             InsetGroup(highlighted = highlightedSection == "model") {
                 InsetNavRow(
                     title = tr("模型", "Model"),
-                    subtitle = tr("默认模型路由与档案切换", "Default model route & profiles"),
+                    subtitle = activeDefaultModelLabel ?: tr("默认模型路由与档案切换", "Default model route & profiles"),
                     leadingIcon = Icons.Rounded.AutoAwesome,
-                    trailingIcon = if (isMember) Icons.Rounded.Lock else Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                    trailingText = if (isMember) tr("只读", "Read-only") else null,
+                    trailingIcon = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
                     onClick = { showModelSubpage = true }
                 )
                 InsetDivider()

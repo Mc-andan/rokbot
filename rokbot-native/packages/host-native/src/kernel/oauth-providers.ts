@@ -1,0 +1,1586 @@
+import net from 'node:net';
+import type {
+  ApiFormat,
+  ModelOAuthStatus,
+  ModelProfile,
+  ModelProvider,
+  OAuthAccountSummary,
+  OAuthProviderCatalogItem,
+} from '@rokbot/protocol';
+import { isBlockedIpv4, isBlockedIpv6 } from '../server/link-preview.js';
+import type { HostDatabase } from '../storage/db.js';
+import { badRequest, conflict, notFound } from '../util/http.js';
+import { newToken, uuid } from '../util/ids.js';
+import { decryptVaultSecret, encryptVaultSecret, type EncryptedSecretBlob } from '../util/vault-crypto.js';
+import { generatePkcePair } from '../connectors/oauth.js';
+import type { FetchLike } from './providers/types.js';
+
+export interface OAuthProviderTemplate extends OAuthProviderCatalogItem {
+  authUrl: string;
+  tokenUrl: string;
+  exchangeUrl?: string;
+  defaultClientId?: string;
+  usesJsonTokenExchange?: boolean;
+  extraAuthParams?: Record<string, string>;
+}
+
+const SESSION_TTL_MS = 15 * 60 * 1000;
+const REFRESH_MARGIN_MS = 60 * 1000;
+
+export const MODEL_OAUTH_PROVIDERS: readonly OAuthProviderTemplate[] = [
+  {
+    oauthProviderId: 'openai-codex',
+    displayName: 'OpenAI / ChatGPT (OAuth)',
+    flowType: 'pkce',
+    apiFormat: 'openai-responses',
+    defaultBaseUrl: 'https://api.openai.com/v1',
+    authUrl: 'https://auth.openai.com/oauth/authorize',
+    tokenUrl: 'https://auth.openai.com/api/accounts/oauth/token',
+    defaultClientId: 'app_EMoamEEZ73f0CkXaXp7hrann',
+    suggestedModels: ['gpt-5.4', 'gpt-5.2-codex', 'gpt-5-mini'],
+    supportsManualPaste: true,
+    supportsCustomEndpoints: true,
+    supportsClientSecret: false,
+    defaultScopes: ['openid', 'profile', 'email', 'offline_access'],
+    extraAuthParams: { id_token_add_organizations: 'true', codex_cli_simplified_flow: 'true' },
+  },
+  {
+    oauthProviderId: 'anthropic-claude',
+    displayName: 'Anthropic / Claude (OAuth)',
+    flowType: 'pkce',
+    apiFormat: 'anthropic',
+    defaultBaseUrl: 'https://api.anthropic.com',
+    authUrl: 'https://claude.ai/oauth/authorize',
+    tokenUrl: 'https://console.anthropic.com/v1/oauth/token',
+    defaultClientId: '9d1c250a-e61b-44d9-88ed-5944d1962f5e',
+    usesJsonTokenExchange: true,
+    suggestedModels: ['claude-sonnet-4-6', 'claude-opus-4-6', 'claude-haiku-4-5'],
+    supportsManualPaste: true,
+    supportsCustomEndpoints: true,
+    supportsClientSecret: false,
+    defaultScopes: ['org:create_api_key', 'user:profile', 'user:inference'],
+    extraAuthParams: { code: 'true' },
+  },
+  {
+    oauthProviderId: 'google-gemini',
+    displayName: 'Google Gemini (OAuth)',
+    flowType: 'pkce',
+    apiFormat: 'openai',
+    defaultBaseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
+    authUrl: 'https://accounts.google.com/o/oauth2/v2/auth',
+    tokenUrl: 'https://oauth2.googleapis.com/token',
+    suggestedModels: ['gemini-2.5-pro', 'gemini-2.5-flash'],
+    supportsManualPaste: true,
+    supportsCustomEndpoints: true,
+    supportsClientSecret: true,
+    defaultScopes: [
+      'https://www.googleapis.com/auth/cloud-platform',
+      'https://www.googleapis.com/auth/generative-language.retriever',
+    ],
+    extraAuthParams: { access_type: 'offline', prompt: 'consent' },
+  },
+  {
+    oauthProviderId: 'github-copilot',
+    displayName: 'GitHub Copilot (Device OAuth)',
+    flowType: 'device',
+    apiFormat: 'openai',
+    defaultBaseUrl: 'https://api.githubcopilot.com',
+    authUrl: 'https://github.com/login/device/code',
+    tokenUrl: 'https://github.com/login/oauth/access_token',
+    exchangeUrl: 'https://api.github.com/copilot_internal/v2/token',
+    defaultClientId: 'Iv1.b507a08c87ecfe98',
+    suggestedModels: ['gpt-4.1', 'claude-sonnet-4', 'o4-mini'],
+    supportsManualPaste: false,
+    supportsCustomEndpoints: true,
+    supportsClientSecret: false,
+    defaultScopes: ['read:user'],
+  },
+  {
+    oauthProviderId: 'qwen-portal',
+    displayName: 'Qwen Portal / ModelStudio (OAuth)',
+    flowType: 'device',
+    apiFormat: 'openai',
+    defaultBaseUrl: 'https://portal.qwen.ai/v1',
+    authUrl: 'https://chat.qwen.ai/api/v1/oauth2/device/code',
+    tokenUrl: 'https://chat.qwen.ai/api/v1/oauth2/token',
+    defaultClientId: 'f0304373b74a44d2b584a3fb70ca9e56',
+    suggestedModels: ['qwen3-coder-plus', 'qwen-max'],
+    supportsManualPaste: true,
+    supportsCustomEndpoints: true,
+    supportsClientSecret: false,
+    defaultScopes: ['openid', 'profile', 'email', 'model.completion'],
+  },
+  {
+    oauthProviderId: 'custom-oauth',
+    displayName: 'Custom OAuth Provider',
+    flowType: 'custom',
+    apiFormat: 'openai',
+    defaultBaseUrl: '',
+    authUrl: '',
+    tokenUrl: '',
+    suggestedModels: [],
+    supportsManualPaste: true,
+    supportsCustomEndpoints: true,
+    supportsClientSecret: true,
+    defaultScopes: [],
+  },
+];
+
+export function escapeHtml(raw: unknown): string {
+  return String(raw ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+export function normalizeApiFormat(raw: unknown): ApiFormat {
+  const val = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+  if (val === 'openai-chat' || val === 'openai') return 'openai';
+  if (val === 'openai-responses') return 'openai-responses';
+  if (val === 'anthropic') return 'anthropic';
+  throw badRequest(`invalid apiFormat: ${String(raw ?? '')}`);
+}
+
+export function isLoopbackHostname(rawHost: string): boolean {
+  const host = rawHost.replace(/^\[|\]$/g, '').toLowerCase();
+  return host === 'localhost' || host === '127.0.0.1' || host === '::1';
+}
+
+function isBlockedRedirectIp(host: string): boolean {
+  const clean = host.split('%')[0]?.toLowerCase() ?? host.toLowerCase();
+  const ipKind = net.isIP(clean);
+  if (ipKind === 4) {
+    const parts = clean.split('.').map(Number);
+    return parts[0] === 0 || (parts[0] === 169 && parts[1] === 254);
+  }
+  if (ipKind === 6) {
+    if (clean === '::') return true;
+    // Link-local fe80::/10 (first hextet 0xfe80..0xfebf)
+    const first = clean.split(':')[0] ?? '';
+    if (first && /^[0-9a-f]{1,4}$/i.test(first)) {
+      const val = parseInt(first, 16);
+      if (val >= 0xfe80 && val <= 0xfebf) return true;
+    }
+    // IPv4-mapped IPv6 ::ffff:169.254.x.x or ::ffff:0.x.x.x or hex form ::ffff:a9fe:...
+    const mappedV4 = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(clean);
+    if (mappedV4?.[1]) {
+      const parts = mappedV4[1].split('.').map(Number);
+      return parts[0] === 0 || (parts[0] === 169 && parts[1] === 254);
+    }
+    const mappedHex = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i.exec(clean);
+    if (mappedHex?.[1]) {
+      const hi = parseInt(mappedHex[1], 16);
+      if ((hi & 0xff00) === 0 || hi === 0xa9fe) return true;
+    }
+  }
+  return false;
+}
+
+export function validateOAuthRedirectUri(rawUrl: string): string {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) {
+    throw badRequest('redirectUri is required');
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw badRequest('invalid redirectUri');
+  }
+  if (parsed.username || parsed.password) {
+    throw badRequest('redirectUri must not contain embedded credentials');
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw badRequest('redirectUri must use http or https');
+  }
+  const host = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase().replace(/\.+$/, '');
+  if (!host) {
+    throw badRequest('redirectUri missing hostname');
+  }
+  if (
+    host === 'metadata' ||
+    host === 'metadata.google.internal' ||
+    host === '0.0.0.0' ||
+    host === '::'
+  ) {
+    throw badRequest(`blocked private or metadata address in redirectUri: ${host}`);
+  }
+  if (isBlockedRedirectIp(host)) {
+    throw badRequest(`blocked link-local or zero IP in redirectUri: ${host}`);
+  }
+  return parsed.toString().replace(/\/+$/, '');
+}
+
+export function validateOAuthUrl(rawUrl: string, fieldName = 'url'): string {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) {
+    throw badRequest(`${fieldName} is required`);
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw badRequest(`invalid ${fieldName}`);
+  }
+  if (parsed.username || parsed.password) {
+    throw badRequest(`${fieldName} must not contain embedded credentials`);
+  }
+  const host = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase().replace(/\.+$/, '');
+  if (!host) {
+    throw badRequest(`${fieldName} missing hostname`);
+  }
+
+  const loopback = isLoopbackHostname(host);
+  if (parsed.protocol === 'http:') {
+    if (!loopback) {
+      throw badRequest(`${fieldName} must use https (http is only allowed for localhost or 127.0.0.1)`);
+    }
+    return parsed.toString().replace(/\/+$/, '');
+  }
+  if (parsed.protocol !== 'https:') {
+    throw badRequest(`${fieldName} must use https (or http for loopback)`);
+  }
+
+  if (!loopback) {
+    if (
+      host === 'metadata' ||
+      host === 'metadata.google.internal' ||
+      host.endsWith('.internal') ||
+      host.endsWith('.local') ||
+      host === '0.0.0.0' ||
+      host === '::'
+    ) {
+      throw badRequest(`blocked private or metadata address in ${fieldName}: ${host}`);
+    }
+    const ipKind = net.isIP(host);
+    if (ipKind === 4 && isBlockedIpv4(host)) {
+      throw badRequest(`blocked private or link-local IPv4 in ${fieldName}: ${host}`);
+    }
+    if (ipKind === 6 && isBlockedIpv6(host)) {
+      throw badRequest(`blocked private or link-local IPv6 in ${fieldName}: ${host}`);
+    }
+  }
+  return parsed.toString().replace(/\/+$/, '');
+}
+
+function encryptBlobJson(dataDir: string, plaintext: string): string {
+  return JSON.stringify(encryptVaultSecret(dataDir, plaintext));
+}
+
+function decryptBlobJson(dataDir: string, raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const blob = JSON.parse(raw) as EncryptedSecretBlob;
+  return decryptVaultSecret(dataDir, blob);
+}
+
+function slugify(s: string): string {
+  const out = s
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  return out || 'model';
+}
+
+function makeUniqueProfileId(prefix: string, model: string, existing: Set<string>): string {
+  const base = `prof-${slugify(prefix)}-${slugify(model)}`.slice(0, 64);
+  if (!existing.has(base)) {
+    existing.add(base);
+    return base;
+  }
+  let idx = 2;
+  while (existing.has(`${base}-${idx}`)) idx += 1;
+  const candidate = `${base}-${idx}`;
+  existing.add(candidate);
+  return candidate;
+}
+
+function decodeJwtLabel(token: string): string | null {
+  const parts = token.split('.');
+  if (parts.length !== 3) return null;
+  try {
+    const payload = JSON.parse(Buffer.from(parts[1]!, 'base64url').toString('utf8')) as Record<string, unknown>;
+    for (const k of ['email', 'preferred_username', 'name', 'sub']) {
+      if (typeof payload[k] === 'string' && payload[k].trim()) {
+        return payload[k].trim();
+      }
+    }
+  } catch {
+    // not a JWT
+  }
+  return null;
+}
+
+async function parseTokenResponse(resp: Response): Promise<Record<string, unknown>> {
+  const raw = await resp.text();
+  if (!raw.trim()) return {};
+  const ct = (resp.headers.get('content-type') ?? '').toLowerCase();
+  if (ct.includes('application/x-www-form-urlencoded') && !raw.trim().startsWith('{')) {
+    const params = new URLSearchParams(raw);
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of params.entries()) {
+      out[k] = k === 'expires_in' || k === 'interval' ? Number(v) : v;
+    }
+    return out;
+  }
+  try {
+    return JSON.parse(raw) as Record<string, unknown>;
+  } catch {
+    const params = new URLSearchParams(raw);
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of params.entries()) {
+      out[k] = k === 'expires_in' || k === 'interval' ? Number(v) : v;
+    }
+    return out;
+  }
+}
+
+export interface StartModelOAuthInput {
+  oauthProviderId: string;
+  adminUserId: string;
+  origin: string;
+  providerId?: string;
+  providerName?: string;
+  baseUrl?: string;
+  apiFormat?: string;
+  clientId?: string;
+  clientSecret?: string;
+  authUrl?: string;
+  tokenUrl?: string;
+  exchangeUrl?: string;
+  flowType?: 'pkce' | 'device';
+  scopes?: string[];
+  redirectUri?: string;
+  autoCreateProfiles?: boolean;
+  models?: string[];
+}
+
+export interface CompleteModelOAuthInput {
+  sessionId?: string;
+  state?: string;
+  code?: string;
+  callbackUrl?: string;
+  token?: string;
+  accountLabel?: string;
+  adminUserId?: string;
+  models?: string[];
+}
+
+export class ModelOAuthManager {
+  private readonly refreshLocks = new Map<string, Promise<string>>();
+
+  constructor(
+    private readonly db: HostDatabase,
+    private readonly fetchImpl: FetchLike = globalThis.fetch as FetchLike,
+  ) {}
+
+  getTemplate(oauthProviderId: string): OAuthProviderTemplate {
+    const tpl = MODEL_OAUTH_PROVIDERS.find((p) => p.oauthProviderId === oauthProviderId);
+    if (!tpl) {
+      throw badRequest(`unsupported oauthProviderId: ${oauthProviderId}`);
+    }
+    return tpl;
+  }
+
+  listCatalog(): { catalog: OAuthProviderCatalogItem[]; accounts: OAuthAccountSummary[] } {
+    const catalog: OAuthProviderCatalogItem[] = MODEL_OAUTH_PROVIDERS.map((p) => ({
+      oauthProviderId: p.oauthProviderId,
+      displayName: p.displayName,
+      flowType: p.flowType,
+      apiFormat: p.apiFormat,
+      ...(p.defaultBaseUrl ? { defaultBaseUrl: p.defaultBaseUrl } : {}),
+      suggestedModels: [...p.suggestedModels],
+      supportsManualPaste: p.supportsManualPaste,
+      supportsCustomEndpoints: p.supportsCustomEndpoints,
+      supportsClientSecret: p.supportsClientSecret,
+      defaultScopes: [...p.defaultScopes],
+    }));
+    return { catalog, accounts: this.listAccounts() };
+  }
+
+  listAccounts(): OAuthAccountSummary[] {
+    const rows = this.db.db
+      .prepare('SELECT * FROM model_oauth_accounts ORDER BY created_at_ms DESC')
+      .all() as Record<string, unknown>[];
+    return rows.map((r) => this.mapAccountSummary(r));
+  }
+
+  getAccountSummary(accountId: string): OAuthAccountSummary | null {
+    const row = this.db.db
+      .prepare('SELECT * FROM model_oauth_accounts WHERE id = ?')
+      .get(accountId) as Record<string, unknown> | undefined;
+    return row ? this.mapAccountSummary(row) : null;
+  }
+
+  hasConnectedAccount(accountId: string): boolean {
+    if (!accountId) return false;
+    const row = this.db.db
+      .prepare('SELECT status FROM model_oauth_accounts WHERE id = ?')
+      .get(accountId) as { status: string } | undefined;
+    return Boolean(row && (row.status === 'connected' || row.status === 'expiring'));
+  }
+
+  isModelOAuthState(state: string): boolean {
+    if (!state) return false;
+    const row = this.db.db
+      .prepare('SELECT session_id FROM model_oauth_sessions WHERE state = ?')
+      .get(state) as { session_id: string } | undefined;
+    return Boolean(row);
+  }
+
+  async startSession(input: StartModelOAuthInput): Promise<Record<string, unknown>> {
+    this.pruneExpiredSessions();
+    const tpl = this.getTemplate(input.oauthProviderId);
+
+    const isCustom = tpl.oauthProviderId === 'custom-oauth';
+    const flowType: 'pkce' | 'device' =
+      isCustom
+        ? input.flowType === 'device'
+          ? 'device'
+          : 'pkce'
+        : tpl.flowType === 'device'
+          ? 'device'
+          : 'pkce';
+
+    const apiFormat = input.apiFormat !== undefined ? normalizeApiFormat(input.apiFormat) : tpl.apiFormat;
+    const rawBaseUrl = input.baseUrl?.trim() || tpl.defaultBaseUrl;
+    if (!rawBaseUrl) {
+      throw badRequest('baseUrl is required');
+    }
+    const baseUrl = validateOAuthUrl(rawBaseUrl, 'baseUrl');
+
+    const rawAuthUrl = input.authUrl?.trim() || tpl.authUrl;
+    const rawTokenUrl = input.tokenUrl?.trim() || tpl.tokenUrl;
+    if (!rawAuthUrl) {
+      throw badRequest('authUrl is required');
+    }
+    if (!rawTokenUrl) {
+      throw badRequest('tokenUrl is required');
+    }
+    const authUrl = validateOAuthUrl(rawAuthUrl, 'authUrl');
+    const tokenUrl = validateOAuthUrl(rawTokenUrl, 'tokenUrl');
+    const exchangeUrl =
+      input.exchangeUrl?.trim() || tpl.exchangeUrl
+        ? validateOAuthUrl(input.exchangeUrl?.trim() || tpl.exchangeUrl!, 'exchangeUrl')
+        : null;
+
+    const clientId = input.clientId?.trim() || tpl.defaultClientId || '';
+    if (!clientId) {
+      throw badRequest('clientId is required');
+    }
+    const clientSecret = input.clientSecret?.trim() || '';
+    const clientSecretEnc = clientSecret ? encryptBlobJson(this.db.dataDir, clientSecret) : null;
+
+    const scopes =
+      Array.isArray(input.scopes) && input.scopes.length > 0
+        ? input.scopes.map((s) => String(s).trim()).filter(Boolean)
+        : [...tpl.defaultScopes];
+
+    const providerId = input.providerId?.trim() || `prov-oauth-${tpl.oauthProviderId}`;
+    const providerName = input.providerName?.trim() || tpl.displayName;
+    const rawRedirectUri =
+      input.redirectUri?.trim() || (input.origin ? `${input.origin.replace(/\/+$/, '')}/oauth/callback` : '');
+    const redirectUri = flowType === 'device' ? rawRedirectUri : validateOAuthRedirectUri(rawRedirectUri);
+
+    const sessionId = `moauth_sess_${uuid().slice(0, 16)}`;
+    const state = newToken();
+    const now = Date.now();
+    const expiresAtMs = now + SESSION_TTL_MS;
+    const autoCreateProfiles = input.autoCreateProfiles !== false ? 1 : 0;
+
+    if (flowType === 'pkce') {
+      const { codeVerifier, codeChallenge } = generatePkcePair();
+      const auth = new URL(authUrl);
+      auth.searchParams.set('response_type', 'code');
+      auth.searchParams.set('client_id', clientId);
+      auth.searchParams.set('redirect_uri', redirectUri);
+      auth.searchParams.set('state', state);
+      auth.searchParams.set('code_challenge', codeChallenge);
+      auth.searchParams.set('code_challenge_method', 'S256');
+      if (scopes.length > 0) {
+        auth.searchParams.set('scope', scopes.join(' '));
+      }
+      if (tpl.extraAuthParams) {
+        for (const [k, v] of Object.entries(tpl.extraAuthParams)) {
+          auth.searchParams.set(k, v);
+        }
+      }
+
+      this.db.db
+        .prepare(
+          `INSERT INTO model_oauth_sessions (
+            session_id, state, admin_user_id, oauth_provider_id, flow_type, provider_id, provider_name,
+            api_format, base_url, auth_url, token_url, exchange_url, client_id, client_secret_enc,
+            scopes_json, redirect_uri, code_verifier, auto_create_profiles, status, created_at_ms, expires_at_ms, updated_at_ms
+          ) VALUES (?, ?, ?, ?, 'pkce', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)`,
+        )
+        .run(
+          sessionId,
+          state,
+          input.adminUserId,
+          tpl.oauthProviderId,
+          providerId,
+          providerName,
+          apiFormat,
+          baseUrl,
+          authUrl,
+          tokenUrl,
+          exchangeUrl,
+          clientId,
+          clientSecretEnc,
+          JSON.stringify(scopes),
+          redirectUri,
+          codeVerifier,
+          autoCreateProfiles,
+          now,
+          expiresAtMs,
+          now,
+        );
+
+      return {
+        ok: true,
+        sessionId,
+        flow: 'pkce',
+        oauthProviderId: tpl.oauthProviderId,
+        providerId,
+        state,
+        authorizeUrl: auth.toString(),
+        redirectUri,
+        supportsManualPaste: true,
+        expiresAtMs,
+      };
+    }
+
+    // RFC 8628 Device Code Flow
+    const deviceParams = new URLSearchParams({ client_id: clientId });
+    if (scopes.length > 0) {
+      deviceParams.set('scope', scopes.join(' '));
+    }
+    const resp = await this.fetchImpl(authUrl, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded',
+        Accept: 'application/json',
+      },
+      body: deviceParams.toString(),
+    });
+    if (!resp.ok) {
+      const txt = await resp.text();
+      throw badRequest(`OAuth device authorization start failed (${resp.status}): ${txt.slice(0, 200)}`);
+    }
+    const devJson = await parseTokenResponse(resp);
+    const deviceCode = typeof devJson.device_code === 'string' ? devJson.device_code : '';
+    const userCode = typeof devJson.user_code === 'string' ? devJson.user_code : '';
+    const verificationUri =
+      typeof devJson.verification_uri === 'string'
+        ? devJson.verification_uri
+        : typeof devJson.verification_url === 'string'
+          ? devJson.verification_url
+          : '';
+    const verificationUriComplete =
+      typeof devJson.verification_uri_complete === 'string' ? devJson.verification_uri_complete : undefined;
+    const expiresInSec =
+      typeof devJson.expires_in === 'number' && Number.isFinite(devJson.expires_in) ? devJson.expires_in : 900;
+    const intervalSec =
+      typeof devJson.interval === 'number' && Number.isFinite(devJson.interval) ? devJson.interval : 5;
+
+    if (!deviceCode || !userCode || !verificationUri) {
+      throw badRequest('OAuth device endpoint did not return device_code, user_code, and verification_uri');
+    }
+
+    const devExpiresAtMs = Math.min(expiresAtMs, now + expiresInSec * 1000);
+    this.db.db
+      .prepare(
+        `INSERT INTO model_oauth_sessions (
+          session_id, state, admin_user_id, oauth_provider_id, flow_type, provider_id, provider_name,
+          api_format, base_url, auth_url, token_url, exchange_url, client_id, client_secret_enc,
+          scopes_json, redirect_uri, device_code, user_code, verification_uri, verification_uri_complete,
+          interval_sec, auto_create_profiles, status, created_at_ms, expires_at_ms, updated_at_ms
+        ) VALUES (?, ?, ?, ?, 'device', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)`,
+      )
+      .run(
+        sessionId,
+        state,
+        input.adminUserId,
+        tpl.oauthProviderId,
+        providerId,
+        providerName,
+        apiFormat,
+        baseUrl,
+        authUrl,
+        tokenUrl,
+        exchangeUrl,
+        clientId,
+        clientSecretEnc,
+        JSON.stringify(scopes),
+        redirectUri,
+        deviceCode,
+        userCode,
+        verificationUri,
+        verificationUriComplete ?? null,
+        intervalSec,
+        autoCreateProfiles,
+        now,
+        devExpiresAtMs,
+        now,
+      );
+
+    return {
+      ok: true,
+      sessionId,
+      flow: 'device',
+      oauthProviderId: tpl.oauthProviderId,
+      providerId,
+      userCode,
+      verificationUri,
+      ...(verificationUriComplete ? { verificationUriComplete } : {}),
+      expiresInSec,
+      intervalSec,
+      expiresAtMs: devExpiresAtMs,
+    };
+  }
+
+  async getSessionStatus(sessionId: string): Promise<Record<string, unknown>> {
+    const row = this.db.db
+      .prepare('SELECT * FROM model_oauth_sessions WHERE session_id = ?')
+      .get(sessionId) as Record<string, unknown> | undefined;
+    if (!row) {
+      throw notFound(`OAuth session not found: ${sessionId}`);
+    }
+
+    const status = String(row.status);
+    const flow = String(row.flow_type);
+    const now = Date.now();
+
+    if (status === 'completed') {
+      const account = row.account_id ? this.getAccountSummary(String(row.account_id)) : null;
+      return {
+        ok: true,
+        sessionId,
+        flow,
+        status: 'completed',
+        providerId: row.provider_id ? String(row.provider_id) : undefined,
+        account,
+      };
+    }
+
+    if (status === 'failed' || status === 'expired') {
+      return {
+        ok: true,
+        sessionId,
+        flow,
+        status,
+        error: row.error ? String(row.error) : undefined,
+      };
+    }
+
+    if (status === 'exchanging') {
+      return {
+        ok: true,
+        sessionId,
+        flow,
+        status: 'pending',
+      };
+    }
+
+    if (Number(row.expires_at_ms) <= now) {
+      this.db.db
+        .prepare("UPDATE model_oauth_sessions SET status = 'expired', error = 'OAuth session expired', updated_at_ms = ? WHERE session_id = ?")
+        .run(now, sessionId);
+      return {
+        ok: true,
+        sessionId,
+        flow,
+        status: 'expired',
+        error: 'OAuth session expired',
+      };
+    }
+
+    if (flow === 'device' && row.device_code) {
+      const pollResult = await this.pollDeviceSessionOnce(row);
+      return pollResult;
+    }
+
+    return {
+      ok: true,
+      sessionId,
+      flow,
+      status: 'pending',
+      state: String(row.state),
+      ...(row.user_code ? { userCode: String(row.user_code) } : {}),
+      ...(row.verification_uri ? { verificationUri: String(row.verification_uri) } : {}),
+      ...(row.verification_uri_complete ? { verificationUriComplete: String(row.verification_uri_complete) } : {}),
+      ...(row.interval_sec ? { intervalSec: Number(row.interval_sec) } : {}),
+    };
+  }
+
+  private async pollDeviceSessionOnce(row: Record<string, unknown>): Promise<Record<string, unknown>> {
+    const sessionId = String(row.session_id);
+    const tokenUrl = String(row.token_url);
+    const clientId = String(row.client_id ?? '');
+    const deviceCode = String(row.device_code ?? '');
+    const form = new URLSearchParams({
+      grant_type: 'urn:ietf:params:oauth:grant-type:device_code',
+      device_code: deviceCode,
+      client_id: clientId,
+    });
+    const clientSecret = decryptBlobJson(this.db.dataDir, row.client_secret_enc as string | null);
+    if (clientSecret) {
+      form.set('client_secret', clientSecret);
+    }
+
+    const resp = await this.fetchImpl(tokenUrl, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded',
+        Accept: 'application/json',
+      },
+      body: form.toString(),
+    });
+    const tokJson = await parseTokenResponse(resp);
+    const now = Date.now();
+
+    if (typeof tokJson.access_token === 'string' && tokJson.access_token.trim()) {
+      // Atomically claim the pending session
+      const claimed = this.claimPendingSession(sessionId, String(row.state));
+      if (!claimed) {
+        const latest = this.db.db
+          .prepare('SELECT * FROM model_oauth_sessions WHERE session_id = ?')
+          .get(sessionId) as Record<string, unknown> | undefined;
+        if (latest && latest.status === 'completed') {
+          return {
+            ok: true,
+            sessionId,
+            flow: 'device',
+            status: 'completed',
+            providerId: latest.provider_id ? String(latest.provider_id) : undefined,
+            account: latest.account_id ? this.getAccountSummary(String(latest.account_id)) : null,
+          };
+        }
+        throw conflict('OAuth session already consumed');
+      }
+      try {
+        const completed = await this.finalizeAccountFromTokenPayload(row, tokJson);
+        return {
+          ok: true,
+          sessionId,
+          flow: 'device',
+          status: 'completed',
+          newlyCompleted: true,
+          ...completed,
+        };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        this.db.db
+          .prepare(
+            "UPDATE model_oauth_sessions SET status = 'failed', error = ?, code_verifier = NULL, client_secret_enc = NULL, device_code = NULL, updated_at_ms = ? WHERE session_id = ?",
+          )
+          .run(msg.slice(0, 500), Date.now(), sessionId);
+        return {
+          ok: true,
+          sessionId,
+          flow: 'device',
+          status: 'failed',
+          error: msg,
+        };
+      }
+    }
+
+    const errCode = typeof tokJson.error === 'string' ? tokJson.error : '';
+    if (errCode === 'authorization_pending' || errCode === 'slow_down') {
+      const nextInterval =
+        errCode === 'slow_down' ? Number(row.interval_sec ?? 5) + 5 : Number(row.interval_sec ?? 5);
+      if (errCode === 'slow_down') {
+        this.db.db
+          .prepare('UPDATE model_oauth_sessions SET interval_sec = ?, updated_at_ms = ? WHERE session_id = ?')
+          .run(nextInterval, now, sessionId);
+      }
+      return {
+        ok: true,
+        sessionId,
+        flow: 'device',
+        status: 'pending',
+        userCode: row.user_code ? String(row.user_code) : undefined,
+        verificationUri: row.verification_uri ? String(row.verification_uri) : undefined,
+        verificationUriComplete: row.verification_uri_complete ? String(row.verification_uri_complete) : undefined,
+        intervalSec: nextInterval,
+      };
+    }
+
+    if (errCode === 'expired_token') {
+      this.db.db
+        .prepare("UPDATE model_oauth_sessions SET status = 'expired', error = 'Device code expired', updated_at_ms = ? WHERE session_id = ?")
+        .run(now, sessionId);
+      return { ok: true, sessionId, flow: 'device', status: 'expired', error: 'Device code expired' };
+    }
+
+    const errDesc =
+      typeof tokJson.error_description === 'string'
+        ? tokJson.error_description
+        : errCode || `HTTP ${resp.status}`;
+    if (!resp.ok || errCode) {
+      this.db.db
+        .prepare("UPDATE model_oauth_sessions SET status = 'failed', error = ?, updated_at_ms = ? WHERE session_id = ?")
+        .run(errDesc, now, sessionId);
+      return { ok: true, sessionId, flow: 'device', status: 'failed', error: errDesc };
+    }
+
+    return { ok: true, sessionId, flow: 'device', status: 'pending' };
+  }
+
+  private claimPendingSession(sessionId: string, state: string): boolean {
+    const tx = this.db.db.transaction(() => {
+      const now = Date.now();
+      const res = this.db.db
+        .prepare(
+          `UPDATE model_oauth_sessions
+           SET status = 'exchanging', updated_at_ms = ?
+           WHERE session_id = ? AND state = ? AND status = 'pending' AND expires_at_ms > ?`,
+        )
+        .run(now, sessionId, state, now);
+      return res.changes === 1;
+    });
+    return tx();
+  }
+
+  async completeCallbackOrManual(input: CompleteModelOAuthInput): Promise<{
+    ok: true;
+    sessionId: string;
+    status: 'completed';
+    providerId: string;
+    account: OAuthAccountSummary;
+    profilesCreated: ModelProfile[];
+    oauthProviderId: string;
+  }> {
+    let code = typeof input.code === 'string' ? input.code.trim() : '';
+    let state = typeof input.state === 'string' ? input.state.trim() : '';
+    let callbackError = '';
+
+    if (typeof input.callbackUrl === 'string' && input.callbackUrl.trim()) {
+      let parsedCb: URL;
+      try {
+        parsedCb = new URL(input.callbackUrl.trim());
+      } catch {
+        // Support query-only strings like "?code=...&state=..."
+        try {
+          parsedCb = new URL(`http://localhost/oauth/callback${input.callbackUrl.trim().startsWith('?') ? '' : '?'}${input.callbackUrl.trim()}`);
+        } catch {
+          throw badRequest('invalid callbackUrl');
+        }
+      }
+      const errParam = parsedCb.searchParams.get('error');
+      const errDesc = parsedCb.searchParams.get('error_description');
+      if (errParam) {
+        callbackError = errDesc ? `${errParam}: ${errDesc}` : errParam;
+      }
+      if (!code) code = (parsedCb.searchParams.get('code') ?? '').trim();
+      if (!state) state = (parsedCb.searchParams.get('state') ?? '').trim();
+      if (!code && parsedCb.hash) {
+        const hashParams = new URLSearchParams(parsedCb.hash.replace(/^#/, ''));
+        if (!code) code = (hashParams.get('code') ?? '').trim();
+        if (!state) state = (hashParams.get('state') ?? '').trim();
+      }
+    }
+
+    // Anthropic `code#state` split parsing
+    if (!input.token && code.includes('#')) {
+      const hashIdx = code.indexOf('#');
+      const rawCode = code.slice(0, hashIdx).trim();
+      const codeState = code.slice(hashIdx + 1).trim();
+      if (!codeState) {
+        throw badRequest('OAuth state missing in code#state');
+      }
+      if (state && codeState !== state) {
+        throw badRequest('OAuth state mismatch in code#state');
+      }
+      code = rawCode;
+      if (!state) {
+        state = codeState;
+      }
+    }
+
+    let row: Record<string, unknown> | undefined;
+    if (input.sessionId) {
+      row = this.db.db
+        .prepare('SELECT * FROM model_oauth_sessions WHERE session_id = ?')
+        .get(input.sessionId) as Record<string, unknown> | undefined;
+    } else if (state) {
+      row = this.db.db
+        .prepare('SELECT * FROM model_oauth_sessions WHERE state = ?')
+        .get(state) as Record<string, unknown> | undefined;
+    }
+
+    if (!row) {
+      throw notFound('invalid or expired OAuth session');
+    }
+    const sessionId = String(row.session_id);
+    const expectedState = String(row.state);
+
+    if (input.adminUserId && String(row.admin_user_id) !== input.adminUserId) {
+      throw badRequest('OAuth session belongs to a different admin user');
+    }
+    if (state && state !== expectedState) {
+      throw badRequest('OAuth state mismatch');
+    }
+    if (String(row.status) !== 'pending') {
+      throw conflict('OAuth state has already been used or closed');
+    }
+    if (Number(row.expires_at_ms) <= Date.now()) {
+      this.db.db
+        .prepare("UPDATE model_oauth_sessions SET status = 'expired', error = 'OAuth session expired', updated_at_ms = ? WHERE session_id = ?")
+        .run(Date.now(), sessionId);
+      throw notFound('OAuth session expired');
+    }
+
+    if (callbackError) {
+      this.db.db
+        .prepare("UPDATE model_oauth_sessions SET status = 'failed', error = ?, updated_at_ms = ? WHERE session_id = ?")
+        .run(callbackError, Date.now(), sessionId);
+      throw badRequest(callbackError);
+    }
+
+    const directToken = typeof input.token === 'string' ? input.token.trim() : '';
+    if (!directToken && !code) {
+      throw badRequest('authorization code or token is required');
+    }
+
+    const claimed = this.claimPendingSession(sessionId, expectedState);
+    if (!claimed) {
+      throw conflict('OAuth state has already been consumed');
+    }
+
+    try {
+      let tokJson: Record<string, unknown>;
+      if (directToken) {
+        tokJson = {
+          access_token: directToken,
+          token_type: 'Bearer',
+        };
+      } else {
+        const tpl = this.getTemplate(String(row.oauth_provider_id));
+        const tokenUrl = String(row.token_url);
+        const clientId = String(row.client_id ?? '');
+        const redirectUri = String(row.redirect_uri ?? '');
+        const codeVerifier = String(row.code_verifier ?? '');
+        const clientSecret = decryptBlobJson(this.db.dataDir, row.client_secret_enc as string | null);
+
+        let resp: Response;
+        if (tpl.usesJsonTokenExchange) {
+          const jsonBody: Record<string, unknown> = {
+            grant_type: 'authorization_code',
+            code,
+            state: expectedState,
+            client_id: clientId,
+            redirect_uri: redirectUri,
+            code_verifier: codeVerifier,
+          };
+          if (clientSecret) jsonBody.client_secret = clientSecret;
+          resp = await this.fetchImpl(tokenUrl, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Accept: 'application/json',
+              ...(tpl.oauthProviderId === 'anthropic-claude' ? { 'anthropic-beta': 'oauth-2025-04-20' } : {}),
+            },
+            body: JSON.stringify(jsonBody),
+          });
+        } else {
+          const form = new URLSearchParams({
+            grant_type: 'authorization_code',
+            code,
+            redirect_uri: redirectUri,
+            client_id: clientId,
+            code_verifier: codeVerifier,
+          });
+          if (clientSecret) form.set('client_secret', clientSecret);
+          resp = await this.fetchImpl(tokenUrl, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/x-www-form-urlencoded',
+              Accept: 'application/json',
+            },
+            body: form.toString(),
+          });
+        }
+
+        if (!resp.ok) {
+          const errTxt = await resp.text();
+          throw badRequest(`OAuth token exchange failed (${resp.status}): ${errTxt.slice(0, 240)}`);
+        }
+        tokJson = await parseTokenResponse(resp);
+        if (!tokJson.access_token || typeof tokJson.access_token !== 'string') {
+          const errMsg =
+            typeof tokJson.error_description === 'string'
+              ? tokJson.error_description
+              : typeof tokJson.error === 'string'
+                ? tokJson.error
+                : 'missing access_token in OAuth response';
+          throw badRequest(errMsg);
+        }
+      }
+
+      const completed = await this.finalizeAccountFromTokenPayload(row, tokJson, {
+        accountLabel: input.accountLabel,
+        models: input.models,
+      });
+      return {
+        ok: true,
+        sessionId,
+        status: 'completed',
+        oauthProviderId: String(row.oauth_provider_id),
+        ...completed,
+      };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.db.db
+        .prepare(
+          "UPDATE model_oauth_sessions SET status = 'failed', error = ?, code_verifier = NULL, client_secret_enc = NULL, device_code = NULL, updated_at_ms = ? WHERE session_id = ?",
+        )
+        .run(msg.slice(0, 500), Date.now(), sessionId);
+      throw err;
+    }
+  }
+
+  private async exchangeCopilotRuntimeToken(
+    exchangeUrl: string,
+    githubAccessToken: string,
+  ): Promise<{ token: string; expiresAtMs: number }> {
+    const resp = await this.fetchImpl(exchangeUrl, {
+      method: 'GET',
+      headers: {
+        Authorization: `token ${githubAccessToken}`,
+        Accept: 'application/json',
+        'Editor-Version': 'vscode/1.99.0',
+        'Editor-Plugin-Version': 'copilot-chat/0.26.0',
+        'User-Agent': 'RokBotHost/1.0',
+      },
+    });
+    if (!resp.ok) {
+      const txt = await resp.text();
+      throw badRequest(`GitHub Copilot token exchange failed (${resp.status}): ${txt.slice(0, 200)}`);
+    }
+    const json = (await resp.json()) as { token?: unknown; expires_at?: unknown };
+    const token = typeof json.token === 'string' ? json.token.trim() : '';
+    if (!token) {
+      throw badRequest('GitHub Copilot token exchange returned empty token');
+    }
+    let expiresAtMs = Date.now() + 25 * 60_000;
+    if (typeof json.expires_at === 'number' && Number.isFinite(json.expires_at)) {
+      expiresAtMs = json.expires_at > 1e12 ? json.expires_at : json.expires_at * 1000;
+    } else if (typeof json.expires_at === 'string') {
+      const parsed = Date.parse(json.expires_at);
+      if (Number.isFinite(parsed)) expiresAtMs = parsed;
+    }
+    return { token, expiresAtMs };
+  }
+
+  private async finalizeAccountFromTokenPayload(
+    sessionRow: Record<string, unknown>,
+    tokJson: Record<string, unknown>,
+    opts: { accountLabel?: string; models?: string[] } = {},
+  ): Promise<{ providerId: string; account: OAuthAccountSummary; profilesCreated: ModelProfile[] }> {
+    const sessionId = String(sessionRow.session_id);
+    const oauthProviderId = String(sessionRow.oauth_provider_id);
+    const tpl = this.getTemplate(oauthProviderId);
+    const providerId = String(sessionRow.provider_id || `prov-oauth-${oauthProviderId}`);
+    const providerName = String(sessionRow.provider_name || tpl.displayName);
+    const apiFormat = normalizeApiFormat(sessionRow.api_format);
+    const baseUrl = String(sessionRow.base_url);
+    const authMode = String(sessionRow.flow_type) === 'device' ? 'device' : 'pkce';
+    const clientId = sessionRow.client_id ? String(sessionRow.client_id) : null;
+    const clientSecretEnc = sessionRow.client_secret_enc ? String(sessionRow.client_secret_enc) : null;
+    const tokenUrl = String(sessionRow.token_url);
+    const exchangeUrl = sessionRow.exchange_url ? String(sessionRow.exchange_url) : null;
+    const scopes = (() => {
+      try {
+        return JSON.parse(String(sessionRow.scopes_json ?? '[]')) as string[];
+      } catch {
+        return [];
+      }
+    })();
+
+    const accessToken = String(tokJson.access_token ?? '').trim();
+    const refreshToken = typeof tokJson.refresh_token === 'string' && tokJson.refresh_token.trim()
+      ? tokJson.refresh_token.trim()
+      : null;
+
+    let expiresAtMs: number | null =
+      typeof tokJson.expires_in === 'number' && Number.isFinite(tokJson.expires_in)
+        ? Date.now() + tokJson.expires_in * 1000
+        : null;
+
+    let exchangeTokenEnc: string | null = null;
+    if (oauthProviderId === 'github-copilot' && exchangeUrl) {
+      const exchanged = await this.exchangeCopilotRuntimeToken(exchangeUrl, accessToken);
+      exchangeTokenEnc = encryptBlobJson(this.db.dataDir, exchanged.token);
+      expiresAtMs = exchanged.expiresAtMs;
+    }
+
+    const accountLabel =
+      opts.accountLabel?.trim() ||
+      (typeof tokJson.email === 'string' && tokJson.email.trim()) ||
+      (typeof tokJson.account_email === 'string' && tokJson.account_email.trim()) ||
+      (typeof tokJson.id_token === 'string' ? decodeJwtLabel(tokJson.id_token) : null) ||
+      decodeJwtLabel(accessToken) ||
+      `${tpl.displayName} Account`;
+
+    const accountId = `moauth_${uuid().slice(0, 16)}`;
+    const now = Date.now();
+    const accessTokenEnc = encryptBlobJson(this.db.dataDir, accessToken);
+    const refreshTokenEnc = refreshToken ? encryptBlobJson(this.db.dataDir, refreshToken) : null;
+
+    const autoCreateProfiles = Number(sessionRow.auto_create_profiles ?? 1) !== 0;
+    const requestedModels =
+      Array.isArray(opts.models) && opts.models.length > 0
+        ? opts.models.map((m) => m.trim()).filter(Boolean)
+        : [...tpl.suggestedModels];
+
+    const tx = this.db.db.transaction(() => {
+      this.db.db
+        .prepare(
+          `INSERT INTO model_oauth_accounts (
+            id, provider_id, oauth_provider_id, account_label, auth_mode, client_id, client_secret_enc,
+            token_url, scopes_json, access_token_enc, refresh_token_enc, exchange_token_enc,
+            expires_at_ms, status, last_error, created_at_ms, updated_at_ms
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'connected', NULL, ?, ?)`,
+        )
+        .run(
+          accountId,
+          providerId,
+          oauthProviderId,
+          accountLabel,
+          authMode,
+          clientId,
+          clientSecretEnc,
+          tokenUrl,
+          JSON.stringify(scopes),
+          accessTokenEnc,
+          refreshTokenEnc,
+          exchangeTokenEnc,
+          expiresAtMs,
+          now,
+          now,
+        );
+
+      const profilesCreated: ModelProfile[] = [];
+      this.db.mutateModelConfig((cfg) => {
+        const nextProvider: ModelProvider = {
+          id: providerId,
+          name: providerName,
+          apiFormat,
+          baseUrl,
+          authType: 'oauth',
+          oauthProviderId,
+          oauthAccountId: accountId,
+          accountLabel,
+          oauthStatus: 'connected',
+          ...(expiresAtMs !== null ? { oauthExpiresAtMs: expiresAtMs } : {}),
+        };
+
+        const existingIdx = cfg.providers.findIndex((p) => p.id === providerId);
+        if (existingIdx >= 0) {
+          cfg.providers[existingIdx] = nextProvider;
+        } else {
+          cfg.providers.push(nextProvider);
+        }
+
+        if (autoCreateProfiles && requestedModels.length > 0) {
+          const existingProfileIds = new Set(cfg.profiles.map((p) => p.id));
+          for (const modelName of requestedModels) {
+            const exists = cfg.profiles.find((p) => p.providerId === providerId && p.model === modelName);
+            if (!exists) {
+              const id = makeUniqueProfileId(oauthProviderId, modelName, existingProfileIds);
+              const prof: ModelProfile = {
+                id,
+                name: `${providerName} · ${modelName}`,
+                providerId,
+                model: modelName,
+                efforts: ['default', 'low', 'medium', 'high'],
+                contextWindowTokens: oauthProviderId === 'anthropic-claude' ? 200_000 : 128_000,
+                summaryThresholdTokens: oauthProviderId === 'anthropic-claude' ? 150_000 : 96_000,
+              };
+              cfg.profiles.push(prof);
+              profilesCreated.push(prof);
+            }
+          }
+        }
+
+        // Preserve existing defaultRoute unless none exists
+        if (!cfg.defaultRoute && (profilesCreated.length > 0 || cfg.profiles.some((p) => p.providerId === providerId))) {
+          const first = profilesCreated[0] ?? cfg.profiles.find((p) => p.providerId === providerId);
+          if (first) {
+            cfg.defaultRoute = {
+              profileId: first.id,
+              effort: 'default',
+              fallbacks: [],
+            };
+          }
+        }
+
+        return { config: cfg };
+      });
+
+      this.db.db
+        .prepare(
+          `UPDATE model_oauth_sessions
+           SET status = 'completed',
+               account_id = ?,
+               error = NULL,
+               code_verifier = NULL,
+               client_secret_enc = NULL,
+               device_code = NULL,
+               updated_at_ms = ?
+           WHERE session_id = ?`,
+        )
+        .run(accountId, now, sessionId);
+
+      return profilesCreated;
+    });
+
+    const profilesCreated = tx();
+    const account = this.getAccountSummary(accountId)!;
+    return { providerId, account, profilesCreated };
+  }
+
+  async resolveAccessToken(accountId: string, opts: { forceRefresh?: boolean } = {}): Promise<string> {
+    const row = this.db.db
+      .prepare('SELECT * FROM model_oauth_accounts WHERE id = ?')
+      .get(accountId) as Record<string, unknown> | undefined;
+    if (!row) {
+      throw notFound(`OAuth account not found: ${accountId}`);
+    }
+
+    const oauthProviderId = String(row.oauth_provider_id);
+    const expiresAtMs = row.expires_at_ms !== null && row.expires_at_ms !== undefined ? Number(row.expires_at_ms) : null;
+    const needsRefresh =
+      opts.forceRefresh === true ||
+      (expiresAtMs !== null && expiresAtMs - Date.now() < REFRESH_MARGIN_MS);
+
+    if (!needsRefresh) {
+      if (oauthProviderId === 'github-copilot' && row.exchange_token_enc) {
+        const runtimeTok = decryptBlobJson(this.db.dataDir, String(row.exchange_token_enc));
+        if (runtimeTok) return runtimeTok;
+      }
+      const accessTok = decryptBlobJson(this.db.dataDir, String(row.access_token_enc));
+      if (accessTok) return accessTok;
+    }
+
+    // Serialize concurrent refreshes per oauthAccountId
+    const inFlight = this.refreshLocks.get(accountId);
+    if (inFlight) {
+      return inFlight;
+    }
+
+    const refreshPromise = this.performRefresh(accountId, opts.forceRefresh === true).finally(() => {
+      if (this.refreshLocks.get(accountId) === refreshPromise) {
+        this.refreshLocks.delete(accountId);
+      }
+    });
+    this.refreshLocks.set(accountId, refreshPromise);
+    return refreshPromise;
+  }
+
+  private async performRefresh(accountId: string, forceRefresh: boolean): Promise<string> {
+    const row = this.db.db
+      .prepare('SELECT * FROM model_oauth_accounts WHERE id = ?')
+      .get(accountId) as Record<string, unknown> | undefined;
+    if (!row) {
+      throw notFound(`OAuth account not found: ${accountId}`);
+    }
+
+    const oauthProviderId = String(row.oauth_provider_id);
+    const tpl = this.getTemplate(oauthProviderId);
+    const expiresAtMs = row.expires_at_ms !== null && row.expires_at_ms !== undefined ? Number(row.expires_at_ms) : null;
+
+    if (!forceRefresh && expiresAtMs !== null && expiresAtMs - Date.now() >= REFRESH_MARGIN_MS) {
+      if (oauthProviderId === 'github-copilot' && row.exchange_token_enc) {
+        const ex = decryptBlobJson(this.db.dataDir, String(row.exchange_token_enc));
+        if (ex) return ex;
+      }
+      const ac = decryptBlobJson(this.db.dataDir, String(row.access_token_enc));
+      if (ac) return ac;
+    }
+
+    try {
+      // Copilot runtime token exchange using long-lived GitHub OAuth token
+      if (oauthProviderId === 'github-copilot' && tpl.exchangeUrl) {
+        const githubToken = decryptBlobJson(this.db.dataDir, String(row.access_token_enc));
+        if (!githubToken) throw badRequest('missing GitHub access token for Copilot account');
+        const exchanged = await this.exchangeCopilotRuntimeToken(tpl.exchangeUrl, githubToken);
+        const now = Date.now();
+        const exchangeEnc = encryptBlobJson(this.db.dataDir, exchanged.token);
+        this.persistRefreshedTokens(accountId, {
+          exchangeTokenEnc: exchangeEnc,
+          expiresAtMs: exchanged.expiresAtMs,
+          now,
+        });
+        return exchanged.token;
+      }
+
+      const refreshToken = decryptBlobJson(this.db.dataDir, row.refresh_token_enc as string | null);
+      if (!refreshToken) {
+        throw badRequest('OAuth account has no refresh_token');
+      }
+
+      const tokenUrl = String(row.token_url);
+      const clientId = row.client_id ? String(row.client_id) : '';
+      const clientSecret = decryptBlobJson(this.db.dataDir, row.client_secret_enc as string | null);
+
+      let resp: Response;
+      if (tpl.usesJsonTokenExchange) {
+        const jsonBody: Record<string, unknown> = {
+          grant_type: 'refresh_token',
+          refresh_token: refreshToken,
+          ...(clientId ? { client_id: clientId } : {}),
+          ...(clientSecret ? { client_secret: clientSecret } : {}),
+        };
+        resp = await this.fetchImpl(tokenUrl, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Accept: 'application/json',
+            ...(oauthProviderId === 'anthropic-claude' ? { 'anthropic-beta': 'oauth-2025-04-20' } : {}),
+          },
+          body: JSON.stringify(jsonBody),
+        });
+      } else {
+        const form = new URLSearchParams({
+          grant_type: 'refresh_token',
+          refresh_token: refreshToken,
+        });
+        if (clientId) form.set('client_id', clientId);
+        if (clientSecret) form.set('client_secret', clientSecret);
+        resp = await this.fetchImpl(tokenUrl, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/x-www-form-urlencoded',
+            Accept: 'application/json',
+          },
+          body: form.toString(),
+        });
+      }
+
+      if (!resp.ok) {
+        const errTxt = await resp.text();
+        throw badRequest(`OAuth token refresh failed (${resp.status}): ${errTxt.slice(0, 200)}`);
+      }
+      const tokJson = await parseTokenResponse(resp);
+      const nextAccess = typeof tokJson.access_token === 'string' ? tokJson.access_token.trim() : '';
+      if (!nextAccess) {
+        throw badRequest('OAuth refresh response missing access_token');
+      }
+      const nextRefresh =
+        typeof tokJson.refresh_token === 'string' && tokJson.refresh_token.trim()
+          ? tokJson.refresh_token.trim()
+          : refreshToken;
+      const nextExpiresAtMs =
+        typeof tokJson.expires_in === 'number' && Number.isFinite(tokJson.expires_in)
+          ? Date.now() + tokJson.expires_in * 1000
+          : expiresAtMs;
+
+      const now = Date.now();
+      this.persistRefreshedTokens(accountId, {
+        accessTokenEnc: encryptBlobJson(this.db.dataDir, nextAccess),
+        refreshTokenEnc: encryptBlobJson(this.db.dataDir, nextRefresh),
+        expiresAtMs: nextExpiresAtMs,
+        now,
+      });
+      return nextAccess;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.markAccountStatus(accountId, 'expired', msg);
+      throw err;
+    }
+  }
+
+  private persistRefreshedTokens(
+    accountId: string,
+    patch: {
+      accessTokenEnc?: string;
+      refreshTokenEnc?: string;
+      exchangeTokenEnc?: string;
+      expiresAtMs: number | null;
+      now: number;
+    },
+  ): void {
+    const tx = this.db.db.transaction(() => {
+      const cur = this.db.db
+        .prepare('SELECT * FROM model_oauth_accounts WHERE id = ?')
+        .get(accountId) as Record<string, unknown> | undefined;
+      if (!cur) return;
+
+      this.db.db
+        .prepare(
+          `UPDATE model_oauth_accounts
+           SET access_token_enc = ?, refresh_token_enc = ?, exchange_token_enc = ?,
+               expires_at_ms = ?, status = 'connected', last_error = NULL, updated_at_ms = ?
+           WHERE id = ?`,
+        )
+        .run(
+          patch.accessTokenEnc ?? String(cur.access_token_enc),
+          patch.refreshTokenEnc ?? (cur.refresh_token_enc ? String(cur.refresh_token_enc) : null),
+          patch.exchangeTokenEnc ?? (cur.exchange_token_enc ? String(cur.exchange_token_enc) : null),
+          patch.expiresAtMs,
+          patch.now,
+          accountId,
+        );
+
+      this.db.mutateModelConfig((cfg) => {
+        let touched = false;
+        for (const p of cfg.providers) {
+          if (p.oauthAccountId === accountId) {
+            p.oauthStatus = 'connected';
+            if (patch.expiresAtMs !== null) {
+              p.oauthExpiresAtMs = patch.expiresAtMs;
+            }
+            touched = true;
+          }
+        }
+        return { config: cfg, ...(touched ? {} : {}) };
+      });
+    });
+    tx();
+  }
+
+  private markAccountStatus(accountId: string, status: ModelOAuthStatus, lastError: string): void {
+    const tx = this.db.db.transaction(() => {
+      const now = Date.now();
+      this.db.db
+        .prepare('UPDATE model_oauth_accounts SET status = ?, last_error = ?, updated_at_ms = ? WHERE id = ?')
+        .run(status, lastError.slice(0, 500), now, accountId);
+
+      this.db.mutateModelConfig((cfg) => {
+        for (const p of cfg.providers) {
+          if (p.oauthAccountId === accountId) {
+            p.oauthStatus = status;
+          }
+        }
+        return { config: cfg };
+      });
+    });
+    tx();
+  }
+
+  async refreshAccount(accountId: string): Promise<OAuthAccountSummary> {
+    await this.resolveAccessToken(accountId, { forceRefresh: true });
+    const summary = this.getAccountSummary(accountId);
+    if (!summary) throw notFound(`OAuth account not found: ${accountId}`);
+    return summary;
+  }
+
+  deleteAccount(accountId: string, removeProvider = false): { ok: true; id: string } {
+    const existing = this.db.db
+      .prepare('SELECT id, provider_id FROM model_oauth_accounts WHERE id = ?')
+      .get(accountId) as { id: string; provider_id: string } | undefined;
+    if (!existing) {
+      throw notFound(`OAuth account not found: ${accountId}`);
+    }
+
+    const tx = this.db.db.transaction(() => {
+      this.db.db.prepare('DELETE FROM model_oauth_accounts WHERE id = ?').run(accountId);
+      this.db.mutateModelConfig((cfg) => {
+        if (removeProvider) {
+          const remainingProviders = cfg.providers.filter((p) => p.oauthAccountId !== accountId);
+          if (remainingProviders.length > 0) {
+            const removedIds = new Set(
+              cfg.providers.filter((p) => p.oauthAccountId === accountId).map((p) => p.id),
+            );
+            const remainingProfiles = cfg.profiles.filter((pr) => !removedIds.has(pr.providerId));
+            if (remainingProfiles.length > 0) {
+              cfg.providers = remainingProviders;
+              cfg.profiles = remainingProfiles;
+              const validProfileIds = new Set(remainingProfiles.map((p) => p.id));
+              if (cfg.defaultRoute && !validProfileIds.has(cfg.defaultRoute.profileId)) {
+                cfg.defaultRoute = {
+                  profileId: remainingProfiles[0]!.id,
+                  effort: 'default',
+                  fallbacks: [],
+                };
+              }
+              return { config: cfg };
+            }
+          }
+        }
+        for (const p of cfg.providers) {
+          if (p.oauthAccountId === accountId) {
+            p.oauthStatus = 'expired';
+          }
+        }
+        return { config: cfg };
+      });
+    });
+    tx();
+    return { ok: true, id: accountId };
+  }
+
+  syncMissingAccountsInModelConfig(): void {
+    const existingRows = this.db.db
+      .prepare('SELECT id, status FROM model_oauth_accounts')
+      .all() as Array<{ id: string; status: string }>;
+    const statusById = new Map(existingRows.map((r) => [r.id, r.status]));
+
+    this.db.mutateModelConfig((cfg) => {
+      for (const p of cfg.providers) {
+        if (p.authType === 'oauth') {
+          const acctStatus = p.oauthAccountId ? statusById.get(p.oauthAccountId) : undefined;
+          if (!acctStatus) {
+            p.oauthStatus = 'expired';
+          } else if (acctStatus === 'connected' || acctStatus === 'expired' || acctStatus === 'error') {
+            p.oauthStatus = acctStatus;
+          }
+        }
+      }
+      return { config: cfg };
+    });
+  }
+
+  private pruneExpiredSessions(): void {
+    const now = Date.now();
+    // Scrub any residual PKCE verifier / secret material from finished sessions
+    this.db.db
+      .prepare(
+        "UPDATE model_oauth_sessions SET code_verifier = NULL, client_secret_enc = NULL, device_code = NULL WHERE status IN ('completed', 'failed', 'expired') AND (code_verifier IS NOT NULL OR client_secret_enc IS NOT NULL OR device_code IS NOT NULL)",
+      )
+      .run();
+    this.db.db
+      .prepare("DELETE FROM model_oauth_sessions WHERE expires_at_ms < ? AND status != 'completed'")
+      .run(now - 60_000);
+    this.db.db
+      .prepare("DELETE FROM model_oauth_sessions WHERE status = 'completed' AND updated_at_ms < ?")
+      .run(now - SESSION_TTL_MS);
+  }
+
+  private mapAccountSummary(r: Record<string, unknown>): OAuthAccountSummary {
+    const scopes = (() => {
+      try {
+        return JSON.parse(String(r.scopes_json ?? '[]')) as string[];
+      } catch {
+        return [];
+      }
+    })();
+    const rawStatus = String(r.status ?? 'connected');
+    const status: OAuthAccountSummary['status'] =
+      rawStatus === 'expiring' || rawStatus === 'expired' || rawStatus === 'error'
+        ? rawStatus
+        : 'connected';
+    const rawMode = String(r.auth_mode ?? 'pkce');
+    const authMode: OAuthAccountSummary['authMode'] =
+      rawMode === 'device' || rawMode === 'token' ? rawMode : 'pkce';
+
+    return {
+      id: String(r.id),
+      providerId: String(r.provider_id),
+      oauthProviderId: String(r.oauth_provider_id),
+      accountLabel: String(r.account_label),
+      authMode,
+      clientId: r.client_id ? String(r.client_id) : null,
+      scopes,
+      status,
+      expiresAtMs: r.expires_at_ms !== null && r.expires_at_ms !== undefined ? Number(r.expires_at_ms) : null,
+      lastError: r.last_error ? String(r.last_error) : null,
+      createdAtMs: Number(r.created_at_ms),
+      updatedAtMs: Number(r.updated_at_ms),
+    };
+  }
+}

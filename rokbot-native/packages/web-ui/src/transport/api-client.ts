@@ -37,6 +37,7 @@ import type {
   MainAgentResponse,
   ModelCatalogResponse,
   ModelRoutingConfig,
+  ModelSummaryResponse,
   ModelTestResponse,
   NotificationItem,
   PluginListResponse,
@@ -48,6 +49,10 @@ import type {
   SecretMutationResponse,
   SendPromptRequest,
   SendPromptResponse,
+  SetBotModelRoute,
+  SetBotModelRouteResponse,
+  SetDefaultModelRoute,
+  SetDefaultModelRouteResponse,
   SkillDiffResponse,
   SkillReviewsResponse,
   SkillsListResponse,
@@ -1089,6 +1094,35 @@ export class RokBotApi {
   }
 
   // Models
+  async getModelSummary(): Promise<ModelSummaryResponse> {
+    const r = await this.transport.request<ModelSummaryResponse>({
+      method: 'GET',
+      path: '/local/model/summary',
+    });
+    return r.data;
+  }
+
+  async setBotModelRoute(
+    agentId: string,
+    body: SetBotModelRoute,
+  ): Promise<SetBotModelRouteResponse> {
+    const r = await this.transport.request<SetBotModelRouteResponse>({
+      method: 'POST',
+      path: `/local/agents/${encodeURIComponent(agentId)}/model`,
+      body,
+    });
+    return r.data;
+  }
+
+  async setDefaultModelRoute(body: SetDefaultModelRoute): Promise<SetDefaultModelRouteResponse> {
+    const r = await this.transport.request<SetDefaultModelRouteResponse>({
+      method: 'POST',
+      path: '/local/model/default-route',
+      body,
+    });
+    return r.data;
+  }
+
   async getModelConfig(): Promise<LocalModelResponse> {
     const r = await this.transport.request<LocalModelResponse>({ method: 'GET', path: '/local/model' });
     return r.data;

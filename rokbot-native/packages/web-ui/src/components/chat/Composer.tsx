@@ -43,6 +43,7 @@ import {
   VideoDurationPill,
   detectDocumentPreviewKind,
 } from './AttachmentPreview';
+import { QuickModelSwitcher } from './QuickModelSwitcher';
 
 const CHUNK_SIZE = 512 * 1024; // 512 KiB per API_CONTRACT §2.3
 const MAX_FILE_BYTES = 25 * 1024 * 1024;
@@ -169,6 +170,7 @@ export function findAtomicChipRangeBeforeCaret(
 }
 
 export const COMPLETION_MIN_CHARS = 2;
+export const COMPLETION_DEBOUNCE_MS = 350;
 export const COMPLETION_LRU_MAX = 60;
 const POST_TURN_SETTLE_MS = 1200;
 const MIN_PREFETCH_INTERVAL_MS = 4000;
@@ -492,6 +494,10 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
     }
   }, []);
 
+  useEffect(() => {
+    lastTextareaHeightRef.current = null;
+  }, [agent.id]);
+
   // Auto-grow textarea up to 240px without layout jitter; show expand button at >= 4 lines
   useLayoutEffect(() => {
     const el = textareaRef.current;
@@ -509,7 +515,7 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
     const lineCount = draft.text.split('\n').length;
     setShowExpandToggle(lineCount >= 4 || el.scrollHeight >= 96);
     syncMirrorScrollTop();
-  }, [draft.text, syncMirrorScrollTop]);
+  }, [agent.id, draft.text, fullscreenEditorOpen, syncMirrorScrollTop]);
 
   // 140ms shimmer grace period so fast suggestion responses never flash skeletons
   useEffect(() => {
@@ -687,7 +693,7 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
         .catch(() => {
           if (!ctrl.signal.aborted) setGhostCompletion('');
         });
-    }, 260);
+    }, COMPLETION_DEBOUNCE_MS);
 
     return () => {
       clearTimeout(timer);
@@ -2013,9 +2019,12 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
               setIsComposing(true);
               setGhostCompletion('');
             }}
-            onCompositionEnd={() => {
+            onCompositionEnd={(e) => {
               setIsComposing(false);
-              syncCaretAtEnd();
+              const el = e.currentTarget;
+              const pos = el.selectionStart ?? el.value.length;
+              setCaretPos(pos);
+              setCaretAtEnd(pos === el.value.length && (el.selectionEnd ?? el.value.length) === el.value.length);
             }}
             onScroll={syncMirrorScrollTop}
             onPaste={(e) => {
@@ -2072,7 +2081,11 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
               syncMirrorScrollTop();
             }}
             onKeyDown={(e) => {
-              const composing = isComposing || e.nativeEvent.isComposing;
+              const composing =
+                isComposing ||
+                e.nativeEvent.isComposing ||
+                e.nativeEvent.keyCode === 229 ||
+                e.key === 'Process';
 
               // Keyboard navigation in @ / : autocomplete popups
               if (!composing && activeMenuCount > 0) {
@@ -2287,6 +2300,14 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
             </button>
           ) : null}
         </div>
+        </div>
+
+        {/* Crisp Desktop-parity bottom composer toolbar with Quick Model + Effort Switcher */}
+        <div
+          data-testid="composer-model-toolbar"
+          className="px-2.5 pb-2 pt-0.5 flex items-center justify-between gap-2"
+        >
+          <QuickModelSwitcher agent={agent} />
         </div>
       </div>
 

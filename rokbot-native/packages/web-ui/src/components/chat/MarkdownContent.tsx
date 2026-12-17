@@ -66,9 +66,35 @@ export function normalizeCodeLanguage(raw: string): string {
 /** Closes any unclosed fenced code block during live streaming so syntax highlighting stays clean. */
 export function normalizeStreamingMarkdown(content: string, streaming: boolean): string {
   if (!streaming || !content) return content;
-  const fenceMatches = content.match(/(^|\n)```/g);
-  if (fenceMatches && fenceMatches.length % 2 === 1) {
-    return `${content}\n\`\`\``;
+  const lines = content.split('\n');
+  let inFence = false;
+  let fenceMarker = '';
+  let fenceLen = 0;
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!inFence) {
+      const openFence = /^(```+|~~~+)/.exec(trimmed);
+      if (openFence) {
+        const marker = openFence[1]![0]!;
+        const info = trimmed.slice(openFence[1]!.length);
+        if (marker !== '`' || !info.includes('`')) {
+          inFence = true;
+          fenceMarker = marker;
+          fenceLen = openFence[1]!.length;
+        }
+      }
+    } else {
+      const closeRe = fenceMarker === '`' ? /^(`+)\s*$/ : /^(~+)\s*$/;
+      const closeFence = closeRe.exec(trimmed);
+      if (closeFence && closeFence[1]!.length >= fenceLen) {
+        inFence = false;
+        fenceMarker = '';
+        fenceLen = 0;
+      }
+    }
+  }
+  if (inFence && fenceMarker && fenceLen >= 3) {
+    return `${content}\n${fenceMarker.repeat(fenceLen)}`;
   }
   return content;
 }
@@ -127,6 +153,7 @@ export function splitMarkdownTableSegments(markdown: string): MarkdownSegment[] 
   let proseBuf: string[] = [];
   let inFence = false;
   let fenceMarker = '';
+  let fenceLen = 0;
 
   const flushProse = () => {
     const joined = proseBuf.join('\n').trim();
@@ -141,18 +168,23 @@ export function splitMarkdownTableSegments(markdown: string): MarkdownSegment[] 
     if (!inFence) {
       const openFence = /^(```+|~~~+)/.exec(trimmed);
       if (openFence) {
-        inFence = true;
-        fenceMarker = openFence[1]![0]!;
-        proseBuf.push(line);
-        continue;
+        const marker = openFence[1]![0]!;
+        const info = trimmed.slice(openFence[1]!.length);
+        if (marker !== '`' || !info.includes('`')) {
+          inFence = true;
+          fenceMarker = marker;
+          fenceLen = openFence[1]!.length;
+          proseBuf.push(line);
+          continue;
+        }
       }
     } else {
-      if (
-        (fenceMarker === '`' && /^```+\s*$/.test(trimmed)) ||
-        (fenceMarker === '~' && /^~~~+\s*$/.test(trimmed))
-      ) {
+      const closeRe = fenceMarker === '`' ? /^(`+)\s*$/ : /^(~+)\s*$/;
+      const closeFence = closeRe.exec(trimmed);
+      if (closeFence && closeFence[1]!.length >= fenceLen) {
         inFence = false;
         fenceMarker = '';
+        fenceLen = 0;
       }
       proseBuf.push(line);
       continue;
@@ -426,7 +458,7 @@ export function renderMermaidSvgMarkup(source: string, isDark: boolean): string 
   const maxY = Math.max(...Array.from(pos.values()).map((p) => p.y)) + boxH + 24;
 
   const edgesSvg = edges
-    .map((e) => {
+    .map((e, edgeIdx) => {
       const p1 = pos.get(e.from);
       const p2 = pos.get(e.to);
       if (!p1 || !p2) return '';
@@ -434,10 +466,17 @@ export function renderMermaidSvgMarkup(source: string, isDark: boolean): string 
       const y1 = p1.y + boxH / 2;
       const x2 = p2.x + boxW / 2;
       const y2 = p2.y + boxH / 2;
+      const angle = Math.atan2(y2 - y1, x2 - x1);
+      const tipX = x2 - Math.cos(angle) * (boxW * 0.28);
+      const tipY = y2 - Math.sin(angle) * (boxH * 0.42);
+      const arrowLeftX = tipX - Math.cos(angle - Math.PI / 6) * 7;
+      const arrowLeftY = tipY - Math.sin(angle - Math.PI / 6) * 7;
+      const arrowRightX = tipX - Math.cos(angle + Math.PI / 6) * 7;
+      const arrowRightY = tipY - Math.sin(angle + Math.PI / 6) * 7;
       const lbl = e.label
         ? `<text x="${(x1 + x2) / 2}" y="${(y1 + y2) / 2 - 5}" text-anchor="middle" font-size="10.5" fill="${muted}">${escapeXml(e.label)}</text>`
         : '';
-      return `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${accent}" stroke-width="1.6"/>${lbl}`;
+      return `<g data-edge="${edgeIdx}"><line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${accent}" stroke-width="1.6"/><polygon points="${tipX.toFixed(1)},${tipY.toFixed(1)} ${arrowLeftX.toFixed(1)},${arrowLeftY.toFixed(1)} ${arrowRightX.toFixed(1)},${arrowRightY.toFixed(1)}" fill="${accent}"/>${lbl}</g>`;
     })
     .join('');
 
@@ -483,14 +522,16 @@ const MermaidDiagramBlock: React.FC<{ code: string }> = ({ code }) => {
           <span>{bi('放大', 'Zoom', lang)}</span>
         </button>
       </div>
-      <button
-        type="button"
-        onClick={() =>
-          openLightbox([{ id: `mermaid-${code.length}`, name: 'diagram.svg', src: svgDataUrl }], 0)
-        }
-        className="w-full p-2.5 block cursor-zoom-in text-left"
-        dangerouslySetInnerHTML={{ __html: svgMarkup }}
-      />
+      <div className="overflow-x-auto">
+        <button
+          type="button"
+          onClick={() =>
+            openLightbox([{ id: `mermaid-${code.length}`, name: 'diagram.svg', src: svgDataUrl }], 0)
+          }
+          className="w-full p-2.5 block cursor-zoom-in text-left"
+          dangerouslySetInnerHTML={{ __html: svgMarkup }}
+        />
+      </div>
     </div>
   );
 };
@@ -543,84 +584,84 @@ const CodeBlock: React.FC<{
       data-line-numbers={showLineNumbers ? 'true' : 'false'}
       className="rok-code-block group/code"
     >
-      {/* Desktop hover controls: language/filename badge, word wrap, line numbers, reply to code, copy */}
+      {/* Sticky header: language/filename badge, word wrap, line numbers, reply to code, copy with checkmark feedback */}
       <div
         data-testid="ui-code-block-copy-overlay"
-        className="ui-code-block-copy-overlay absolute top-1.5 right-1.5 z-10 flex items-center gap-1 rounded-[8px] px-1 py-0.5 bg-[var(--rok-bg-card)]/85 backdrop-blur-xs border border-[var(--rok-stroke-soft)] opacity-85 sm:opacity-0 sm:group-hover/code:opacity-100 sm:focus-within:opacity-100 transition-opacity"
+        className="ui-code-block-copy-overlay rok-code-header"
       >
         <span
           data-testid="code-block-lang-badge"
-          className="px-1.5 text-[11px] font-mono font-medium text-[var(--rok-text-muted)] max-w-[140px] truncate"
+          className="text-[11px] font-mono font-semibold text-[var(--rok-text-muted)] max-w-[160px] truncate"
         >
           {meta.badge}
         </span>
-        <button
-          type="button"
-          data-testid="code-wrap-toggle"
-          aria-pressed={wrapped}
-          onClick={() => setWrapped((v) => !v)}
-          title={bi('自动换行', 'Toggle word wrap', lang)}
-          aria-label={bi('自动换行', 'Toggle word wrap', lang)}
-          className={`w-6 h-6 rounded-[6px] flex items-center justify-center transition cursor-pointer ${
-            wrapped
-              ? 'bg-[var(--rok-blue-accent)]/15 text-[var(--rok-blue-accent)]'
-              : 'text-[var(--rok-text-muted)] hover:text-[var(--rok-text-primary)] hover:bg-black/5 dark:hover:bg-white/10'
-          }`}
-        >
-          <WrapText className="w-3.5 h-3.5" />
-        </button>
-        <button
-          type="button"
-          data-testid="code-linenumbers-toggle"
-          aria-pressed={showLineNumbers}
-          onClick={() => setShowLineNumbers((v) => !v)}
-          title={bi('行号', 'Toggle line numbers', lang)}
-          aria-label={bi('行号', 'Toggle line numbers', lang)}
-          className={`w-6 h-6 rounded-[6px] flex items-center justify-center transition cursor-pointer ${
-            showLineNumbers
-              ? 'bg-[var(--rok-blue-accent)]/15 text-[var(--rok-blue-accent)]'
-              : 'text-[var(--rok-text-muted)] hover:text-[var(--rok-text-primary)] hover:bg-black/5 dark:hover:bg-white/10'
-          }`}
-        >
-          <ListOrdered className="w-3.5 h-3.5" />
-        </button>
-        {onReplyCode && (
+        <div className="flex items-center gap-1 shrink-0">
           <button
             type="button"
-            data-testid="code-reply-btn"
-            onClick={() => onReplyCode(code, meta.badge)}
-            title={bi('引用代码', 'Reply to code', lang)}
-            aria-label={bi('引用代码', 'Reply to code', lang)}
-            className="w-6 h-6 rounded-[6px] flex items-center justify-center text-[var(--rok-text-muted)] hover:text-[var(--rok-text-primary)] hover:bg-black/5 dark:hover:bg-white/10 transition cursor-pointer"
+            data-testid="code-wrap-toggle"
+            aria-pressed={wrapped}
+            onClick={() => setWrapped((v) => !v)}
+            title={bi('自动换行', 'Toggle word wrap', lang)}
+            aria-label={bi('自动换行', 'Toggle word wrap', lang)}
+            className={`w-6 h-6 rounded-[6px] flex items-center justify-center transition cursor-pointer ${
+              wrapped
+                ? 'bg-[var(--rok-blue-accent)]/15 text-[var(--rok-blue-accent)]'
+                : 'text-[var(--rok-text-muted)] hover:text-[var(--rok-text-primary)] hover:bg-black/5 dark:hover:bg-white/10'
+            }`}
           >
-            <Reply className="w-3.5 h-3.5" />
+            <WrapText className="w-3.5 h-3.5" />
           </button>
-        )}
-        <button
-          type="button"
-          data-testid="markdown-code-copy-btn"
-          data-copied={copied ? 'true' : undefined}
-          onClick={() => void handleCopy()}
-          title={copied ? bi('已复制', 'Copied', lang) : bi('复制代码', 'Copy code', lang)}
-          aria-label={copied ? bi('已复制', 'Copied', lang) : bi('复制代码', 'Copy code', lang)}
-          className={`h-6 px-1.5 rounded-[6px] flex items-center gap-1 transition cursor-pointer text-[11px] font-medium ${
-            copied
-              ? 'bg-[var(--rok-success)]/15 text-[var(--rok-success)]'
-              : 'text-[var(--rok-text-muted)] hover:text-[var(--rok-text-primary)] hover:bg-black/5 dark:hover:bg-white/10'
-          }`}
-        >
-          {copied ? (
-            <Check className="w-3.5 h-3.5 text-[var(--rok-success)]" />
-          ) : (
-            <Copy className="w-3.5 h-3.5" />
+          <button
+            type="button"
+            data-testid="code-linenumbers-toggle"
+            aria-pressed={showLineNumbers}
+            onClick={() => setShowLineNumbers((v) => !v)}
+            title={bi('行号', 'Toggle line numbers', lang)}
+            aria-label={bi('行号', 'Toggle line numbers', lang)}
+            className={`w-6 h-6 rounded-[6px] flex items-center justify-center transition cursor-pointer ${
+              showLineNumbers
+                ? 'bg-[var(--rok-blue-accent)]/15 text-[var(--rok-blue-accent)]'
+                : 'text-[var(--rok-text-muted)] hover:text-[var(--rok-text-primary)] hover:bg-black/5 dark:hover:bg-white/10'
+            }`}
+          >
+            <ListOrdered className="w-3.5 h-3.5" />
+          </button>
+          {onReplyCode && (
+            <button
+              type="button"
+              data-testid="code-reply-btn"
+              onClick={() => onReplyCode(code, meta.badge)}
+              title={bi('引用代码', 'Reply to code', lang)}
+              aria-label={bi('引用代码', 'Reply to code', lang)}
+              className="w-6 h-6 rounded-[6px] flex items-center justify-center text-[var(--rok-text-muted)] hover:text-[var(--rok-text-primary)] hover:bg-black/5 dark:hover:bg-white/10 transition cursor-pointer"
+            >
+              <Reply className="w-3.5 h-3.5" />
+            </button>
           )}
-          <span className="sr-only">
-            {copied ? bi('已复制', 'Copied', lang) : bi('复制', 'Copy', lang)}
-          </span>
-        </button>
+          <button
+            type="button"
+            data-testid="markdown-code-copy-btn"
+            data-copied={copied ? 'true' : undefined}
+            onClick={() => void handleCopy()}
+            title={copied ? bi('已复制', 'Copied', lang) : bi('复制代码', 'Copy code', lang)}
+            aria-label={copied ? bi('已复制', 'Copied', lang) : bi('复制代码', 'Copy code', lang)}
+            className={`h-6 px-2 rounded-[6px] flex items-center gap-1 transition cursor-pointer text-[11px] font-medium ${
+              copied
+                ? 'bg-[var(--rok-success)]/15 text-[var(--rok-success)]'
+                : 'text-[var(--rok-text-muted)] hover:text-[var(--rok-text-primary)] hover:bg-black/5 dark:hover:bg-white/10'
+            }`}
+          >
+            {copied ? (
+              <Check className="w-3 h-3 text-[var(--rok-success)] shrink-0" />
+            ) : (
+              <Copy className="w-3 h-3 shrink-0" />
+            )}
+            <span>{copied ? bi('已复制', 'Copied', lang) : bi('复制', 'Copy', lang)}</span>
+          </button>
+        </div>
       </div>
 
-      <div className={showLineNumbers ? 'flex items-stretch overflow-x-auto' : ''}>
+      <div className={showLineNumbers ? 'flex items-stretch overflow-x-auto' : 'overflow-x-auto'}>
         {showLineNumbers && (
           <div
             data-testid="code-line-numbers-gutter"
@@ -634,7 +675,7 @@ const CodeBlock: React.FC<{
         )}
         {highlightedHtml ? (
           <div
-            className={`flex-1 min-w-0 text-[13.5px] leading-[20px] [&>pre]:!bg-transparent [&>pre]:!m-0 [&>pre]:!py-2.5 [&>pre]:!pl-3 [&>pre]:!pr-10 ${
+            className={`flex-1 min-w-0 text-[13.5px] leading-[20px] [&>pre]:!bg-transparent [&>pre]:!m-0 [&>pre]:!py-2.5 [&>pre]:!px-3 ${
               wrapped ? '[&>pre]:!whitespace-pre-wrap [&>pre]:!break-words' : 'md:[&>pre]:!whitespace-pre'
             }`}
             dangerouslySetInnerHTML={{ __html: highlightedHtml }}
@@ -741,10 +782,13 @@ function mapAnchorToSettingsSection(anchor?: string): SettingsAnchor {
 }
 
 export function routeInAppDeepLink(rawHref: string): boolean {
+  const trimmed = rawHref.trim();
   const canvasMatch =
-    /^(?:canvas:\/\/|(?:grokbot|rokbot):\/\/(?:app\/v\d+\/)?canvas\/)([A-Za-z0-9][A-Za-z0-9_-]{5,63})/i.exec(
-      rawHref.trim(),
-    ) || /\/canvas\/app\/([A-Za-z0-9][A-Za-z0-9_-]{5,63})/i.exec(rawHref.trim());
+    /^(?:canvas:\/\/|(?:grokbot|rokbot|rokbot-local):\/\/(?:app\/v\d+\/)?canvas\/)([A-Za-z0-9][A-Za-z0-9_-]{2,63})/i.exec(
+      trimmed,
+    ) ||
+    /\/canvas\/app\/([A-Za-z0-9][A-Za-z0-9_-]{2,63})/i.exec(trimmed) ||
+    /^#?(cnv-[A-Za-z0-9_-]{2,64})$/i.exec(trimmed);
   if (canvasMatch?.[1] && typeof window !== 'undefined') {
     window.dispatchEvent(
       new CustomEvent('rokbot:open-canvas', { detail: { canvasId: canvasMatch[1] } }),
@@ -949,10 +993,17 @@ export const MarkdownContent: React.FC<{
       {normalized && (
         <ReactMarkdown
           remarkPlugins={[remarkGfm, remarkMath]}
-          rehypePlugins={[rehypeKatex]}
-          urlTransform={(url) =>
-            /^(?:grokbot|rokbot|rokbot-local):\/\//i.test(url) ? url : defaultUrlTransform(url)
-          }
+          rehypePlugins={[[rehypeKatex, { strict: false, throwOnError: false }]]}
+          urlTransform={(url) => {
+            const trimmed = url.trim();
+            if (
+              /^(?:grokbot|rokbot|rokbot-local|canvas):\/\//i.test(trimmed) ||
+              /^#?cnv-[A-Za-z0-9_-]{2,64}$/i.test(trimmed)
+            ) {
+              return trimmed;
+            }
+            return defaultUrlTransform(url);
+          }}
           components={{
             h1: ({ children }) => <h1>{transformInlineNode(children, agents, hq, streaming)}</h1>,
             h2: ({ children }) => <h2>{transformInlineNode(children, agents, hq, streaming)}</h2>,
@@ -1030,19 +1081,26 @@ export const MarkdownContent: React.FC<{
               );
             },
             a: ({ href, children }) => {
-              const isInApp = Boolean(
-                href &&
-                  (/^(?:grokbot|rokbot|rokbot-local|canvas):\/\//i.test(href) ||
-                    /\/canvas\/app\/[A-Za-z0-9][A-Za-z0-9_-]{5,63}/i.test(href)),
-              );
-              if (isInApp && href) {
+              const trimmed = typeof href === 'string' ? href.trim() : '';
+              if (!trimmed) {
+                return (
+                  <span data-testid="markdown-unsafe-link" className="text-[var(--rok-text-secondary)]">
+                    {hq ? transformInlineNode(children, [], hq) : children}
+                  </span>
+                );
+              }
+              const isInApp =
+                /^(?:grokbot|rokbot|rokbot-local|canvas):\/\//i.test(trimmed) ||
+                /\/canvas\/app\/[A-Za-z0-9][A-Za-z0-9_-]{2,63}/i.test(trimmed) ||
+                /^#?cnv-[A-Za-z0-9_-]{2,64}$/i.test(trimmed);
+              if (isInApp) {
                 return (
                   <a
-                    href={href}
+                    href={trimmed}
                     data-testid="inapp-deep-link"
                     onClick={(e) => {
                       e.preventDefault();
-                      routeInAppDeepLink(href);
+                      routeInAppDeepLink(trimmed);
                     }}
                     className="active:opacity-60"
                   >
@@ -1052,7 +1110,7 @@ export const MarkdownContent: React.FC<{
               }
               return (
                 <a
-                  href={href}
+                  href={trimmed}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="active:opacity-60"

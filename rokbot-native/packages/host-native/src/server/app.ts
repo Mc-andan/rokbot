@@ -13,6 +13,7 @@ import { EventBus } from '../events/bus.js';
 import { PushDispatcher } from '../notifications/push.js';
 import { CuaRelay } from '../kernel/cua-relay.js';
 import { AgentKernel } from '../kernel/kernel.js';
+import { escapeHtml, ModelOAuthManager } from '../kernel/oauth-providers.js';
 import type { FetchLike } from '../kernel/providers/types.js';
 import { ModelRouter } from '../kernel/router.js';
 import { AutomationScheduler, verifyWebhookBearer, verifyWebhookHmac } from '../kernel/scheduler.js';
@@ -41,6 +42,7 @@ import { handleAiServerRoute } from './aiserver-routes.js';
 import { AttachmentService, serveRangeFile } from './attachments.js';
 import { renderCanvasShellHtml, renderSandboxedCanvasFrame } from './canvas-compiler.js';
 import { handleExtRoutes } from './ext-routes.js';
+import { clearExternalServiceConfigCache } from './external-services.js';
 import { handlePublicFederationIncoming } from './federation.js';
 import { LinkPreviewService, type DnsLookupFn } from './link-preview.js';
 import { LocalExecBridge } from './local-exec.js';
@@ -116,11 +118,28 @@ export interface HostServerOptions {
   linkPreviewLookupFn?: DnsLookupFn;
 }
 
+export type HotReloadScope = 'all' | 'models' | 'api' | 'media';
+
+export interface HotReloadResult {
+  ok: true;
+  pid: number;
+  uptimeSec: number;
+  scope: HotReloadScope;
+  changedAgentId?: string;
+  reload?: {
+    revision: string;
+    status: string;
+    error: string | null;
+    updatedAt: string;
+  };
+}
+
 export class HostServer {
   readonly db: HostDatabase;
   readonly auth: AuthService;
   readonly bus: EventBus;
   readonly router: ModelRouter;
+  readonly modelOAuth: ModelOAuthManager;
   readonly boxManager: BoxManager;
   readonly connectors: ConnectorsManager;
   readonly cuaRelay: CuaRelay;
@@ -160,9 +179,11 @@ export class HostServer {
       pairRateLimit: opts.pairRateLimit,
     });
     this.bus = new EventBus(this.db, { keepaliveMs: opts.keepaliveMs });
+    this.modelOAuth = new ModelOAuthManager(this.db, opts.fetchImpl);
     this.router = new ModelRouter(this.db, {
       forceDemo: opts.forceDemoLlm,
       fetchImpl: opts.fetchImpl,
+      oauthManager: this.modelOAuth,
     });
     this.boxManager = new BoxManager(this.db, {
       defaultExecUrl: opts.boxExecUrl,
@@ -217,6 +238,8 @@ export class HostServer {
       auth: this.auth,
       bus: this.bus,
       kernel: this.kernel,
+      router: this.router,
+      hotReloadConfig: (scope, changedAgentId) => this.hotReloadConfig(scope, changedAgentId),
       boxManager: this.boxManager,
       connectors: this.connectors,
       cuaRelay: this.cuaRelay,
@@ -253,6 +276,34 @@ export class HostServer {
   get url(): string {
     const addr = this.host === '0.0.0.0' || this.host === '::' ? '127.0.0.1' : this.host;
     return `http://${addr}:${this.actualPort}`;
+  }
+
+  hotReloadConfig(scope: HotReloadScope = 'all', changedAgentId?: string): HotReloadResult {
+    let reload: HotReloadResult['reload'];
+    if (scope === 'models' || scope === 'all') {
+      const res = this.router.reloadFromDb(changedAgentId ? { agentId: changedAgentId } : undefined);
+      reload = res.reload;
+      this.bus.publish('model-config', {
+        revision: res.reload.revision,
+        updatedAt: res.reload.updatedAt,
+        ...(changedAgentId ? { changedAgentId } : {}),
+        scope,
+      });
+    }
+    if (scope === 'media' || scope === 'all') {
+      clearExternalServiceConfigCache();
+    }
+    if (scope === 'api' || scope === 'all') {
+      this.bus.publish('host-settings', { fields: ['runtime', 'tenant', 'cors'] });
+    }
+    return {
+      ok: true,
+      pid: process.pid,
+      uptimeSec: Math.round(process.uptime()),
+      scope,
+      ...(changedAgentId ? { changedAgentId } : {}),
+      ...(reload ? { reload } : {}),
+    };
   }
 
   async start(startScheduler = true): Promise<void> {
@@ -379,7 +430,13 @@ export class HostServer {
         return;
       }
 
-      if ((pathname === '/favicon.svg' || pathname === '/favicon.ico') && (method === 'GET' || method === 'HEAD')) {
+      if (
+        (pathname === '/favicon.svg' ||
+          pathname === '/favicon.ico' ||
+          pathname === '/web/favicon.svg' ||
+          pathname === '/web/favicon.ico') &&
+        (method === 'GET' || method === 'HEAD')
+      ) {
         res.writeHead(200, {
           'Content-Type': 'image/svg+xml; charset=utf-8',
           'Cache-Control': 'public, max-age=3600',
@@ -407,6 +464,9 @@ export class HostServer {
           auth: this.auth,
           bus: this.bus,
           router: this.router,
+          kernel: this.kernel,
+          modelOAuth: this.modelOAuth,
+          hotReloadConfig: (scope, changedAgentId) => this.hotReloadConfig(scope, changedAgentId),
           boxManager: this.boxManager,
           scheduler: this.scheduler,
           connectors: this.connectors,
@@ -559,6 +619,73 @@ export class HostServer {
       if (pathname === '/oauth/callback' && method === 'GET') {
         const state = url.searchParams.get('state') ?? '';
         const code = url.searchParams.get('code') ?? '';
+        if (this.modelOAuth.isModelOAuthState(state)) {
+          const renderOAuthHtml = (statusCode: number, ok: boolean, title: string, detail: string, providerLabel = '') => {
+            const safeTitle = escapeHtml(title);
+            const safeDetail = escapeHtml(detail);
+            const safeProvider = escapeHtml(providerLabel);
+            const html = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>${safeTitle}</title>
+<style>
+  body { font-family: -apple-system, BlinkMacSystemFont, sans-serif; background: #FCFCFC; color: #141414; display: flex; align-items: center; justify-content: center; min-height: 100vh; margin: 0; padding: 16px; }
+  .card { max-width: 420px; width: 100%; background: #FFF; border: 1px solid #E5E5EA; border-radius: 18px; padding: 28px 24px; text-align: center; box-shadow: 0 14px 40px rgba(0,0,0,0.08); }
+  .badge { display: inline-block; padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; margin-bottom: 12px; background: ${ok ? 'rgba(22,163,74,0.12)' : 'rgba(220,38,38,0.12)'}; color: ${ok ? '#16A34A' : '#DC2626'}; }
+  h1 { font-size: 18px; margin: 0 0 8px; }
+  p { font-size: 13px; color: #6E6E73; margin: 0 0 18px; word-break: break-word; }
+  button { border: 0; background: #141414; color: #FFF; padding: 9px 18px; border-radius: 999px; font-size: 13px; font-weight: 600; cursor: pointer; }
+</style>
+</head>
+<body>
+  <div class="card">
+    <div class="badge">${ok ? 'Connected' : 'Authorization Failed'}</div>
+    <h1>${safeTitle}</h1>
+    ${safeProvider ? `<p>${safeProvider}</p>` : ''}
+    <p>${safeDetail}</p>
+    <button type="button" onclick="window.close()">Close Window</button>
+  </div>
+  <script>
+    (function () {
+      try {
+        if (window.opener && typeof window.opener.postMessage === 'function') {
+          window.opener.postMessage({ type: 'rokbot-model-oauth-callback', ok: ${ok ? 'true' : 'false'} }, window.location.origin);
+        }
+      } catch (e) {}
+    })();
+  </script>
+</body>
+</html>`;
+            res.writeHead(statusCode, {
+              'Content-Type': 'text/html; charset=utf-8',
+              'Cache-Control': 'no-store',
+              'X-Content-Type-Options': 'nosniff',
+            });
+            res.end(html);
+          };
+
+          try {
+            const result = await this.modelOAuth.completeCallbackOrManual({
+              callbackUrl: url.toString(),
+              state,
+              code,
+            });
+            this.hotReloadConfig('models');
+            renderOAuthHtml(
+              200,
+              true,
+              'Model OAuth Connected',
+              `Account "${result.account.accountLabel}" is now linked to provider ${result.providerId}. You can close this window.`,
+              result.oauthProviderId,
+            );
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            const st = err instanceof HttpError ? err.status : 400;
+            renderOAuthHtml(st, false, 'Model OAuth Error', msg);
+          }
+          return;
+        }
         const result = await this.oauth.completeCallback({ state, code });
         sendJson(res, 200, result);
         return;
@@ -1020,6 +1147,7 @@ export class HostServer {
         const handledExt = await handleExtRoutes(req, res, url, auth, {
           db: this.db,
           auth: this.auth,
+          hotReloadConfig: (scope, changedAgentId) => this.hotReloadConfig(scope, changedAgentId),
         });
         if (handledExt) return;
         const handled = await handleLocalRoute(
@@ -1033,6 +1161,7 @@ export class HostServer {
             bus: this.bus,
             router: this.router,
             kernel: this.kernel,
+            hotReloadConfig: (scope, changedAgentId) => this.hotReloadConfig(scope, changedAgentId),
             boxManager: this.boxManager,
             connectors: this.connectors,
             cuaRelay: this.cuaRelay,
@@ -1196,8 +1325,8 @@ export class HostServer {
 
   private serveWebUi(req: IncomingMessage, res: ServerResponse, pathname: string): void {
     const rel = pathname === '/web' || pathname === '/web/' ? 'index.html' : pathname.slice('/web/'.length);
-    const cleaned = rel.split('?')[0]!;
-    if (cleaned.includes('..')) {
+    const cleaned = rel.split('?')[0]!.replace(/^\/+/, '');
+    if (cleaned.includes('..') || /%2e%2e/i.test(cleaned) || cleaned.includes('\0')) {
       sendJson(res, 403, { error: 'forbidden' });
       return;
     }
@@ -1232,13 +1361,45 @@ export class HostServer {
     };
 
     if (fs.existsSync(this.webDistDir)) {
-      const candidate = path.resolve(this.webDistDir, cleaned || 'index.html');
-      if (candidate.startsWith(this.webDistDir) && fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
-        sendCachedStatic(candidate, cleaned || 'index.html');
+      const rootDir = path.resolve(this.webDistDir);
+      const isSafeWebFile = (absPath: string): boolean =>
+        (absPath === rootDir || absPath.startsWith(rootDir + path.sep)) &&
+        fs.existsSync(absPath) &&
+        fs.statSync(absPath).isFile();
+
+      const targetRel = cleaned || 'index.html';
+      const candidate = path.resolve(rootDir, targetRel);
+      if (isSafeWebFile(candidate)) {
+        sendCachedStatic(candidate, targetRel);
         return;
       }
+
+      // Resolve relative Vite assets (base: './') requested under deep SPA routes, e.g.:
+      // /web/chat/assets/index-XYZ.js -> assets/index-XYZ.js
+      // /web/chat/main/rokbot-icon-192.png -> rokbot-icon-192.png
+      const assetsMatch = /(?:^|\/)(assets\/.+)$/.exec(cleaned);
+      if (assetsMatch?.[1]) {
+        const assetRel = assetsMatch[1];
+        const assetAbs = path.resolve(rootDir, assetRel);
+        if (isSafeWebFile(assetAbs)) {
+          sendCachedStatic(assetAbs, assetRel);
+          return;
+        }
+      }
+      if (cleaned.includes('/')) {
+        const baseName = path.posix.basename(cleaned);
+        const baseExt = path.extname(baseName).toLowerCase();
+        if (baseName && baseExt && baseExt !== '.html' && STATIC_MIME[baseExt]) {
+          const rootAssetAbs = path.resolve(rootDir, baseName);
+          if (isSafeWebFile(rootAssetAbs)) {
+            sendCachedStatic(rootAssetAbs, baseName);
+            return;
+          }
+        }
+      }
+
       // SPA fallback to index.html for /web/login, /web/chat/...
-      const indexHtml = path.join(this.webDistDir, 'index.html');
+      const indexHtml = path.join(rootDir, 'index.html');
       if (fs.existsSync(indexHtml)) {
         sendCachedStatic(indexHtml, 'index.html');
         return;

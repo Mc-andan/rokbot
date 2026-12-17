@@ -205,6 +205,7 @@ async function main(): Promise<void> {
   }
 
   app.setAsDefaultProtocolClient('rokbot-local');
+  app.setAsDefaultProtocolClient('rokbot');
 
   let mainWindow: BrowserWindow | null = null;
   let spotlightWindow: BrowserWindow | null = null;

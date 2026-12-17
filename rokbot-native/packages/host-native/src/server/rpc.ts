@@ -1,13 +1,22 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { IncomingMessage } from 'node:http';
-import type { BotAvatarStyle, TolerantTranscriptEntry } from '@rokbot/protocol';
+import {
+  EffortLevelSchema,
+  RouteFallbackSchema,
+  type BotAvatarStyle,
+  type EffortLevel,
+  type ModelRoute,
+  type RouteFallback,
+  type TolerantTranscriptEntry,
+} from '@rokbot/protocol';
 import type { AuthContext, AuthService } from '../auth/service.js';
 import type { BoxManager } from '../box/client.js';
 import type { ConnectorsManager } from '../connectors/manager.js';
 import type { EventBus } from '../events/bus.js';
 import type { CuaRelay } from '../kernel/cua-relay.js';
 import type { AgentKernel } from '../kernel/kernel.js';
+import type { ModelRouter } from '../kernel/router.js';
 import type { TeachRecordingService } from '../kernel/teach.js';
 import { isValidCron, type AutomationScheduler } from '../kernel/scheduler.js';
 import { normalizeAvatarStyle, type AgentRecord, type HostDatabase } from '../storage/db.js';
@@ -25,6 +34,7 @@ import {
   type Args,
 } from '../util/http.js';
 import { AGENT_ID_RE, uuid } from '../util/ids.js';
+import type { HotReloadResult, HotReloadScope } from './app.js';
 import type { AttachmentService } from './attachments.js';
 import { stripTemplateSecrets, upsertVaultSecret } from './r24-routes.js';
 import type { VoiceGateway } from './voice.js';
@@ -217,6 +227,7 @@ const MEMBER_ALLOWED_METHODS = new Set([
   'getPendingForms',
   'getPendingWidgets',
   'SetGrokBotMcpToolPermissions',
+  'setBotModelRoute',
 ]);
 
 export interface RpcDeps {
@@ -224,6 +235,8 @@ export interface RpcDeps {
   auth: AuthService;
   bus: EventBus;
   kernel: AgentKernel;
+  router?: ModelRouter;
+  hotReloadConfig?: (scope: HotReloadScope, changedAgentId?: string) => HotReloadResult;
   boxManager: BoxManager;
   connectors: ConnectorsManager;
   cuaRelay: CuaRelay;
@@ -2268,6 +2281,86 @@ export class RpcRouter {
           agentId,
           args as Parameters<ConnectorsManager['setBotToolPermissions']>[1],
         );
+      }
+
+      case 'setBotModelRoute': {
+        const agentId = optStr(args, 'agentId', method) ?? str(args, 'id', method, { min: 1 });
+        const rec = this.deps.auth.assertAgentAccess(auth, agentId);
+        if (rec.isGroup) {
+          throw badRequest("Group chats inherit the speaking bot's model route");
+        }
+        if (!('profileId' in args)) {
+          throw badRequest(`${method}: profileId is required (string or null)`);
+        }
+        const profileId =
+          args.profileId === null
+            ? null
+            : typeof args.profileId === 'string'
+              ? args.profileId.trim()
+              : undefined;
+        if (profileId === undefined || profileId === '') {
+          throw badRequest(`${method}: profileId must be a non-empty string or null`);
+        }
+        let effort: EffortLevel = 'default';
+        if (args.effort !== undefined) {
+          const parsedEffort = EffortLevelSchema.safeParse(args.effort);
+          if (!parsedEffort.success) {
+            throw badRequest(`${method}: invalid effort level`);
+          }
+          effort = parsedEffort.data;
+        }
+        let fallbacks: RouteFallback[] = [];
+        if (args.fallbacks !== undefined) {
+          if (!Array.isArray(args.fallbacks) || args.fallbacks.length > 8) {
+            throw badRequest(`${method}: fallbacks must be an array of at most 8 items`);
+          }
+          fallbacks = args.fallbacks.map((fb) => {
+            const parsedFb = RouteFallbackSchema.safeParse(fb);
+            if (!parsedFb.success) throw badRequest(`${method}: invalid fallback route entry`);
+            return parsedFb.data;
+          });
+        }
+        const wasBusy = this.deps.kernel.isAgentBusy(agentId);
+        const mutated = this.deps.db.mutateModelConfig<ModelRoute | null>((cfg) => {
+          if (profileId !== null && !cfg.profiles.some((p) => p.id === profileId)) {
+            throw badRequest(`unknown profileId: ${profileId}`);
+          }
+          for (const fb of fallbacks) {
+            if (!cfg.profiles.some((p) => p.id === fb.profileId)) {
+              throw badRequest(`unknown fallback profileId: ${fb.profileId}`);
+            }
+          }
+          cfg.botRoutes = cfg.botRoutes ?? {};
+          if (profileId === null) {
+            delete cfg.botRoutes[agentId];
+            return { config: cfg, result: null };
+          }
+          const prevRoute = cfg.botRoutes[agentId];
+          const nextRoute: ModelRoute = {
+            profileId,
+            effort: args.effort !== undefined ? effort : prevRoute?.effort ?? 'default',
+            fallbacks: args.fallbacks !== undefined ? fallbacks : prevRoute?.fallbacks ?? [],
+          };
+          cfg.botRoutes[agentId] = nextRoute;
+          return { config: cfg, result: nextRoute };
+        });
+        const revision = String(mutated.revision);
+        if (!wasBusy) {
+          this.deps.hotReloadConfig?.('models', agentId);
+          this.deps.bus.publish(
+            'agent-upserted',
+            { activeAgentId: agentId, agent: this.deps.db.toAgentSummary(rec, false) },
+            { ownerUserId: rec.ownerUserId, agentId },
+          );
+          return { ok: true, agentId, applied: 'immediate', wasBusy: false, route: mutated.result, revision };
+        }
+        this.deps.bus.publish('model-config', {
+          revision,
+          updatedAt: mutated.updatedAt,
+          changedAgentId: agentId,
+          scope: 'models',
+        });
+        return { ok: true, agentId, applied: 'next_turn', wasBusy: true, route: mutated.result, revision };
       }
 
       default: {

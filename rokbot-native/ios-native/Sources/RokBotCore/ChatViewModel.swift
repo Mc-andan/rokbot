@@ -234,6 +234,22 @@ public final class ChatViewModel {
     // Tool outputs keyed by toolCallId
     public private(set) var toolResultsByCallId: [String: TranscriptEntry] = [:]
 
+    // Quick model switcher state
+    public struct ModelSwitchFeedback: Sendable, Equatable {
+        public var message: String
+        public var isNextTurn: Bool
+        public var isError: Bool
+
+        public init(message: String, isNextTurn: Bool = false, isError: Bool = false) {
+            self.message = message
+            self.isNextTurn = isNextTurn
+            self.isError = isError
+        }
+    }
+    public private(set) var modelSwitchBusy: Bool = false
+    public private(set) var modelSwitchNotice: ModelSwitchFeedback?
+    private var modelNoticeClearTask: Task<Void, Never>?
+
     public var voiceCall: VoiceCallEngine { session.voiceCall }
     public let audioHelper = AudioHelper()
 
@@ -274,6 +290,97 @@ public final class ChatViewModel {
 
     public var isLoading: Bool {
         isLoadingInitial || isRefreshingInitial
+    }
+
+    public var isGroupChat: Bool {
+        session.home.agent(for: agentId)?.isGroup == true
+    }
+
+    public var modelSummary: ModelSummaryResponse? {
+        session.modelSummary
+    }
+
+    public var effectiveModelRoute: (route: ModelRoute?, isCustom: Bool) {
+        guard let summary = session.modelSummary else { return (nil, false) }
+        return summary.effectiveRoute(forAgent: agentId)
+    }
+
+    public var effectiveModelProfile: ModelSummaryProfile? {
+        guard let summary = session.modelSummary else { return nil }
+        return summary.profile(for: effectiveModelRoute.route?.profileId)
+    }
+
+    public var activeModelDisplayLabel: String {
+        if let profile = effectiveModelProfile {
+            return profile.name
+        }
+        if let pid = effectiveModelRoute.route?.profileId, !pid.isEmpty {
+            return pid
+        }
+        return L10n.t("未配置模型", "No model")
+    }
+
+    public var activeEffortDisplayLabel: String? {
+        guard let effort = effectiveModelRoute.route?.effort, !effort.isEmpty else { return nil }
+        if effort == "default" { return nil }
+        return ModelSummaryProfile.effortLabel(effort)
+    }
+
+    public func refreshModelSummaryIfNeeded() async {
+        if session.modelSummary == nil {
+            await session.loadModelSummary()
+        }
+    }
+
+    @discardableResult
+    public func switchModelRoute(profileId: String?, effort: String? = nil) async throws -> SetBotModelRouteResult {
+        modelSwitchBusy = true
+        defer { modelSwitchBusy = false }
+        do {
+            let result = try await session.switchBotModelRoute(
+                agentId: agentId,
+                profileId: profileId,
+                effort: effort
+            )
+            let resolvedName: String = {
+                if let profile = session.modelSummary?.profile(for: result.route?.profileId ?? profileId) {
+                    return profile.name
+                }
+                if let pid = result.route?.profileId, !pid.isEmpty {
+                    return pid
+                }
+                return L10n.t("主机默认模型", "host default")
+            }()
+            let message: String
+            if result.isNextTurn {
+                message = L10n.t("将在下一轮生效 · \(resolvedName)", "Applied for next turn · \(resolvedName)")
+            } else if profileId == nil || profileId?.isEmpty == true {
+                message = L10n.t("已恢复默认 · \(resolvedName)", "Using host default · \(resolvedName)")
+            } else {
+                message = L10n.t("已切换至 \(resolvedName)", "Switched to \(resolvedName)")
+            }
+            setModelSwitchNotice(ModelSwitchFeedback(message: message, isNextTurn: result.isNextTurn, isError: false))
+            return result
+        } catch {
+            setModelSwitchNotice(ModelSwitchFeedback(message: error.localizedDescription, isNextTurn: false, isError: true))
+            throw error
+        }
+    }
+
+    public func clearModelSwitchNotice() {
+        modelNoticeClearTask?.cancel()
+        modelNoticeClearTask = nil
+        modelSwitchNotice = nil
+    }
+
+    private func setModelSwitchNotice(_ feedback: ModelSwitchFeedback) {
+        modelNoticeClearTask?.cancel()
+        modelSwitchNotice = feedback
+        modelNoticeClearTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: feedback.isNextTurn ? 6_000_000_000 : 3_200_000_000)
+            guard !Task.isCancelled else { return }
+            self?.modelSwitchNotice = nil
+        }
     }
 
     public func jumpToEntry(_ entryId: String, agentId targetAgentId: String? = nil) {

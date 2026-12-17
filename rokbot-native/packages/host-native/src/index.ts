@@ -3,6 +3,7 @@ export * from './auth/service.js';
 export * from './box/client.js';
 export * from './events/bus.js';
 export * from './kernel/kernel.js';
+export * from './kernel/oauth-providers.js';
 export * from './kernel/providers/demo.js';
 export * from './kernel/providers/index.js';
 export * from './kernel/providers/types.js';

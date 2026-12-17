@@ -9,6 +9,7 @@ export const SseChannelSchema = z.enum([
   'agent-deleted',
   'transcript',
   'host-settings',
+  'model-config',
   'box-disk-pressure',
   'forever-box',
   'automations',
@@ -34,6 +35,8 @@ export const SseChannelSchema = z.enum([
   'profile',
 ]);
 export type SseChannel = z.infer<typeof SseChannelSchema>;
+export const SseEventTypeSchema = SseChannelSchema;
+export type SseEventType = SseChannel;
 
 export const TranscriptSsePayloadSchema = z.discriminatedUnion('type', [
   z.object({
@@ -90,6 +93,17 @@ export const HostSseEnvelopeSchema = z.discriminatedUnion('channel', [
       HostSettingsSchema,
       z.object({ fields: z.array(z.string()) }),
     ]),
+  }),
+  z.object({
+    channel: z.literal('model-config'),
+    payload: z
+      .object({
+        revision: z.string().optional(),
+        updatedAt: z.string().optional(),
+        changedAgentId: z.string().optional(),
+        scope: z.enum(['all', 'models', 'api', 'media']).optional(),
+      })
+      .passthrough(),
   }),
   z.object({
     channel: z.literal('box-disk-pressure'),

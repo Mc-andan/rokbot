@@ -213,6 +213,8 @@ const ThinActivityTrack: React.FC<{
   return (
     <div
       data-testid="voice-call-level-bar"
+      data-activity={activity}
+      data-muted={muted ? 'true' : 'false'}
       aria-label="Voice activity waveform"
       className="relative h-[3px] w-full rounded-full bg-[var(--rok-border-subtle)]/80 overflow-hidden"
     >
@@ -258,6 +260,8 @@ const DottedWaveform: React.FC<{
   return (
     <div
       data-testid="voice-call-level-bar"
+      data-activity={activity}
+      data-muted={muted ? 'true' : 'false'}
       className="flex items-center gap-[3.5px] h-3.5"
       aria-label="Voice activity waveform"
     >
@@ -281,8 +285,13 @@ const DottedWaveform: React.FC<{
         return (
           <span
             key={idx}
-            className={`w-[3.5px] rounded-full transition-[height] duration-75 ${dotColor}`}
-            style={{ height: `${heightPx.toFixed(1)}px` }}
+            className={`w-[3.5px] rounded-full transition-[height] duration-75 ${dotColor} ${
+              activity === 'agent-thinking' || phase === 'connecting' ? 'animate-pulse' : ''
+            }`}
+            style={{
+              height: `${heightPx.toFixed(1)}px`,
+              ...(activity === 'agent-thinking' ? { animationDelay: `${(idx % 5) * 90}ms` } : {}),
+            }}
           />
         );
       })}
@@ -555,6 +564,7 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
   const callStartedAtMsRef = useRef<number>(0);
   const wasLiveRef = useRef<boolean>(false);
   const startMicRef = useRef<(() => Promise<void>) | null>(null);
+  const transcriptScrollRef = useRef<HTMLDivElement>(null);
 
   const setMinimized = useCallback(
     (next: boolean) => {
@@ -570,40 +580,6 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
   useEffect(() => {
     activityRef.current = activity;
   }, [activity]);
-
-  useEffect(() => {
-    speakerMutedRef.current = speakerMuted;
-    if (speakerMuted && activeAudioRef.current) {
-      activeAudioRef.current.pause();
-    }
-  }, [speakerMuted]);
-
-  useEffect(() => {
-    selectedVoiceRef.current = selectedVoice;
-  }, [selectedVoice]);
-
-  useEffect(() => {
-    if (agentId) {
-      setVoiceCallMeta({ voiceCallPhase: phase });
-    }
-  }, [agentId, phase, setVoiceCallMeta]);
-
-  useEffect(() => {
-    if (agentId) {
-      setVoiceCallMeta({ voiceCallElapsedSec: elapsedSec });
-    }
-  }, [agentId, elapsedSec, setVoiceCallMeta]);
-
-  useEffect(() => {
-    const onExpand = (ev: Event) => {
-      const detail = (ev as CustomEvent<{ agentId?: string }>).detail;
-      if (!detail?.agentId || detail.agentId === agentId) {
-        setMinimized(false);
-      }
-    };
-    window.addEventListener('rokbot:voice-call-expand', onExpand);
-    return () => window.removeEventListener('rokbot:voice-call-expand', onExpand);
-  }, [agentId, setMinimized]);
 
   const stopActiveAudio = useCallback(() => {
     if (activeAudioRef.current) {
@@ -649,6 +625,48 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
     activeOutputStartMsRef.current = 0;
     setActivity((prev) => (prev === 'agent-speaking' ? 'quiet' : prev));
   }, []);
+
+  useEffect(() => {
+    speakerMutedRef.current = speakerMuted;
+    if (speakerMuted) {
+      stopActiveAudio();
+    }
+  }, [speakerMuted, stopActiveAudio]);
+
+  useEffect(() => {
+    selectedVoiceRef.current = selectedVoice;
+  }, [selectedVoice]);
+
+  useEffect(() => {
+    if (agentId) {
+      setVoiceCallMeta({ voiceCallPhase: phase });
+    }
+  }, [agentId, phase, setVoiceCallMeta]);
+
+  useEffect(() => {
+    if (agentId) {
+      setVoiceCallMeta({ voiceCallElapsedSec: elapsedSec });
+    }
+  }, [agentId, elapsedSec, setVoiceCallMeta]);
+
+  useEffect(() => {
+    const onExpand = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ agentId?: string }>).detail;
+      if (!detail?.agentId || detail.agentId === agentId) {
+        setMinimized(false);
+      }
+    };
+    window.addEventListener('rokbot:voice-call-expand', onExpand);
+    return () => window.removeEventListener('rokbot:voice-call-expand', onExpand);
+  }, [agentId, setMinimized]);
+
+  useEffect(() => {
+    if (!captionsOpen) return;
+    const el = transcriptScrollRef.current;
+    if (el) {
+      el.scrollTop = el.scrollHeight;
+    }
+  }, [captionsOpen, transcriptLines, streamingBotLine]);
 
   /**
    * Captures the currently playing assistant item ID and played `audio_end_ms` BEFORE
@@ -1485,6 +1503,7 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
     const text = liveInput.trim();
     if (!text) return;
     setLiveInput('');
+    triggerBargeIn();
     setTranscriptLines((prev) => [
       ...prev.slice(-29),
       { id: `local-user-${Date.now()}`, role: 'user', text, timestampMs: Date.now() },
@@ -1730,7 +1749,7 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
 
   const renderTranscriptBody = (includeReplyForm = true) => (
     <div data-testid="voice-call-transcript-panel" className="space-y-2.5">
-      <div className="max-h-36 overflow-y-auto space-y-1.5 text-[12.5px]">
+      <div ref={transcriptScrollRef} className="max-h-36 overflow-y-auto space-y-1.5 text-[12.5px]">
         {transcriptLines.length === 0 && !streamingBotLine ? (
           <div className="text-[var(--rok-text-muted)] py-3 text-center">
             {bi('尚未转录到任何语音', 'No speech transcribed yet', lang)}
@@ -1930,7 +1949,7 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
           {transferOpen && (
             <div
               data-testid="voice-transfer-popover"
-              className="mx-3 mb-2.5 p-2.5 rounded-[14px] border border-[var(--rok-border)] bg-[var(--rok-bg-card)] space-y-1.5"
+              className="rok-pop-spring mx-3 mb-2.5 p-2.5 rounded-[14px] border border-[var(--rok-border)] bg-[var(--rok-bg-card)] space-y-1.5"
             >
               <div className="text-[11.5px] font-semibold text-[var(--rok-text-muted)]">
                 {bi('转接语音通话至另一位 Bot', 'Transfer call to another Bot', lang)}
@@ -2103,7 +2122,7 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
           {transferOpen && (
             <div
               data-testid="voice-transfer-popover"
-              className="mx-3 mb-2.5 p-2.5 rounded-[14px] border border-[var(--rok-border)] bg-[var(--rok-bg-card)] space-y-1.5"
+              className="rok-pop-spring mx-3 mb-2.5 p-2.5 rounded-[14px] border border-[var(--rok-border)] bg-[var(--rok-bg-card)] space-y-1.5"
             >
               <div className="text-[11.5px] font-semibold text-[var(--rok-text-muted)]">
                 {bi('转接语音通话至另一位 Bot', 'Transfer call to another Bot', lang)}

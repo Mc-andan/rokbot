@@ -83,4 +83,26 @@ class SseParserTest {
         assertEquals("a1", notif?.agentId)
         assertEquals("rokbot-local://agent/a1", notif?.deepLink)
     }
+
+    @Test
+    fun decodesModelConfigChangedEvents() {
+        val withAgent = HostEventDecoder.decodeEventFrame(
+            SseFrame(
+                data = """{"channel":"model-config","payload":{"revision":"42","updatedAt":"2026-12-17T16:00:00Z","changedAgentId":"bot-alpha"}}"""
+            )
+        )
+        assertTrue(withAgent is HostEvent.ModelConfigChanged)
+        val ev1 = withAgent as HostEvent.ModelConfigChanged
+        assertEquals("42", ev1.revision)
+        assertEquals("2026-12-17T16:00:00Z", ev1.updatedAt)
+        assertEquals("bot-alpha", ev1.changedAgentId)
+
+        val defaultOnly = HostEventDecoder.decodeEventFrame(
+            SseFrame(
+                data = """{"channel":"model-config","payload":{"revision":"43","updatedAt":"2026-12-17T16:01:00Z"}}"""
+            )
+        ) as HostEvent.ModelConfigChanged
+        assertEquals("43", defaultOnly.revision)
+        assertNull(defaultOnly.changedAgentId)
+    }
 }

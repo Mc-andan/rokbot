@@ -345,13 +345,18 @@ struct BotDetailView: View {
                     RokBotCardGroup {
                         if !agent.isGroup {
                             let modelSubtitle: String = {
+                                let base: String
                                 if let overrideId = vm.modelProfileId, !overrideId.isEmpty {
-                                    return vm.modelProfileName ?? overrideId
+                                    base = vm.modelProfileName ?? overrideId
+                                } else if let defName = vm.modelProfileName, !defName.isEmpty {
+                                    base = L10n.t("跟随默认 (\(defName))", "Follow default (\(defName))")
+                                } else {
+                                    return L10n.t("跟随默认", "Follow default")
                                 }
-                                if let defName = vm.modelProfileName, !defName.isEmpty {
-                                    return L10n.t("跟随默认 (\(defName))", "Follow default (\(defName))")
+                                if vm.modelEffort != "default", !vm.modelEffort.isEmpty {
+                                    return "\(base) · \(ModelSummaryProfile.effortLabel(vm.modelEffort))"
                                 }
-                                return L10n.t("跟随默认", "Follow default")
+                                return base
                             }()
                             detailSubtitleRow(
                                 title: L10n.t("模型", "Model"),
@@ -3743,42 +3748,144 @@ private struct BotMemorySheet: View {
 private struct BotModelPickerSheet: View {
     @Bindable var vm: BotDetailViewModel
     @Environment(\.dismiss) private var dismiss
+    @State private var searchQuery = ""
+    @State private var isSwitching = false
 
     var body: some View {
+        let summary = vm.modelSummary
+        let effective: (route: ModelRoute?, isCustom: Bool) = summary?.effectiveRoute(forAgent: vm.agentId) ?? (route: nil, isCustom: false)
+        let activeProfile = summary?.profile(for: effective.route?.profileId)
+        let defaultProfile = summary?.profile(for: summary?.defaultRoute?.profileId)
+        let groups = summary?.groupedProfiles(matching: searchQuery) ?? []
+
         NavigationStack {
             List {
-                Button {
-                    Task {
-                        try? await vm.setBotModelRoute(profileId: nil)
-                        dismiss()
-                    }
-                } label: {
-                    HStack {
-                        Text(L10n.t("跟随 Host 默认路由", "Follow Host Default"))
-                        Spacer()
-                        if vm.modelProfileId == nil {
-                            Image(systemName: "checkmark")
+                if let activeProfile, let route = effective.route, activeProfile.supportedEfforts.count > 1 {
+                    Section(L10n.t("推理强度", "Reasoning Effort")) {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                ForEach(activeProfile.supportedEfforts, id: \.self) { effort in
+                                    let selected = route.effort == effort
+                                    Button {
+                                        Task {
+                                            isSwitching = true
+                                            defer { isSwitching = false }
+                                            _ = try? await vm.setBotModelRoute(profileId: route.profileId, effort: effort)
+                                        }
+                                    } label: {
+                                        Text(ModelSummaryProfile.effortLabel(effort))
+                                            .font(.system(size: 13, weight: selected ? .semibold : .medium))
+                                            .foregroundStyle(selected ? .white : .primary)
+                                            .padding(.horizontal, 12)
+                                            .padding(.vertical, 6)
+                                            .background(selected ? Color.accentColor : Color.secondary.opacity(0.14))
+                                            .clipShape(Capsule())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .disabled(isSwitching)
+                                }
+                            }
+                            .padding(.vertical, 4)
                         }
                     }
                 }
 
-                ForEach(vm.availableProfiles, id: \.id) { prof in
-                    Button {
-                        Task {
-                            try? await vm.setBotModelRoute(profileId: prof.id)
-                            dismiss()
+                if searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Section {
+                        Button {
+                            Task {
+                                isSwitching = true
+                                defer { isSwitching = false }
+                                if let result = try? await vm.setBotModelRoute(profileId: nil), !result.isNextTurn {
+                                    dismiss()
+                                }
+                            }
+                        } label: {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(L10n.t("使用主机默认路由", "Use Host Default"))
+                                    if let defaultProfile {
+                                        Text("\(defaultProfile.name) · \(ModelSummaryProfile.effortLabel(summary?.defaultRoute?.effort ?? "default"))")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+                                Spacer()
+                                if vm.modelProfileId == nil {
+                                    Image(systemName: "checkmark")
+                                }
+                            }
                         }
-                    } label: {
-                        HStack {
-                            Text(prof.name)
-                            Spacer()
-                            if vm.modelProfileId == prof.id {
-                                Image(systemName: "checkmark")
+                        .disabled(isSwitching)
+                    }
+                }
+
+                if !groups.isEmpty {
+                    ForEach(groups) { group in
+                        Section(group.providerName) {
+                            ForEach(group.profiles) { prof in
+                                Button {
+                                    Task {
+                                        isSwitching = true
+                                        defer { isSwitching = false }
+                                        let nextEffort = (vm.modelProfileId == prof.id) ? effective.route?.effort : "default"
+                                        if let result = try? await vm.setBotModelRoute(profileId: prof.id, effort: nextEffort),
+                                           !result.isNextTurn {
+                                            dismiss()
+                                        }
+                                    }
+                                } label: {
+                                    HStack {
+                                        VStack(alignment: .leading, spacing: 3) {
+                                            HStack(spacing: 6) {
+                                                Text(prof.name)
+                                                if prof.authType == "oauth" || prof.authType == "api-key" {
+                                                    Text(prof.authBadgeLabel)
+                                                        .font(.caption2.weight(.bold))
+                                                        .padding(.horizontal, 6)
+                                                        .padding(.vertical, 2)
+                                                        .background((prof.authType == "oauth" ? Color.green : Color.blue).opacity(0.14))
+                                                        .foregroundStyle(prof.authType == "oauth" ? Color.green : Color.blue)
+                                                        .clipShape(Capsule())
+                                                }
+                                            }
+                                            Text(prof.model)
+                                                .font(.caption)
+                                                .foregroundStyle(.secondary)
+                                        }
+                                        Spacer()
+                                        if vm.modelProfileId == prof.id {
+                                            Image(systemName: "checkmark")
+                                        }
+                                    }
+                                }
+                                .disabled(isSwitching)
                             }
                         }
                     }
+                } else {
+                    ForEach(vm.availableProfiles, id: \.id) { prof in
+                        Button {
+                            Task {
+                                isSwitching = true
+                                defer { isSwitching = false }
+                                _ = try? await vm.setBotModelRoute(profileId: prof.id)
+                                dismiss()
+                            }
+                        } label: {
+                            HStack {
+                                Text(prof.name)
+                                Spacer()
+                                if vm.modelProfileId == prof.id {
+                                    Image(systemName: "checkmark")
+                                }
+                            }
+                        }
+                        .disabled(isSwitching)
+                    }
                 }
             }
+            .searchable(text: $searchQuery, prompt: L10n.t("搜索模型或提供商", "Search models or providers"))
             .navigationTitle(L10n.t("选择模型", "Bot model"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

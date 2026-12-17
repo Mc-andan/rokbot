@@ -31,7 +31,7 @@ const DRAG_SLOP_PX = 4;
 const SWIPE_COMMIT_PX = 60;
 const SWIPE_COMMIT_VEL = 0.35;
 const DISMISS_COMMIT_PX = 96;
-const ANIM_EASE = 'transform 200ms cubic-bezier(0.23, 1, 0.32, 1)';
+const ANIM_EASE = 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1)';
 
 function inferImageMime(filename: string, src?: string, headerMime?: string | null): string {
   if (src?.startsWith('data:')) {
@@ -106,8 +106,8 @@ export function clampLightboxPan(
   const maxX = Math.max(0, (frameW * scale - viewportW) / 2);
   const maxY = Math.max(0, (frameH * scale - viewportH) / 2);
   return {
-    x: Math.max(-maxX, Math.min(maxX, panX)),
-    y: Math.max(-maxY, Math.min(maxY, panY)),
+    x: Math.max(-maxX, Math.min(maxX, panX)) || 0,
+    y: Math.max(-maxY, Math.min(maxY, panY)) || 0,
   };
 }
 
@@ -289,6 +289,17 @@ export const LightboxModal: React.FC = () => {
     const vpH = vp?.height || 600;
     return clampLightboxPan(rawX, rawY, nextScale, frameW, frameH, vpW, vpH);
   }, []);
+
+  useEffect(() => {
+    if (!lightbox) return;
+    const onResize = () => {
+      if (scaleRef.current > MIN_SCALE) {
+        setPan((p) => clampCurrentPan(p.x, p.y, scaleRef.current));
+      }
+    };
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, [lightbox, clampCurrentPan]);
 
   const applyScaleAtFocal = useCallback(
     (nextRaw: number, clientX?: number, clientY?: number, animate = true) => {
@@ -567,7 +578,7 @@ export const LightboxModal: React.FC = () => {
       if (g.mode === 'undecided') {
         if (Math.abs(dx) >= Math.abs(dy)) {
           g.mode = 'swipe-x';
-        } else if (dy > 0) {
+        } else {
           g.mode = 'dismiss-y';
         }
       }
@@ -583,7 +594,7 @@ export const LightboxModal: React.FC = () => {
       const damped = totalImages <= 1 || atStartEdge || atEndEdge ? dx * 0.28 : dx;
       setDragOffsetX(damped);
     } else if (g.mode === 'dismiss-y') {
-      setDismissOffsetY(Math.min(260, Math.max(0, dy)));
+      setDismissOffsetY(dy >= 0 ? Math.min(320, dy) : Math.max(-48, dy * 0.25));
     }
   };
 
@@ -606,6 +617,7 @@ export const LightboxModal: React.FC = () => {
       (typeof performance !== 'undefined' ? performance.now() : Date.now()) - g.startTime,
     );
     const vx = rawDx / elapsed;
+    const vy = rawDy / elapsed;
     const mode = g.mode;
     const wasMoved = g.moved;
 
@@ -632,7 +644,7 @@ export const LightboxModal: React.FC = () => {
         setDragOffsetX(0);
       }
     } else if (mode === 'dismiss-y' && wasMoved) {
-      if (rawDy > DISMISS_COMMIT_PX) {
+      if (rawDy > DISMISS_COMMIT_PX || (rawDy > 40 && vy > SWIPE_COMMIT_VEL)) {
         closeLightbox();
       } else {
         setAnimatedTransform(true);
@@ -673,14 +685,18 @@ export const LightboxModal: React.FC = () => {
 
     e.preventDefault();
     const modeMultiplier = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 400 : 1;
-    const factor = Math.exp(-e.deltaY * modeMultiplier * WHEEL_ZOOM_SENSITIVITY);
+    const sensitivity = e.ctrlKey || e.metaKey ? 0.008 : WHEEL_ZOOM_SENSITIVITY;
+    const factor = Math.exp(-e.deltaY * modeMultiplier * sensitivity);
     applyScaleAtFocal(scaleRef.current * factor, e.clientX, e.clientY, false);
   };
 
   const isTinyBitmap =
     naturalSize !== null && naturalSize.w > 0 && naturalSize.h > 0 && naturalSize.w < 180 && naturalSize.h < 180;
 
-  const dismissScale = dismissOffsetY > 0 ? Math.max(0.86, 1 - dismissOffsetY / 900) : 1;
+  const dismissDistance = Math.abs(dismissOffsetY);
+  const dismissScale = dismissOffsetY > 0 ? Math.max(0.84, 1 - dismissOffsetY / 850) : 1;
+  const backdropDimOpacity = dismissOffsetY > 0 ? Math.max(0.22, 1 - dismissOffsetY / 280) : 1;
+  const showFloatingChrome = chromeVisible && dismissDistance < 8;
   const effectiveTx = pan.x + dragOffsetX + slideEnterOffsetX;
   const effectiveTy = pan.y + dismissOffsetY;
   const effectiveScale = scale * dismissScale;
@@ -694,18 +710,23 @@ export const LightboxModal: React.FC = () => {
       role="dialog"
       aria-modal="true"
       aria-label={current.name}
-      style={{
-        opacity: dismissOffsetY > 0 ? Math.max(0.35, 1 - dismissOffsetY / 260) : 1,
-      }}
-      className="fixed inset-0 z-[70] bg-[#F6F6F8] dark:bg-[#161618] text-[#1C1C1E] dark:text-[#F5F5F7] flex flex-col select-none transition-opacity"
+      data-dismiss-dragging={dismissDistance > 0 ? 'true' : undefined}
+      className="fixed inset-0 z-[70] text-[#1C1C1E] dark:text-[#F5F5F7] flex flex-col select-none"
       onClick={() => {
         if (!gestureRef.current.moved && scale <= MIN_SCALE) {
           closeLightbox();
         }
       }}
     >
+      {/* Dedicated smooth backdrop dim layer so media stays crisp during drag-down dismiss */}
+      <div
+        data-testid="lightbox-backdrop"
+        aria-hidden="true"
+        style={{ opacity: backdropDimOpacity }}
+        className="absolute inset-0 bg-[#F6F6F8] dark:bg-[#161618] transition-opacity duration-150 pointer-events-none"
+      />
       {/* Floating minimal top chrome (upstream LH style — no heavy border header bar) */}
-      {chromeVisible && (
+      {showFloatingChrome && (
         <div
           data-testid="lightbox-header"
           className="absolute top-3 left-4 right-4 z-20 pointer-events-none flex items-center justify-between gap-3"
@@ -861,7 +882,7 @@ export const LightboxModal: React.FC = () => {
         onPointerUp={(e) => handleViewportPointerUpOrCancel(e, false)}
         onPointerCancel={(e) => handleViewportPointerUpOrCancel(e, true)}
       >
-        {chromeVisible && totalImages > 1 && (
+        {showFloatingChrome && totalImages > 1 && (
           <button
             type="button"
             data-testid="lightbox-prev-btn"
@@ -932,7 +953,7 @@ export const LightboxModal: React.FC = () => {
           </div>
         )}
 
-        {chromeVisible && totalImages > 1 && (
+        {showFloatingChrome && totalImages > 1 && (
           <button
             type="button"
             data-testid="lightbox-next-btn"
@@ -949,7 +970,7 @@ export const LightboxModal: React.FC = () => {
       </div>
 
       {/* Floating bottom dock: caption, quick-reply pill, and upstream 48x48 filmstrip with minimap */}
-      {chromeVisible && (current.caption || targetAgentId || totalImages > 1) && (
+      {showFloatingChrome && (current.caption || targetAgentId || totalImages > 1) && (
         <div
           className="pb-4 px-4 flex flex-col items-center gap-2.5 w-full max-w-[760px] mx-auto pointer-events-none z-20"
           onClick={(e) => e.stopPropagation()}

@@ -60,6 +60,7 @@ export function startRealtimeSync(): Unsub {
       if (status.state === 'open' && wasClosed) {
         wasClosed = false;
         void useRosterStore.getState().loadAgents();
+        void useSessionStore.getState().loadModelSummary();
         const selected = useRosterStore.getState().selectedAgentId;
         if (selected) {
           void useChatStore.getState().refreshTail(selected);
@@ -199,6 +200,10 @@ export function startRealtimeSync(): Unsub {
           } else {
             useSessionStore.getState().setHostSettingsLocal(env.payload);
           }
+          break;
+        }
+        case 'model-config': {
+          void useSessionStore.getState().loadModelSummary();
           break;
         }
         case 'box-disk-pressure': {

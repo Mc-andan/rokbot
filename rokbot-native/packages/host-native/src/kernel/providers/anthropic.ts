@@ -422,7 +422,12 @@ export function createAnthropicProvider(
       const headers: Record<string, string> = {
         'anthropic-version': ANTHROPIC_VERSION,
       };
-      if (cfg.apiKey) {
+      if (cfg.authMode === 'oauth') {
+        if (cfg.apiKey) {
+          headers.Authorization = `Bearer ${cfg.apiKey}`;
+        }
+        headers['anthropic-beta'] = 'oauth-2025-04-20';
+      } else if (cfg.apiKey) {
         headers['x-api-key'] = cfg.apiKey;
       }
       if (cfg.headers) {

@@ -1242,11 +1242,58 @@ class HostApiService(
         }.isSuccess
     }
 
+    suspend fun getModelSummary(): ModelSummaryResponse = getJson("/local/model/summary")
+
+    suspend fun switchBotModelRoute(
+        agentId: String,
+        profileId: String?,
+        effort: String? = null
+    ): SetBotModelRouteResponse {
+        val body = buildJsonObject {
+            if (profileId.isNullOrBlank()) {
+                put("profileId", JsonNull)
+            } else {
+                put("profileId", profileId)
+            }
+            if (!effort.isNullOrBlank()) {
+                put("effort", effort)
+            }
+        }
+        return postJson("/local/agents/${encodeSegment(agentId)}/model", body)
+    }
+
+    suspend fun switchDefaultModelRoute(
+        profileId: String?,
+        effort: String? = null
+    ): SetDefaultModelRouteResponse {
+        val body = buildJsonObject {
+            if (profileId.isNullOrBlank()) {
+                put("profileId", JsonNull)
+            } else {
+                put("profileId", profileId)
+            }
+            if (!effort.isNullOrBlank()) {
+                put("effort", effort)
+            }
+        }
+        return postJson("/local/model/default-route", body)
+    }
+
     suspend fun getModelConfigRaw(): JsonObject? {
         return runCatching { json.parseToJsonElement(getRaw("/local/model")).jsonObject }.getOrNull()
     }
 
     suspend fun setBotModelRoute(agentId: String, profileId: String?, effort: String = "default"): Boolean {
+        val directResult = try {
+            switchBotModelRoute(agentId, profileId, effort)
+            return true
+        } catch (e: HostHttpException) {
+            if (e.statusCode != 404 && e.statusCode != 501) return false
+            false
+        } catch (_: Throwable) {
+            return false
+        }
+        if (directResult) return true
         val rawResp = getModelConfigRaw() ?: return false
         val currentCfg = rawResp["config"] as? JsonObject ?: rawResp
         val providers = currentCfg["providers"] as? JsonArray ?: return false
@@ -1990,6 +2037,14 @@ class HostApiService(
     }
 
     suspend fun setDefaultModelRoute(profileId: String, effort: String = "default"): Boolean {
+        try {
+            switchDefaultModelRoute(profileId, effort)
+            return true
+        } catch (e: HostHttpException) {
+            if (e.statusCode != 404 && e.statusCode != 501) return false
+        } catch (_: Throwable) {
+            return false
+        }
         val rawResp = getModelConfigRaw() ?: return false
         val currentCfg = rawResp["config"] as? JsonObject ?: rawResp
         val providers = currentCfg["providers"] as? JsonArray ?: return false

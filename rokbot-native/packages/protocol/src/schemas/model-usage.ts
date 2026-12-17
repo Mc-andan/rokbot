@@ -17,6 +17,12 @@ export type ScenarioKey = z.infer<typeof ScenarioKeySchema>;
 export const AdaptiveTierSchema = z.enum(['simple', 'medium', 'complex']);
 export type AdaptiveTier = z.infer<typeof AdaptiveTierSchema>;
 
+export const ModelProviderAuthTypeSchema = z.enum(['api-key', 'oauth', 'none']);
+export type ModelProviderAuthType = z.infer<typeof ModelProviderAuthTypeSchema>;
+
+export const ModelOAuthStatusSchema = z.enum(['connected', 'expired', 'error']);
+export type ModelOAuthStatus = z.infer<typeof ModelOAuthStatusSchema>;
+
 export const ModelProviderSchema = z.object({
   id: z.string().min(1),
   name: z.string().min(1),
@@ -24,6 +30,12 @@ export const ModelProviderSchema = z.object({
   baseUrl: z.string().url(),
   apiKey: z.string().optional(),
   hasApiKey: z.boolean().optional(),
+  authType: ModelProviderAuthTypeSchema.optional(),
+  oauthProviderId: z.string().min(1).optional(),
+  oauthAccountId: z.string().min(1).optional(),
+  accountLabel: z.string().optional(),
+  oauthStatus: ModelOAuthStatusSchema.optional(),
+  oauthExpiresAtMs: z.number().optional(),
 });
 export type ModelProvider = z.infer<typeof ModelProviderSchema>;
 
@@ -129,6 +141,91 @@ export const ModelTestResponseSchema = z.object({
   message: z.string().optional(),
 });
 export type ModelTestResponse = z.infer<typeof ModelTestResponseSchema>;
+
+export const ModelSummaryProfileSchema = z.object({
+  id: z.string().min(1),
+  name: z.string().min(1),
+  providerId: z.string().min(1),
+  providerName: z.string().min(1),
+  model: z.string().min(1),
+  authType: ModelProviderAuthTypeSchema.default('api-key'),
+  efforts: z.array(EffortLevelSchema).optional(),
+  contextWindowTokens: z.number().int().nonnegative().optional(),
+  summaryThresholdTokens: z.number().int().nonnegative().optional(),
+});
+export type ModelSummaryProfile = z.infer<typeof ModelSummaryProfileSchema>;
+
+export const ModelSummaryResponseSchema = z.object({
+  ok: z.boolean(),
+  revision: z.string(),
+  defaultRoute: ModelRouteSchema.nullable(),
+  botRoutes: z.record(z.string(), ModelRouteSchema).default({}),
+  profiles: z.array(ModelSummaryProfileSchema),
+  canEditDefaultRoute: z.boolean(),
+});
+export type ModelSummaryResponse = z.infer<typeof ModelSummaryResponseSchema>;
+
+export const SetBotModelRouteSchema = z.object({
+  profileId: z.string().min(1).nullable(),
+  effort: EffortLevelSchema.optional(),
+  fallbacks: z.array(RouteFallbackSchema).optional(),
+});
+export type SetBotModelRoute = z.infer<typeof SetBotModelRouteSchema>;
+
+export const SetBotModelRouteResponseSchema = z.object({
+  ok: z.boolean(),
+  agentId: z.string().min(1),
+  applied: z.enum(['immediate', 'next_turn']),
+  wasBusy: z.boolean(),
+  route: ModelRouteSchema.nullable(),
+  revision: z.string(),
+});
+export type SetBotModelRouteResponse = z.infer<typeof SetBotModelRouteResponseSchema>;
+
+export const SetDefaultModelRouteSchema = z.object({
+  profileId: z.string().min(1).nullable(),
+  effort: EffortLevelSchema.optional(),
+});
+export type SetDefaultModelRoute = z.infer<typeof SetDefaultModelRouteSchema>;
+
+export const SetDefaultModelRouteResponseSchema = z.object({
+  ok: z.boolean(),
+  defaultRoute: ModelRouteSchema.nullable(),
+  revision: z.string(),
+});
+export type SetDefaultModelRouteResponse = z.infer<typeof SetDefaultModelRouteResponseSchema>;
+
+export const OAuthProviderCatalogItemSchema = z.object({
+  oauthProviderId: z.string().min(1),
+  displayName: z.string().min(1),
+  flowType: z.enum(['pkce', 'device', 'custom']).or(z.string().min(1)),
+  apiFormat: ApiFormatSchema,
+  defaultBaseUrl: z.string().optional(),
+  suggestedModels: z.array(z.string().min(1)).default([]),
+  supportsManualPaste: z.boolean().default(true),
+  supportsCustomEndpoints: z.boolean().default(false),
+  supportsClientSecret: z.boolean().default(false),
+  defaultScopes: z.array(z.string()).default([]),
+});
+export type OAuthProviderCatalogItem = z.infer<typeof OAuthProviderCatalogItemSchema>;
+
+export const OAuthAccountSummarySchema = z
+  .object({
+    id: z.string().min(1),
+    providerId: z.string().min(1),
+    oauthProviderId: z.string().min(1),
+    accountLabel: z.string(),
+    authMode: z.enum(['pkce', 'device', 'token']),
+    clientId: z.string().nullable().optional(),
+    scopes: z.array(z.string()).default([]),
+    status: z.enum(['connected', 'expiring', 'expired', 'error']).default('connected'),
+    expiresAtMs: z.number().nullable().optional(),
+    lastError: z.string().nullable().optional(),
+    createdAtMs: z.number(),
+    updatedAtMs: z.number(),
+  })
+  .strict();
+export type OAuthAccountSummary = z.infer<typeof OAuthAccountSummarySchema>;
 
 // Usage Report
 export const UsageRangeIdSchema = z.enum(['today', '7d', '30d', 'all', 'custom']);

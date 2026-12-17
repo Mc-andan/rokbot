@@ -102,6 +102,7 @@ sealed interface HostEvent {
     data class DiskPressureChanged(val pressure: BoxDiskPressure?) : HostEvent
     data class ReasoningDelta(val agentId: String, val entryId: String, val delta: String) : HostEvent
     data class TaskProgressUpdated(val agentId: String, val progress: ActiveProgress?) : HostEvent
+    data class ModelConfigChanged(val revision: String?, val updatedAt: String?, val changedAgentId: String?) : HostEvent
     data class InvalidateChannel(val channel: String, val agentId: String?) : HostEvent
     data class VoiceTransferred(
         val callId: String,
@@ -181,6 +182,13 @@ object HostEventDecoder {
                     runCatching { json.decodeFromJsonElement<ActiveProgress>(it) }.getOrNull()
                 }
                 HostEvent.TaskProgressUpdated(agentId, snap)
+            }
+            "model-config" -> {
+                val obj = payload as? JsonObject
+                val revision = obj?.get("revision")?.jsonPrimitive?.contentOrNull
+                val updatedAt = obj?.get("updatedAt")?.jsonPrimitive?.contentOrNull
+                val changedAgentId = obj?.get("changedAgentId")?.jsonPrimitive?.contentOrNull
+                HostEvent.ModelConfigChanged(revision, updatedAt, changedAgentId)
             }
             "forever-box", "automations", "workflows", "outline", "todos", "mcp-servers", "mcp-auth", "tray", "skills-review", "main-agent" -> {
                 val obj = payload as? JsonObject

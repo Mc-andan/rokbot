@@ -11,6 +11,12 @@ public final class BotDetailViewModel {
     public private(set) var contextInfo: JSONValue?
     public private(set) var modelProfileName: String?
     public private(set) var modelProfileId: String?
+    public private(set) var modelEffort: String = "default"
+    public private(set) var modelSummary: ModelSummaryResponse? {
+        get { session.modelSummary ?? localModelSummary }
+        set { localModelSummary = newValue }
+    }
+    private var localModelSummary: ModelSummaryResponse?
     public private(set) var availableProfiles: [(id: String, name: String)] = []
     public private(set) var toolPermissions: BotToolPermissions
     public private(set) var installedConnectors: [InstalledConnector] = []
@@ -50,12 +56,12 @@ public final class BotDetailViewModel {
         async let ctxTask = try? http.getContextInspection(agentId: agentId, includeItems: true)
         async let autoTask = try? http.getAgentAutomations(id: agentId)
         async let filesTask = try? http.listLibraryFiles(agentId: agentId)
-        async let modelTask = try? http.getModelConfig()
+        async let modelSummaryTask = try? http.getModelSummary()
         async let permsTask = try? http.getBotToolPermissions(agentId: agentId)
         async let connsTask = try? http.getConnectors()
         async let skillsTask = try? http.getAgentSkills(agentId: agentId)
 
-        let (box, ctx, autos, files, modelResp, perms, connsResp, skillsResp) = await (boxTask, ctxTask, autoTask, filesTask, modelTask, permsTask, connsTask, skillsTask)
+        let (box, ctx, autos, files, modelSummaryResp, perms, connsResp, skillsResp) = await (boxTask, ctxTask, autoTask, filesTask, modelSummaryTask, permsTask, connsTask, skillsTask)
         if let box { computerStatus = box }
         if let ctx { contextInfo = ctx }
         if let autos { automations = autos }
@@ -66,16 +72,14 @@ public final class BotDetailViewModel {
             installedConnectors = arr.compactMap(InstalledConnector.init(json:))
         }
         if let skillsResp { skills = skillsResp }
-        if let modelResp, let cfg = modelResp["config"] {
-            let profiles = (cfg["profiles"]?.array ?? []).compactMap { p -> (id: String, name: String)? in
-                guard let id = p["id"]?.text else { return nil }
-                return (id, p["name"]?.text ?? id)
-            }
-            availableProfiles = profiles
-            let botRouteId = cfg["botRoutes"]?[agentId]?["profileId"]?.text
-            let routeProfileId = botRouteId ?? cfg["defaultRoute"]?["profileId"]?.text
-            modelProfileId = botRouteId
-            modelProfileName = profiles.first(where: { $0.id == routeProfileId })?.name ?? routeProfileId
+        if let modelSummaryResp {
+            localModelSummary = modelSummaryResp
+            session.applyModelSummary(modelSummaryResp)
+            availableProfiles = modelSummaryResp.profiles.map { ($0.id, $0.name) }
+            let effective = modelSummaryResp.effectiveRoute(forAgent: agentId)
+            modelProfileId = effective.isCustom ? effective.route?.profileId : nil
+            modelEffort = effective.route?.effort ?? "default"
+            modelProfileName = modelSummaryResp.profile(for: effective.route?.profileId)?.name ?? effective.route?.profileId
         }
     }
 
@@ -523,24 +527,36 @@ public final class BotDetailViewModel {
         }
     }
 
-    public func setBotModelRoute(profileId: String?) async throws {
-        let current = try await http.getModelConfig()
-        guard var cfg = current["config"]?.object else { return }
-        var botRoutes = cfg["botRoutes"]?.object ?? [:]
-        if let profileId, !profileId.isEmpty {
-            botRoutes[agentId] = .object(["profileId": .string(profileId), "effort": .string("default"), "fallbacks": .array([])])
-            modelProfileId = profileId
-            modelProfileName = availableProfiles.first(where: { $0.id == profileId })?.name ?? profileId
-        } else {
-            botRoutes.removeValue(forKey: agentId)
-            modelProfileId = nil
-            let defId = cfg["defaultRoute"]?["profileId"]?.text
-            modelProfileName = availableProfiles.first(where: { $0.id == defId })?.name ?? defId
-        }
-        cfg["botRoutes"] = .object(botRoutes)
+    @discardableResult
+    public func setBotModelRoute(profileId: String?, effort: String? = nil) async throws -> SetBotModelRouteResult {
         do {
-            _ = try await http.putModelConfig(.object(cfg))
-            session.showToast(L10n.t("模型已更新", "Model updated"))
+            let result = try await session.switchBotModelRoute(
+                agentId: agentId,
+                profileId: profileId,
+                effort: effort
+            )
+            localModelSummary = session.modelSummary
+            if let summary = session.modelSummary {
+                availableProfiles = summary.profiles.map { ($0.id, $0.name) }
+                let effective = summary.effectiveRoute(forAgent: agentId)
+                modelProfileId = effective.isCustom ? effective.route?.profileId : nil
+                modelEffort = effective.route?.effort ?? "default"
+                modelProfileName = summary.profile(for: effective.route?.profileId)?.name ?? effective.route?.profileId
+            } else {
+                modelProfileId = (profileId?.isEmpty == false) ? profileId : nil
+                modelEffort = result.route?.effort ?? effort ?? "default"
+                modelProfileName = availableProfiles.first(where: { $0.id == (result.route?.profileId ?? profileId) })?.name
+                    ?? result.route?.profileId
+                    ?? profileId
+            }
+            if result.isNextTurn {
+                session.showToast(L10n.t("将在下一轮生效", "Applied for next turn"))
+            } else if let modelProfileName, !modelProfileName.isEmpty {
+                session.showToast(L10n.t("已切换至 \(modelProfileName)", "Switched to \(modelProfileName)"))
+            } else {
+                session.showToast(L10n.t("已使用主机默认模型", "Using host default"))
+            }
+            return result
         } catch {
             session.showToast(error.localizedDescription)
             throw error

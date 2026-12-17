@@ -92,6 +92,8 @@ export const ADMIN_SCRIPTS = `
     botPermissionsById: {},
     modelResp: null,
     modelPresets: [],
+    oauthCatalog: [],
+    oauthAccounts: [],
     modelsSubTab: 'providers',
     modelsSearch: '',
     routingLog: [],
@@ -368,10 +370,13 @@ export const ADMIN_SCRIPTS = `
   async function loadModels() {
     var results = await Promise.all([
       api('/model'),
-      api('/models/presets').catch(function () { return { presets: [] }; })
+      api('/models/presets').catch(function () { return { presets: [] }; }),
+      api('/model/oauth/catalog').catch(function () { return { catalog: [], accounts: [] }; })
     ]);
     state.modelResp = results[0];
     state.modelPresets = results[1].presets || [];
+    state.oauthCatalog = results[2].catalog || [];
+    state.oauthAccounts = results[2].accounts || [];
     if (state.routingLogOpen) {
       var logRes = await api('/model/routing-log').catch(function () { return { entries: [] }; });
       state.routingLog = logRes.entries || [];
@@ -429,11 +434,13 @@ export const ADMIN_SCRIPTS = `
     var res = await Promise.all([
       api('/agents').catch(function () { return { agents: [] }; }),
       api('/model').catch(function () { return null; }),
-      api('/connectors').catch(function () { return { connectors: [] }; })
+      api('/connectors').catch(function () { return { connectors: [] }; }),
+      api('/webhooks').catch(function () { return { webhooks: [] }; })
     ]);
     state.bots = res[0].agents || [];
     if (res[1]) state.modelResp = res[1];
     state.connectors = res[2].connectors || res[2].items || [];
+    state.webhooks = res[3].webhooks || [];
     if (!state.selectedBotId && state.bots.length > 0) {
       state.selectedBotId = state.bots[0].id;
     }
@@ -829,6 +836,42 @@ export const ADMIN_SCRIPTS = `
         );
       }).join('');
 
+      var botWebhooks = (state.webhooks || []).filter(function (w) {
+        return (w.agent_id || w.agentId) === selected.id;
+      });
+      var botWhRows = botWebhooks.map(function (w) {
+        return (
+          '<tr>' +
+          '<td><strong>' + esc(w.name) + '</strong></td>' +
+          '<td class="mono" style="max-width:220px;overflow:hidden;text-overflow:ellipsis">' + esc(w.target_url || w.targetUrl || '') + '</td>' +
+          '<td>' + switchHtml('', Boolean(w.enabled), 'data-toggle-wh="' + esc(w.id) + '"') + '</td>' +
+          '<td>' + esc(w.last_status || '-') + '</td>' +
+          '<td class="row" style="gap:6px">' +
+          '<button type="button" class="btn btn-secondary btn-sm" data-test-wh="' + esc(w.id) + '">' + t('测试', 'Test') + '</button>' +
+          '<button type="button" class="btn btn-secondary btn-sm" data-logs-wh="' + esc(w.id) + '">' + t('日志', 'Logs') + '</button>' +
+          '<button type="button" class="btn btn-danger btn-sm" data-del-wh="' + esc(w.id) + '">' + t('删除', 'Delete') + '</button>' +
+          '</td>' +
+          '</tr>'
+        );
+      }).join('');
+
+      var botWebhooksHtml = (
+        '<div class="card" style="margin-top:16px" id="botWebhooksCard">' +
+        '<div class="row" style="justify-content:space-between;margin-bottom:10px">' +
+        '<div><strong style="font-size:15px">' + esc(selected.name || selected.id) + ' · ' + t('任务 Webhooks', 'Per-Bot Task Webhooks') + '</strong>' +
+        '<div style="font-size:12px;color:var(--text-secondary)">' + t('仅绑定当前 Bot 的入站/出站任务触发器', 'Scoped inbound & outbound task triggers for this Bot only') + '</div></div>' +
+        '</div>' +
+        '<form id="newBotWebhookForm" data-bot-webhook-agent="' + esc(selected.id) + '" class="row" style="margin-bottom:12px">' +
+        '<input class="input" id="botWhName" style="width:180px" placeholder="' + t('Webhook 名称', 'Webhook name') + '" required />' +
+        '<input class="input" id="botWhUrl" style="flex:1;min-width:220px" placeholder="https://example.com/hooks/rokbot (' + t('可选，留空为入站触发', 'optional for inbound-only') + ')" />' +
+        '<button type="submit" class="btn btn-sm">' + t('添加 Bot Webhook', 'Add Bot Webhook') + '</button>' +
+        '</form>' +
+        '<div class="table-wrap"><table><thead><tr><th>' + t('名称', 'Name') + '</th><th>Target URL</th><th>' + t('启用', 'Enabled') + '</th><th>' + t('状态', 'Status') + '</th><th></th></tr></thead><tbody>' +
+        (botWhRows || '<tr><td colspan="5" style="color:var(--text-muted)">' + t('该 Bot 暂无任务 Webhook', 'No webhooks for this Bot') + '</td></tr>') +
+        '</tbody></table></div>' +
+        '</div>'
+      );
+
       permEditorHtml = (
         '<div class="card" style="margin-top:16px" id="botPermissionsCard">' +
         '<div class="row" style="justify-content:space-between;margin-bottom:12px">' +
@@ -851,7 +894,8 @@ export const ADMIN_SCRIPTS = `
         '<div><div style="font-weight:600;font-size:13px;margin-bottom:6px">' + t('连接器级权限覆盖', 'Connector Overrides') + '</div>' + connRows + '</div>' +
         '<div><div style="font-weight:600;font-size:13px;margin-bottom:6px">' + t('工具级权限覆盖 (CUA / 工具)', 'Per-Tool Overrides (CUA / Tools)') + '</div>' + toolRows + '</div>' +
         '</div>' +
-        '</div>'
+        '</div>' +
+        botWebhooksHtml
       );
     }
 
@@ -1227,9 +1271,14 @@ export const ADMIN_SCRIPTS = `
           }
         }
         var isDemo = p.baseUrl === 'demo://local';
+        var isOAuth = p.authType === 'oauth';
         var statusBadge = isDemo
           ? '<span class="badge badge-info">Demo</span>'
-          : (p.hasApiKey ? '<span class="badge badge-success">' + t('Key 已配', 'Key Ready') + '</span>' : '<span class="badge badge-warning">' + t('未设 Key', 'No Key') + '</span>');
+          : isOAuth
+            ? (p.oauthStatus === 'expired' || p.oauthStatus === 'error'
+                ? '<span class="badge badge-warning">' + t('OAuth 已过期', 'OAuth Expired') + '</span>'
+                : '<span class="badge badge-success">OAuth · ' + esc(p.accountLabel || t('已连接', 'Connected')) + '</span>')
+            : (p.hasApiKey ? '<span class="badge badge-success">' + t('Key 已配', 'Key Ready') + '</span>' : '<span class="badge badge-warning">' + t('未设 Key', 'No Key') + '</span>');
         return (
           '<div class="provider-group-card">' +
           '<div class="provider-group-head">' +
@@ -1261,7 +1310,44 @@ export const ADMIN_SCRIPTS = `
         groupCardsHtml += '<div class="provider-group-card"><div class="provider-group-head"><strong>' + t('其他模型档案', 'Other Profiles') + '</strong></div>' + orphanProfiles.map(renderProfileRow).join('') + '</div>';
       }
 
-      bodyHtml = searchBarHtml + (groupCardsHtml || '<div class="card" style="color:var(--text-muted)">' + t('没有匹配的服务商或模型', 'No matching providers or models') + '</div>');
+      var oauthCatalog = state.oauthCatalog || [];
+      var oauthAccounts = state.oauthAccounts || [];
+      var oauthCardsHtml = oauthCatalog.map(function (tpl) {
+        var linked = oauthAccounts.filter(function (a) { return a.oauthProviderId === tpl.oauthProviderId; });
+        var activeAcc = linked[0] || null;
+        var badgeHtml = activeAcc
+          ? (activeAcc.status === 'connected' || activeAcc.status === 'expiring'
+              ? '<span class="badge badge-success">' + esc(activeAcc.accountLabel || t('已连接', 'Connected')) + '</span>'
+              : '<span class="badge badge-warning">' + esc(activeAcc.status) + '</span>')
+          : '<span class="badge">' + esc(tpl.flowType === 'device' ? 'Device Code' : (tpl.flowType === 'custom' ? 'Custom OAuth' : 'PKCE')) + '</span>';
+        var actionsHtml = activeAcc
+          ? '<button type="button" class="btn btn-secondary btn-sm" data-oauth-refresh="' + esc(activeAcc.id) + '">' + t('刷新', 'Refresh') + '</button>' +
+            '<button type="button" class="btn btn-danger btn-sm" data-oauth-disconnect="' + esc(activeAcc.id) + '">' + t('断开', 'Disconnect') + '</button>' +
+            '<button type="button" class="btn btn-sm" data-oauth-start="' + esc(tpl.oauthProviderId) + '">' + t('重新授权', 'Reconnect') + '</button>'
+          : '<button type="button" class="btn btn-sm" data-oauth-start="' + esc(tpl.oauthProviderId) + '">' + t('OAuth 授权接入', 'Connect OAuth') + '</button>';
+        return (
+          '<div class="card" style="padding:12px 14px;display:flex;flex-direction:column;gap:8px">' +
+          '<div class="row" style="justify-content:space-between;gap:8px">' +
+          '<strong style="font-size:13.5px">' + esc(tpl.displayName) + '</strong>' + badgeHtml +
+          '</div>' +
+          '<div class="mono" style="font-size:11px;color:var(--text-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + esc(tpl.defaultBaseUrl || 'Custom endpoint') + '</div>' +
+          (activeAcc && activeAcc.expiresAtMs ? '<div style="font-size:11px;color:var(--text-secondary)">' + t('过期时间: ', 'Expires: ') + esc(fmtTime(activeAcc.expiresAtMs)) + '</div>' : '') +
+          '<div class="row" style="margin-top:auto;justify-content:flex-end;gap:6px">' + actionsHtml + '</div>' +
+          '</div>'
+        );
+      }).join('');
+
+      var oauthPanelHtml =
+        '<div class="card" style="margin-bottom:14px" id="oauthOnboardingPanel">' +
+        '<div class="row" style="justify-content:space-between;margin-bottom:10px">' +
+        '<div><strong style="font-size:14.5px">' + t('OAuth 账号一键授权接入 (Magpie Style)', 'OAuth Account Onboarding') + '</strong>' +
+        '<div style="font-size:12px;color:var(--text-secondary)">' + t('支持 OpenAI/Codex、Claude、Gemini、GitHub Copilot、Qwen Portal 与自定义 OAuth，自动刷新令牌与回退', 'PKCE & Device Code flows with encrypted token storage, live polling & auto-refresh') + '</div></div>' +
+        '<span class="badge badge-info">' + oauthAccounts.length + t(' 个已连账号', ' connected') + '</span>' +
+        '</div>' +
+        '<div class="grid-3">' + oauthCardsHtml + '</div>' +
+        '</div>';
+
+      bodyHtml = oauthPanelHtml + searchBarHtml + (groupCardsHtml || '<div class="card" style="color:var(--text-muted)">' + t('没有匹配的服务商或模型', 'No matching providers or models') + '</div>');
     } else if (state.modelsSubTab === 'routing') {
       var profileOpts = function (selectedId) {
         return profiles.map(function (pr) {
@@ -1849,30 +1935,16 @@ export const ADMIN_SCRIPTS = `
     var tsSugg = ts.suggestions || {};
     var boxCount = (state.boxes || []).length;
     var compCount = (state.computers || []).length;
-    var whRows = (state.webhooks || []).map(function (w) {
-      return (
-        '<tr>' +
-        '<td><strong>' + esc(w.name) + '</strong></td>' +
-        '<td class="mono" style="max-width:260px;overflow:hidden;text-overflow:ellipsis">' + esc(w.target_url || w.targetUrl || '') + '</td>' +
-        '<td>' + switchHtml('', Boolean(w.enabled), 'data-toggle-wh="' + esc(w.id) + '"') + '</td>' +
-        '<td>' + esc(w.last_status || '-') + '</td>' +
-        '<td class="row" style="gap:6px">' +
-        '<button type="button" class="btn btn-secondary btn-sm" data-test-wh="' + esc(w.id) + '">' + t('测试投递', 'Test') + '</button>' +
-        '<button type="button" class="btn btn-secondary btn-sm" data-logs-wh="' + esc(w.id) + '">' + t('日志', 'Logs') + '</button>' +
-        '<button type="button" class="btn btn-danger btn-sm" data-del-wh="' + esc(w.id) + '">' + t('删除', 'Delete') + '</button>' +
-        '</td>' +
-        '</tr>'
-      );
-    }).join('');
 
     return (
       '<section data-page="diagnostics">' +
       '<div class="page-header">' +
-      '<div><h1 class="page-title">' + t('备份与诊断', 'Backup & Diagnostics') + '</h1><p class="page-sub">' + t('系统运行状态监控、租户默认设置、配置 JSON 备份恢复与 Webhook 集成管理', 'Host diagnostics, tenant settings, JSON backup/restore & Webhook management') + '</p></div>' +
+      '<div><h1 class="page-title">' + t('备份与诊断', 'Backup & Diagnostics') + '</h1><p class="page-sub">' + t('系统运行状态监控、热重载、租户默认设置与配置 JSON 备份恢复', 'Host diagnostics, in-process hot-reload, tenant settings & JSON backup/restore') + '</p></div>' +
+      '<button type="button" class="btn btn-secondary" id="diagHotReloadBtn">' + t('热重载配置', 'Hot-Reload All') + '</button>' +
       '</div>' +
 
       '<div class="grid-3" style="margin-bottom:16px">' +
-      '<div class="kpi-card"><div class="kpi-label">' + t('Host 版本 / Node', 'Host / Node') + '</div><div class="kpi-value" style="font-size:17px">' + esc(d.hostVersion || '0.1.0-native') + '</div><div class="kpi-sub">Node ' + esc(d.nodeVersion || '-') + '</div></div>' +
+      '<div class="kpi-card"><div class="kpi-label">' + t('Host 版本 / Node', 'Host / Node') + '</div><div class="kpi-value" style="font-size:17px">' + esc(d.hostVersion || '0.1.0-native') + '</div><div class="kpi-sub">Node ' + esc(d.nodeVersion || '-') + (d.pid ? (' · PID ' + esc(String(d.pid))) : '') + '</div></div>' +
       '<div class="kpi-card"><div class="kpi-label">' + t('运行时长 / 模式', 'Uptime / LLM Mode') + '</div><div class="kpi-value" style="font-size:17px">' + fmtUptime(d.uptimeSec) + '</div><div class="kpi-sub">' + (d.demoLlm ? 'Demo LLM' : 'Real LLM') + '</div></div>' +
       '<div class="kpi-card"><div class="kpi-label">' + t('SQLite / Box / 桌面', 'SQLite / Boxes / CUA') + '</div><div class="kpi-value" style="font-size:17px">' + (d.users || 0) + ' ' + t('用户', 'users') + ' · ' + (d.activeDevices || 0) + ' ' + t('设备', 'dev') + '</div><div class="kpi-sub">Box: ' + boxCount + ' · Desktop: ' + compCount + '</div></div>' +
       '</div>' +
@@ -1919,16 +1991,6 @@ export const ADMIN_SCRIPTS = `
       '</div>' +
       '</div>' +
       '</div>' +
-
-      '<div class="section-head"><span class="section-title">Webhooks</span></div>' +
-      '<div class="card" style="margin-bottom:12px">' +
-      '<form id="newWebhookForm" class="row">' +
-      '<input class="input" id="whName" style="width:160px" placeholder="' + t('Webhook 名称', 'Name') + '" required />' +
-      '<input class="input" id="whUrl" style="flex:1;min-width:220px" placeholder="https://example.com/hooks/rokbot" required />' +
-      '<button type="submit" class="btn">' + t('创建 Webhook', 'Create Webhook') + '</button>' +
-      '</form>' +
-      '</div>' +
-      '<div class="card-flush table-wrap"><table><thead><tr><th>' + t('名称', 'Name') + '</th><th>Target URL</th><th>' + t('启用', 'Enabled') + '</th><th>' + t('最近状态', 'Last Status') + '</th><th></th></tr></thead><tbody>' + (whRows || '<tr><td colspan="5" style="color:var(--text-muted)">' + t('暂无 Webhook', 'No webhooks configured') + '</td></tr>') + '</tbody></table></div>' +
       '</section>'
     );
   }
@@ -2303,6 +2365,172 @@ export const ADMIN_SCRIPTS = `
         if (preset) openQuickConnectModal(preset);
       };
     }
+
+    var oauthStartBtns = document.querySelectorAll('[data-oauth-start]');
+    for (var oa = 0; oa < oauthStartBtns.length; oa++) {
+      oauthStartBtns[oa].onclick = function () {
+        var opid = this.getAttribute('data-oauth-start');
+        var tpl = (state.oauthCatalog || []).find(function (x) { return x.oauthProviderId === opid; });
+        if (tpl) openOAuthOnboardingModal(tpl);
+      };
+    }
+
+    var oauthRefBtns = document.querySelectorAll('[data-oauth-refresh]');
+    for (var orf = 0; orf < oauthRefBtns.length; orf++) {
+      oauthRefBtns[orf].onclick = async function () {
+        var aid = this.getAttribute('data-oauth-refresh');
+        try {
+          await api('/model/oauth/accounts/' + encodeURIComponent(aid) + '/refresh', { method: 'POST', body: '{}' });
+          toast(t('OAuth 令牌已刷新', 'OAuth token refreshed'), 'success');
+          await loadModels();
+          render();
+        } catch (err) { toast(err.message, 'danger'); }
+      };
+    }
+
+    var oauthDiscBtns = document.querySelectorAll('[data-oauth-disconnect]');
+    for (var odc = 0; odc < oauthDiscBtns.length; odc++) {
+      oauthDiscBtns[odc].onclick = async function () {
+        var aid = this.getAttribute('data-oauth-disconnect');
+        try {
+          await api('/model/oauth/accounts/' + encodeURIComponent(aid), { method: 'DELETE' });
+          toast(t('OAuth 账号已断开', 'OAuth account disconnected'), 'info');
+          await loadModels();
+          render();
+        } catch (err) { toast(err.message, 'danger'); }
+      };
+    }
+  }
+
+  function openOAuthOnboardingModal(tpl) {
+    var isCustom = tpl.oauthProviderId === 'custom-oauth';
+    var body =
+      '<div id="oauthWizardWrap">' +
+      '<form id="oauthStartForm">' +
+      '<div class="field-group"><label class="field-label">' + t('服务商显示名称', 'Provider Name') + '</label><input class="input" id="oaProvName" value="' + esc(tpl.displayName) + '" required /></div>' +
+      (isCustom
+        ? '<div class="row"><div class="field-group" style="flex:1"><label class="field-label">' + t('授权流程', 'Flow Type') + '</label><select class="select" id="oaFlowType"><option value="pkce">PKCE (S256)</option><option value="device">Device Code (RFC 8628)</option></select></div>' +
+          '<div class="field-group" style="flex:1"><label class="field-label">' + t('协议格式', 'API Format') + '</label><select class="select" id="oaApiFormat"><option value="openai">openai</option><option value="openai-responses">openai-responses</option><option value="anthropic">anthropic</option></select></div></div>' +
+          '<div class="field-group"><label class="field-label">Base URL</label><input class="input mono" id="oaBaseUrl" placeholder="https://api.example.com/v1" required /></div>' +
+          '<div class="field-group"><label class="field-label">Auth / Device URL</label><input class="input mono" id="oaAuthUrl" placeholder="https://auth.example.com/oauth/authorize" required /></div>' +
+          '<div class="field-group"><label class="field-label">Token URL</label><input class="input mono" id="oaTokenUrl" placeholder="https://auth.example.com/oauth/token" required /></div>' +
+          '<div class="field-group"><label class="field-label">Client ID</label><input class="input mono" id="oaClientId" required /></div>'
+        : '<div class="field-group"><label class="field-label">Client ID (' + t('可选覆盖', 'optional override') + ')</label><input class="input mono" id="oaClientId" placeholder="' + esc(t('使用内置默认值', 'Use default client')) + '" /></div>') +
+      (tpl.supportsClientSecret
+        ? '<div class="field-group"><label class="field-label">Client Secret (' + t('可选', 'optional') + ')</label><input class="input" id="oaClientSecret" type="password" /></div>'
+        : '') +
+      '<div class="row" style="justify-content:flex-end;margin-top:12px"><button type="submit" class="btn">' + t('开始 OAuth 授权', 'Start Authorization') + '</button></div>' +
+      '</form>' +
+      '<div id="oauthPendingBox" class="hidden" style="margin-top:14px;padding-top:12px;border-top:1px solid var(--border-subtle)"></div>' +
+      '</div>';
+
+    var pollTimer = null;
+    var onMsg = null;
+    var stopMonitors = function () {
+      if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+      if (onMsg) { window.removeEventListener('message', onMsg); onMsg = null; }
+    };
+
+    openModal('OAuth: ' + tpl.displayName, body, function (close) {
+      var backdrop = document.getElementById('modalBackdrop');
+      var closeBtn = document.getElementById('modalCloseBtn');
+      var origClose = close;
+      var wrappedClose = function () { stopMonitors(); origClose(); };
+      if (closeBtn) closeBtn.onclick = wrappedClose;
+      if (backdrop) backdrop.onclick = function (e) { if (e.target && e.target.id === 'modalBackdrop') wrappedClose(); };
+
+      document.getElementById('oauthStartForm').onsubmit = async function (e) {
+        e.preventDefault();
+        var payload = {
+          oauthProviderId: tpl.oauthProviderId,
+          providerName: document.getElementById('oaProvName').value.trim(),
+          autoCreateProfiles: true
+        };
+        var cidEl = document.getElementById('oaClientId');
+        if (cidEl && cidEl.value.trim()) payload.clientId = cidEl.value.trim();
+        var csEl = document.getElementById('oaClientSecret');
+        if (csEl && csEl.value.trim()) payload.clientSecret = csEl.value.trim();
+        if (isCustom) {
+          payload.flowType = document.getElementById('oaFlowType').value;
+          payload.apiFormat = document.getElementById('oaApiFormat').value;
+          payload.baseUrl = document.getElementById('oaBaseUrl').value.trim();
+          payload.authUrl = document.getElementById('oaAuthUrl').value.trim();
+          payload.tokenUrl = document.getElementById('oaTokenUrl').value.trim();
+        }
+        try {
+          var res = await api('/model/oauth/start', { method: 'POST', body: JSON.stringify(payload) });
+          var box = document.getElementById('oauthPendingBox');
+          box.classList.remove('hidden');
+          document.getElementById('oauthStartForm').classList.add('hidden');
+          if (res.flow === 'device') {
+            box.innerHTML =
+              '<div style="font-size:13px;margin-bottom:8px">' + t('请在浏览器打开授权页面并输入设备验证码：', 'Open verification URL and enter device code:') + '</div>' +
+              '<div class="row" style="gap:8px;margin-bottom:10px"><div class="otp-display mono" style="font-size:18px;font-weight:700;padding:8px 14px;border:1px solid var(--border);border-radius:10px">' + esc(res.userCode) + '</div><button type="button" class="btn btn-secondary btn-sm" id="oaCopyUserCode">' + t('复制验证码', 'Copy Code') + '</button></div>' +
+              '<div style="margin-bottom:10px"><a class="btn btn-sm" href="' + esc(res.verificationUriComplete || res.verificationUri) + '" target="_blank" rel="noopener">' + t('打开授权页面', 'Open Verification Page') + '</a></div>' +
+              '<div id="oaPollStatus" style="font-size:12px;color:var(--text-secondary)">' + t('等待授权确认中...', 'Polling for authorization...') + '</div>';
+            var cpBtn = document.getElementById('oaCopyUserCode');
+            if (cpBtn) cpBtn.onclick = function () { copyText(res.userCode); };
+          } else {
+            box.innerHTML =
+              '<div style="font-size:13px;margin-bottom:8px">' + t('1. 点击下方链接完成浏览器授权：', '1. Open the authorization link in your browser:') + '</div>' +
+              '<div class="row" style="gap:8px;margin-bottom:12px"><a class="btn btn-sm" href="' + esc(res.authorizeUrl) + '" target="_blank" rel="noopener">' + t('前往授权登录', 'Authorize in Browser') + '</a><button type="button" class="btn btn-secondary btn-sm" id="oaCopyAuthUrl">' + t('复制授权链接', 'Copy Link') + '</button></div>' +
+              '<div style="font-size:12.5px;color:var(--text-secondary);margin-bottom:6px">' + t('2. 若浏览器无法自动回调本地 Host，请粘贴回调 URL 或授权码 (支持 Claude code#state)：', '2. Paste callback URL or authorization code (supports Claude code#state):') + '</div>' +
+              '<form id="oauthCompleteForm">' +
+              '<div class="field-group"><input class="input mono" id="oaManualInput" placeholder="https://.../oauth/callback?code=...&state=... or code#state" required /></div>' +
+              '<div class="row" style="justify-content:space-between"><span id="oaPollStatus" style="font-size:12px;color:var(--text-muted)">' + t('监听回调中...', 'Waiting for callback...') + '</span><button type="submit" class="btn btn-sm">' + t('完成连接', 'Complete OAuth') + '</button></div>' +
+              '</form>';
+            var cpUrlBtn = document.getElementById('oaCopyAuthUrl');
+            if (cpUrlBtn) cpUrlBtn.onclick = function () { copyText(res.authorizeUrl); };
+            document.getElementById('oauthCompleteForm').onsubmit = async function (ev) {
+              ev.preventDefault();
+              var rawVal = document.getElementById('oaManualInput').value.trim();
+              var bodyComplete = { sessionId: res.sessionId };
+              if (rawVal.indexOf('http://') === 0 || rawVal.indexOf('https://') === 0 || rawVal.indexOf('code=') !== -1) {
+                bodyComplete.callbackUrl = rawVal;
+              } else {
+                bodyComplete.code = rawVal;
+              }
+              try {
+                await api('/model/oauth/complete', { method: 'POST', body: JSON.stringify(bodyComplete) });
+                wrappedClose();
+                toast(t('OAuth 接入成功', 'OAuth connected'), 'success');
+                await loadModels();
+                render();
+              } catch (err2) { toast(err2.message, 'danger'); }
+            };
+          }
+
+          onMsg = async function (msgEv) {
+            if (msgEv && msgEv.data && msgEv.data.type === 'rokbot-model-oauth-callback' && msgEv.data.ok) {
+              wrappedClose();
+              toast(t('OAuth 自动回调成功', 'OAuth connected via callback'), 'success');
+              await loadModels();
+              render();
+            }
+          };
+          window.addEventListener('message', onMsg);
+
+          var intervalMs = Math.max(2000, Number(res.intervalSec || 2) * 1000);
+          pollTimer = setInterval(async function () {
+            try {
+              var st = await api('/model/oauth/sessions/' + encodeURIComponent(res.sessionId));
+              if (st.status === 'completed') {
+                wrappedClose();
+                toast(t('OAuth 授权已完成', 'OAuth connected'), 'success');
+                await loadModels();
+                render();
+              } else if (st.status === 'failed' || st.status === 'expired') {
+                stopMonitors();
+                var stEl = document.getElementById('oaPollStatus');
+                if (stEl) stEl.textContent = st.error || st.status;
+              }
+            } catch (pollErr) {
+              // ignore transient poll errors
+            }
+          }, intervalMs);
+        } catch (err) { toast(err.message, 'danger'); }
+      };
+    });
   }
 
   function openQuickConnectModal(preset) {
@@ -2873,6 +3101,77 @@ export const ADMIN_SCRIPTS = `
         render();
       } catch (e) { toast(e.message, 'danger'); }
     };
+
+    var botWhForm = document.getElementById('newBotWebhookForm');
+    if (botWhForm) botWhForm.onsubmit = async function (e) {
+      e.preventDefault();
+      var agentId = this.getAttribute('data-bot-webhook-agent');
+      try {
+        var r = await api('/webhooks', {
+          method: 'POST',
+          body: JSON.stringify({
+            agentId: agentId,
+            name: document.getElementById('botWhName').value.trim(),
+            targetUrl: document.getElementById('botWhUrl').value.trim()
+          })
+        });
+        openModal(t('Bot Webhook 已创建', 'Bot Webhook Created'), '<p style="font-size:13px">' + t('请妥善保存签名 Secret：', 'Save your signing secret:') + '</p><div class="otp-display" style="font-size:14px;letter-spacing:0.04em;width:100%;word-break:break-all">' + esc(r.secret) + '</div>');
+        await loadBots();
+        render();
+      } catch (err) { toast(err.message, 'danger'); }
+    };
+
+    var togWh = document.querySelectorAll('[data-toggle-wh]');
+    for (var tw = 0; tw < togWh.length; tw++) {
+      togWh[tw].onchange = async function () {
+        var wid = this.getAttribute('data-toggle-wh');
+        try {
+          await api('/webhooks/' + encodeURIComponent(wid), { method: 'PATCH', body: JSON.stringify({ enabled: this.checked }) });
+          toast(this.checked ? t('Webhook 已启用', 'Webhook enabled') : t('Webhook 已停用', 'Webhook disabled'), 'success');
+        } catch (e) { toast(e.message, 'danger'); }
+      };
+    }
+
+    var delWh = document.querySelectorAll('[data-del-wh]');
+    for (var dw = 0; dw < delWh.length; dw++) {
+      delWh[dw].onclick = async function () {
+        var wid = this.getAttribute('data-del-wh');
+        try {
+          await api('/webhooks/' + encodeURIComponent(wid), { method: 'DELETE' });
+          toast(t('Webhook 已删除', 'Webhook deleted'), 'success');
+          await loadBots();
+          render();
+        } catch (e) { toast(e.message, 'danger'); }
+      };
+    }
+
+    var testWh = document.querySelectorAll('[data-test-wh]');
+    for (var ti = 0; ti < testWh.length; ti++) {
+      testWh[ti].onclick = async function () {
+        var wid = this.getAttribute('data-test-wh');
+        try {
+          var r = await api('/webhooks/' + encodeURIComponent(wid) + '/test', { method: 'POST', body: '{}' });
+          toast(t('Webhook 测试投递: ', 'Webhook test: ') + (r.ok ? 'OK' : (r.error || 'Done')), r.ok !== false ? 'success' : 'danger');
+        } catch (e) { toast(e.message, 'danger'); }
+      };
+    }
+
+    var logWh = document.querySelectorAll('[data-logs-wh]');
+    for (var li = 0; li < logWh.length; li++) {
+      logWh[li].onclick = async function () {
+        var wid = this.getAttribute('data-logs-wh');
+        try {
+          var r = await api('/webhooks/' + encodeURIComponent(wid) + '/logs');
+          var logs = r.logs || r.deliveries || [];
+          var html = logs.length
+            ? '<table><thead><tr><th>Time</th><th>Status</th><th>Latency</th></tr></thead><tbody>' + logs.map(function (l) {
+                return '<tr><td>' + esc(fmtTime(l.receivedAtMs || l.createdAtMs)) + '</td><td>' + esc(String(l.statusCode || l.status || '-')) + '</td><td>' + esc(String(l.latencyMs || 0)) + 'ms</td></tr>';
+              }).join('') + '</tbody></table>'
+            : '<div style="color:var(--text-muted)">' + t('暂无投递日志', 'No delivery logs yet') + '</div>';
+          openModal(t('Webhook 投递日志', 'Webhook Delivery Logs'), html);
+        } catch (e) { toast(e.message, 'danger'); }
+      };
+    }
   }
 
   function bindDevicesEvents() {
@@ -3107,6 +3406,16 @@ export const ADMIN_SCRIPTS = `
   }
 
   function bindDiagnosticsEvents() {
+    var hotReloadBtn = document.getElementById('diagHotReloadBtn');
+    if (hotReloadBtn) hotReloadBtn.onclick = async function () {
+      try {
+        var res = await api('/reload', { method: 'POST', body: JSON.stringify({ scope: 'all' }) });
+        toast(t('已热重载配置 (PID ', 'Hot-reloaded config (PID ') + (res.pid || '-') + ')', 'success');
+        await loadDiagnostics();
+        render();
+      } catch (e) { toast(e.message, 'danger'); }
+    };
+
     var saveTsBtn = document.getElementById('saveTenantSettingsBtn');
     if (saveTsBtn) saveTsBtn.onclick = async function () {
       var patch = {
@@ -3163,72 +3472,6 @@ export const ADMIN_SCRIPTS = `
         render();
       } catch (e) { toast(e.message, 'danger'); }
     };
-
-    var whForm = document.getElementById('newWebhookForm');
-    if (whForm) whForm.onsubmit = async function (e) {
-      e.preventDefault();
-      try {
-        var r = await api('/webhooks', {
-          method: 'POST',
-          body: JSON.stringify({ name: document.getElementById('whName').value.trim(), targetUrl: document.getElementById('whUrl').value.trim() })
-        });
-        openModal(t('Webhook 已创建', 'Webhook Created'), '<p style="font-size:13px">' + t('请妥善保存签名 Secret：', 'Save your signing secret:') + '</p><div class="otp-display" style="font-size:14px;letter-spacing:0.04em;width:100%;word-break:break-all">' + esc(r.secret) + '</div>');
-        await loadDiagnostics();
-        render();
-      } catch (err) { toast(err.message, 'danger'); }
-    };
-
-    var togWh = document.querySelectorAll('[data-toggle-wh]');
-    for (var tw = 0; tw < togWh.length; tw++) {
-      togWh[tw].onchange = async function () {
-        var wid = this.getAttribute('data-toggle-wh');
-        try {
-          await api('/webhooks/' + encodeURIComponent(wid), { method: 'PATCH', body: JSON.stringify({ enabled: this.checked }) });
-          toast(this.checked ? t('Webhook 已启用', 'Webhook enabled') : t('Webhook 已停用', 'Webhook disabled'), 'success');
-        } catch (e) { toast(e.message, 'danger'); }
-      };
-    }
-
-    var delWh = document.querySelectorAll('[data-del-wh]');
-    for (var dw = 0; dw < delWh.length; dw++) {
-      delWh[dw].onclick = async function () {
-        var wid = this.getAttribute('data-del-wh');
-        try {
-          await api('/webhooks/' + encodeURIComponent(wid), { method: 'DELETE' });
-          toast(t('Webhook 已删除', 'Webhook deleted'), 'success');
-          await loadDiagnostics();
-          render();
-        } catch (e) { toast(e.message, 'danger'); }
-      };
-    }
-
-    var testWh = document.querySelectorAll('[data-test-wh]');
-    for (var i = 0; i < testWh.length; i++) {
-      testWh[i].onclick = async function () {
-        var wid = this.getAttribute('data-test-wh');
-        try {
-          var r = await api('/webhooks/' + encodeURIComponent(wid) + '/test', { method: 'POST', body: '{}' });
-          toast(t('Webhook 测试投递: ', 'Webhook test: ') + (r.ok ? 'OK' : (r.error || 'Done')), r.ok !== false ? 'success' : 'danger');
-        } catch (e) { toast(e.message, 'danger'); }
-      };
-    }
-
-    var logWh = document.querySelectorAll('[data-logs-wh]');
-    for (var j = 0; j < logWh.length; j++) {
-      logWh[j].onclick = async function () {
-        var wid = this.getAttribute('data-logs-wh');
-        try {
-          var r = await api('/webhooks/' + encodeURIComponent(wid) + '/logs');
-          var logs = r.logs || r.deliveries || [];
-          var html = logs.length
-            ? '<table><thead><tr><th>Time</th><th>Status</th><th>Latency</th></tr></thead><tbody>' + logs.map(function (l) {
-                return '<tr><td>' + esc(fmtTime(l.receivedAtMs || l.createdAtMs)) + '</td><td>' + esc(String(l.statusCode || l.status || '-')) + '</td><td>' + esc(String(l.latencyMs || 0)) + 'ms</td></tr>';
-              }).join('') + '</tbody></table>'
-            : '<div style="color:var(--text-muted)">' + t('暂无投递日志', 'No delivery logs yet') + '</div>';
-          openModal(t('Webhook 投递日志', 'Webhook Delivery Logs'), html);
-        } catch (e) { toast(e.message, 'danger'); }
-      };
-    }
   }
 
   applyTheme();

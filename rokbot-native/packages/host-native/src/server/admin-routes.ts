@@ -9,8 +9,9 @@ import type { ConnectorsManager } from '../connectors/manager.js';
 import { handleConnectorRoutes } from '../connectors/routes.js';
 import type { EventBus } from '../events/bus.js';
 import type { CuaRelay } from '../kernel/cua-relay.js';
-import { deliverOutboundWebhook } from '../kernel/kernel.js';
+import { deliverOutboundWebhook, type AgentKernel } from '../kernel/kernel.js';
 import { FREE_MODEL_PRESETS, quickConnectPreset, type QuickConnectBody } from '../kernel/model-presets.js';
+import type { ModelOAuthManager } from '../kernel/oauth-providers.js';
 import type { ModelRouter } from '../kernel/router.js';
 import { isValidCron, type AutomationScheduler } from '../kernel/scheduler.js';
 import type { HostDatabase, UserRole } from '../storage/db.js';
@@ -30,6 +31,7 @@ import { RateLimiter } from '../util/rate-limit.js';
 
 const adminRateLimiter = new RateLimiter();
 import { newToken, uuid } from '../util/ids.js';
+import type { HotReloadResult, HotReloadScope } from './app.js';
 import { clearExternalServiceConfigCache } from './external-services.js';
 import { HOST_VERSION } from './rpc.js';
 
@@ -38,6 +40,9 @@ export interface AdminDeps {
   auth: AuthService;
   bus: EventBus;
   router: ModelRouter;
+  kernel?: AgentKernel;
+  modelOAuth?: ModelOAuthManager;
+  hotReloadConfig?: (scope: HotReloadScope, changedAgentId?: string) => HotReloadResult;
   boxManager: BoxManager;
   scheduler: AutomationScheduler;
   connectors: ConnectorsManager;
@@ -458,7 +463,13 @@ export async function handleAdminApi(
 
   if (sub === '/model' && method === 'PUT') {
     const body = (await readJson(req, 512 * 1024)) as Record<string, unknown>;
-    sendJson(res, 200, deps.router.updateConfig(body, Boolean(body.migrateLegacyRouting)));
+    const updated = deps.router.updateConfig(body, Boolean(body.migrateLegacyRouting));
+    const reloaded = deps.hotReloadConfig?.('models');
+    sendJson(res, 200, {
+      ...updated,
+      pid: reloaded?.pid ?? process.pid,
+      uptimeSec: reloaded?.uptimeSec ?? Math.round(process.uptime()),
+    });
     return true;
   }
 
@@ -485,7 +496,146 @@ export async function handleAdminApi(
 
   if (sub === '/model/reload' && method === 'POST') {
     await readJson(req, 16 * 1024).catch(() => ({}));
-    sendJson(res, 200, deps.router.reloadFromDb());
+    const reloaded = deps.hotReloadConfig?.('models');
+    const modelResp = deps.router.getPublicResponse(true);
+    sendJson(res, 200, {
+      ...modelResp,
+      pid: reloaded?.pid ?? process.pid,
+      uptimeSec: reloaded?.uptimeSec ?? Math.round(process.uptime()),
+    });
+    return true;
+  }
+
+  if (sub === '/reload' && method === 'POST') {
+    const body = (await readJson(req, 16 * 1024).catch(() => ({}))) as Record<string, unknown>;
+    const rawScope = typeof body.scope === 'string' ? body.scope.trim() : 'all';
+    const scope: HotReloadScope =
+      rawScope === 'models' || rawScope === 'api' || rawScope === 'media' || rawScope === 'all'
+        ? rawScope
+        : (() => {
+            throw badRequest(`invalid reload scope: ${rawScope}`);
+          })();
+    const changedAgentId = typeof body.agentId === 'string' && body.agentId.trim() ? body.agentId.trim() : undefined;
+    if (deps.hotReloadConfig) {
+      sendJson(res, 200, deps.hotReloadConfig(scope, changedAgentId));
+    } else {
+      const modelRes = scope === 'models' || scope === 'all' ? deps.router.reloadFromDb(changedAgentId ? { agentId: changedAgentId } : undefined) : undefined;
+      if (scope === 'media' || scope === 'all') clearExternalServiceConfigCache();
+      sendJson(res, 200, {
+        ok: true,
+        pid: process.pid,
+        uptimeSec: Math.round(process.uptime()),
+        scope,
+        ...(modelRes ? { reload: modelRes.reload } : {}),
+      });
+    }
+    return true;
+  }
+
+  /* -------------------------- Model OAuth Routes -------------------------- */
+  if (sub === '/model/oauth/catalog' && method === 'GET') {
+    if (!deps.modelOAuth) throw notFound('model OAuth manager unavailable');
+    sendJson(res, 200, { ok: true, ...deps.modelOAuth.listCatalog() });
+    return true;
+  }
+
+  if (sub === '/model/oauth/accounts' && method === 'GET') {
+    if (!deps.modelOAuth) throw notFound('model OAuth manager unavailable');
+    sendJson(res, 200, { ok: true, accounts: deps.modelOAuth.listAccounts() });
+    return true;
+  }
+
+  if (sub === '/model/oauth/start' && method === 'POST') {
+    if (!deps.modelOAuth) throw notFound('model OAuth manager unavailable');
+    const body = (await readJson(req, 64 * 1024)) as Record<string, unknown>;
+    const oauthProviderId = typeof body.oauthProviderId === 'string' ? body.oauthProviderId.trim() : '';
+    if (!oauthProviderId) throw badRequest('oauthProviderId is required');
+    const origin = deps.origin ?? `${url.protocol}//${url.host}`;
+    const result = await deps.modelOAuth.startSession({
+      oauthProviderId,
+      adminUserId: auth.user.id,
+      origin,
+      providerId: typeof body.providerId === 'string' ? body.providerId : undefined,
+      providerName: typeof body.providerName === 'string' ? body.providerName : undefined,
+      baseUrl: typeof body.baseUrl === 'string' ? body.baseUrl : undefined,
+      apiFormat: typeof body.apiFormat === 'string' ? body.apiFormat : undefined,
+      clientId: typeof body.clientId === 'string' ? body.clientId : undefined,
+      clientSecret: typeof body.clientSecret === 'string' ? body.clientSecret : undefined,
+      authUrl: typeof body.authUrl === 'string' ? body.authUrl : undefined,
+      tokenUrl: typeof body.tokenUrl === 'string' ? body.tokenUrl : undefined,
+      exchangeUrl: typeof body.exchangeUrl === 'string' ? body.exchangeUrl : undefined,
+      flowType: body.flowType === 'device' || body.flowType === 'pkce' ? body.flowType : undefined,
+      scopes: Array.isArray(body.scopes) ? body.scopes.map(String) : undefined,
+      redirectUri: typeof body.redirectUri === 'string' ? body.redirectUri : undefined,
+      autoCreateProfiles: typeof body.autoCreateProfiles === 'boolean' ? body.autoCreateProfiles : undefined,
+      models: Array.isArray(body.models) ? body.models.map(String) : undefined,
+    });
+    sendJson(res, 200, result);
+    return true;
+  }
+
+  const oauthSessMatch = /^\/model\/oauth\/sessions\/([^/]+)$/.exec(sub);
+  if (oauthSessMatch && method === 'GET') {
+    if (!deps.modelOAuth) throw notFound('model OAuth manager unavailable');
+    const sessionId = decodeURIComponent(oauthSessMatch[1]!);
+    const statusRes = await deps.modelOAuth.getSessionStatus(sessionId);
+    if (statusRes.newlyCompleted) {
+      deps.hotReloadConfig?.('models');
+    }
+    sendJson(res, 200, statusRes);
+    return true;
+  }
+
+  if (sub === '/model/oauth/complete' && method === 'POST') {
+    if (!deps.modelOAuth) throw notFound('model OAuth manager unavailable');
+    const body = (await readJson(req, 64 * 1024)) as Record<string, unknown>;
+    const result = await deps.modelOAuth.completeCallbackOrManual({
+      sessionId: typeof body.sessionId === 'string' ? body.sessionId : undefined,
+      state: typeof body.state === 'string' ? body.state : undefined,
+      code: typeof body.code === 'string' ? body.code : undefined,
+      callbackUrl: typeof body.callbackUrl === 'string' ? body.callbackUrl : undefined,
+      token: typeof body.token === 'string' ? body.token : undefined,
+      accountLabel: typeof body.accountLabel === 'string' ? body.accountLabel : undefined,
+      adminUserId: auth.user.id,
+      models: Array.isArray(body.models) ? body.models.map(String) : undefined,
+    });
+    const reloaded = deps.hotReloadConfig?.('models');
+    sendJson(res, 200, {
+      ...result,
+      pid: reloaded?.pid ?? process.pid,
+      uptimeSec: reloaded?.uptimeSec ?? Math.round(process.uptime()),
+    });
+    return true;
+  }
+
+  const oauthRefreshMatch = /^\/model\/oauth\/accounts\/([^/]+)\/refresh$/.exec(sub);
+  if (oauthRefreshMatch && method === 'POST') {
+    if (!deps.modelOAuth) throw notFound('model OAuth manager unavailable');
+    await readJson(req, 16 * 1024).catch(() => ({}));
+    const accountId = decodeURIComponent(oauthRefreshMatch[1]!);
+    const account = await deps.modelOAuth.refreshAccount(accountId);
+    const reloaded = deps.hotReloadConfig?.('models');
+    sendJson(res, 200, {
+      ok: true,
+      account,
+      pid: reloaded?.pid ?? process.pid,
+      uptimeSec: reloaded?.uptimeSec ?? Math.round(process.uptime()),
+    });
+    return true;
+  }
+
+  const oauthDelMatch = /^\/model\/oauth\/accounts\/([^/]+)$/.exec(sub);
+  if (oauthDelMatch && method === 'DELETE') {
+    if (!deps.modelOAuth) throw notFound('model OAuth manager unavailable');
+    const accountId = decodeURIComponent(oauthDelMatch[1]!);
+    const removeProvider = url.searchParams.get('removeProvider') === '1' || url.searchParams.get('removeProvider') === 'true';
+    const result = deps.modelOAuth.deleteAccount(accountId, removeProvider);
+    const reloaded = deps.hotReloadConfig?.('models');
+    sendJson(res, 200, {
+      ...result,
+      pid: reloaded?.pid ?? process.pid,
+      uptimeSec: reloaded?.uptimeSec ?? Math.round(process.uptime()),
+    });
     return true;
   }
 
@@ -522,8 +672,13 @@ export async function handleAdminApi(
   if (sub === '/models/quick-connect' && method === 'POST') {
     const body = (await readJson(req, 64 * 1024)) as QuickConnectBody;
     const result = quickConnectPreset(deps.db, body);
-    deps.router.reloadFromDb();
-    sendJson(res, 200, result);
+    const reloaded = deps.hotReloadConfig?.('models');
+    if (!reloaded) deps.router.reloadFromDb();
+    sendJson(res, 200, {
+      ...result,
+      pid: reloaded?.pid ?? process.pid,
+      uptimeSec: reloaded?.uptimeSec ?? Math.round(process.uptime()),
+    });
     return true;
   }
 
@@ -861,7 +1016,7 @@ export async function handleAdminApi(
     return true;
   }
 
-  if (sub === '/media-config' && (method === 'GET' || method === 'PUT')) {
+  if (sub === '/media-config' && (method === 'GET' || method === 'PUT' || method === 'POST')) {
     const defaultMedia = {
       realtimeVoice: { enabled: true, url: '', apiKey: '', model: 'gpt-4o-realtime-preview', voice: 'alloy' },
       stt: { provider: 'host-native', model: 'whisper-1', language: 'auto' },
@@ -918,9 +1073,15 @@ export async function handleAdminApi(
         obj.tts = ttsObj;
       });
     }
-    clearExternalServiceConfigCache();
+    const reloaded = deps.hotReloadConfig?.('media');
+    if (!reloaded) clearExternalServiceConfigCache();
 
-    sendJson(res, 200, { ok: true, config: next });
+    sendJson(res, 200, {
+      ok: true,
+      config: next,
+      pid: reloaded?.pid ?? process.pid,
+      uptimeSec: reloaded?.uptimeSec ?? Math.round(process.uptime()),
+    });
     return true;
   }
 
@@ -1127,6 +1288,8 @@ export async function handleAdminApi(
       const mr = sections.modelRouting as Record<string, unknown>;
       if (mr.version === 1 && Array.isArray(mr.providers) && mr.providers.length > 0 && Array.isArray(mr.profiles) && mr.profiles.length > 0) {
         deps.router.updateConfig(mr, false);
+        deps.modelOAuth?.syncMissingAccountsInModelConfig();
+        deps.hotReloadConfig?.('models');
         restored.modelRouting = 1;
       }
     }
@@ -1473,6 +1636,7 @@ export async function handleAdminApi(
       ok: true,
       hostVersion: HOST_VERSION,
       nodeVersion: process.version,
+      pid: process.pid,
       uptimeSec: Math.round(process.uptime()),
       users: deps.db.countUsers(),
       activeDevices: deps.db.countActiveDevices(),
@@ -1489,6 +1653,7 @@ export async function handleAdminApi(
     const patch = (await readJson(req, 128 * 1024)) as Record<string, unknown>;
     const { settings, fields } = deps.db.setHostSettings(auth.user.id, 'admin', patch);
     deps.bus.publish('host-settings', { fields });
+    deps.hotReloadConfig?.('api');
     sendJson(res, 200, settings);
     return true;
   }

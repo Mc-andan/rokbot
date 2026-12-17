@@ -9,6 +9,22 @@ describe('deep-link parser', () => {
       agentId: 'bot_42',
     });
 
+    expect(parseDeepLink('rokbot://agent/bot_99')).toEqual({
+      kind: 'agent',
+      agentId: 'bot_99',
+    });
+
+    expect(parseDeepLink('rokbot://chat/bot_77')).toEqual({
+      kind: 'agent',
+      agentId: 'bot_77',
+    });
+
+    expect(parseDeepLink('rokbot://settings/models?tab=oauth')).toEqual({
+      kind: 'settings',
+      anchor: 'models',
+      query: { tab: 'oauth' },
+    });
+
     expect(parseDeepLink('rokbot-local://settings/usage-and-billing?period=7d')).toEqual({
       kind: 'settings',
       anchor: 'usage',
@@ -46,6 +62,7 @@ describe('deep-link parser', () => {
     expect(findDeepLinkInArgv(['RokBot.exe', '--flag', 'rokbot-local://agent/main'])).toBe(
       'rokbot-local://agent/main',
     );
+    expect(findDeepLinkInArgv(['RokBot', 'rokbot://agent/alpha'])).toBe('rokbot://agent/alpha');
     expect(findDeepLinkInArgv(['RokBot.exe', '--headless-smoke'])).toBeNull();
   });
 });

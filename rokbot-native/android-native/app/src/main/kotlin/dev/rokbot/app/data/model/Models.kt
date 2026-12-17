@@ -1084,7 +1084,13 @@ data class ModelProviderInfo(
     val name: String = "",
     val apiFormat: String = "openai",
     val baseUrl: String = "",
-    val hasApiKey: Boolean = false
+    val hasApiKey: Boolean = false,
+    val authType: String? = null,
+    val oauthProviderId: String? = null,
+    val oauthAccountId: String? = null,
+    val accountLabel: String? = null,
+    val oauthStatus: String? = null,
+    val oauthExpiresAtMs: Long? = null
 )
 
 @Serializable
@@ -1093,7 +1099,9 @@ data class ModelProfileInfo(
     val name: String = "",
     val providerId: String = "",
     val model: String = "",
-    val contextWindowTokens: Int = 128000
+    val contextWindowTokens: Int = 128000,
+    val summaryThresholdTokens: Int? = null,
+    val efforts: List<String> = emptyList()
 )
 
 @Serializable
@@ -1130,6 +1138,46 @@ data class ModelGetResponse(
     val configured: Boolean = false,
     val needsModel: Boolean = false,
     val canConfigureModel: Boolean = false
+)
+
+@Serializable
+data class ModelSummaryProfile(
+    val id: String = "",
+    val name: String = "",
+    val providerId: String = "",
+    val providerName: String = "",
+    val model: String = "",
+    val authType: String = "api-key",
+    val efforts: List<String> = emptyList(),
+    val contextWindowTokens: Int? = null,
+    val summaryThresholdTokens: Int? = null
+)
+
+@Serializable
+data class ModelSummaryResponse(
+    val ok: Boolean = true,
+    val revision: String = "0",
+    val defaultRoute: RouteInfo? = null,
+    val botRoutes: Map<String, RouteInfo> = emptyMap(),
+    val profiles: List<ModelSummaryProfile> = emptyList(),
+    val canEditDefaultRoute: Boolean = false
+)
+
+@Serializable
+data class SetBotModelRouteResponse(
+    val ok: Boolean = true,
+    val agentId: String = "",
+    val applied: String = "immediate",
+    val wasBusy: Boolean = false,
+    val route: RouteInfo? = null,
+    val revision: String = ""
+)
+
+@Serializable
+data class SetDefaultModelRouteResponse(
+    val ok: Boolean = true,
+    val defaultRoute: RouteInfo? = null,
+    val revision: String = ""
 )
 
 @Serializable

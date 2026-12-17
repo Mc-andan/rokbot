@@ -116,7 +116,8 @@ export function buildTrayMenuTemplate(
     },
     { type: 'separator' },
     {
-      label: 'CUA Emergency Stop (⌘⇧.)',
+      label: 'CUA Emergency Stop',
+      accelerator: 'CmdOrCtrl+Shift+.',
       click: () => {
         if (deps.onCuaEmergencyStop) deps.onCuaEmergencyStop();
         else deps.onMenuCommand('cua-emergency-stop');

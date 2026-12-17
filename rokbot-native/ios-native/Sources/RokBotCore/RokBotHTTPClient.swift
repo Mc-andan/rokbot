@@ -947,6 +947,59 @@ public actor RokBotHTTPClient {
 
     public func getLocalStatus() async throws -> JSONValue { try await getJSON("/local/status") }
 
+    public func getModelSummary() async throws -> ModelSummaryResponse {
+        let json = try await getJSON("/local/model/summary")
+        return ModelSummaryResponse(json: json)
+    }
+
+    public func setBotModelRoute(
+        agentId: String,
+        profileId: String?,
+        effort: String? = nil
+    ) async throws -> SetBotModelRouteResult {
+        var body: [String: JSONValue] = [:]
+        if let profileId, !profileId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            body["profileId"] = .string(profileId)
+        } else {
+            body["profileId"] = .null
+        }
+        if let effort, !effort.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            body["effort"] = .string(effort)
+        }
+        let json = try await sendJSON(
+            "POST",
+            path: "/local/agents/\(urlEscaped(agentId))/model",
+            body: .object(body)
+        )
+        return SetBotModelRouteResult(json: json, fallbackAgentId: agentId)
+    }
+
+    public func setDefaultModelRoute(
+        profileId: String?,
+        effort: String? = nil
+    ) async throws -> SetDefaultModelRouteResult {
+        var body: [String: JSONValue] = [:]
+        if let profileId, !profileId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            body["profileId"] = .string(profileId)
+        } else {
+            body["profileId"] = .null
+        }
+        if let effort, !effort.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            body["effort"] = .string(effort)
+        }
+        let json = try await sendJSON(
+            "POST",
+            path: "/local/model/default-route",
+            body: .object(body),
+            includeAdmin: true
+        )
+        return SetDefaultModelRouteResult(json: json)
+    }
+
+    public func forceModelReload() async throws -> JSONValue {
+        try await sendJSON("POST", path: "/local/model/reload/force", body: .object([:]), includeAdmin: true)
+    }
+
     public func getModelConfig() async throws -> JSONValue { try await getJSON("/local/model", includeAdmin: true) }
     public func putModelConfig(_ config: JSONValue) async throws -> JSONValue { try await sendJSON("PUT", path: "/local/model", body: config, includeAdmin: true) }
     public func fetchModelCatalog(providerId: String? = nil) async throws -> JSONValue {

@@ -99,6 +99,8 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
 
   const [menuOpen, setMenuOpen] = useState(false);
   const [capsuleOpen, setCapsuleOpen] = useState(false);
+  const menuContainerRef = useRef<HTMLDivElement>(null);
+  const capsuleContainerRef = useRef<HTMLDivElement>(null);
   const [dragDropActive, setDragDropActive] = useState(false);
   const dragDepthRef = useRef(0);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
@@ -139,6 +141,46 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
       window.removeEventListener('offline', onOffline);
     };
   }, []);
+
+  useEffect(() => {
+    if (!menuOpen && !capsuleOpen && !confirmDeleteOpen && !confirmFreshOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (menuOpen && menuContainerRef.current && !menuContainerRef.current.contains(target)) {
+        setMenuOpen(false);
+      }
+      if (capsuleOpen && capsuleContainerRef.current && !capsuleContainerRef.current.contains(target)) {
+        setCapsuleOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (confirmDeleteOpen) {
+        e.stopPropagation();
+        setConfirmDeleteOpen(false);
+        return;
+      }
+      if (confirmFreshOpen) {
+        e.stopPropagation();
+        setConfirmFreshOpen(false);
+        return;
+      }
+      if (menuOpen) {
+        e.stopPropagation();
+        setMenuOpen(false);
+      }
+      if (capsuleOpen) {
+        e.stopPropagation();
+        setCapsuleOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [menuOpen, capsuleOpen, confirmDeleteOpen, confirmFreshOpen]);
 
   useEffect(() => {
     if (selectedAgentId) {
@@ -607,10 +649,11 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
 
             {/* Floating Task Progress Capsule: strictly gated to real background/scheduled tasks (activeBackgroundTasks > 0) */}
             {activeBackgroundTasks > 0 && (
-              <div className="relative hidden sm:block">
+              <div ref={capsuleContainerRef} className="relative hidden sm:block">
                 <button
                   type="button"
                   data-testid="chat-task-capsule"
+                  aria-expanded={capsuleOpen}
                   onClick={() => setCapsuleOpen((o) => !o)}
                   className="h-9 px-3 rounded-full rok-header-pill flex items-center gap-2 text-[12px] hover:bg-[var(--rok-bg-card)] transition cursor-pointer max-w-[230px]"
                 >
@@ -631,7 +674,7 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
                 {capsuleOpen && (
                   <div
                     data-testid="chat-task-capsule-popover"
-                    className="absolute left-0 top-11 w-72 bg-[var(--rok-bg-card)] border border-[var(--rok-border)] rounded-[18px] shadow-xl p-3.5 z-40 space-y-2.5"
+                    className="rok-pop-glass rok-pop-spring absolute left-0 top-11 w-72 rounded-[18px] shadow-[var(--rok-shadow-popover)] p-3.5 z-40 space-y-2.5"
                   >
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-xs font-bold flex items-center gap-1.5">
@@ -676,7 +719,7 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
             )}
           </div>
 
-          <div className="flex items-center justify-end gap-1 shrink-0 relative pointer-events-auto">
+          <div ref={menuContainerRef} className="flex items-center justify-end gap-1 shrink-0 relative pointer-events-auto">
             {voiceCallAgentId && voiceCallAgentId !== agent.id && (
               <HiddenCallButton className="mr-1" />
             )}
@@ -767,7 +810,9 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
 
             {menuOpen && (
               <div
-                className="absolute right-0 top-10 w-48 bg-[var(--rok-bg-card)] border border-[var(--rok-border)] rounded-[14px] shadow-xl py-1.5 z-40 text-[13.5px]"
+                data-testid="chat-more-menu"
+                className="rok-pop-glass rok-pop-spring absolute right-0 top-10 w-48 rounded-[16px] shadow-[var(--rok-shadow-popover)] py-1.5 z-40 text-[13.5px]"
+                style={{ '--rok-pop-origin': '100% 0%' } as React.CSSProperties}
                 onMouseLeave={() => setMenuOpen(false)}
               >
                 <button
@@ -918,7 +963,7 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
       {showConnectionBanner && (
         <div
           data-testid="chat-connection-banner"
-          className={`${findOpen ? 'mt-2' : 'mt-[56px]'} mx-auto w-[calc(100%-32px)] sm:w-[calc(100%-48px)] max-w-[752px] px-3 py-2 rounded-[14px] bg-[var(--rok-warning)]/12 border border-[var(--rok-warning)]/35 text-[var(--rok-text-primary)] flex items-center justify-between gap-2 text-[12.5px] shrink-0 z-10`}
+          className={`rok-spring-sheet ${findOpen ? 'mt-2' : 'mt-[56px]'} mx-auto w-[calc(100%-32px)] sm:w-[calc(100%-48px)] max-w-[752px] px-3 py-2 rounded-[14px] bg-[var(--rok-warning)]/12 border border-[var(--rok-warning)]/35 text-[var(--rok-text-primary)] flex items-center justify-between gap-2 text-[12.5px] shrink-0 z-10`}
         >
           <div className="flex items-center gap-2 min-w-0">
             <WifiOff className="w-4 h-4 text-[var(--rok-warning)] shrink-0" />
@@ -945,7 +990,7 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
       {ttsStatus !== 'idle' && (
         <div
           data-testid="tts-mini-bar"
-          className={`${findOpen || showConnectionBanner ? 'mt-2' : 'mt-[56px]'} mx-auto w-[calc(100%-32px)] sm:w-[calc(100%-48px)] max-w-[752px] px-3 py-1.5 rounded-full bg-[var(--rok-bg-card)] border border-[var(--rok-glass-stroke)] shadow-sm flex items-center justify-between gap-2.5 text-[12.5px] shrink-0 z-10`}
+          className={`rok-spring-sheet ${findOpen || showConnectionBanner ? 'mt-2' : 'mt-[56px]'} mx-auto w-[calc(100%-32px)] sm:w-[calc(100%-48px)] max-w-[752px] px-3 py-1.5 rounded-full bg-[var(--rok-bg-card)] border border-[var(--rok-glass-stroke)] shadow-sm flex items-center justify-between gap-2.5 text-[12.5px] shrink-0 z-10`}
         >
           <div className="flex items-center gap-2 min-w-0">
             {ttsStatus === 'loading' ? (
@@ -1126,11 +1171,11 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
       {/* Delete selected confirmation */}
       {confirmDeleteOpen && (
         <div
-          className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4"
+          className="rok-modal-backdrop fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4"
           onClick={() => setConfirmDeleteOpen(false)}
         >
           <div
-            className="w-full max-w-sm bg-[var(--rok-bg-card)] border border-[var(--rok-border)] rounded-[20px] p-5 space-y-4"
+            className="rok-modal-pop w-full max-w-sm bg-[var(--rok-bg-card)] border border-[var(--rok-border)] rounded-[20px] p-5 space-y-4 shadow-[var(--rok-shadow-floating)]"
             onClick={(e) => e.stopPropagation()}
           >
             <h3 className="text-[17px] font-semibold">
@@ -1174,11 +1219,11 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
       {/* Start fresh confirmation */}
       {confirmFreshOpen && (
         <div
-          className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4"
+          className="rok-modal-backdrop fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4"
           onClick={() => setConfirmFreshOpen(false)}
         >
           <div
-            className="w-full max-w-sm bg-[var(--rok-bg-card)] border border-[var(--rok-border)] rounded-[20px] p-5 space-y-4"
+            className="rok-modal-pop w-full max-w-sm bg-[var(--rok-bg-card)] border border-[var(--rok-border)] rounded-[20px] p-5 space-y-4 shadow-[var(--rok-shadow-floating)]"
             onClick={(e) => e.stopPropagation()}
           >
             <h3 className="text-[17px] font-semibold">

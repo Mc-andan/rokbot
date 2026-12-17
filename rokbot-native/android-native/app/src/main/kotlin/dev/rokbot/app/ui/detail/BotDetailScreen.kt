@@ -34,10 +34,16 @@ import dev.rokbot.app.data.model.AutomationItem
 import dev.rokbot.app.data.model.ContextInspectionResponse
 import dev.rokbot.app.data.model.ForeverBoxStatus
 import dev.rokbot.app.data.model.ModelGetResponse
+import dev.rokbot.app.data.model.ModelSummaryResponse
 import dev.rokbot.app.data.model.SkillItem
 import dev.rokbot.app.data.model.SkillRevision
 import dev.rokbot.app.data.repo.ChatRepository
 import dev.rokbot.app.ui.chat.LocalVoiceCallController
+import dev.rokbot.app.ui.chat.QuickModelSwitcherSheet
+import dev.rokbot.app.ui.chat.formatEffortLabel
+import dev.rokbot.app.ui.chat.formatModelSwitchNotice
+import dev.rokbot.app.ui.chat.resolveEffectiveBotModelState
+import dev.rokbot.app.ui.chat.resolveEffortForProfileSwitch
 import dev.rokbot.app.ui.components.*
 import dev.rokbot.app.ui.plugins.PluginSlotHost
 import dev.rokbot.app.ui.theme.LocalIsChinese
@@ -133,7 +139,8 @@ fun BotDetailScreen(
 
     var boxStatus by remember { mutableStateOf<ForeverBoxStatus?>(null) }
     var contextInfo by remember { mutableStateOf<ContextInspectionResponse?>(null) }
-    var modelConfig by remember { mutableStateOf<ModelGetResponse?>(null) }
+    var modelSummaryError by remember { mutableStateOf<String?>(null) }
+    var switchingModel by remember { mutableStateOf(false) }
     var automations by remember { mutableStateOf<List<AutomationItem>>(emptyList()) }
     var skills by remember { mutableStateOf<List<SkillItem>>(emptyList()) }
 
@@ -170,7 +177,7 @@ fun BotDetailScreen(
     LaunchedEffect(agentId) {
         if (!agent.isGroup) {
             launch { boxStatus = runCatching { repository.api.getForeverBoxStatus(agentId) }.getOrNull() }
-            launch { modelConfig = runCatching { repository.api.getModelConfig() }.getOrNull() }
+            launch { repository.refreshModelSummary() }
         }
         launch { contextInfo = runCatching { repository.api.getContextInspection(agentId) }.getOrNull() }
         launch { automations = runCatching { repository.api.getAgentAutomations(agentId) }.getOrDefault(emptyList()) }
@@ -401,12 +408,22 @@ fun BotDetailScreen(
             SectionLabel(tr("模型与状态", "Model & Status"))
             InsetGroup {
                 if (!agent.isGroup) {
-                    val botOverride = modelConfig?.config?.botRoutes?.get(agentId)
-                    val route = botOverride ?: modelConfig?.config?.defaultRoute
-                    val profileName = modelConfig?.config?.profiles?.find { it.id == route?.profileId }?.name
+                    val effectiveModel = remember(agentId, homeState.modelSummary, isZh) {
+                        resolveEffectiveBotModelState(
+                            agentId = agentId,
+                            isGroup = false,
+                            summary = homeState.modelSummary,
+                            isZh = isZh
+                        )
+                    }
+                    val effortSuffix = if (effectiveModel.activeEffort != "default") {
+                        " · ${formatEffortLabel(effectiveModel.activeEffort, isZh)}"
+                    } else ""
                     val modelSubtitle = when {
-                        botOverride != null && profileName != null -> profileName
-                        profileName != null -> tr("跟随默认 ($profileName)", "Follow default ($profileName)")
+                        effectiveModel.isOverridden && effectiveModel.activeProfile != null ->
+                            "${effectiveModel.displayLabel}$effortSuffix"
+                        effectiveModel.defaultProfile != null ->
+                            tr("跟随默认 (${effectiveModel.displayLabel}$effortSuffix)", "Follow default (${effectiveModel.displayLabel}$effortSuffix)")
                         else -> tr("跟随默认", "Follow default")
                     }
                     InsetNavRow(
@@ -891,29 +908,68 @@ fun BotDetailScreen(
     }
 
     if (showModelRouteSheet) {
-        BotModelRouteSheet(
+        val effectiveModel = resolveEffectiveBotModelState(
             agentId = agentId,
-            modelConfig = modelConfig,
-            onSelectRoute = { profileId ->
+            isGroup = agent.isGroup,
+            summary = homeState.modelSummary,
+            isZh = isZh
+        )
+        QuickModelSwitcherSheet(
+            agentName = agent.name.ifBlank { agent.id },
+            summary = homeState.modelSummary,
+            state = effectiveModel,
+            isBusy = switchingModel,
+            errorMessage = modelSummaryError,
+            onSelectProfile = { profileId, effort ->
+                if (switchingModel) return@QuickModelSwitcherSheet
+                switchingModel = true
+                modelSummaryError = null
                 scope.launch {
-                    val result = runCatching { repository.api.setBotModelRoute(agentId, profileId) }
-                    if (result.getOrDefault(false)) {
-                        modelConfig = runCatching { repository.api.getModelConfig() }.getOrNull() ?: modelConfig
-                        val name = modelConfig?.config?.profiles?.find { it.id == profileId }?.name
-                        if (profileId == null) ok("已改为跟随全局默认模型", "Now following global default")
-                        else ok("模型已切换为 ${name ?: profileId}", "Model set to ${name ?: profileId}")
-                    } else {
-                        fail(result.exceptionOrNull(), "模型切换失败（需管理员或受信任设备）", "Couldn't change model (requires admin trust)")
+                    val res = repository.switchBotModelRoute(agentId, profileId, effort)
+                    switchingModel = false
+                    res.onSuccess { resp ->
+                        val targetName = homeState.modelSummary?.profiles
+                            ?.firstOrNull { it.id == profileId }
+                            ?.let { it.name.ifBlank { it.model } }
+                        val msg = formatModelSwitchNotice(resp, targetName, isZh)
+                        haptics.confirm()
+                        context.detailToast(msg)
+                        showModelRouteSheet = false
+                    }.onFailure { err ->
+                        haptics.reject()
+                        modelSummaryError = err.detailMessage(
+                            if (isZh) "模型切换失败" else "Couldn't change model"
+                        )
                     }
-                    showModelRouteSheet = false
                 }
             },
-            onOpenGlobalModels = {
-                showModelRouteSheet = false
-                runCatching { NativeActivityLauncher.launchModels(context) }
-                    .onFailure { fail(it, "无法打开模型设置", "Couldn't open model settings") }
+            onSelectEffort = { effort ->
+                val currentProfileId = effectiveModel.activeProfile?.id ?: return@QuickModelSwitcherSheet
+                if (switchingModel) return@QuickModelSwitcherSheet
+                switchingModel = true
+                modelSummaryError = null
+                scope.launch {
+                    val res = repository.switchBotModelRoute(agentId, currentProfileId, effort)
+                    switchingModel = false
+                    res.onSuccess { resp ->
+                        val msg = formatModelSwitchNotice(resp, effectiveModel.displayLabel, isZh)
+                        haptics.confirm()
+                        context.detailToast(msg)
+                    }.onFailure { err ->
+                        haptics.reject()
+                        modelSummaryError = err.detailMessage(
+                            if (isZh) "推理强度切换失败" else "Couldn't change reasoning effort"
+                        )
+                    }
+                }
             },
-            onDismiss = { showModelRouteSheet = false }
+            onRefresh = {
+                scope.launch { repository.refreshModelSummary() }
+            },
+            onDismiss = {
+                modelSummaryError = null
+                showModelRouteSheet = false
+            }
         )
     }
 
@@ -1631,67 +1687,4 @@ private fun SkillsManagementSheet(
     }
 }
 
-@Composable
-private fun BotModelRouteSheet(
-    agentId: String,
-    modelConfig: ModelGetResponse?,
-    onSelectRoute: (String?) -> Unit,
-    onOpenGlobalModels: () -> Unit,
-    onDismiss: () -> Unit
-) {
-    val colors = RokBotPalette
-    val cfg = modelConfig?.config
-    val currentBotRoute = cfg?.botRoutes?.get(agentId)?.profileId
-    val profiles = cfg?.profiles.orEmpty()
-
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        containerColor = colors.bgHeader,
-        shape = SquircleSheetShape()
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(max = 600.dp)
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Text(tr("当前 Bot 模型路由", "Model Route for This Bot"), color = colors.textPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-            if (modelConfig == null) {
-                Text(
-                    tr("无法读取模型配置，请检查 Host 连接后重试。", "Couldn't load model config — check the Host connection and retry."),
-                    color = colors.textMuted,
-                    fontSize = 13.sp
-                )
-            }
-            InsetGroup {
-                InsetNavRow(
-                    title = tr("跟随全局默认", "Follow Global Default"),
-                    subtitle = profiles.find { it.id == cfg?.defaultRoute?.profileId }?.let { "${it.name} · ${it.model}" },
-                    trailingIcon = if (currentBotRoute == null) Icons.Rounded.Check else null,
-                    onClick = { onSelectRoute(null) }
-                )
-                profiles.forEach { profile ->
-                    InsetDivider()
-                    InsetNavRow(
-                        title = profile.name,
-                        subtitle = "${profile.providerId} · ${profile.model}",
-                        trailingIcon = if (currentBotRoute == profile.id) Icons.Rounded.Check else null,
-                        onClick = { onSelectRoute(profile.id) }
-                    )
-                }
-            }
-            OutlinedButton(
-                onClick = onOpenGlobalModels,
-                shape = RoundedCornerShape(RokBotRadius.pill),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Icon(Icons.Rounded.Settings, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(6.dp))
-                Text(tr("打开全局模型与 API 配置", "Open Global Model Settings"))
-            }
-            Spacer(Modifier.height(20.dp))
-        }
-    }
-}
+// BotModelRouteSheet replaced by unified QuickModelSwitcherSheet in ui/chat/QuickModelSwitcher.kt

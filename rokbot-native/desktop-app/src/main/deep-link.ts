@@ -94,7 +94,7 @@ export function parseDeepLink(raw: string): DesktopDeepLink | null {
   }
 
   const scheme = parsed.protocol.toLowerCase();
-  if (scheme === 'rokbot-local:') {
+  if (scheme === 'rokbot-local:' || scheme === 'rokbot:') {
     const connect = parseConnectUrl(parsed);
     if (connect) return connect;
   }
@@ -110,8 +110,8 @@ export function parseDeepLink(raw: string): DesktopDeepLink | null {
     return null;
   }
 
-  if (scheme === 'rokbot-local:') {
-    if (host === 'agent' && segments.length >= 1) {
+  if (scheme === 'rokbot-local:' || scheme === 'rokbot:') {
+    if ((host === 'agent' || host === 'chat' || host === 'bot') && segments.length >= 1) {
       const agentId = segments[0] ?? '';
       if (!VALID_AGENT_ID.test(agentId)) return null;
       return { kind: 'agent', agentId };
@@ -122,10 +122,9 @@ export function parseDeepLink(raw: string): DesktopDeepLink | null {
       const query = parseQuery(parsed);
       return { kind: 'settings', anchor, query };
     }
-    return null;
   }
 
-  if (scheme === 'grokbot:' || scheme === 'sand:') {
+  if (scheme === 'rokbot:' || scheme === 'grokbot:' || scheme === 'sand:') {
     if (host === 'app' && segments[0] === 'v1' && segments[1] === 'settings') {
       const query = parseQuery(parsed);
       const rawAnchor = (query.id ?? 'general').toLowerCase();
@@ -145,7 +144,7 @@ export function parseDeepLink(raw: string): DesktopDeepLink | null {
 export function findDeepLinkInArgv(argv: readonly string[]): string | null {
   for (const arg of argv) {
     if (typeof arg !== 'string') continue;
-    if (/^(rokbot-local|grokbot|sand):\/\//i.test(arg.trim())) {
+    if (/^(rokbot-local|rokbot|grokbot|sand):\/\//i.test(arg.trim())) {
       return arg.trim();
     }
   }

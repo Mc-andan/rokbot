@@ -84,7 +84,8 @@ data class HomeUiState(
     val pluginRuntime: PluginRuntimeResponse? = null,
     val onboardingCompleted: Boolean = true,
     val mainAgentId: String? = null,
-    val trays: List<TrayItem> = emptyList()
+    val trays: List<TrayItem> = emptyList(),
+    val modelSummary: ModelSummaryResponse? = null
 )
 
 data class ChatSessionState(
@@ -373,7 +374,8 @@ class ChatRepository(
                     notifications = emptyList(),
                     unreadNotificationCount = 0,
                     pluginRuntime = null,
-                    savedAccounts = updatedAccounts
+                    savedAccounts = updatedAccounts,
+                    modelSummary = null
                 )
             }
             withContext(Dispatchers.Main) {
@@ -616,6 +618,7 @@ class ChatRepository(
         TailcatManager.get().clear()
         Storage.clearCredentials(context)
         PluginThemeTokenBridge.clear()
+        _homeState.update { it.copy(modelSummary = null) }
         PushManager.getInstance(context).onForegroundChanged(false)
         NotificationService.sync(context)
         withContext(Dispatchers.Main) {
@@ -720,6 +723,7 @@ class ChatRepository(
                 }
                 val mainAgentDeferred = async { runCatching { api.getMainAgentId() }.getOrNull() }
                 val traysDeferred = async { runCatching { api.listTrays() }.getOrNull() }
+                val modelSummaryDeferred = async { runCatching { api.getModelSummary() }.getOrNull() }
 
                 val agents = agentsDeferred.await()
                 val settings = settingsDeferred.await() ?: _homeState.value.hostSettings
@@ -732,6 +736,7 @@ class ChatRepository(
                     ?: settings.mainAgentId?.takeIf { it.isNotBlank() }
                     ?: agents.firstOrNull { it.isMain }?.id
                 val trays = traysDeferred.await() ?: _homeState.value.trays
+                val modelSummary = modelSummaryDeferred.await() ?: _homeState.value.modelSummary
                 pluginRuntime?.let { PluginThemeTokenBridge.update(it.themeTokens) }
                 if (!profile.avatarDataUrl.isNullOrBlank()) {
                     runCatching {
@@ -763,7 +768,8 @@ class ChatRepository(
                         pluginRuntime = pluginRuntime,
                         savedAccounts = savedAccounts,
                         mainAgentId = fetchedMainId,
-                        trays = trays
+                        trays = trays,
+                        modelSummary = modelSummary
                     )
                 }
                 scheduleHomeSnapshotSave()
@@ -812,6 +818,54 @@ class ChatRepository(
     suspend fun refreshTrays() {
         val next = runCatching { api.listTrays() }.getOrNull() ?: return
         _homeState.update { it.copy(trays = next) }
+    }
+
+    suspend fun refreshModelSummary(): ModelSummaryResponse? {
+        val next = runCatching { api.getModelSummary() }.getOrNull() ?: return null
+        _homeState.update { it.copy(modelSummary = next) }
+        return next
+    }
+
+    suspend fun switchBotModelRoute(
+        agentId: String,
+        profileId: String?,
+        effort: String? = null
+    ): Result<SetBotModelRouteResponse> = runCatching {
+        val res = api.switchBotModelRoute(agentId, profileId, effort)
+        _homeState.update { st ->
+            val current = st.modelSummary ?: return@update st
+            val nextBotRoutes = current.botRoutes.toMutableMap()
+            val updatedRoute = res.route
+            if (updatedRoute == null || profileId.isNullOrBlank()) {
+                nextBotRoutes.remove(agentId)
+            } else {
+                nextBotRoutes[agentId] = updatedRoute
+            }
+            st.copy(
+                modelSummary = current.copy(
+                    revision = res.revision.ifBlank { current.revision },
+                    botRoutes = nextBotRoutes
+                )
+            )
+        }
+        res
+    }
+
+    suspend fun switchDefaultModelRoute(
+        profileId: String?,
+        effort: String? = null
+    ): Result<SetDefaultModelRouteResponse> = runCatching {
+        val res = api.switchDefaultModelRoute(profileId, effort)
+        _homeState.update { st ->
+            val current = st.modelSummary ?: return@update st
+            st.copy(
+                modelSummary = current.copy(
+                    revision = res.revision.ifBlank { current.revision },
+                    defaultRoute = res.defaultRoute ?: current.defaultRoute
+                )
+            )
+        }
+        res
     }
 
     suspend fun dismissTray(trayId: String) {
@@ -2493,6 +2547,9 @@ class ChatRepository(
                                 }
                             )
                         }
+                    }
+                    is HostEvent.ModelConfigChanged -> {
+                        scope.launch { refreshModelSummary() }
                     }
                     is HostEvent.InvalidateChannel -> {
                         when (ev.channel) {

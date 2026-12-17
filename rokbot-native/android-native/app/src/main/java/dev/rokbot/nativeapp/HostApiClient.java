@@ -376,6 +376,32 @@ public class HostApiClient {
         return Collections.singletonMap("x-rokbot-admin-password", adminPassword);
     }
 
+    public static JSONObject getModelSummary(Context context) throws Exception {
+        HttpResult res = authedRequest(context, "GET", "/local/model/summary", null, 20000, null);
+        return requireJsonObject(res);
+    }
+
+    public static JSONObject switchBotModelRoute(Context context, String agentId, String profileId, String effort) throws Exception {
+        JSONObject body = new JSONObject();
+        body.put("profileId", (profileId == null || profileId.trim().isEmpty()) ? JSONObject.NULL : profileId.trim());
+        if (effort != null && !effort.trim().isEmpty()) {
+            body.put("effort", effort.trim());
+        }
+        String encodedAgent = encodePath(agentId != null ? agentId.trim() : "");
+        HttpResult res = authedRequest(context, "POST", "/local/agents/" + encodedAgent + "/model", body, 20000, null);
+        return requireJsonObject(res);
+    }
+
+    public static JSONObject switchDefaultModelRoute(Context context, String profileId, String effort, String adminPassword) throws Exception {
+        JSONObject body = new JSONObject();
+        body.put("profileId", (profileId == null || profileId.trim().isEmpty()) ? JSONObject.NULL : profileId.trim());
+        if (effort != null && !effort.trim().isEmpty()) {
+            body.put("effort", effort.trim());
+        }
+        HttpResult res = authedRequest(context, "POST", "/local/model/default-route", body, 20000, adminStepUpHeaders(adminPassword));
+        return requireJsonObject(res);
+    }
+
     public static JSONObject getModelConfig(Context context, String adminPassword) throws Exception {
         HttpResult res = authedRequest(context, "GET", "/local/model", null, 20000, adminStepUpHeaders(adminPassword));
         return requireJsonObject(res);

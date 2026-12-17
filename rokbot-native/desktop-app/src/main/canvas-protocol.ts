@@ -64,6 +64,8 @@ export function mimeTypeForPath(filePath: string): string {
       return 'image/svg+xml';
     case '.png':
       return 'image/png';
+    case '.ico':
+      return 'image/x-icon';
     case '.jpg':
     case '.jpeg':
       return 'image/jpeg';

@@ -694,13 +694,13 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
     wasActivityVisibleRef.current = showActivityRow;
   }, [agentId, transcriptRows, loadingInitial, showActivityRow]);
 
-  const scrollToBottom = useCallback(() => {
+  const scrollToBottom = useCallback((behavior: 'auto' | 'smooth' = 'auto') => {
     const count = renderItemsLengthRef.current;
     if (count > 0) {
       virtuosoRef.current?.scrollToIndex({
         index: count - 1,
         align: 'end',
-        behavior: 'auto',
+        behavior,
       });
     }
   }, []);
@@ -716,7 +716,7 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
     }
   }, []);
 
-  // Force-scroll synchronously on user send even if scrolled up
+  // Force-scroll smoothly on user send even if scrolled up, and pin auto-follow
   useLayoutEffect(() => {
     if (userSentSeq === 0) return;
     const latestNonce = latestOptimisticNonceRef.current;
@@ -728,18 +728,17 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
     forcePinUntilRef.current = Date.now() + 900;
     updateScrollMode('pinned-bottom');
     setUnviewedArrivalIds([]);
-    scrollToBottom();
+    scrollToBottom('smooth');
     if (alreadyScheduled) return undefined;
     const rafId = requestAnimationFrame(() => {
       if (scrollModeRef.current === 'pinned-bottom') {
-        scrollToBottom();
-        syncScrollerBottom();
+        scrollToBottom('smooth');
       }
     });
     return () => {
       cancelAnimationFrame(rafId);
     };
-  }, [userSentSeq, updateScrollMode, scrollToBottom, syncScrollerBottom]);
+  }, [userSentSeq, updateScrollMode, scrollToBottom]);
 
   // Keep pinned cleanly on new tail rows & when suggestions bar opens above composer
   useLayoutEffect(() => {
@@ -753,9 +752,10 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
       scrollModeRef.current === 'pinned-bottom' &&
       Date.now() - lastUserUpIntentAtRef.current > 450
     ) {
-      scrollToBottom();
+      const behavior = Date.now() < forcePinUntilRef.current ? 'smooth' : 'auto';
+      scrollToBottom(behavior);
       const rafId = requestAnimationFrame(() => {
-        if (scrollModeRef.current === 'pinned-bottom') {
+        if (scrollModeRef.current === 'pinned-bottom' && Date.now() >= forcePinUntilRef.current) {
           syncScrollerBottom();
         }
       });
@@ -781,8 +781,7 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
       rafId = requestAnimationFrame(() => {
         rafId = 0;
         if (scrollModeRef.current === 'pinned-bottom') {
-          scrollToBottom();
-          syncScrollerBottom();
+          scrollToBottom('smooth');
         }
       });
     };
@@ -791,7 +790,7 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
       window.removeEventListener('rokbot:user-sent', onUserSent);
       if (rafId) cancelAnimationFrame(rafId);
     };
-  }, [agentId, updateScrollMode, scrollToBottom, syncScrollerBottom]);
+  }, [agentId, updateScrollMode, scrollToBottom]);
 
   // Attach user-scroll detection & ResizeObserver re-pinning to Virtuoso scroller
   const attachScroller = useCallback(
@@ -866,7 +865,7 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
           updateScrollMode('pinned-bottom');
         }
         setUnviewedArrivalIds([]);
-      } else if (scrollModeRef.current === 'pinned-bottom' && recentUpIntent && distFromBottom > 36) {
+      } else if (scrollModeRef.current === 'pinned-bottom' && recentUpIntent && distFromBottom > 24) {
         updateScrollMode('free');
       }
     };
@@ -884,7 +883,13 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
       ro = new ResizeObserver(() => {
         if (scrollModeRef.current !== 'pinned-bottom') return;
         const now = Date.now();
-        if (now - lastUserUpIntentAtRef.current < 450 || pointerDownOnScrollbarRef.current) return;
+        if (
+          now - lastUserUpIntentAtRef.current < 450 ||
+          pointerDownOnScrollbarRef.current ||
+          now < forcePinUntilRef.current
+        ) {
+          return;
+        }
         const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
         if (distFromBottom > 2) {
           el.scrollTop = el.scrollHeight;
@@ -1256,8 +1261,13 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
             return (
               <div className="mx-auto w-full max-w-[800px] px-4 sm:px-6">
                 {showTimeDivider && (
-                  <div className="my-3 text-center text-[12.5px] text-[var(--rok-text-muted)]">
-                    {formatChatDividerTime(curTs, lang, timeZone)}
+                  <div
+                    data-testid="chat-date-divider"
+                    className="sticky top-[54px] z-10 my-3 flex justify-center pointer-events-none"
+                  >
+                    <span className="px-2.5 py-0.5 rounded-full bg-[var(--rok-bg-paper)]/85 backdrop-blur-md border border-[var(--rok-stroke-soft)] shadow-[0_1px_6px_rgba(0,0,0,0.04)] text-[11.5px] font-medium text-[var(--rok-text-muted)]">
+                      {formatChatDividerTime(curTs, lang, timeZone)}
+                    </span>
                   </div>
                 )}
 
@@ -1265,11 +1275,13 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
                   <div
                     id="chat-unread-divider"
                     data-testid="chat-unread-divider"
-                    className="my-3 flex items-center gap-3 text-[11.5px] font-bold text-[var(--rok-blue-accent)]"
+                    className="my-3 flex items-center gap-3 text-[11px] font-bold tracking-wide text-[var(--rok-blue-accent)]"
                   >
-                    <div className="flex-1 h-px bg-[var(--rok-blue-accent)]" />
-                    <span>{bi('新消息', 'NEW', lang)}</span>
-                    <div className="flex-1 h-px bg-[var(--rok-blue-accent)]" />
+                    <div className="flex-1 h-px bg-[var(--rok-blue-accent)]/40" />
+                    <span className="px-2.5 py-0.5 rounded-full bg-[var(--rok-blue-accent)]/12 border border-[var(--rok-blue-accent)]/25">
+                      {bi('新消息', 'NEW', lang)}
+                    </span>
+                    <div className="flex-1 h-px bg-[var(--rok-blue-accent)]/40" />
                   </div>
                 )}
 
@@ -1322,12 +1334,19 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
         />
       )}
 
-      {/* Jump-to-bottom / "N 条新消息" New Arrivals pill */}
+      {/* Jump-to-latest / "N new messages" pill */}
       {scrollMode === 'free' && renderItems.length > 0 && (
         <button
           type="button"
           data-testid="chat-jump-to-bottom"
+          aria-label={
+            unviewedArrivalIds.length > 0
+              ? bi(`${unviewedArrivalIds.length} 条新消息`, `${unviewedArrivalIds.length} new messages`, lang)
+              : bi('回到底部', 'Jump to latest', lang)
+          }
           onClick={() => {
+            lastUserUpIntentAtRef.current = 0;
+            forcePinUntilRef.current = Date.now() + 900;
             if (unviewedArrivalIds.length > 0) {
               const firstArrivalId = unviewedArrivalIds[0]!;
               const targetIdx = renderItems.findIndex((r) => getRowId(r) === firstArrivalId);
@@ -1353,20 +1372,22 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
               behavior: 'smooth',
             });
           }}
-          className={`rok-jump-btn-in absolute ${
+          className={`rok-jump-btn-in rok-pop-glass absolute ${
             composerSuggestionsVisible ? 'bottom-[64px]' : 'bottom-3'
-          } left-1/2 -translate-x-1/2 z-30 rounded-full bg-[var(--rok-bg-card)]/95 backdrop-blur-md border border-[var(--rok-border-subtle)] shadow-[0_6px_20px_rgba(0,0,0,0.08)] flex items-center justify-center text-[13px] font-semibold cursor-pointer hover:bg-[var(--rok-bg-surface-2)] transition-[bottom,opacity,transform,background-color] duration-200 ${
-            unviewedArrivalIds.length > 0 ? 'h-9 px-3.5 gap-1.5' : 'w-9 h-9 p-0'
-          }`}
+          } left-1/2 -translate-x-1/2 z-30 h-9 px-3.5 gap-1.5 rounded-full shadow-[0_6px_20px_rgba(0,0,0,0.08)] flex items-center justify-center text-[12.5px] font-semibold cursor-pointer hover:bg-[var(--rok-bg-surface-2)] transition-[bottom,opacity,transform,background-color] duration-200`}
         >
-          <ArrowDown className="w-4 h-4 text-[var(--rok-blue-accent)]" />
-          {unviewedArrivalIds.length > 0 && (
-            <span data-testid="chat-new-arrivals-label" className="text-[var(--rok-blue-accent)]">
+          <ArrowDown className="w-3.5 h-3.5 text-[var(--rok-blue-accent)] shrink-0" />
+          {unviewedArrivalIds.length > 0 ? (
+            <span data-testid="chat-new-arrivals-label" className="text-[var(--rok-blue-accent)] whitespace-nowrap">
               {bi(
                 `${unviewedArrivalIds.length} 条新消息`,
                 `${unviewedArrivalIds.length} new ${unviewedArrivalIds.length === 1 ? 'message' : 'messages'}`,
                 lang,
               )}
+            </span>
+          ) : (
+            <span data-testid="chat-jump-latest-label" className="text-[var(--rok-text-primary)] whitespace-nowrap">
+              {bi('回到底部', 'Jump to latest', lang)}
             </span>
           )}
         </button>

@@ -16,7 +16,12 @@ public final class SettingsViewModel {
     public private(set) var notificationFrequency: String = "every-reply"
     public private(set) var notificationSettings: NotificationSettings = NotificationSettings()
     public private(set) var devices: [DeviceInfo] = []
-    public private(set) var canConfigureModel: Bool = true
+    public private(set) var canConfigureModel: Bool = false
+    public private(set) var modelSummary: ModelSummaryResponse? {
+        get { session.modelSummary ?? localModelSummary }
+        set { localModelSummary = newValue }
+    }
+    private var localModelSummary: ModelSummaryResponse?
     public private(set) var modelConfig: JSONValue?
     public private(set) var usageSummary: JSONValue?
     public private(set) var usagePoints: [UsageHourlyPoint] = []
@@ -217,6 +222,17 @@ public final class SettingsViewModel {
         if let adminPassword {
             await http.setAdminPassword(adminPassword)
         }
+        if let summary = try? await http.getModelSummary(), summary.ok {
+            localModelSummary = summary
+            session.applyModelSummary(summary)
+            canConfigureModel = summary.canEditDefaultRoute
+            if summary.canEditDefaultRoute {
+                modelConfig = try? await http.getModelConfig()
+            } else {
+                modelConfig = nil
+            }
+            return
+        }
         let resp = try await http.getModelConfig()
         modelConfig = resp
         canConfigureModel = resp["canConfigureModel"]?.bool ?? true
@@ -228,18 +244,37 @@ public final class SettingsViewModel {
         return res["reply"]?.text ?? res["message"]?.text ?? "OK (\(ms) ms)"
     }
 
-    public func setDefaultModelRoute(profileId: String) async throws {
-        guard var cfg = modelConfig?["config"]?.object else { return }
-        var route = cfg["defaultRoute"]?.object ?? [:]
-        route["profileId"] = .string(profileId)
-        if route["effort"] == nil {
-            route["effort"] = .string("default")
+    public func forceModelReload() async throws {
+        _ = try await http.forceModelReload()
+        try await loadModels()
+    }
+
+    @discardableResult
+    public func setDefaultModelRoute(profileId: String?, effort: String? = nil) async throws -> SetDefaultModelRouteResult {
+        if let summary = localModelSummary, summary.ok {
+            let result = try await session.switchDefaultModelRoute(profileId: profileId, effort: effort)
+            localModelSummary = session.modelSummary
+            return result
         }
-        if route["fallbacks"] == nil {
-            route["fallbacks"] = .array([])
+        if let profileId, !profileId.isEmpty, var cfg = modelConfig?["config"]?.object {
+            var route = cfg["defaultRoute"]?.object ?? [:]
+            route["profileId"] = .string(profileId)
+            if let effort, !effort.isEmpty {
+                route["effort"] = .string(effort)
+            } else if route["effort"] == nil {
+                route["effort"] = .string("default")
+            }
+            if route["fallbacks"] == nil {
+                route["fallbacks"] = .array([])
+            }
+            let updatedRoute = ModelRoute(json: .object(route))
+            cfg["defaultRoute"] = .object(route)
+            modelConfig = try await http.putModelConfig(.object(cfg))
+            return SetDefaultModelRouteResult(ok: true, defaultRoute: updatedRoute, revision: "")
         }
-        cfg["defaultRoute"] = .object(route)
-        modelConfig = try await http.putModelConfig(.object(cfg))
+        let result = try await session.switchDefaultModelRoute(profileId: profileId, effort: effort)
+        localModelSummary = session.modelSummary
+        return result
     }
 
     public func loadComputers() async {

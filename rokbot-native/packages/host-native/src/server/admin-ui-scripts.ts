@@ -2441,6 +2441,7 @@ export const ADMIN_SCRIPTS = `
     var isCustom = tpl.oauthProviderId === 'custom-oauth';
     var body =
       '<div id="oauthWizardWrap">' +
+      '<div id="oaModalError" class="hidden" role="alert" style="margin-bottom:10px;padding:8px 10px;border-radius:8px;border:1px solid var(--danger,#dc2626);color:var(--danger,#dc2626);background:rgba(220,38,38,0.08);font-size:12.5px"></div>' +
       '<form id="oauthStartForm">' +
       '<div class="field-group"><label class="field-label">' + t('服务商显示名称', 'Provider Name') + '</label><input class="input" id="oaProvName" value="' + esc(tpl.displayName) + '" required /></div>' +
       (isCustom
@@ -2461,6 +2462,17 @@ export const ADMIN_SCRIPTS = `
 
     var pollTimer = null;
     var onMsg = null;
+    var setModalError = function (msg) {
+      var errEl = document.getElementById('oaModalError');
+      if (!errEl) return;
+      if (msg) {
+        errEl.textContent = String(msg);
+        errEl.classList.remove('hidden');
+      } else {
+        errEl.textContent = '';
+        errEl.classList.add('hidden');
+      }
+    };
     var stopMonitors = function () {
       if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
       if (onMsg) { window.removeEventListener('message', onMsg); onMsg = null; }
@@ -2476,6 +2488,7 @@ export const ADMIN_SCRIPTS = `
 
       document.getElementById('oauthStartForm').onsubmit = async function (e) {
         e.preventDefault();
+        setModalError('');
         var payload = {
           oauthProviderId: tpl.oauthProviderId,
           providerName: document.getElementById('oaProvName').value.trim(),
@@ -2518,6 +2531,7 @@ export const ADMIN_SCRIPTS = `
             if (cpUrlBtn) cpUrlBtn.onclick = function () { copyText(res.authorizeUrl); };
             document.getElementById('oauthCompleteForm').onsubmit = async function (ev) {
               ev.preventDefault();
+              setModalError('');
               var rawVal = document.getElementById('oaManualInput').value.trim();
               var bodyComplete = { sessionId: res.sessionId };
               if (rawVal.indexOf('http://') === 0 || rawVal.indexOf('https://') === 0 || rawVal.indexOf('code=') !== -1) {
@@ -2531,7 +2545,11 @@ export const ADMIN_SCRIPTS = `
                 toast(t('OAuth 接入成功', 'OAuth connected'), 'success');
                 await loadModels();
                 render();
-              } catch (err2) { toast(err2.message, 'danger'); }
+              } catch (err2) {
+                var msg2 = (err2 && err2.message) || t('OAuth 完成失败', 'OAuth completion failed');
+                setModalError(msg2);
+                toast(msg2, 'danger');
+              }
             };
           }
 
@@ -2556,14 +2574,20 @@ export const ADMIN_SCRIPTS = `
                 render();
               } else if (st.status === 'failed' || st.status === 'expired') {
                 stopMonitors();
+                var errTxt = st.error || st.status;
                 var stEl = document.getElementById('oaPollStatus');
-                if (stEl) stEl.textContent = st.error || st.status;
+                if (stEl) stEl.textContent = errTxt;
+                setModalError(errTxt);
               }
             } catch (pollErr) {
               // ignore transient poll errors
             }
           }, intervalMs);
-        } catch (err) { toast(err.message, 'danger'); }
+        } catch (err) {
+          var msg = (err && err.message) || t('OAuth 启动失败', 'OAuth start failed');
+          setModalError(msg);
+          toast(msg, 'danger');
+        }
       };
     });
   }

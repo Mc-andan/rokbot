@@ -717,6 +717,7 @@ internal fun HomeSearchOverlay(
                             isLoadingOlder = isLoadingOlderMessages,
                             onSearchOlder = { loadOlderMessages() },
                             onRetry = { retryNonce += 1 },
+                            onClearSearch = { onQueryChange("") },
                             modifier = Modifier
                                 .fillMaxSize()
                                 .padding(bottom = 84.dp)
@@ -1570,6 +1571,7 @@ private fun SearchEmptyOrErrorView(
     isLoadingOlder: Boolean,
     onSearchOlder: () -> Unit,
     onRetry: () -> Unit,
+    onClearSearch: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val colors = RokBotPalette
@@ -1714,6 +1716,20 @@ private fun SearchEmptyOrErrorView(
                 )
             ) {
                 Text(tr("重试", "Try again"), fontWeight = FontWeight.SemiBold)
+            }
+        }
+        if (hasActiveQuery) {
+            Spacer(Modifier.height(12.dp))
+            OutlinedButton(
+                onClick = onClearSearch,
+                shape = RoundedCornerShape(RokBotRadius.pill),
+                border = BorderStroke(RokBotSize.border, colors.border)
+            ) {
+                Text(
+                    text = tr("清除搜索", "Clear search"),
+                    color = colors.textSecondary,
+                    fontWeight = FontWeight.Medium
+                )
             }
         }
     }

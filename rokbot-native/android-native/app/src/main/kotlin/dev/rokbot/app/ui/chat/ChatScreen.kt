@@ -619,7 +619,7 @@ internal object ChatTranscriptLayoutRules {
     ): Float = 12f
 }
 
-private sealed interface ChatRowModel {
+internal sealed interface ChatRowModel {
     val key: String
 
     data class TimestampHeader(override val key: String, val label: String) : ChatRowModel
@@ -640,6 +640,24 @@ private sealed interface ChatRowModel {
         override val key: String get() = ChatTranscriptLayoutRules.stableTranscriptRowKey(item)
     }
 }
+
+internal fun resolveLazyUnreadDividerIndex(rowsReversed: List<ChatRowModel>): Int {
+    val idx = rowsReversed.indexOfFirst { it is ChatRowModel.NewUnreadDivider }
+    return if (idx >= 0) idx + 1 else -1
+}
+
+internal fun isUnreadDividerAboveViewport(
+    lazyDividerIdx: Int,
+    lastVisibleIndex: Int?,
+    isMultiSelect: Boolean,
+    showFindBar: Boolean
+): Boolean {
+    if (isMultiSelect || showFindBar || lazyDividerIdx < 0) return false
+    val lastVisible = lastVisibleIndex ?: return false
+    return lazyDividerIdx > lastVisible
+}
+
+internal fun resolveScrollModeAfterJumpToUnread(): ChatScrollMode = ChatScrollMode.FREE
 
 internal enum class TranscriptSwipeMode {
     NONE,
@@ -3394,6 +3412,66 @@ fun ChatScreen(
                                     .statusBarsPadding()
                             ) {
                                 TopHeaderContent()
+                            }
+                        }
+
+                        // Top-floating "Jump to unread ↑" capsule pill when unread divider is above viewport
+                        val lazyDividerIdx = remember(displayRowsReversed) {
+                            resolveLazyUnreadDividerIndex(displayRowsReversed)
+                        }
+                        val isUnreadDividerAbove by remember(lazyDividerIdx, listState, isMultiSelect, showFindBar) {
+                            derivedStateOf {
+                                isUnreadDividerAboveViewport(
+                                    lazyDividerIdx = lazyDividerIdx,
+                                    lastVisibleIndex = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index,
+                                    isMultiSelect = isMultiSelect,
+                                    showFindBar = showFindBar
+                                )
+                            }
+                        }
+                        androidx.compose.animation.AnimatedVisibility(
+                            visible = isUnreadDividerAbove,
+                            enter = fadeIn(tween(180)) + scaleIn(
+                                initialScale = 0.94f,
+                                animationSpec = RokBotMotion.dampedSpring()
+                            ),
+                            exit = fadeOut(tween(140)) + scaleOut(targetScale = 0.94f),
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .padding(top = floatingTopInset + 8.dp)
+                                .zIndex(3f)
+                        ) {
+                            Surface(
+                                onClick = {
+                                    if (homeState.hapticsEnabled) RokBotHaptics.lightClick(hostView)
+                                    if (lazyDividerIdx >= 0) {
+                                        scrollMode = resolveScrollModeAfterJumpToUnread()
+                                        scope.launch { listState.animateScrollToItem(lazyDividerIdx) }
+                                    }
+                                },
+                                shape = RoundedCornerShape(RokBotRadius.pill),
+                                color = colors.bgCard.copy(alpha = 0.94f),
+                                border = BorderStroke(RokBotSize.border, colors.blueAccent.copy(alpha = 0.40f)),
+                                shadowElevation = 4.dp
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.ArrowUpward,
+                                        contentDescription = null,
+                                        tint = colors.blueAccent,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Text(
+                                        text = tr("跳到未读消息", "Jump to unread"),
+                                        color = colors.blueAccent,
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
                             }
                         }
 

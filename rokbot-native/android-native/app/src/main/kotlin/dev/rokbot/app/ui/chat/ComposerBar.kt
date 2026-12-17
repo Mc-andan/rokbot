@@ -668,6 +668,19 @@ private fun ComposerWrapHysteresisBox(
     }
 }
 
+internal fun formatComposerPlaceholder(
+    agentName: String,
+    isGroupChat: Boolean,
+    isZh: Boolean
+): String {
+    val base = if (isZh) "向 $agentName 提问" else "Ask $agentName"
+    return if (isGroupChat) {
+        if (isZh) "$base · @ 提及成员" else "$base · @ to mention"
+    } else {
+        base
+    }
+}
+
 @Composable
 fun ComposerBar(
     agent: AgentSummary,
@@ -1741,7 +1754,11 @@ fun ComposerBar(
                                     ) {
                                         if (textValue.text.isEmpty()) {
                                             Text(
-                                                text = tr("向 ${agent.name} 提问", "Ask ${agent.name}"),
+                                                text = formatComposerPlaceholder(
+                                                    agentName = agent.name,
+                                                    isGroupChat = agent.isGroup,
+                                                    isZh = isZh
+                                                ),
                                                 style = inputTextStyle.copy(color = colors.textMuted),
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
@@ -2885,7 +2902,11 @@ private fun ComposerEditorSheet(
                             Box(modifier = Modifier.fillMaxSize()) {
                                 if (textValue.text.isEmpty()) {
                                     Text(
-                                        text = tr("向 ${agent.name} 提问", "Ask ${agent.name}"),
+                                        text = formatComposerPlaceholder(
+                                            agentName = agent.name,
+                                            isGroupChat = agent.isGroup,
+                                            isZh = LocalIsChinese.current
+                                        ),
                                         style = style.copy(color = colors.textMuted)
                                     )
                                 }

@@ -2168,7 +2168,11 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
                 if (canSend) handleSend();
               }
             }}
-            placeholder={bi(`给 ${agent.name} 发消息`, `Message ${agent.name}`, lang)}
+            placeholder={
+              agent.isGroup
+                ? bi(`给 ${agent.name} 发消息 · @ 提及成员`, `Message ${agent.name} · @ to mention`, lang)
+                : bi(`给 ${agent.name} 发消息`, `Message ${agent.name}`, lang)
+            }
             className={`relative z-10 w-full bg-transparent text-[15px] leading-[1.45] outline-none resize-none max-h-[240px] placeholder:text-[#8e8e93] block ${
               showExpandToggle ? 'pr-7' : ''
             } ${draft.text ? 'text-transparent caret-[var(--rok-text-primary)] selection:bg-[var(--rok-blue-accent)]/25' : ''}`}
@@ -2325,7 +2329,11 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
             rows={12}
             value={draft.text}
             onChange={(e) => setDraftText(agent.id, e.target.value)}
-            placeholder={bi(`给 ${agent.name} 发消息`, `Message ${agent.name}`, lang)}
+            placeholder={
+              agent.isGroup
+                ? bi(`给 ${agent.name} 发消息 · @ 提及成员`, `Message ${agent.name} · @ to mention`, lang)
+                : bi(`给 ${agent.name} 发消息`, `Message ${agent.name}`, lang)
+            }
             className="w-full p-3 rounded-[14px] bg-[var(--rok-bg-surface-2)] text-[15px] leading-[1.5] outline-none resize-y border border-[var(--rok-border-subtle)]"
           />
           <div className="flex items-center justify-between gap-2">

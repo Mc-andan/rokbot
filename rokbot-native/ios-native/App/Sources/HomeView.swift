@@ -2703,6 +2703,23 @@ private struct HomeSearchOverlay<AgentMenuContent: View, AgentPreviewContent: Vi
                 }
                 .buttonStyle(.plain)
             }
+
+            if hasActiveQuery {
+                Button {
+                    RokBotHaptics.lightClick()
+                    query = ""
+                } label: {
+                    Text(L10n.t("清除搜索", "Clear Search"))
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(p.textPrimary)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 8)
+                        .background(p.bgSurface2)
+                        .clipShape(Capsule())
+                        .overlay(Capsule().stroke(p.borderSubtle, lineWidth: 0.75))
+                }
+                .buttonStyle(.plain)
+            }
             Spacer()
         }
         .frame(maxWidth: .infinity)

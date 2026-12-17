@@ -146,6 +146,7 @@ private struct ChatContentView: View {
     @State private var activeApprovalDetail: NormalisedApproval? = nil
     @State private var tappedCanvasRef: CanvasLinkExtractor.CanvasRef? = nil
     @State private var isTableDragActive: Bool = false
+    @State private var unreadDividerVisible: Bool = false
 
     @State private var composerFocused: Bool = false
 
@@ -193,6 +194,29 @@ private struct ChatContentView: View {
 
     private var shouldShowTaskCapsule: Bool {
         vm.activeBackgroundTasks > 0
+    }
+
+    private var shouldShowJumpToUnread: Bool {
+        guard let firstNewId = vm.firstNewEntryId,
+              !unreadDividerVisible,
+              !vm.isMultiSelectMode,
+              !showFindBar else {
+            return false
+        }
+        if isPinnedToBottom {
+            return true
+        }
+        guard let scrolledId = scrolledEntryId else {
+            return false
+        }
+        if scrolledId == "transcript-tail" || scrolledId == "in-transcript-activity" {
+            return true
+        }
+        guard let firstIdx = vm.visibleEntries.firstIndex(where: { $0.id == firstNewId }),
+              let scrolledIdx = vm.visibleEntries.firstIndex(where: { $0.id == scrolledId }) else {
+            return false
+        }
+        return firstIdx < scrolledIdx
     }
 
     private var resolvedTaskHeadline: String {
@@ -683,7 +707,34 @@ private struct ChatContentView: View {
                                 }
                             )
                         }
+
+                        if shouldShowJumpToUnread, let targetId = vm.firstNewEntryId {
+                            Button {
+                                RokBotHaptics.lightClick()
+                                isPinnedToBottom = false
+                                vm.isReaderPinnedToBottom = false
+                                jumpTargetId = targetId
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "arrow.up")
+                                        .font(.system(size: 12.5, weight: .bold))
+                                    Text(L10n.t("跳到未读消息", "Jump to unread"))
+                                        .font(.system(size: 13, weight: .semibold))
+                                }
+                                .foregroundStyle(p.accentText)
+                                .padding(.horizontal, 14)
+                                .frame(height: 34)
+                                .background(p.accent)
+                                .clipShape(Capsule())
+                                .shadow(color: Color.black.opacity(0.16), radius: 6, y: 2)
+                            }
+                            .buttonStyle(RokBotTactileButtonStyle())
+                            .padding(.top, 8)
+                            .transition(.scale(scale: 0.92).combined(with: .opacity))
+                            .accessibilityLabel(L10n.t("跳到未读消息", "Jump to unread"))
+                        }
                     }
+                    .animation(.spring(response: 0.28, dampingFraction: 0.84), value: shouldShowJumpToUnread)
                     .zIndex(15)
                 }
             }
@@ -1247,6 +1298,8 @@ private struct ChatContentView: View {
             jumpTargetId = nil
             jumpPulseDelayNs = 0
             highlightedEntryId = nil
+            unreadDividerVisible = false
+            scrolledEntryId = nil
             vm.onDisappear()
             vm = ChatViewModel(agentId: agentId, session: session)
         }
@@ -1296,6 +1349,8 @@ private struct ChatContentView: View {
         if vm.firstNewEntryId == entry.id {
             newDivider(palette: p)
                 .padding(.vertical, 6)
+                .onAppear { unreadDividerVisible = true }
+                .onDisappear { unreadDividerVisible = false }
         }
 
         if queuedDividerId == entry.id {
@@ -3083,9 +3138,15 @@ private struct ChatContentView: View {
 
                     // Mention/slash-highlighted UITextView with caret tracking, 4-line toggle, and inline ghost suffix
                     let ghost = effectiveGhostCompletion
-                    let placeholderText = editingEntry != nil
-                        ? L10n.t("编辑消息…", "Edit message…")
-                        : L10n.t("向 \(agent?.name ?? "Bot") 提问", "Ask \(agent?.name ?? "Bot")")
+                    let placeholderText: String = {
+                        if editingEntry != nil {
+                            return L10n.t("编辑消息…", "Edit message…")
+                        } else if agent?.isGroup == true {
+                            return L10n.t("向 \(agent?.name ?? "群组") 发消息 · @ 提及成员", "Message \(agent?.name ?? "Group") · @ to mention")
+                        } else {
+                            return L10n.t("向 \(agent?.name ?? "Bot") 提问", "Ask \(agent?.name ?? "Bot")")
+                        }
+                    }()
                     let showExpandToggle = isComposerExpanded || composerMeasuredHeight >= 76 || vm.composerText.filter({ $0 == "\n" }).count >= 3
                     ZStack(alignment: .topTrailing) {
                         ZStack(alignment: .leading) {

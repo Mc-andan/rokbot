@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Virtuoso, type VirtuosoHandle } from 'react-virtuoso';
-import { AlertTriangle, ArrowDown, Loader2, RefreshCw, Trash2 } from 'lucide-react';
+import { AlertTriangle, ArrowDown, ArrowUp, Loader2, RefreshCw, Trash2 } from 'lucide-react';
 import type {
   ApprovalTranscriptEntry,
   TolerantTranscriptEntry,
@@ -266,6 +266,7 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
   }, []);
 
   const [scrollMode, setScrollMode] = useState<'pinned-bottom' | 'free'>('pinned-bottom');
+  const [visibleRange, setVisibleRange] = useState<{ startIndex: number; endIndex: number } | null>(null);
   const scrollModeRef = useRef<'pinned-bottom' | 'free'>('pinned-bottom');
   const updateScrollMode = useCallback((next: 'pinned-bottom' | 'free') => {
     scrollModeRef.current = next;
@@ -557,6 +558,20 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
 
   renderItemsLengthRef.current = renderItems.length;
 
+  const unreadDividerIdx = useMemo(() => {
+    if (!unreadDividerEntryId) return -1;
+    return renderItems.findIndex(
+      (item) => item.kind === 'entry' && item.entry.id === unreadDividerEntryId,
+    );
+  }, [renderItems, unreadDividerEntryId]);
+
+  const showJumpToUnread = Boolean(
+    unreadDividerEntryId &&
+      unreadDividerIdx >= 0 &&
+      visibleRange !== null &&
+      unreadDividerIdx < visibleRange.startIndex,
+  );
+
   // Synchronous first-frame entrance animation tracking so arriving messages animate immediately without a 1-frame static pop
   const initializedAnimAgentRef = useRef<string | null>(null);
   const seenRowIdsRef = useRef<Set<string>>(new Set());
@@ -619,6 +634,7 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
     lastUserUpIntentAtRef.current = 0;
     forcePinUntilRef.current = Date.now() + 700;
     updateScrollMode('pinned-bottom');
+    setVisibleRange(null);
     setUnviewedArrivalIds([]);
   }, [agentId, updateScrollMode]);
 
@@ -1042,6 +1058,15 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
               : false
           }
           atBottomThreshold={20}
+          rangeChanged={(range) => {
+            const startIndex = range.startIndex - firstItemIndex;
+            const endIndex = range.endIndex - firstItemIndex;
+            setVisibleRange((prev) =>
+              prev && prev.startIndex === startIndex && prev.endIndex === endIndex
+                ? prev
+                : { startIndex, endIndex },
+            );
+          }}
           atBottomStateChange={(bottom) => {
             if (bottom) {
               if (Date.now() - lastUserUpIntentAtRef.current > 180) {
@@ -1332,6 +1357,35 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
             );
           }}
         />
+      )}
+
+      {/* Top-floating "Jump to unread ↑" pill when unread divider is scrolled above visible range */}
+      {showJumpToUnread && (
+        <button
+          type="button"
+          data-testid="chat-jump-unread-btn"
+          aria-label={bi('跳到未读消息', 'Jump to unread', lang)}
+          onClick={() => {
+            if (unreadDividerIdx < 0) return;
+            lastUserUpIntentAtRef.current = Date.now();
+            forcePinUntilRef.current = 0;
+            updateScrollMode('free');
+            virtuosoRef.current?.scrollToIndex({
+              index: unreadDividerIdx,
+              align: 'center',
+              behavior: 'smooth',
+            });
+            if (unreadDividerEntryId) {
+              triggerHighlight(unreadDividerEntryId);
+            }
+          }}
+          className="rok-jump-btn-in rok-pop-glass absolute top-[62px] left-1/2 -translate-x-1/2 z-30 h-8 px-3.5 gap-1.5 rounded-full shadow-[0_6px_20px_rgba(0,0,0,0.08)] flex items-center justify-center text-[12.5px] font-semibold cursor-pointer hover:bg-[var(--rok-bg-surface-2)] transition-[top,opacity,transform,background-color] duration-200"
+        >
+          <ArrowUp className="w-3.5 h-3.5 text-[var(--rok-blue-accent)] shrink-0" />
+          <span className="text-[var(--rok-blue-accent)] whitespace-nowrap">
+            {bi('跳到未读消息', 'Jump to unread', lang)}
+          </span>
+        </button>
       )}
 
       {/* Jump-to-latest / "N new messages" pill */}

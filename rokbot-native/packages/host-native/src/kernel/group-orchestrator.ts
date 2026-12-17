@@ -4,6 +4,10 @@ import type { AgentRecord, HostDatabase } from '../storage/db.js';
  * Multi-Bot Group Chat Orchestrator with `@mention` routing and anti-loop guard.
  */
 
+export const MAX_GROUP_INITIAL_SPEAKERS = 8;
+
+const EVERYONE_MENTION_RE = /(^|[\s([{"'：:，,。!?！？]|[^\x00-\x7F])@(?:everyone|all|所有人)(?=$|[\s)\]}"'：:，,。!?！？]|[^\x00-\x7F])/i;
+
 function escapeRegex(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
@@ -54,6 +58,11 @@ export class GroupOrchestrator {
     if (members.length === 0) return [];
 
     const mentioned = findMentionedMembers(promptText, members);
+    if (EVERYONE_MENTION_RE.test(promptText)) {
+      const mentionedIds = new Set(mentioned.map((m) => m.id));
+      const ordered = [...mentioned, ...members.filter((m) => !mentionedIds.has(m.id))];
+      return ordered.slice(0, MAX_GROUP_INITIAL_SPEAKERS);
+    }
     if (mentioned.length > 0) return mentioned;
     return members.slice(0, Math.min(3, members.length));
   }

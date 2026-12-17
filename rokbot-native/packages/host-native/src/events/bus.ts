@@ -243,7 +243,10 @@ export class EventBus {
     // Replay missed frames if Last-Event-ID is provided
     if (lastEventId && lastEventId.trim().length > 0) {
       const idx = this.buffer.findIndex((e) => e.id === lastEventId.trim());
-      if (idx >= 0) {
+      const anchorEvt = idx >= 0 ? this.buffer[idx] : undefined;
+      const anchorVisible =
+        anchorEvt !== undefined && this.canSeeEvent({ ...sub, channels: null }, anchorEvt);
+      if (idx >= 0 && anchorVisible) {
         for (let i = idx + 1; i < this.buffer.length; i++) {
           const evt = this.buffer[i]!;
           if (!this.canSeeEvent(sub, evt)) continue;
@@ -251,10 +254,16 @@ export class EventBus {
           this.writeSseFrame(res, evt.id, { channel: evt.channel, payload: outPayload });
         }
       } else {
-        // Evicted or unknown Last-Event-ID: send fresh agents snapshot
+        // Evicted, unknown, or cross-user Last-Event-ID: send fresh snapshots
         if (!channels || channels.has('agents')) {
           const payload = this.buildAgentsPayloadForUser(userId, role, slimAvatars);
           this.writeSseFrame(res, uuid(), { channel: 'agents', payload });
+        }
+        if (!channels || channels.has('tray')) {
+          this.writeSseFrame(res, uuid(), {
+            channel: 'tray',
+            payload: { trays: this.db.listTrays(userId) },
+          });
         }
       }
     }

@@ -1,5 +1,20 @@
-import { BrowserWindow, Menu, type ContextMenuParams, type MenuItemConstructorOptions, type WebContents } from 'electron';
+import { BrowserWindow, Menu, clipboard, type ContextMenuParams, type MenuItemConstructorOptions, type WebContents } from 'electron';
 import type { DesktopContextMenuRequest } from '../shared/desktop-bridge.js';
+
+export function validateCopyableLinkUrl(raw?: string | null): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return null;
+    }
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
 
 export interface ContextMenuBuilderOptions {
   isEditable?: boolean;
@@ -15,6 +30,7 @@ export interface ContextMenuBuilderOptions {
   includeReload?: boolean;
   includeSettings?: boolean;
   includeSpotlight?: boolean;
+  linkURL?: string;
 }
 
 export interface ContextMenuDescriptorItem {
@@ -53,6 +69,11 @@ export function buildContextMenuDescriptors(
       { id: 'copy', label: 'Copy', role: 'copy', enabled: flags.canCopy ?? true },
       { id: 'selectAll', label: 'Select All', role: 'selectAll', enabled: flags.canSelectAll ?? true },
     );
+  }
+
+  const validLinkUrl = validateCopyableLinkUrl(opts.linkURL);
+  if (validLinkUrl) {
+    items.push({ id: 'copy-link', label: 'Copy Link Address', type: 'normal', enabled: true });
   }
 
   const extraActions: ContextMenuDescriptorItem[] = [];
@@ -105,6 +126,7 @@ export function attachWebContentsContextMenu(
     }
 
     const agentId = callbacks.getActiveAgentId?.(contents) ?? null;
+    const validatedLink = validateCopyableLinkUrl(params.linkURL);
     const descriptors = buildContextMenuDescriptors({
       isEditable: params.isEditable,
       selectionText: params.selectionText,
@@ -114,6 +136,7 @@ export function attachWebContentsContextMenu(
       misspelledWord: params.misspelledWord,
       dictionarySuggestions: params.dictionarySuggestions,
       agentId,
+      linkURL: params.linkURL,
       includePopout: Boolean(agentId),
       includeInspect: callbacks.allowInspect ?? true,
       includeReload: Boolean(callbacks.onReload),
@@ -132,6 +155,12 @@ export function attachWebContentsContextMenu(
         return {
           label: d.label,
           click: () => contents.replaceMisspelling(word),
+        };
+      }
+      if (d.id === 'copy-link' && validatedLink) {
+        return {
+          label: d.label,
+          click: () => clipboard.writeText(validatedLink),
         };
       }
       if (d.id === 'open-popout' && agentId) {

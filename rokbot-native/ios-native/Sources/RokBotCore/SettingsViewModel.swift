@@ -230,7 +230,15 @@ public final class SettingsViewModel {
 
     public func setDefaultModelRoute(profileId: String) async throws {
         guard var cfg = modelConfig?["config"]?.object else { return }
-        cfg["defaultRoute"] = .object(["profileId": .string(profileId), "effort": .string("default"), "fallbacks": .array([])])
+        var route = cfg["defaultRoute"]?.object ?? [:]
+        route["profileId"] = .string(profileId)
+        if route["effort"] == nil {
+            route["effort"] = .string("default")
+        }
+        if route["fallbacks"] == nil {
+            route["fallbacks"] = .array([])
+        }
+        cfg["defaultRoute"] = .object(route)
         modelConfig = try await http.putModelConfig(.object(cfg))
     }
 

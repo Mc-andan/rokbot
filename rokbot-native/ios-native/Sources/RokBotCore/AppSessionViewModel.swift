@@ -670,6 +670,9 @@ public final class AppSessionViewModel {
             }
             if let notifs {
                 self.notifications = notifs
+                for n in notifs where n.read != true && !isNotificationWatermarked(n) {
+                    unreadNotificationIds.insert(n.id)
+                }
                 pruneUnreadAgainstWatermark()
             }
             self.isSnapshotStale = false
@@ -701,14 +704,16 @@ public final class AppSessionViewModel {
             Task {
                 try? await http.setWindowFocused(true)
                 await mainSSE?.resume()
+                await notifSSE?.setExtraHeaders(["x-rokbot-foreground": "1"], reconnect: true)
                 await notifSSE?.resume()
                 await refreshAll()
             }
         case .background:
             Task {
                 try? await http.setWindowFocused(false)
-                // Pause main SSE in background, keep notification stream active (API_CONTRACT §7.1).
+                // Pause main SSE in background, keep notification stream active with foreground=0 (API_CONTRACT §7.1).
                 await mainSSE?.pause()
+                await notifSSE?.setExtraHeaders(["x-rokbot-foreground": "0"], reconnect: true)
             }
         default:
             break
@@ -726,6 +731,10 @@ public final class AppSessionViewModel {
     public func openNotifications() async {
         if let list = try? await http.getNotifications() {
             self.notifications = list
+            for n in list where n.read != true && !isNotificationWatermarked(n) {
+                unreadNotificationIds.insert(n.id)
+            }
+            pruneUnreadAgainstWatermark()
         }
         markAllNotificationsRead()
     }
@@ -742,6 +751,9 @@ public final class AppSessionViewModel {
         hasUnreadNotification = !unreadNotificationIds.isEmpty
         let ts = notifications.first(where: { $0.id == id })?.createdAtMs
         recordNotificationReadWatermark(ids: [id], maxTimestampMs: unreadNotificationIds.isEmpty ? max(ts ?? 0, Date().timeIntervalSince1970 * 1000) : ts)
+        Task {
+            try? await http.markNotificationRead(id: id)
+        }
     }
 
     public func markAllNotificationsRead() {
@@ -750,6 +762,9 @@ public final class AppSessionViewModel {
         let maxNotifTs = notifications.compactMap(\.createdAtMs).max() ?? 0
         let nowMs = Date().timeIntervalSince1970 * 1000
         recordNotificationReadWatermark(ids: notifications.map(\.id), maxTimestampMs: max(maxNotifTs, nowMs))
+        Task {
+            try? await http.markAllNotificationsRead()
+        }
     }
 
     public func markNotificationsReadForAgent(_ agentId: String) {
@@ -1076,6 +1091,19 @@ public final class AppSessionViewModel {
         pendingOptimisticVoiceReceiptsByAgent.removeValue(forKey: agentId) ?? []
     }
 
+    public func transferVoiceCall(toAgentId: String, reason: String? = nil, greeting: String? = nil) async -> Bool {
+        let ok = await voiceCall.transferCall(toAgentId: toAgentId, reason: reason)
+        if ok {
+            voiceCallAgentId = toAgentId
+            let targetName = home.agent(for: toAgentId)?.name ?? toAgentId
+            let msg = (greeting?.isEmpty == false)
+                ? greeting!
+                : L10n.t("已转接通话至 \(targetName)", "Transferred call to \(targetName)")
+            showToast(msg)
+        }
+        return ok
+    }
+
     public func dismissVoiceCallFeedback() {
         voiceCallFeedbackReceipt = nil
         voiceCallFeedbackAgentId = nil
@@ -1307,6 +1335,17 @@ public final class AppSessionViewModel {
 
         case "transcript", "reasoning", "task-progress":
             activeTranscriptListener?(event)
+
+        case "notifications-read":
+            unreadNotificationIds.removeAll()
+            hasUnreadNotification = false
+
+        case "voice-transfer":
+            if let toAgentId = event.payload["toAgentId"]?.text, !toAgentId.isEmpty, isVoiceCallPresented {
+                voiceCallAgentId = toAgentId
+                let greeting = event.payload["handoffGreeting"]?.text
+                showToast((greeting?.isEmpty == false) ? greeting! : L10n.t("已转接通话", "Call transferred"))
+            }
 
         default:
             activeExtrasListener?(event)

@@ -410,14 +410,15 @@ struct DoubleSandboxedHTMLWebView: UIViewRepresentable {
             decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void
         ) {
             let urlStr = navigationAction.request.url?.absoluteString ?? ""
+            if navigationAction.targetFrame?.isMainFrame == false &&
+                (urlStr == "about:srcdoc" || urlStr == "about:blank" || urlStr.isEmpty) {
+                decisionHandler(.allow)
+                return
+            }
             if allowInitialLoad && (urlStr == "about:blank" || urlStr == "about:srcdoc" || urlStr.isEmpty) {
                 if navigationAction.targetFrame?.isMainFrame == true {
                     allowInitialLoad = false
                 }
-                decisionHandler(.allow)
-                return
-            }
-            if urlStr == "about:srcdoc" {
                 decisionHandler(.allow)
                 return
             }
@@ -450,9 +451,17 @@ enum DoubleSandboxedHTMLBuilder {
         let bg = isDark ? "#141414" : "#FCFCFC"
         let fg = isDark ? "#F5F5F7" : "#141414"
         let hasShell = innerHTML.range(of: #"(?i)<!doctype|<html\b"#, options: .regularExpression) != nil
-        let innerBody = hasShell
-            ? webRTCWipeScript + innerHTML
-            : """
+        let innerBody: String
+        if hasShell {
+            if let headRange = innerHTML.range(of: #"(?i)<head[^>]*>"#, options: .regularExpression) {
+                var patched = innerHTML
+                patched.insert(contentsOf: webRTCWipeScript, at: headRange.upperBound)
+                innerBody = patched
+            } else {
+                innerBody = webRTCWipeScript + innerHTML
+            }
+        } else {
+            innerBody = """
             <!doctype html>
             <html data-theme="\(isDark ? "dark" : "light")">
             <head>
@@ -465,6 +474,7 @@ enum DoubleSandboxedHTMLBuilder {
             <body>\(innerHTML)</body>
             </html>
             """
+        }
         let escapedSrcDoc = escapeHTMLAttribute(innerBody)
         let previewStyle = previewScale
             ? "transform:scale(0.65);transform-origin:top left;width:153.85%;height:153.85%;"
@@ -799,81 +809,13 @@ private struct BinaryFallbackPreviewer: View {
 
 // MARK: - Inline CanvasPreviewCard & Modal CanvasInteractiveSheet
 
-enum CanvasLinkExtractor {
-    struct CanvasRef: Identifiable, Equatable {
-        let id: String
-        let canvasId: String?
-        let publicToken: String?
-        let title: String
-        let inlineHTML: String?
-    }
+private func looksLikeCompiledHTML(_ raw: String) -> Bool {
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    return trimmed.hasPrefix("<!doctype") || trimmed.hasPrefix("<html")
+}
 
-    static func extractRefs(from text: String, raw: JSONValue) -> [CanvasRef] {
-        var refs: [CanvasRef] = []
-        var seen = Set<String>()
-
-        // 1. Structured canvas object / array on wire entry
-        let candidates: [JSONValue] = {
-            var arr: [JSONValue] = []
-            if let c = raw["canvas"] { arr.append(c) }
-            if let c = raw["message"]?["canvas"] { arr.append(c) }
-            if let list = raw["canvases"]?.array { arr.append(contentsOf: list) }
-            if let list = raw["message"]?["canvases"]?.array { arr.append(contentsOf: list) }
-            return arr
-        }()
-        for c in candidates {
-            if let cid = c["id"]?.text, !cid.isEmpty, seen.insert("id:\(cid)").inserted {
-                refs.append(CanvasRef(
-                    id: "id:\(cid)",
-                    canvasId: cid,
-                    publicToken: c["publicToken"]?.text,
-                    title: c["title"]?.text ?? "Canvas",
-                    inlineHTML: c["html"]?.string
-                ))
-            }
-        }
-
-        // 2. Canvas URLs in completed text (/canvas/app/<id>, /canvas/<token>, rokbot://canvas/<id>)
-        if text.contains("canvas") {
-            let appPattern = #"(?:https?://[^\s<>()\[\]"']+)?/canvas/app/([A-Za-z0-9_-]+)"#
-            if let rx = try? NSRegularExpression(pattern: appPattern) {
-                let ns = text as NSString
-                for m in rx.matches(in: text, range: NSRange(location: 0, length: ns.length)) {
-                    if m.numberOfRanges >= 2 {
-                        let cid = ns.substring(with: m.range(at: 1))
-                        if !cid.isEmpty && seen.insert("id:\(cid)").inserted {
-                            refs.append(CanvasRef(id: "id:\(cid)", canvasId: cid, publicToken: nil, title: "Canvas", inlineHTML: nil))
-                        }
-                    }
-                }
-            }
-            let pubPattern = #"(?:https?://[^\s<>()\[\]"']+)?/canvas/([A-Za-z0-9_-]{32,64})"#
-            if let rx = try? NSRegularExpression(pattern: pubPattern) {
-                let ns = text as NSString
-                for m in rx.matches(in: text, range: NSRange(location: 0, length: ns.length)) {
-                    if m.numberOfRanges >= 2 {
-                        let tok = ns.substring(with: m.range(at: 1))
-                        if tok != "app" && seen.insert("tok:\(tok)").inserted {
-                            refs.append(CanvasRef(id: "tok:\(tok)", canvasId: nil, publicToken: tok, title: "Canvas", inlineHTML: nil))
-                        }
-                    }
-                }
-            }
-            let deepPattern = #"(?:rokbot|rokbot-local|grokbot)://canvas/([A-Za-z0-9_-]+)"#
-            if let rx = try? NSRegularExpression(pattern: deepPattern) {
-                let ns = text as NSString
-                for m in rx.matches(in: text, range: NSRange(location: 0, length: ns.length)) {
-                    if m.numberOfRanges >= 2 {
-                        let cid = ns.substring(with: m.range(at: 1))
-                        if !cid.isEmpty && seen.insert("id:\(cid)").inserted {
-                            refs.append(CanvasRef(id: "id:\(cid)", canvasId: cid, publicToken: nil, title: "Canvas", inlineHTML: nil))
-                        }
-                    }
-                }
-            }
-        }
-        return refs
-    }
+extension Notification.Name {
+    static let rokbotOpenCanvasLink = Notification.Name("rokbot.openCanvasLink")
 }
 
 struct CanvasPreviewCard: View {
@@ -965,15 +907,16 @@ struct CanvasPreviewCard: View {
         defer { isLoading = false }
         let theme = scheme == .dark ? "dark" : "light"
         if let cid = ref.canvasId {
-            if let detail = try? await http.getCanvas(id: cid) {
-                if !detail.title.isEmpty { title = detail.title }
-                if !detail.html.isEmpty {
-                    html = detail.html
-                    return
-                }
+            if let detail = try? await http.getCanvas(id: cid), !detail.title.isEmpty {
+                title = detail.title
             }
-            if let fetched = try? await http.fetchCanvasFrameHTML(canvasId: cid, theme: theme) {
+            if let fetched = try? await http.fetchCanvasFrameHTML(canvasId: cid, theme: theme), !fetched.isEmpty {
                 html = fetched
+                return
+            }
+            if let detail = try? await http.getCanvas(id: cid), looksLikeCompiledHTML(detail.html) {
+                if !detail.title.isEmpty { title = detail.title }
+                html = detail.html
             }
         } else if let tok = ref.publicToken {
             if let fetched = try? await http.fetchPublicCanvasHTML(token: tok, theme: theme) {
@@ -1082,10 +1025,10 @@ struct CanvasInteractiveSheet: View {
                 if html == nil || html?.isEmpty == true {
                     let theme = scheme == .dark ? "dark" : "light"
                     if let cid = ref.canvasId {
-                        if let detail = try? await http.getCanvas(id: cid), !detail.html.isEmpty {
-                            html = detail.html
-                        } else if let fetched = try? await http.fetchCanvasFrameHTML(canvasId: cid, theme: theme) {
+                        if let fetched = try? await http.fetchCanvasFrameHTML(canvasId: cid, theme: theme), !fetched.isEmpty {
                             html = fetched
+                        } else if let detail = try? await http.getCanvas(id: cid), looksLikeCompiledHTML(detail.html) {
+                            html = detail.html
                         }
                     } else if let tok = ref.publicToken {
                         html = try? await http.fetchPublicCanvasHTML(token: tok, theme: theme)

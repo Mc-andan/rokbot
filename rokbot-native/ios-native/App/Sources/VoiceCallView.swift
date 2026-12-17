@@ -236,11 +236,6 @@ struct VoiceCallView: View {
         let p = RokBotPalette.forScheme(scheme)
 
         ZStack(alignment: .top) {
-            if !isExpandedPage {
-                minimizedFloatingPill(palette: p)
-                    .transition(.move(edge: .top).combined(with: .opacity))
-            }
-
             if isExpandedPage {
                 expandedVoiceCallPage(palette: p)
                     .transition(
@@ -553,19 +548,23 @@ struct VoiceCallView: View {
     }
 
     private func expandedVoiceCallPage(palette p: RokBotPalette) -> some View {
-        let darkPalette = RokBotPalette.dark
+        let isDark = p.isDark
+        let backdropTint: Color = isDark ? Color(rokHex: "#080B12").opacity(0.84) : p.bgPaper.opacity(0.92)
+        let chromeBg: Color = isDark ? Color.white.opacity(0.12) : p.bgCard.opacity(0.90)
+        let chromeStroke: Color = isDark ? Color.white.opacity(0.16) : p.border
+        let inkPrimary: Color = isDark ? .white : p.textPrimary
+        let inkSecondary: Color = isDark ? .white.opacity(0.78) : p.textSecondary
 
         return ZStack {
-            // Dark translucent native phone-call backdrop + subtle radial bot-tinted glow
+            // Adaptive Sand light / warm dark translucent native phone-call backdrop + subtle radial bot-tinted glow
             Rectangle()
                 .fill(.ultraThinMaterial)
-                .environment(\.colorScheme, .dark)
                 .ignoresSafeArea()
                 .overlay(
                     ZStack {
-                        Color(rokHex: "#080B12").opacity(0.78)
+                        backdropTint
                         RadialGradient(
-                            colors: [accentColor.opacity(callActivity == .agentSpeaking ? 0.24 : 0.13), Color.clear],
+                            colors: [accentColor.opacity(callActivity == .agentSpeaking ? (isDark ? 0.24 : 0.16) : (isDark ? 0.13 : 0.08)), Color.clear],
                             center: UnitPoint(x: 0.5, y: 0.32),
                             startRadius: 24,
                             endRadius: 340
@@ -589,12 +588,12 @@ struct VoiceCallView: View {
                             Text(L10n.t("收起", "Minimize"))
                                 .font(.system(size: 13.5, weight: .semibold))
                         }
-                        .foregroundStyle(.white.opacity(0.92))
+                        .foregroundStyle(inkPrimary)
                         .padding(.horizontal, 13)
                         .frame(height: 36)
-                        .background(Color.white.opacity(0.12))
+                        .background(chromeBg)
                         .clipShape(Capsule())
-                        .overlay(Capsule().stroke(Color.white.opacity(0.16), lineWidth: 0.8))
+                        .overlay(Capsule().stroke(chromeStroke, lineWidth: 0.8))
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(L10n.t("收起通话弹窗", "Minimize voice call"))
@@ -612,11 +611,11 @@ struct VoiceCallView: View {
                     } label: {
                         Image(systemName: showInlineOptions ? "gearshape.fill" : "gearshape")
                             .font(.system(size: 16, weight: .semibold))
-                            .foregroundStyle(showInlineOptions ? onAccentColor : .white.opacity(0.92))
+                            .foregroundStyle(showInlineOptions ? onAccentColor : inkPrimary)
                             .frame(width: 36, height: 36)
-                            .background(showInlineOptions ? accentColor : Color.white.opacity(0.12))
+                            .background(showInlineOptions ? accentColor : chromeBg)
                             .clipShape(Circle())
-                            .overlay(Circle().stroke(showInlineOptions ? accentColor : Color.white.opacity(0.16), lineWidth: 0.8))
+                            .overlay(Circle().stroke(showInlineOptions ? accentColor : chromeStroke, lineWidth: 0.8))
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(L10n.t("音色与语速设置", "Voice and speed settings"))
@@ -625,7 +624,7 @@ struct VoiceCallView: View {
                 .padding(.top, 10)
 
                 if showInlineOptions {
-                    modalVoiceOptionsCard(palette: darkPalette)
+                    modalVoiceOptionsCard(palette: p, compactForLightPill: !isDark)
                         .padding(.horizontal, 16)
                         .padding(.top, 12)
                         .transition(.opacity.combined(with: .move(edge: .top)))
@@ -643,45 +642,45 @@ struct VoiceCallView: View {
                         activity: callActivity,
                         level: max(engine.inputLevel, engine.outputLevel),
                         accentColor: accentColor,
-                        palette: darkPalette
+                        palette: p
                     )
 
                     Text(agent?.name ?? agentId)
                         .font(.system(size: 25, weight: .bold))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(inkPrimary)
                         .lineLimit(1)
 
                     // Live call timer + state chip
                     HStack(spacing: 7) {
                         Circle()
-                            .fill(callPhase == .live ? (callActivity == .agentSpeaking ? accentColor : darkPalette.success) : (callPhase == .failed ? darkPalette.danger : Color.orange))
+                            .fill(callPhase == .live ? (callActivity == .agentSpeaking ? accentColor : p.success) : (callPhase == .failed ? p.danger : Color.orange))
                             .frame(width: 7, height: 7)
 
                         Text(timerOrStateHeading)
                             .font(.system(size: 13, weight: .semibold, design: .monospaced))
                             .monospacedDigit()
-                            .foregroundStyle(.white)
+                            .foregroundStyle(inkPrimary)
 
                         Text("·")
-                            .foregroundStyle(.white.opacity(0.45))
+                            .foregroundStyle(inkSecondary.opacity(0.6))
 
                         Text(stateSubtitle)
                             .font(.system(size: 13, weight: .medium))
-                            .foregroundStyle(callPhase == .failed ? darkPalette.danger : .white.opacity(0.78))
+                            .foregroundStyle(callPhase == .failed ? p.danger : inkSecondary)
                             .lineLimit(1)
                     }
                     .padding(.horizontal, 14)
                     .padding(.vertical, 6)
-                    .background(Color.white.opacity(0.10))
+                    .background(chromeBg)
                     .clipShape(Capsule())
-                    .overlay(Capsule().stroke(Color.white.opacity(0.14), lineWidth: 0.8))
+                    .overlay(Capsule().stroke(chromeStroke, lineWidth: 0.8))
                 }
 
                 if callPhase == .failed {
                     HStack(spacing: 10) {
                         Text(engine.errorMessage ?? L10n.t("语音连接已断开", "Voice call disconnected"))
                             .font(.system(size: 12.5))
-                            .foregroundStyle(darkPalette.danger)
+                            .foregroundStyle(p.danger)
                             .lineLimit(2)
                         Spacer(minLength: 6)
                         Button {
@@ -707,7 +706,7 @@ struct VoiceCallView: View {
                     }
                     .padding(.horizontal, 14)
                     .padding(.vertical, 9)
-                    .background(darkPalette.danger.opacity(0.15))
+                    .background(p.danger.opacity(0.14))
                     .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                     .padding(.horizontal, 18)
                     .padding(.top, 12)
@@ -716,7 +715,7 @@ struct VoiceCallView: View {
                 Spacer(minLength: 12)
 
                 // Rolling Live Captions + In-Call Reply Input
-                modalRollingCaptionsPanel(palette: darkPalette)
+                modalRollingCaptionsPanel(palette: p, isLightCard: !isDark)
                     .padding(.horizontal, 16)
                     .padding(.bottom, 16)
 
@@ -727,7 +726,7 @@ struct VoiceCallView: View {
                         label: engine.isMuted ? L10n.t("取消静音", "Unmute") : L10n.t("静音", "Mute"),
                         active: engine.isMuted,
                         dangerActive: true,
-                        palette: darkPalette
+                        palette: p
                     ) {
                         RokBotHaptics.tick()
                         engine.toggleMute()
@@ -737,7 +736,7 @@ struct VoiceCallView: View {
                         icon: engine.isSpeakerOn ? "speaker.wave.2.fill" : "ear",
                         label: engine.isSpeakerOn ? L10n.t("扬声器", "Speaker") : L10n.t("听筒", "Earpiece"),
                         active: engine.isSpeakerOn,
-                        palette: darkPalette
+                        palette: p
                     ) {
                         RokBotHaptics.tick()
                         engine.toggleSpeaker()
@@ -747,7 +746,7 @@ struct VoiceCallView: View {
                         icon: "ellipsis.bubble.fill",
                         label: L10n.t("字幕记录", "Captions"),
                         active: showTranscriptDrawer,
-                        palette: darkPalette
+                        palette: p
                     ) {
                         RokBotHaptics.tick()
                         withAnimation(.spring(response: 0.34, dampingFraction: 0.82)) {
@@ -765,19 +764,18 @@ struct VoiceCallView: View {
                                 .frame(width: 58, height: 58)
                                 .background(Color(rokHex: "#EF4444"))
                                 .clipShape(Circle())
-                                .shadow(color: Color(rokHex: "#EF4444").opacity(0.45), radius: 10, y: 3)
+                                .shadow(color: Color(rokHex: "#EF4444").opacity(0.35), radius: 10, y: 3)
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel(L10n.t("挂断", "End call"))
 
                         Text(L10n.t("挂断", "End"))
                             .font(.system(size: 11.5, weight: .medium))
-                            .foregroundStyle(.white.opacity(0.75))
+                            .foregroundStyle(inkSecondary)
                     }
                 }
                 .padding(.bottom, 22)
             }
-            .environment(\.colorScheme, .dark)
         }
         .gesture(
             DragGesture(minimumDistance: 28)
@@ -800,12 +798,14 @@ struct VoiceCallView: View {
         palette p: RokBotPalette,
         action: @escaping () -> Void
     ) -> some View {
+        let isDark = p.isDark
         let bg: Color = active
-            ? (dangerActive ? Color(rokHex: "#EF4444").opacity(0.28) : Color.white)
-            : Color.white.opacity(0.14)
+            ? (dangerActive ? Color(rokHex: "#EF4444").opacity(isDark ? 0.28 : 0.16) : activeButtonBg)
+            : (isDark ? Color.white.opacity(0.14) : p.bgCard.opacity(0.94))
         let ink: Color = active
-            ? (dangerActive ? Color(rokHex: "#FCA5A5") : Color(rokHex: "#111827"))
-            : .white
+            ? (dangerActive ? p.danger : activeButtonInk)
+            : (isDark ? .white : p.textPrimary)
+        let strokeColor: Color = active ? Color.clear : (isDark ? Color.white.opacity(0.16) : p.border)
 
         return VStack(spacing: 6) {
             Button(action: action) {
@@ -816,14 +816,14 @@ struct VoiceCallView: View {
                     .background(bg)
                     .clipShape(Circle())
                     .overlay(
-                        Circle().stroke(active ? Color.clear : Color.white.opacity(0.16), lineWidth: 0.8)
+                        Circle().stroke(strokeColor, lineWidth: 0.8)
                     )
             }
             .buttonStyle(.plain)
 
             Text(label)
                 .font(.system(size: 11.5, weight: .medium))
-                .foregroundStyle(.white.opacity(0.78))
+                .foregroundStyle(isDark ? .white.opacity(0.78) : p.textSecondary)
         }
     }
 

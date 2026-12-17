@@ -3265,6 +3265,7 @@ private struct UsageSettingsView: View {
 private struct ModelsSettingsView: View {
     @Bindable var vm: SettingsViewModel
     let session: AppSessionViewModel
+    @Environment(\.colorScheme) private var scheme
     @State private var adminPassword = ""
     @State private var needsStepUp = false
     @State private var isTesting = false
@@ -3272,128 +3273,263 @@ private struct ModelsSettingsView: View {
     @State private var error: String?
 
     var body: some View {
-        List {
-            if needsStepUp {
-                Section(L10n.t("管理员验证", "Admin step-up")) {
-                    SecureField(L10n.t("管理员密码", "Admin password"), text: $adminPassword)
-                    Button(L10n.t("解锁", "Unlock")) {
-                        Task { await load() }
-                    }
-                }
-            }
-
-            if let cfg = vm.modelConfig?["config"] {
-                let profiles = cfg["profiles"]?.array ?? []
-                let defaultProfileId = cfg["defaultRoute"]?["profileId"]?.text
-                let activeProfile = profiles.first(where: { $0["id"]?.text == defaultProfileId }) ?? profiles.first
-
-                Section(L10n.t("当前默认模型", "Active Default Model")) {
-                    if let activeProfile {
-                        let activeName = activeProfile["name"]?.text ?? (activeProfile["id"]?.text ?? "")
-                        let activeModel = activeProfile["model"]?.text ?? ""
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(activeName)
-                                .font(.system(size: 15.5, weight: .semibold))
-                            if !activeModel.isEmpty {
-                                Text(activeModel)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
+        let p = RokBotPalette.forScheme(scheme)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                if needsStepUp {
+                    RokBotCardGroup {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text(L10n.t("管理员验证", "Admin step-up"))
+                                .font(.system(size: 13.5, weight: .semibold))
+                                .foregroundStyle(p.textSecondary)
+                            SecureField(L10n.t("管理员密码", "Admin password"), text: $adminPassword)
+                                .textFieldStyle(.roundedBorder)
+                            Button {
+                                Task { await load() }
+                            } label: {
+                                Text(L10n.t("解锁模型配置", "Unlock Model Config"))
+                                    .font(.system(size: 14, weight: .semibold))
+                                    .foregroundStyle(p.accentText)
+                                    .frame(maxWidth: .infinity)
+                                    .frame(height: 40)
+                                    .background(p.accent)
+                                    .clipShape(Capsule())
                             }
+                            .buttonStyle(.plain)
                         }
-                        .padding(.vertical, 2)
-                    } else {
-                        Text(L10n.t("未设置默认模型", "No default model configured"))
-                            .foregroundStyle(.secondary)
-                    }
-
-                    Button {
-                        guard !isTesting else { return }
-                        isTesting = true
-                        testOutput = nil
-                        error = nil
-                        Task {
-                            defer { isTesting = false }
-                            do {
-                                testOutput = try await vm.testModel(profileId: defaultProfileId)
-                                RokBotHaptics.confirm()
-                            } catch {
-                                RokBotHaptics.reject()
-                                self.error = error.localizedDescription
-                            }
-                        }
-                    } label: {
-                        HStack {
-                            Text(isTesting ? L10n.t("测试中…", "Testing…") : L10n.t("测试默认模型", "Test default model"))
-                            Spacer()
-                            if isTesting {
-                                ProgressView().scaleEffect(0.8)
-                            }
-                        }
-                    }
-                    .disabled(isTesting)
-
-                    if let testOutput {
-                        Text(testOutput)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                        .padding(16)
                     }
                 }
 
-                Section {
-                    ForEach(Array(profiles.enumerated()), id: \.offset) { _, prof in
-                        let id = prof["id"]?.text ?? ""
-                        let name = prof["name"]?.text ?? id
-                        let model = prof["model"]?.text ?? ""
-                        Button {
-                            Task {
-                                do {
-                                    try await vm.setDefaultModelRoute(profileId: id)
-                                    RokBotHaptics.confirm()
-                                } catch {
-                                    RokBotHaptics.reject()
-                                    self.error = error.localizedDescription
+                if let cfg = vm.modelConfig?["config"] {
+                    let profiles = cfg["profiles"]?.array ?? []
+                    let defaultRoute = cfg["defaultRoute"]
+                    let defaultProfileId = defaultRoute?["profileId"]?.text
+                    let activeEffort = defaultRoute?["effort"]?.text ?? "default"
+                    let fallbackCount = defaultRoute?["fallbacks"]?.array?.count ?? 0
+                    let activeProfile = profiles.first(where: { $0["id"]?.text == defaultProfileId }) ?? profiles.first
+
+                    Text(L10n.t("当前默认模型", "Active Default Model"))
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(p.textMuted)
+                        .padding(.horizontal, 4)
+
+                    RokBotCardGroup {
+                        VStack(alignment: .leading, spacing: 12) {
+                            if let activeProfile {
+                                let activeName = activeProfile["name"]?.text ?? (activeProfile["id"]?.text ?? "")
+                                let activeModel = activeProfile["model"]?.text ?? ""
+                                let activeProvider = activeProfile["provider"]?.text ?? activeProfile["kind"]?.text ?? ""
+
+                                HStack(alignment: .top, spacing: 10) {
+                                    Circle()
+                                        .fill(p.blueAccent.opacity(0.14))
+                                        .frame(width: 36, height: 36)
+                                        .overlay(
+                                            Image(systemName: "cpu.fill")
+                                                .font(.system(size: 15, weight: .semibold))
+                                                .foregroundStyle(p.blueAccent)
+                                        )
+
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(activeName)
+                                            .font(.system(size: 16, weight: .bold))
+                                            .foregroundStyle(p.textPrimary)
+                                        if !activeModel.isEmpty {
+                                            Text(activeModel)
+                                                .font(.system(size: 12.5, design: .monospaced))
+                                                .foregroundStyle(p.textSecondary)
+                                        }
+                                        HStack(spacing: 6) {
+                                            if !activeProvider.isEmpty {
+                                                Text(activeProvider)
+                                                    .font(.system(size: 11, weight: .medium))
+                                                    .foregroundStyle(p.blueAccent)
+                                                    .padding(.horizontal, 8)
+                                                    .padding(.vertical, 2)
+                                                    .background(p.blueAccent.opacity(0.10))
+                                                    .clipShape(Capsule())
+                                            }
+                                            if activeEffort != "default" {
+                                                Text("Effort: \(activeEffort)")
+                                                    .font(.system(size: 11, weight: .medium))
+                                                    .foregroundStyle(p.textSecondary)
+                                                    .padding(.horizontal, 8)
+                                                    .padding(.vertical, 2)
+                                                    .background(p.bgSurface2)
+                                                    .clipShape(Capsule())
+                                            }
+                                            if fallbackCount > 0 {
+                                                Text(L10n.t("\(fallbackCount) 个回退", "\(fallbackCount) fallbacks"))
+                                                    .font(.system(size: 11, weight: .medium))
+                                                    .foregroundStyle(p.textSecondary)
+                                                    .padding(.horizontal, 8)
+                                                    .padding(.vertical, 2)
+                                                    .background(p.bgSurface2)
+                                                    .clipShape(Capsule())
+                                            }
+                                        }
+                                        .padding(.top, 2)
+                                    }
+                                    Spacer(minLength: 4)
                                 }
+                            } else {
+                                Text(L10n.t("未设置默认模型", "No default model configured"))
+                                    .font(.system(size: 14))
+                                    .foregroundStyle(p.textSecondary)
                             }
-                        } label: {
-                            HStack {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(name)
-                                        .foregroundStyle(.primary)
-                                    Text(model)
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
+
+                            RokBotDivider()
+
+                            HStack(spacing: 10) {
+                                Button {
+                                    guard !isTesting else { return }
+                                    isTesting = true
+                                    testOutput = nil
+                                    error = nil
+                                    Task {
+                                        defer { isTesting = false }
+                                        do {
+                                            testOutput = try await vm.testModel(profileId: defaultProfileId)
+                                            RokBotHaptics.confirm()
+                                        } catch {
+                                            RokBotHaptics.reject()
+                                            self.error = error.localizedDescription
+                                        }
+                                    }
+                                } label: {
+                                    HStack(spacing: 6) {
+                                        if isTesting {
+                                            ProgressView().scaleEffect(0.75)
+                                        } else {
+                                            Image(systemName: "bolt.fill")
+                                                .font(.system(size: 12, weight: .semibold))
+                                        }
+                                        Text(isTesting ? L10n.t("正在测试…", "Testing…") : L10n.t("连通性测试", "Test Model"))
+                                            .font(.system(size: 13.5, weight: .semibold))
+                                    }
+                                    .foregroundStyle(p.textPrimary)
+                                    .padding(.horizontal, 14)
+                                    .frame(height: 36)
+                                    .background(p.bgSurface2)
+                                    .clipShape(Capsule())
+                                    .overlay(Capsule().stroke(p.border, lineWidth: 0.75))
                                 }
+                                .buttonStyle(.plain)
+                                .disabled(isTesting)
+
                                 Spacer()
-                                if defaultProfileId == id {
-                                    Image(systemName: "checkmark")
-                                        .font(.system(size: 13.5, weight: .semibold))
+
+                                if let testOutput {
+                                    Text(testOutput)
+                                        .font(.system(size: 12))
+                                        .foregroundStyle(p.success)
+                                        .lineLimit(2)
+                                        .multilineTextAlignment(.trailing)
                                 }
                             }
                         }
+                        .padding(16)
                     }
-                } header: {
-                    Text(L10n.t("已配置档案", "Configured Profiles"))
-                } footer: {
-                    Text(L10n.t(
-                        "免费 / 本地模型预设与 API Key 请在 Host 管理后台（/admin/）中配置。",
-                        "Free / local model presets and API keys are configured in Host Admin (/admin/)."
-                    ))
-                }
-            } else if !needsStepUp {
-                Section {
-                    ProgressView()
-                } footer: {
-                    Text(L10n.t(
-                        "免费 / 本地模型预设与 API Key 请在 Host 管理后台（/admin/）中配置。",
-                        "Free / local model presets and API keys are configured in Host Admin (/admin/)."
-                    ))
-                }
-            }
 
-            if let error {
-                Text(error).foregroundStyle(.red)
+                    Text(L10n.t("快速切换模型档案", "Quick-Switch Model Profiles"))
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(p.textMuted)
+                        .padding(.horizontal, 4)
+                        .padding(.top, 4)
+
+                    RokBotCardGroup {
+                        ForEach(Array(profiles.enumerated()), id: \.offset) { idx, prof in
+                            let id = prof["id"]?.text ?? ""
+                            let name = prof["name"]?.text ?? id
+                            let model = prof["model"]?.text ?? ""
+                            let provider = prof["provider"]?.text ?? prof["kind"]?.text ?? ""
+                            let isSelected = defaultProfileId == id
+
+                            if idx > 0 {
+                                RokBotDivider()
+                            }
+                            Button {
+                                RokBotHaptics.tick()
+                                Task {
+                                    do {
+                                        try await vm.setDefaultModelRoute(profileId: id)
+                                        RokBotHaptics.confirm()
+                                    } catch {
+                                        RokBotHaptics.reject()
+                                        self.error = error.localizedDescription
+                                    }
+                                }
+                            } label: {
+                                HStack(spacing: 12) {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        HStack(spacing: 6) {
+                                            Text(name)
+                                                .font(.system(size: 15, weight: isSelected ? .semibold : .medium))
+                                                .foregroundStyle(p.textPrimary)
+                                            if !provider.isEmpty {
+                                                Text(provider)
+                                                    .font(.system(size: 10.5, weight: .medium))
+                                                    .foregroundStyle(p.textMuted)
+                                                    .padding(.horizontal, 6)
+                                                    .padding(.vertical, 1)
+                                                    .background(p.bgSurface2)
+                                                    .clipShape(Capsule())
+                                            }
+                                        }
+                                        if !model.isEmpty {
+                                            Text(model)
+                                                .font(.system(size: 12, design: .monospaced))
+                                                .foregroundStyle(p.textSecondary)
+                                        }
+                                    }
+                                    Spacer()
+                                    if isSelected {
+                                        Image(systemName: "checkmark.circle.fill")
+                                            .font(.system(size: 17))
+                                            .foregroundStyle(p.blueAccent)
+                                    } else {
+                                        Image(systemName: "circle")
+                                            .font(.system(size: 17))
+                                            .foregroundStyle(p.border)
+                                    }
+                                }
+                                .padding(.horizontal, 16)
+                                .padding(.vertical, 12)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+
+                    Text(L10n.t(
+                        "免费 / 本地模型预设与 API Key 请在 Host 管理后台（/admin/）中配置。",
+                        "Free / local model presets and API keys are configured in Host Admin (/admin/)."
+                    ))
+                    .font(.system(size: 12))
+                    .foregroundStyle(p.textMuted)
+                    .padding(.horizontal, 6)
+                } else if !needsStepUp {
+                    RokBotCardGroup {
+                        HStack {
+                            Spacer()
+                            ProgressView()
+                                .padding(.vertical, 24)
+                            Spacer()
+                        }
+                    }
+                }
+
+                if let error {
+                    Text(error)
+                        .font(.system(size: 13))
+                        .foregroundStyle(p.danger)
+                        .padding(.horizontal, 6)
+                }
             }
+            .padding(16)
         }
+        .background(p.bgPaper.ignoresSafeArea())
         .navigationTitle(L10n.t("模型", "Models"))
         .task {
             await load()

@@ -22,6 +22,7 @@
 		8C0F3B8E0B94CBEFD9C614A2 /* OnboardingOverlay.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B39CAF9C61CE71247E1FD4A /* OnboardingOverlay.swift */; };
 		03C340B68544B2FA00405172 /* PairingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 500D0669DFE22EFCEDDE8DDF /* PairingView.swift */; };
 		E9C7623AFF62297E6C97B433 /* PluginPlatformViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 32AF0851E3F7E241C11F1F11 /* PluginPlatformViews.swift */; };
+		A9EAE346E6225E64E7E7E751 /* RichCardViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0EBC38D6CF7126D182DBBCFB /* RichCardViews.swift */; };
 		C2A313FF218DC99CA39807B2 /* RokBotApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 73502310076D97A625073B6C /* RokBotApp.swift */; };
 		31876122D4A89B133E8DF8B1 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E31AAFE485E043C801E4D669 /* SettingsView.swift */; };
 		4F1EC0F44B9CF3B69629D3D3 /* ThemeComponents.swift in Sources */ = {isa = PBXBuildFile; fileRef = 18A11E6D6B636A206255CD72 /* ThemeComponents.swift */; };
@@ -49,6 +50,7 @@
 		8B39CAF9C61CE71247E1FD4A /* OnboardingOverlay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "OnboardingOverlay.swift"; sourceTree = "<group>"; };
 		500D0669DFE22EFCEDDE8DDF /* PairingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "PairingView.swift"; sourceTree = "<group>"; };
 		32AF0851E3F7E241C11F1F11 /* PluginPlatformViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "PluginPlatformViews.swift"; sourceTree = "<group>"; };
+		0EBC38D6CF7126D182DBBCFB /* RichCardViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "RichCardViews.swift"; sourceTree = "<group>"; };
 		73502310076D97A625073B6C /* RokBotApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "RokBotApp.swift"; sourceTree = "<group>"; };
 		E31AAFE485E043C801E4D669 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SettingsView.swift"; sourceTree = "<group>"; };
 		18A11E6D6B636A206255CD72 /* ThemeComponents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ThemeComponents.swift"; sourceTree = "<group>"; };
@@ -104,6 +106,7 @@
 				8B39CAF9C61CE71247E1FD4A /* OnboardingOverlay.swift */,
 				500D0669DFE22EFCEDDE8DDF /* PairingView.swift */,
 				32AF0851E3F7E241C11F1F11 /* PluginPlatformViews.swift */,
+				0EBC38D6CF7126D182DBBCFB /* RichCardViews.swift */,
 				73502310076D97A625073B6C /* RokBotApp.swift */,
 				E31AAFE485E043C801E4D669 /* SettingsView.swift */,
 				18A11E6D6B636A206255CD72 /* ThemeComponents.swift */,
@@ -228,6 +231,7 @@
 				8C0F3B8E0B94CBEFD9C614A2 /* OnboardingOverlay.swift in Sources */,
 				03C340B68544B2FA00405172 /* PairingView.swift in Sources */,
 				E9C7623AFF62297E6C97B433 /* PluginPlatformViews.swift in Sources */,
+				A9EAE346E6225E64E7E7E751 /* RichCardViews.swift in Sources */,
 				C2A313FF218DC99CA39807B2 /* RokBotApp.swift in Sources */,
 				31876122D4A89B133E8DF8B1 /* SettingsView.swift in Sources */,
 				4F1EC0F44B9CF3B69629D3D3 /* ThemeComponents.swift in Sources */,
@@ -279,7 +283,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = 32;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = App/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
@@ -287,7 +291,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 0.1.0;
+				MARKETING_VERSION = 0.1.32;
 				PRODUCT_BUNDLE_IDENTIFIER = dev.rokbot.app;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = YES;
@@ -301,7 +305,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = 32;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = App/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
@@ -309,7 +313,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 0.1.0;
+				MARKETING_VERSION = 0.1.32;
 				PRODUCT_BUNDLE_IDENTIFIER = dev.rokbot.app;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = YES;

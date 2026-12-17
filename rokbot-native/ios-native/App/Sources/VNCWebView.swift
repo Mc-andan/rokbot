@@ -213,7 +213,7 @@ final class VNCWebController: ObservableObject {
     init(interactive: Bool = false) {
         self.interactive = interactive
         let saved = UserDefaults.standard.string(forKey: Self.pointerModeStorageKey)
-        self.pointerMode = (saved == "direct" || saved == "trackpad") ? saved! : "direct"
+        self.pointerMode = (saved == "direct" || saved == "trackpad") ? saved! : "trackpad"
     }
 
     func triggerReload() {

@@ -707,9 +707,26 @@ public actor RokBotHTTPClient {
         throw RokBotError.invalidResponse("Upload completed without committedPath")
     }
 
-    public func readAttachmentImage(path: String) async throws -> String? {
-        let res = try await rpc("readAttachmentImage", args: .object(["path": .string(path)]))
+    public func readAttachmentImage(path: String, agentId: String? = nil) async throws -> String? {
+        var args: [String: JSONValue] = ["path": .string(path)]
+        if let cleanAgent = agentId?.trimmingCharacters(in: .whitespacesAndNewlines), !cleanAgent.isEmpty {
+            args["agentId"] = .string(cleanAgent)
+        }
+        let res = try await rpc("readAttachmentImage", args: .object(args))
         return res["dataUrl"]?.text
+    }
+
+    public func issueAudioStreamTicket(path: String, agentId: String) async throws -> (url: URL, expiresAtMs: Double?)? {
+        let json = try await sendJSON("POST", path: "/local/audio/ticket", body: .object([
+            "agentId": .string(agentId),
+            "path": .string(path),
+        ]), timeout: 15)
+        guard let streamPath = json["streamUrl"]?.text, !streamPath.isEmpty,
+              let base = await currentBaseURL(),
+              let resolved = URL(string: streamPath, relativeTo: base)?.absoluteURL else {
+            return nil
+        }
+        return (resolved, json["exp"]?.double)
     }
 
     // MARK: - Host Settings, Computer, Automations (§2.3)
@@ -1436,6 +1453,14 @@ public actor RokBotHTTPClient {
         return (json.array ?? []).compactMap(HostNotification.init(json:))
     }
 
+    public func markNotificationRead(id: String) async throws {
+        _ = try await sendJSON("POST", path: "/notifications/\(urlEscaped(id))/read", body: .object([:]))
+    }
+
+    public func markAllNotificationsRead() async throws {
+        _ = try await sendJSON("POST", path: "/notifications/read-all", body: .object([:]))
+    }
+
     public func clearNotifications() async throws {
         _ = try await sendJSON("DELETE", path: "/notifications", body: nil)
     }
@@ -1574,6 +1599,35 @@ public actor RokBotHTTPClient {
         }
         let json = try await rpc("recordVoiceCall", args: .object(args))
         return RecordVoiceCallResponse(json: json)
+    }
+
+    public func transferVoiceCall(
+        callId: String,
+        fromAgentId: String,
+        toAgentId: String,
+        reason: String? = nil,
+        turns: [VoiceCallTurn] = []
+    ) async throws -> JSONValue {
+        var body: [String: JSONValue] = [
+            "callId": .string(callId),
+            "fromAgentId": .string(fromAgentId),
+            "toAgentId": .string(toAgentId),
+        ]
+        if let reason, !reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            body["reason"] = .string(reason.trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+        if !turns.isEmpty {
+            body["turns"] = .array(turns.map { t in
+                var obj: [String: JSONValue] = [
+                    "speaker": .string(t.speaker),
+                    "text": .string(t.text),
+                    "atMs": .number(t.effectiveTimestampMs),
+                ]
+                if !t.id.isEmpty { obj["id"] = .string(t.id) }
+                return .object(obj)
+            })
+        }
+        return try await sendJSON("POST", path: "/local/voice/transfer", body: .object(body), timeout: 25)
     }
 
     public func submitVoiceCallFeedback(

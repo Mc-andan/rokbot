@@ -17,9 +17,9 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>0.1.0</string>
+	<string>0.1.32</string>
 	<key>CFBundleVersion</key>
-	<string>1</string>
+	<string>32</string>
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>
@@ -36,6 +36,8 @@
 	<true/>
 	<key>NSAppTransportSecurity</key>
 	<dict>
+		<key>NSAllowsArbitraryLoads</key>
+		<true/>
 		<key>NSAllowsLocalNetworking</key>
 		<true/>
 		<key>NSExceptionDomains</key>
@@ -56,8 +58,18 @@
 			</dict>
 		</dict>
 	</dict>
+	<key>NSCameraUsageDescription</key>
+	<string>RokBot uses the camera to capture photos and video attachments.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>RokBot connects to your local RokBot Host on your network.</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_rokbot._tcp</string>
+	</array>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>RokBot uses the microphone for voice dictation and realtime voice calls.</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>RokBot saves shared images and videos to your photo library.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>RokBot uses your photo library to attach images and set Bot avatars.</string>
 	<key>UIApplicationSceneManifest</key>

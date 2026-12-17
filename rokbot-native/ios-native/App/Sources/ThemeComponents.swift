@@ -1187,6 +1187,11 @@ func resolveAttachmentStreamRequest(
     if path.hasPrefix("http://") || path.hasPrefix("https://"), let direct = URL(string: path) {
         return (direct, headers)
     }
+    let kind = TranscriptNormaliser.inferAttachmentKind(mime: att.mimeType, filename: att.name)
+    if !download && kind == "audio",
+       let ticketed = try? await http.issueAudioStreamTicket(path: path, agentId: agentId) {
+        return (ticketed.url, [:])
+    }
     guard let base = await http.currentBaseURL() else { return nil }
     var comps = URLComponents(url: base.appendingPathComponent("local/attachments/stream"), resolvingAgainstBaseURL: false)
     var items = [

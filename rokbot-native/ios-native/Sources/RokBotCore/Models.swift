@@ -1083,6 +1083,8 @@ public struct HostNotification: Sendable, Hashable, Identifiable {
     public var title: String
     public var body: String
     public var createdAt: String?
+    public var deepLink: String?
+    public var read: Bool?
 
     public var createdAtMs: Double? {
         guard let raw = createdAt?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
@@ -1098,6 +1100,26 @@ public struct HostNotification: Sendable, Hashable, Identifiable {
         return nil
     }
 
+    public init(
+        id: String,
+        type: String = "reply",
+        agentId: String? = nil,
+        title: String = "",
+        body: String = "",
+        createdAt: String? = nil,
+        deepLink: String? = nil,
+        read: Bool? = nil
+    ) {
+        self.id = id
+        self.type = type
+        self.agentId = agentId
+        self.title = title
+        self.body = body
+        self.createdAt = createdAt
+        self.deepLink = deepLink
+        self.read = read
+    }
+
     public init?(json: JSONValue) {
         guard let id = json["id"]?.string else { return nil }
         self.id = id
@@ -1105,7 +1127,133 @@ public struct HostNotification: Sendable, Hashable, Identifiable {
         agentId = json["agentId"]?.string
         title = json["title"]?.string ?? ""
         body = json["body"]?.string ?? ""
-        createdAt = json["createdAt"]?.string
+        createdAt = json["createdAt"]?.string ?? json["createdAtIso"]?.string
+        deepLink = json["deepLink"]?.text
+        read = json["read"]?.bool
+    }
+}
+
+public struct WeatherForecastItem: Sendable, Hashable, Identifiable {
+    public var id: String { "\(day)-\(condition)-\(high ?? "")-\(low ?? "")" }
+    public var day: String
+    public var condition: String
+    public var high: String?
+    public var low: String?
+
+    public init(day: String, condition: String, high: String? = nil, low: String? = nil) {
+        self.day = day
+        self.condition = condition
+        self.high = high
+        self.low = low
+    }
+}
+
+public struct WeatherCardData: Sendable, Equatable {
+    public var location: String
+    public var condition: String
+    public var currentTemp: String
+    public var highTemp: String?
+    public var lowTemp: String?
+    public var unit: String
+    public var humidity: String?
+    public var wind: String?
+    public var forecast: [WeatherForecastItem]
+
+    public init(
+        location: String,
+        condition: String,
+        currentTemp: String,
+        highTemp: String? = nil,
+        lowTemp: String? = nil,
+        unit: String = "°C",
+        humidity: String? = nil,
+        wind: String? = nil,
+        forecast: [WeatherForecastItem] = []
+    ) {
+        self.location = location
+        self.condition = condition
+        self.currentTemp = currentTemp
+        self.highTemp = highTemp
+        self.lowTemp = lowTemp
+        self.unit = unit
+        self.humidity = humidity
+        self.wind = wind
+        self.forecast = forecast
+    }
+
+    private static func formatNumOrText(_ v: JSONValue?) -> String? {
+        guard let v else { return nil }
+        if let s = v.string?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty { return s }
+        if let n = v.double {
+            return abs(n.rounded() - n) < 0.05 ? "\(Int(n.rounded()))" : String(format: "%.1f", n)
+        }
+        return nil
+    }
+
+    public static func fromJSON(_ json: JSONValue) -> WeatherCardData? {
+        let candidate = json["weather"] ?? json["data"] ?? json
+        guard let obj = candidate.object else { return nil }
+        let cardType = (obj["card"]?.text ?? obj["type"]?.text ?? "").lowercased()
+        let hasWeatherMarker = cardType == "weather"
+            || json["weather"] != nil
+            || (obj["location"] != nil && (obj["temperature"] != nil || obj["current"] != nil || obj["temp"] != nil || obj["condition"] != nil))
+        guard hasWeatherMarker else { return nil }
+
+        let tempNode = obj["temperature"]?.object != nil ? obj["temperature"]! : candidate
+        let rawUnit = (tempNode["unit"]?.text ?? obj["unit"]?.text ?? "C").trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedUnit: String = {
+            let u = rawUnit.uppercased()
+            if u == "C" || u == "°C" || u == "CELSIUS" { return "°C" }
+            if u == "F" || u == "°F" || u == "FAHRENHEIT" { return "°F" }
+            return rawUnit.isEmpty ? "°C" : rawUnit
+        }()
+
+        let current = formatNumOrText(tempNode["current"])
+            ?? formatNumOrText(obj["currentTemp"])
+            ?? formatNumOrText(obj["temp"])
+            ?? formatNumOrText(obj["temperature"])
+            ?? ""
+        let high = formatNumOrText(tempNode["high"]) ?? formatNumOrText(obj["highTemp"]) ?? formatNumOrText(obj["high"])
+        let low = formatNumOrText(tempNode["low"]) ?? formatNumOrText(obj["lowTemp"]) ?? formatNumOrText(obj["low"])
+        let location = obj["location"]?.text ?? obj["city"]?.text ?? ""
+        let condition = obj["condition"]?.text ?? obj["summary"]?.text ?? ""
+        guard !location.isEmpty || !current.isEmpty else { return nil }
+
+        let humidity = formatNumOrText(obj["humidity"]).map { $0.contains("%") ? $0 : "\($0)%" }
+        let wind = obj["wind"]?.text ?? obj["windSpeed"]?.text
+        let forecast: [WeatherForecastItem] = (obj["forecast"]?.array ?? []).compactMap { item in
+            let day = item["day"]?.text ?? item["date"]?.text ?? ""
+            guard !day.isEmpty else { return nil }
+            let cond = item["condition"]?.text ?? ""
+            let fHigh = formatNumOrText(item["high"]) ?? formatNumOrText(item["temperature"]?["high"])
+            let fLow = formatNumOrText(item["low"]) ?? formatNumOrText(item["temperature"]?["low"])
+            return WeatherForecastItem(day: day, condition: cond, high: fHigh, low: fLow)
+        }
+        return WeatherCardData(
+            location: location,
+            condition: condition,
+            currentTemp: current,
+            highTemp: high,
+            lowTemp: low,
+            unit: normalizedUnit,
+            humidity: humidity,
+            wind: wind,
+            forecast: forecast
+        )
+    }
+
+    public static func extract(from text: String, raw: JSONValue) -> WeatherCardData? {
+        if let direct = fromJSON(raw) { return direct }
+        if let msg = raw["message"], let nested = fromJSON(msg) { return nested }
+        if let card = raw["card"], let nested = fromJSON(card) { return nested }
+        if let trimmed = Optional(text.trimmingCharacters(in: .whitespacesAndNewlines)),
+           trimmed.hasPrefix("{"), trimmed.hasSuffix("}"),
+           let data = trimmed.data(using: .utf8),
+           let parsed = try? JSONDecoder().decode(JSONValue.self, from: data),
+           let decoded = fromJSON(parsed) {
+            return decoded
+        }
+        return nil
     }
 }
 

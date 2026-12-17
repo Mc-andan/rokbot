@@ -1105,3 +1105,112 @@ public enum TranscriptNormaliser {
         }
     }
 }
+
+public enum CanvasLinkExtractor: Sendable {
+    public struct CanvasRef: Sendable, Identifiable, Equatable {
+        public let id: String
+        public let canvasId: String?
+        public let publicToken: String?
+        public let title: String
+        public let inlineHTML: String?
+
+        public init(
+            id: String,
+            canvasId: String? = nil,
+            publicToken: String? = nil,
+            title: String = "Canvas",
+            inlineHTML: String? = nil
+        ) {
+            self.id = id
+            self.canvasId = canvasId
+            self.publicToken = publicToken
+            self.title = title
+            self.inlineHTML = inlineHTML
+        }
+    }
+
+    public static func extractCanvasId(from url: URL) -> String? {
+        let scheme = url.scheme?.lowercased() ?? ""
+        let pathParts = url.path.split(separator: "/").map(String.init)
+        if scheme == "canvas" || scheme == "rokbot-canvas" {
+            if let host = url.host, !host.isEmpty, host.lowercased() != "app" {
+                return host
+            }
+            if let idx = pathParts.firstIndex(where: { $0.lowercased() == "app" }), pathParts.indices.contains(idx + 1) {
+                return pathParts[idx + 1]
+            }
+            return pathParts.first
+        }
+        if scheme == "rokbot" || scheme == "rokbot-local" || scheme == "grokbot" {
+            if url.host?.lowercased() == "canvas", let first = pathParts.first {
+                return first
+            }
+            if let idx = pathParts.firstIndex(where: { $0.lowercased() == "canvas" }), pathParts.indices.contains(idx + 1) {
+                return pathParts[idx + 1]
+            }
+        }
+        if let appIdx = pathParts.firstIndex(where: { $0.lowercased() == "canvas" }),
+           pathParts.indices.contains(appIdx + 2),
+           pathParts[appIdx + 1].lowercased() == "app" {
+            return pathParts[appIdx + 2]
+        }
+        return nil
+    }
+
+    public static func extractRefs(from text: String, raw: JSONValue) -> [CanvasRef] {
+        var refs: [CanvasRef] = []
+        var seen = Set<String>()
+
+        let candidates: [JSONValue] = {
+            var arr: [JSONValue] = []
+            if let c = raw["canvas"] { arr.append(c) }
+            if let c = raw["message"]?["canvas"] { arr.append(c) }
+            if let list = raw["canvases"]?.array { arr.append(contentsOf: list) }
+            if let list = raw["message"]?["canvases"]?.array { arr.append(contentsOf: list) }
+            return arr
+        }()
+        for c in candidates {
+            if let cid = c["id"]?.text, !cid.isEmpty, seen.insert("id:\(cid)").inserted {
+                refs.append(CanvasRef(
+                    id: "id:\(cid)",
+                    canvasId: cid,
+                    publicToken: c["publicToken"]?.text,
+                    title: c["title"]?.text ?? "Canvas",
+                    inlineHTML: c["html"]?.string
+                ))
+            }
+        }
+
+        if text.localizedCaseInsensitiveContains("canvas") {
+            let ns = text as NSString
+            let appPattern = #"(?:https?://[^\s<>()\[\]"']+)?/canvas/app/([A-Za-z0-9._-]+)"#
+            if let rx = try? NSRegularExpression(pattern: appPattern, options: [.caseInsensitive]) {
+                for m in rx.matches(in: text, range: NSRange(location: 0, length: ns.length)) where m.numberOfRanges >= 2 {
+                    let cid = ns.substring(with: m.range(at: 1))
+                    if !cid.isEmpty && seen.insert("id:\(cid)").inserted {
+                        refs.append(CanvasRef(id: "id:\(cid)", canvasId: cid, publicToken: nil, title: "Canvas", inlineHTML: nil))
+                    }
+                }
+            }
+            let pubPattern = #"(?:https?://[^\s<>()\[\]"']+)?/canvas/([A-Za-z0-9_-]{32,64})"#
+            if let rx = try? NSRegularExpression(pattern: pubPattern, options: [.caseInsensitive]) {
+                for m in rx.matches(in: text, range: NSRange(location: 0, length: ns.length)) where m.numberOfRanges >= 2 {
+                    let tok = ns.substring(with: m.range(at: 1))
+                    if tok.lowercased() != "app" && seen.insert("tok:\(tok)").inserted {
+                        refs.append(CanvasRef(id: "tok:\(tok)", canvasId: nil, publicToken: tok, title: "Canvas", inlineHTML: nil))
+                    }
+                }
+            }
+            let deepPattern = #"(?:(?:rokbot|rokbot-local|grokbot)://(?:app/v\d+/)?canvas/|rokbot-canvas://(?:[^/\s]+/)?|canvas://)([A-Za-z0-9._-]+)"#
+            if let rx = try? NSRegularExpression(pattern: deepPattern, options: [.caseInsensitive]) {
+                for m in rx.matches(in: text, range: NSRange(location: 0, length: ns.length)) where m.numberOfRanges >= 2 {
+                    let cid = ns.substring(with: m.range(at: 1))
+                    if !cid.isEmpty && seen.insert("id:\(cid)").inserted {
+                        refs.append(CanvasRef(id: "id:\(cid)", canvasId: cid, publicToken: nil, title: "Canvas", inlineHTML: nil))
+                    }
+                }
+            }
+        }
+        return refs
+    }
+}

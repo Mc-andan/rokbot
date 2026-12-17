@@ -143,7 +143,7 @@ public actor SSEStreamClient {
     private var baseURL: URL
     private var token: String
     private let path: String
-    private let extraHeaders: [String: String]
+    private var extraHeaders: [String: String]
     private var lastEventId: String?
     private var backoff: SSEBackoffPolicy
     private var isPaused: Bool = false
@@ -196,6 +196,13 @@ public actor SSEStreamClient {
     public func updateCredentials(baseURL: URL, token: String) {
         self.baseURL = baseURL
         self.token = token
+    }
+
+    public func setExtraHeaders(_ headers: [String: String], reconnect: Bool = false) {
+        self.extraHeaders = headers
+        if reconnect && isRunning && !isPaused {
+            reconnectNow()
+        }
     }
 
     public func start() {

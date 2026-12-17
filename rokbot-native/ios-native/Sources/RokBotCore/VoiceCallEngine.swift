@@ -265,6 +265,7 @@ public final class VoiceCallEngine {
     private var audioEngine: AVAudioEngine?
     private var playerNode: AVAudioPlayerNode?
     private var speakerMixerNode: AVAudioMixerNode?
+    private var mp3Queue: [Data] = []
     private var mp3Player: AVAudioPlayer?
     private var mp3PlayerDelegate: VoiceAudioPlayerDelegateBridge?
     private var chimePlayer: AVAudioPlayer?
@@ -283,6 +284,9 @@ public final class VoiceCallEngine {
     var onOutboundEventForTesting: (([String: Any]) -> Void)?
     var onPlaybackStoppedForTesting: (() -> Void)?
     var simulatedPlayedBytesForTesting: Int?
+    var activeMP3DataForTesting: Data?
+    var mp3PlaybackFactoryForTesting: ((Data) -> Bool)?
+    var pendingMP3QueueCountForTesting: Int { mp3Queue.count }
 
     public init(http: RokBotHTTPClient, store: PersistenceStore? = nil, userDefaults: UserDefaults = .standard) {
         self.http = http
@@ -957,7 +961,13 @@ public final class VoiceCallEngine {
         }
     }
 
-    private func handleServerJSON(_ text: String) {
+    func setCallIdentityForTesting(agentId: String, callId: String, state: VoiceCallState = .listening) {
+        self.activeAgentId = agentId
+        self.activeCallId = callId
+        self.state = state
+    }
+
+    func handleServerJSON(_ text: String) {
         guard let data = text.data(using: .utf8), let json = try? JSONValue.decode(data) else { return }
         let type = json["type"]?.string ?? ""
         switch type {
@@ -991,14 +1001,14 @@ public final class VoiceCallEngine {
             if let idx = json["content_index"]?.int {
                 currentContentIndex = idx
             }
-        case "response.audio_transcript.delta", "response.text.delta":
+        case "response.audio_transcript.delta", "response.output_audio_transcript.delta", "response.text.delta":
             if let itemId = json["item_id"]?.text ?? json["itemId"]?.text, currentResponseAudioItemId == nil {
                 currentResponseAudioItemId = itemId
             }
             if let delta = json["delta"]?.string {
                 botTranscript += delta
             }
-        case "response.audio_transcript.done":
+        case "response.audio_transcript.done", "response.output_audio_transcript.done":
             if let t = json["transcript"]?.text, !t.isEmpty {
                 botTranscript = t
                 let nowMs = Date().timeIntervalSince1970 * 1000
@@ -1045,18 +1055,48 @@ public final class VoiceCallEngine {
     }
 
     private func playMP3ResponseAudio(_ data: Data) {
-        stopMP3Playback()
-        guard let player = try? AVAudioPlayer(data: data) else { return }
+        enqueueMP3ResponseAudio(data)
+    }
+
+    private func enqueueMP3ResponseAudio(_ data: Data) {
+        guard !data.isEmpty else { return }
+        mp3Queue.append(data)
+        if mp3Player == nil && activeMP3DataForTesting == nil {
+            playNextMP3FromQueue()
+        }
+    }
+
+    func finishCurrentMP3ChunkForTesting() {
+        handleMP3ChunkDidFinish()
+    }
+
+    private func playNextMP3FromQueue() {
+        guard !mp3Queue.isEmpty else {
+            activeMP3DataForTesting = nil
+            outputLevel = 0
+            speakerWaveformBins = Array(repeating: 0, count: 12)
+            if state == .botSpeaking {
+                state = .listening
+            }
+            return
+        }
+        let nextData = mp3Queue.removeFirst()
+        if let factory = mp3PlaybackFactoryForTesting {
+            activeMP3DataForTesting = nextData
+            if !factory(nextData) {
+                activeMP3DataForTesting = nil
+                playNextMP3FromQueue()
+            }
+            return
+        }
+        guard let player = try? AVAudioPlayer(data: nextData) else {
+            playNextMP3FromQueue()
+            return
+        }
         let bridge = VoiceAudioPlayerDelegateBridge()
         bridge.onFinished = { [weak self] in
             Task { @MainActor [weak self] in
-                guard let self else { return }
-                self.stopMP3Playback()
-                self.outputLevel = 0
-                self.speakerWaveformBins = Array(repeating: 0, count: 12)
-                if self.state == .botSpeaking {
-                    self.state = .listening
-                }
+                self?.handleMP3ChunkDidFinish()
             }
         }
         player.isMeteringEnabled = true
@@ -1064,9 +1104,12 @@ public final class VoiceCallEngine {
         player.prepareToPlay()
         self.mp3Player = player
         self.mp3PlayerDelegate = bridge
-        self.playbackStartedAt = Date()
+        if self.playbackStartedAt == nil {
+            self.playbackStartedAt = Date()
+        }
         player.play()
 
+        mp3MeterTask?.cancel()
         mp3MeterTask = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 60_000_000)
@@ -1080,13 +1123,50 @@ public final class VoiceCallEngine {
         }
     }
 
+    private func handleMP3ChunkDidFinish() {
+        mp3MeterTask?.cancel()
+        mp3MeterTask = nil
+        mp3Player?.delegate = nil
+        mp3Player = nil
+        mp3PlayerDelegate = nil
+        activeMP3DataForTesting = nil
+        playNextMP3FromQueue()
+    }
+
     private func stopMP3Playback() {
+        mp3Queue.removeAll()
+        activeMP3DataForTesting = nil
         mp3MeterTask?.cancel()
         mp3MeterTask = nil
         mp3Player?.delegate = nil
         mp3Player?.stop()
         mp3Player = nil
         mp3PlayerDelegate = nil
+    }
+
+    public func transferCall(toAgentId: String, reason: String? = nil) async -> Bool {
+        guard let fromAgentId = activeAgentId, !fromAgentId.isEmpty,
+              let callId = activeCallId, !callId.isEmpty,
+              !toAgentId.isEmpty else {
+            return false
+        }
+        do {
+            _ = try await http.transferVoiceCall(
+                callId: callId,
+                fromAgentId: fromAgentId,
+                toAgentId: toAgentId,
+                reason: reason,
+                turns: recordedTurns
+            )
+            stopPlaybackForBargeIn()
+            activeAgentId = toAgentId
+            if state == .botSpeaking || state == .userSpeaking {
+                state = .listening
+            }
+            return true
+        } catch {
+            return false
+        }
     }
 
     private func enqueuePCM16Playback(_ pcm16Data: Data) {

@@ -143,6 +143,7 @@ private struct ChatContentView: View {
     @State private var composerMeasuredHeight: CGFloat = 36
     @State private var isComposerExpanded: Bool = false
     @State private var activeApprovalDetail: NormalisedApproval? = nil
+    @State private var tappedCanvasRef: CanvasLinkExtractor.CanvasRef? = nil
     @State private var isTableDragActive: Bool = false
 
     @State private var composerFocused: Bool = false
@@ -811,6 +812,25 @@ private struct ChatContentView: View {
                         exchangePeerAgentId = nil
                         session.activeChatAgentId = targetId
                     }
+                )
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .rokbotOpenCanvasLink)) { note in
+                if let cid = note.object as? String, !cid.isEmpty {
+                    tappedCanvasRef = CanvasLinkExtractor.CanvasRef(
+                        id: "id:\(cid)",
+                        canvasId: cid,
+                        publicToken: nil,
+                        title: "Canvas",
+                        inlineHTML: nil
+                    )
+                }
+            }
+            .sheet(item: $tappedCanvasRef) { canvasRef in
+                CanvasInteractiveSheet(
+                    title: canvasRef.title,
+                    initialHTML: canvasRef.inlineHTML,
+                    ref: canvasRef,
+                    http: session.http
                 )
             }
             .task(id: agentId) {
@@ -5109,6 +5129,11 @@ private struct TranscriptRowView: View {
                     onTapBotChip(bot)
                     return .handled
                 }
+                if let canvasId = CanvasLinkExtractor.extractCanvasId(from: url) {
+                    RokBotHaptics.lightClick()
+                    NotificationCenter.default.post(name: .rokbotOpenCanvasLink, object: canvasId)
+                    return .handled
+                }
                 return .systemAction
             })
     }
@@ -5180,6 +5205,7 @@ private struct TranscriptRowView: View {
     @ViewBuilder
     private func canvasPreviewSection(for text: String, palette p: RokBotPalette) -> some View {
         if !entry.isStreaming {
+            RichCardRouter(text: text, raw: entry.raw, palette: p)
             let canvasRefs = CanvasLinkExtractor.extractRefs(from: text, raw: entry.raw)
             if !canvasRefs.isEmpty {
                 ForEach(canvasRefs) { ref in
@@ -9027,7 +9053,7 @@ private func loadLightboxAttachmentImage(
     if let urlStr = att.dataUrl, let img = DataURLImageDecoder.decode(urlStr) {
         return img
     }
-    if let path = att.path, let dataUrl = try? await http.readAttachmentImage(path: path),
+    if let path = att.path, let dataUrl = try? await http.readAttachmentImage(path: path, agentId: agentId),
        let img = DataURLImageDecoder.decode(dataUrl) {
         return img
     }
@@ -9997,7 +10023,7 @@ private struct RemoteAttachmentImage: View {
                 image = img
                 return
             }
-            if let path = att.path, let dataUrl = try? await http.readAttachmentImage(path: path),
+            if let path = att.path, let dataUrl = try? await http.readAttachmentImage(path: path, agentId: agentId),
                let img = DataURLImageDecoder.decode(dataUrl) {
                 image = img
                 return

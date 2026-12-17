@@ -203,6 +203,11 @@ struct MarkdownRenderer: View {
                 onTapBotMention(bot)
                 return .handled
             }
+            if let canvasId = CanvasLinkExtractor.extractCanvasId(from: url) {
+                RokBotHaptics.lightClick()
+                NotificationCenter.default.post(name: .rokbotOpenCanvasLink, object: canvasId)
+                return .handled
+            }
             if let scheme = url.scheme?.lowercased(),
                scheme == "rokbot" || scheme == "grokbot" || scheme == "rokbot-local",
                let onOpenDeepLink {

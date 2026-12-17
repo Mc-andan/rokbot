@@ -182,6 +182,9 @@ export const VoiceCallReceiptCard: React.FC<{
   const [expanded, setExpanded] = useState(false);
   const [animOpen, setAnimOpen] = useState(false);
   const [bodyMounted, setBodyMounted] = useState(false);
+  const [showTopFade, setShowTopFade] = useState(false);
+  const [showBottomFade, setShowBottomFade] = useState(false);
+  const turnsScrollRef = useRef<HTMLDivElement | null>(null);
   const [turnStates, setTurnStates] = useState<Record<string, TurnState>>({});
   const [feedbackRating, setFeedbackRating] = useState<'good' | 'bad' | null>(null);
   const [submittingFeedback, setSubmittingFeedback] = useState(false);
@@ -322,12 +325,29 @@ export const VoiceCallReceiptCard: React.FC<{
     }
   };
 
+  const updateFadeEdges = () => {
+    const el = turnsScrollRef.current;
+    if (!el) return;
+    setShowTopFade(el.scrollTop > 4);
+    setShowBottomFade(el.scrollHeight - el.scrollTop - el.clientHeight > 6);
+  };
+
+  useEffect(() => {
+    if (!bodyMounted || !animOpen) {
+      setShowTopFade(false);
+      setShowBottomFade(false);
+      return;
+    }
+    const raf = requestAnimationFrame(() => updateFadeEdges());
+    return () => cancelAnimationFrame(raf);
+  }, [bodyMounted, animOpen, receipt.turns.length]);
+
   const durationText = formatDurationMMSS(receipt.durationMs);
   const pillLabel =
     receipt.durationMs > 0
       ? bi('语音通话', 'Voice call', lang)
       : bi('语音通话未接通', 'Voice call failed', lang);
-  const cardOpen = expanded || animOpen;
+  const cardOpen = expanded || animOpen || bodyMounted;
   const showBody = expanded || bodyMounted;
 
   return (
@@ -427,6 +447,8 @@ export const VoiceCallReceiptCard: React.FC<{
             <div className="rok-accordion-inner">
               <div className="relative">
                 <div
+                  ref={turnsScrollRef}
+                  onScroll={updateFadeEdges}
                   data-testid={expanded ? `voice-call-turns-${receipt.id}` : undefined}
                   className="max-h-[300px] overflow-y-auto px-4 pt-3 pb-5 space-y-2.5"
                 >
@@ -517,7 +539,13 @@ export const VoiceCallReceiptCard: React.FC<{
                     </div>
                   ) : null}
                 </div>
-                {receipt.turns.length > 0 && (
+                {showTopFade && (
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none absolute top-0 left-0 right-0 h-5 bg-gradient-to-b from-[#F5F5F7] dark:from-[#1E1E20] to-transparent"
+                  />
+                )}
+                {showBottomFade && (
                   <div
                     aria-hidden="true"
                     className="pointer-events-none absolute bottom-0 left-0 right-0 h-6 bg-gradient-to-t from-[#F5F5F7] dark:from-[#1E1E20] to-transparent"

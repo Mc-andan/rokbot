@@ -12,6 +12,7 @@ import { resolveEffectiveTheme } from '@/lib/theme';
 import { useRosterStore } from '@/stores/roster-store';
 import { useSessionStore } from '@/stores/session-store';
 import { useUiStore, type SettingsAnchor } from '@/stores/ui-store';
+import { api } from '@/transport/api-client';
 import { Modal } from '@/components/common/Modal';
 import { renderTextWithBotChips } from './InlineBotChip';
 
@@ -1009,6 +1010,25 @@ export const MarkdownContent: React.FC<{
               );
             },
             pre: ({ children }) => <>{children}</>,
+            img: ({ src, alt }) => {
+              const rawSrc = typeof src === 'string' ? src : '';
+              if (!rawSrc) return null;
+              const resolvedSrc = api.transport.assetUrl(rawSrc);
+              return (
+                <img
+                  src={resolvedSrc}
+                  alt={alt || 'Image'}
+                  loading="lazy"
+                  onClick={() =>
+                    useUiStore.getState().openLightbox(
+                      [{ id: `md-${resolvedSrc}`, src: resolvedSrc, name: alt || 'image.png' }],
+                      0,
+                    )
+                  }
+                  className="my-2 max-w-full max-h-[380px] rounded-[12px] border border-[var(--rok-border-subtle)] object-contain cursor-zoom-in"
+                />
+              );
+            },
             a: ({ href, children }) => {
               const isInApp = Boolean(
                 href &&

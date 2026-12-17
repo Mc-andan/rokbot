@@ -38,6 +38,7 @@ export type VirtuosoRowItem =
 
 interface TranscriptVirtuosoContext {
   loadingOlder: boolean;
+  suggestionsVisible: boolean;
 }
 
 const TranscriptVirtuosoHeader: React.FC<{ context?: TranscriptVirtuosoContext }> = ({
@@ -372,14 +373,16 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
         }
       } else if (e.kind === 'send-message') {
         const sm = e as { id: string; message?: { attachments?: Array<Record<string, unknown>> } };
-        for (const att of sm.message?.attachments ?? []) {
+        const smAtts = sm.message?.attachments ?? [];
+        for (let attIdx = 0; attIdx < smAtts.length; attIdx++) {
+          const att = smAtts[attIdx]!;
           const p = typeof att.path === 'string' ? att.path : undefined;
           const u = typeof att.url === 'string' ? att.url : undefined;
           const name = (typeof att.fileName === 'string' ? att.fileName : undefined) ?? 'image.png';
           const mime = typeof att.mimeType === 'string' ? att.mimeType : '';
           if (att.kind === 'image' || mime.startsWith('image/')) {
             images.push({
-              id: `${sm.id}-${name}`,
+              id: `${sm.id}-${attIdx}-${name}`,
               name,
               path: p,
               src: u ? api.transport.assetUrl(u) : '',
@@ -883,7 +886,7 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
         const now = Date.now();
         if (now - lastUserUpIntentAtRef.current < 450 || pointerDownOnScrollbarRef.current) return;
         const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-        if (distFromBottom > 2 && (distFromBottom <= 600 || now < forcePinUntilRef.current)) {
+        if (distFromBottom > 2) {
           el.scrollTop = el.scrollHeight;
           lastScrollTopRef.current = el.scrollTop;
         }
@@ -996,8 +999,8 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
   ]);
 
   const virtuosoContext = useMemo<TranscriptVirtuosoContext>(
-    () => ({ loadingOlder }),
-    [loadingOlder],
+    () => ({ loadingOlder, suggestionsVisible: composerSuggestionsVisible }),
+    [loadingOlder, composerSuggestionsVisible],
   );
 
   if (loadingInitial && renderItems.length === 0) {
@@ -1016,6 +1019,7 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
         </div>
       ) : (
         <Virtuoso
+          key={agentId}
           ref={virtuosoRef}
           scrollerRef={attachScroller}
           className="flex-1 rok-transcript-fade rok-transcript-scroller"

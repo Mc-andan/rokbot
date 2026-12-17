@@ -591,10 +591,14 @@ export const useSessionStore = create<SessionState>((set, get) => {
           notifRes.status === 'fulfilled' ? dedupeNotifications(notifRes.value) : s.notifications;
         const wm = readNotificationWatermark(s.hostId);
         const byId = new Map(nextNotifications.map((n) => [n.id, n]));
-        const nextUnreadIds = s.unreadNotificationIds.filter((id) => {
+        const hydratedUnread = nextNotifications
+          .filter((n) => !n.read && !isCoveredByWatermark(n, wm))
+          .map((n) => n.id);
+        const preservedExisting = s.unreadNotificationIds.filter((id) => {
           const item = byId.get(id);
-          return item ? !isCoveredByWatermark(item, wm) : true;
+          return Boolean(item) && !item!.read && !isCoveredByWatermark(item!, wm);
         });
+        const nextUnreadIds = Array.from(new Set([...preservedExisting, ...hydratedUnread]));
         return {
           routeType: api.transport.routeType ?? s.routeType,
           needsModel: statusRes.status === 'fulfilled' ? Boolean(statusRes.value.needsModel) : s.needsModel,

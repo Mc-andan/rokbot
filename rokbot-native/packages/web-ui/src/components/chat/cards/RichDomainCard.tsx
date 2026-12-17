@@ -22,6 +22,24 @@ export interface RichDomainCardProps {
   data?: Record<string, unknown>;
 }
 
+class RichDomainCardBoundary extends React.Component<
+  { fallback: React.ReactNode; children: React.ReactNode },
+  { hasError: boolean }
+> {
+  override state = { hasError: false };
+  static getDerivedStateFromError(): { hasError: boolean } {
+    return { hasError: true };
+  }
+  override componentDidUpdate(prevProps: { children: React.ReactNode }) {
+    if (this.state.hasError && prevProps.children !== this.props.children) {
+      this.setState({ hasError: false });
+    }
+  }
+  override render() {
+    return this.state.hasError ? this.props.fallback : this.props.children;
+  }
+}
+
 /**
  * Renders structured rich domain cards without ever falling back to raw JSON output.
  */
@@ -34,74 +52,12 @@ export const RichDomainCard: React.FC<RichDomainCardProps> = ({
 }) => {
   const kind = cardType.toLowerCase();
 
-  if (kind === 'weather') {
-    return <WeatherCard title={title} subtitle={subtitle ?? summary} data={data as WeatherCardData} />;
-  }
-
-  if (kind === 'calendar-event' || kind === 'calendar') {
-    return <CalendarEventCard title={title} subtitle={subtitle ?? summary} data={data as CalendarEventCardData} />;
-  }
-
-  if (kind === 'finance-quote') {
-    return <FinanceQuoteCard title={title} subtitle={subtitle ?? summary} data={data as FinanceQuoteData} />;
-  }
-
-  if (
-    kind === 'finance-holdings' ||
-    kind === 'finance-transfers' ||
-    kind === 'finance-orders' ||
-    kind === 'finance'
-  ) {
-    return (
-      <FinanceHoldingsCard
-        cardType={kind}
-        title={title}
-        subtitle={subtitle ?? summary}
-        data={data as FinanceHoldingsData}
-      />
-    );
-  }
-
-  if (kind === 'x-post' || kind === 'x-account' || kind === 'x-chat-thread' || kind === 'x') {
-    return <XPostCard cardType={kind} title={title} subtitle={subtitle ?? summary} data={data as XPostCardData} />;
-  }
-
-  if (
-    kind === 'order-receipt' ||
-    kind === 'subscription-receipt' ||
-    kind === 'shipment' ||
-    kind === 'event-ticket' ||
-    kind === 'reservation' ||
-    kind === 'receipt'
-  ) {
-    return (
-      <ReceiptCommerceCard
-        cardType={kind}
-        title={title}
-        subtitle={subtitle ?? summary}
-        data={data as ReceiptCommerceData}
-      />
-    );
-  }
-
-  if (kind === 'places' || kind === 'flights' || kind === 'hotels' || kind === 'rental-cars') {
-    return <TravelCard cardType={kind} title={title} subtitle={subtitle ?? summary} data={data as TravelCardData} />;
-  }
-
-  if (kind === 'draft-message') {
-    return <DraftMessageCard title={title} subtitle={subtitle ?? summary} data={data as DraftMessageData} />;
-  }
-
-  if (kind === 'mcp-app') {
-    return <McpAppCard title={title} subtitle={subtitle ?? summary} data={data as McpAppCardData} />;
-  }
-
   // Clean structured fallback (NEVER dumps raw JSON string)
   const readablePairs = Object.entries(data)
     .filter(([, v]) => typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean')
     .slice(0, 6);
 
-  return (
+  const fallbackCard = (
     <div
       data-testid={`rich-card-${kind || 'generic'}`}
       className="rok-tier-elevated rounded-[18px] p-4 w-full max-w-[380px] text-[var(--rok-text-primary)] space-y-2"
@@ -125,4 +81,54 @@ export const RichDomainCard: React.FC<RichDomainCardProps> = ({
       )}
     </div>
   );
+
+  let specialized: React.ReactNode = null;
+  if (kind === 'weather') {
+    specialized = <WeatherCard title={title} subtitle={subtitle ?? summary} data={data as WeatherCardData} />;
+  } else if (kind === 'calendar-event' || kind === 'calendar') {
+    specialized = <CalendarEventCard title={title} subtitle={subtitle ?? summary} data={data as CalendarEventCardData} />;
+  } else if (kind === 'finance-quote') {
+    specialized = <FinanceQuoteCard title={title} subtitle={subtitle ?? summary} data={data as FinanceQuoteData} />;
+  } else if (
+    kind === 'finance-holdings' ||
+    kind === 'finance-transfers' ||
+    kind === 'finance-orders' ||
+    kind === 'finance'
+  ) {
+    specialized = (
+      <FinanceHoldingsCard
+        cardType={kind}
+        title={title}
+        subtitle={subtitle ?? summary}
+        data={data as FinanceHoldingsData}
+      />
+    );
+  } else if (kind === 'x-post' || kind === 'x-account' || kind === 'x-chat-thread' || kind === 'x') {
+    specialized = <XPostCard cardType={kind} title={title} subtitle={subtitle ?? summary} data={data as XPostCardData} />;
+  } else if (
+    kind === 'order-receipt' ||
+    kind === 'subscription-receipt' ||
+    kind === 'shipment' ||
+    kind === 'event-ticket' ||
+    kind === 'reservation' ||
+    kind === 'receipt'
+  ) {
+    specialized = (
+      <ReceiptCommerceCard
+        cardType={kind}
+        title={title}
+        subtitle={subtitle ?? summary}
+        data={data as ReceiptCommerceData}
+      />
+    );
+  } else if (kind === 'places' || kind === 'flights' || kind === 'hotels' || kind === 'rental-cars') {
+    specialized = <TravelCard cardType={kind} title={title} subtitle={subtitle ?? summary} data={data as TravelCardData} />;
+  } else if (kind === 'draft-message') {
+    specialized = <DraftMessageCard title={title} subtitle={subtitle ?? summary} data={data as DraftMessageData} />;
+  } else if (kind === 'mcp-app') {
+    specialized = <McpAppCard title={title} subtitle={subtitle ?? summary} data={data as McpAppCardData} />;
+  }
+
+  if (!specialized) return fallbackCard;
+  return <RichDomainCardBoundary fallback={fallbackCard}>{specialized}</RichDomainCardBoundary>;
 };

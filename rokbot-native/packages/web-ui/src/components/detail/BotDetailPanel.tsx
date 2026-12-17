@@ -324,6 +324,7 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
   useEffect(() => {
     setLocalSubView(null);
     setMemberAddOpen(false);
+    useUiStore.setState((s) => (s.rightPanelTab === 'computer' ? { rightPanelTab: 'detail' } : s));
   }, [selectedAgentId]);
 
   useEffect(() => {

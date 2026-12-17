@@ -1254,7 +1254,6 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
                   });
                 }
                 setActivity('agent-thinking');
-                void useChatStore.getState().openChat(agentId);
               } else if (msg.type === 'response.done') {
                 const respId = msg.response?.id ?? msg.response_id;
                 const finalText = currentRespTextRef.current.trim();
@@ -1291,7 +1290,6 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
                 } else if (!activeAudioRef.current && activePcmSourcesRef.current.size === 0) {
                   setActivity('quiet');
                 }
-                void useChatStore.getState().openChat(agentId);
               }
             } catch {
               // ignore malformed frame
@@ -1419,6 +1417,7 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
     }
     wsRef.current?.close(1000, 'User ended call');
     streamRef.current?.getTracks().forEach((t) => t.stop());
+    void useChatStore.getState().refreshTail(agent.id);
     setVoiceCallAgentId(null);
   };
 
@@ -1512,7 +1511,7 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
       }
     }
 
-    void useChatStore.getState().retryMessage(agent.id, text);
+    pushToast(bi('语音连接尚未就绪，请稍候重试', 'Voice connection is not ready yet', lang), 'warning');
   };
 
   const statusText =
@@ -2015,21 +2014,45 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
               <span>{bi('收起', 'Minimize', lang)}</span>
             </button>
 
-            <div className="h-7 px-2.5 rounded-full bg-[var(--rok-bg-surface-2)]/85 border border-[var(--rok-border-subtle)] text-[11.5px] flex items-center gap-1.5">
-              <span
-                className={`w-2 h-2 rounded-full shrink-0 ${
-                  phase === 'live'
-                    ? 'bg-[var(--rok-success)] animate-pulse'
-                    : phase === 'failed'
-                      ? 'bg-[var(--rok-danger)]'
-                      : 'bg-amber-500 animate-pulse'
-                }`}
-              />
-              <span data-testid="voice-call-timer" className="font-mono tabular-nums font-semibold">
-                {formatCallDuration(elapsedSec)}
-              </span>
-              <span className="text-[var(--rok-text-muted)]">·</span>
-              <span className="text-[var(--rok-text-secondary)] truncate max-w-[96px]">{statusText}</span>
+            <div className="flex items-center gap-1.5">
+              {agents.filter((a) => !a.isGroup && a.id !== agent.id).length > 0 && (
+                <button
+                  type="button"
+                  data-testid="voice-transfer-expanded-btn"
+                  aria-pressed={transferOpen}
+                  onClick={() => {
+                    setTransferOpen((v) => !v);
+                    setGearOpen(false);
+                    setCaptionsOpen(false);
+                  }}
+                  aria-label={bi('转接通话', 'Transfer call', lang)}
+                  title={bi('转接通话', 'Transfer call', lang)}
+                  className={`h-7 px-2.5 rounded-full inline-flex items-center gap-1 text-[11.5px] font-medium transition cursor-pointer ${
+                    transferOpen
+                      ? 'bg-[var(--rok-blue-accent)] text-white'
+                      : 'bg-[var(--rok-bg-surface-2)]/85 border border-[var(--rok-border-subtle)] text-[var(--rok-text-secondary)] hover:text-[var(--rok-text-primary)]'
+                  }`}
+                >
+                  <ArrowLeftRight className="w-3 h-3" />
+                  <span>{bi('转接', 'Transfer', lang)}</span>
+                </button>
+              )}
+              <div className="h-7 px-2.5 rounded-full bg-[var(--rok-bg-surface-2)]/85 border border-[var(--rok-border-subtle)] text-[11.5px] flex items-center gap-1.5">
+                <span
+                  className={`w-2 h-2 rounded-full shrink-0 ${
+                    phase === 'live'
+                      ? 'bg-[var(--rok-success)] animate-pulse'
+                      : phase === 'failed'
+                        ? 'bg-[var(--rok-danger)]'
+                        : 'bg-amber-500 animate-pulse'
+                  }`}
+                />
+                <span data-testid="voice-call-timer" className="font-mono tabular-nums font-semibold">
+                  {formatCallDuration(elapsedSec)}
+                </span>
+                <span className="text-[var(--rok-text-muted)]">·</span>
+                <span className="text-[var(--rok-text-secondary)] truncate max-w-[96px]">{statusText}</span>
+              </div>
             </div>
           </div>
 

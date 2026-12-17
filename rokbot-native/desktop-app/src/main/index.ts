@@ -252,10 +252,11 @@ async function main(): Promise<void> {
     event.preventDefault();
     const parsed = parseDeepLink(url);
     if (!parsed) return;
-    if (mainWindow && !mainWindow.isDestroyed()) {
+    if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isLoading()) {
       showAndFocusMainWindow();
       mainWindow.webContents.send(IPC.NAV_DEEP_LINK, parsed);
     } else {
+      if (mainWindow && !mainWindow.isDestroyed()) showAndFocusMainWindow();
       pendingDeepLink = parsed;
     }
   });
@@ -1401,7 +1402,7 @@ async function main(): Promise<void> {
       // ignore if shortcut already bound by OS
     }
     try {
-      globalShortcut.register('Alt+Space', () => {
+      globalShortcut.register('CmdOrCtrl+Shift+Space', () => {
         void toggleSpotlight().catch(() => undefined);
       });
     } catch {

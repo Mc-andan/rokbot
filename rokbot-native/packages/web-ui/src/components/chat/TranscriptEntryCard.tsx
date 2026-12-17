@@ -734,6 +734,7 @@ const AttachmentImage: React.FC<{
           type="button"
           data-testid="attachment-image-retry"
           onClick={() => {
+            setDataUrl('');
             setLoadFailed(false);
             setLoaded(false);
             setRetryTick((t) => t + 1);
@@ -1043,12 +1044,19 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
         <button
           type="button"
           data-testid={`tool-screenshot-${item.id}`}
-          onClick={() =>
-            openLightbox(
-              [{ id: `tool-${item.id}`, src: item.imageUrl, name: item.name, agentId }],
-              0,
-            )
-          }
+          onClick={() => {
+            const matchedIdx = allImages.findIndex(
+              (img) => img.id === `tool-${item.id}` || img.src === item.imageUrl,
+            );
+            if (matchedIdx >= 0) {
+              openLightbox(allImages, matchedIdx);
+            } else {
+              openLightbox(
+                [{ id: `tool-${item.id}`, src: item.imageUrl, name: item.name, agentId }],
+                0,
+              );
+            }
+          }}
           className="block rounded-[14px] overflow-hidden border border-[var(--rok-border)] cursor-zoom-in shadow-xs"
         >
           <img
@@ -1474,9 +1482,16 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
           <button
             type="button"
             data-testid={`tool-screenshot-${entry.id}`}
-            onClick={() =>
-              openLightbox([{ id: `tool-${entry.id}`, src: shotUrl, name: 'screenshot.png', agentId }], 0)
-            }
+            onClick={() => {
+              const matchedIdx = allImages.findIndex(
+                (img) => img.id === `tool-${entry.id}` || img.src === shotUrl,
+              );
+              if (matchedIdx >= 0) {
+                openLightbox(allImages, matchedIdx);
+              } else {
+                openLightbox([{ id: `tool-${entry.id}`, src: shotUrl, name: 'screenshot.png', agentId }], 0);
+              }
+            }}
             className="block rounded-[14px] overflow-hidden border border-[var(--rok-border)] cursor-zoom-in shadow-xs"
           >
             <img
@@ -2728,7 +2743,7 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
                   </div>
                 </div>
               ) : loneLinkMsg ? null : markdownSegments && markdownSegments.length > 0 ? (
-                <div className="max-w-full min-w-0 space-y-1.5">
+                <StreamingHeightBubble streaming={isStreaming} className="max-w-full min-w-0 space-y-1.5">
                   {markdownSegments.map((seg, segIdx) =>
                     seg.type === 'table' ? (
                       <MarkdownContent
@@ -2766,7 +2781,7 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
                       </div>
                     ),
                   )}
-                </div>
+                </StreamingHeightBubble>
               ) : (
                 textContent && (
                   <StreamingHeightBubble

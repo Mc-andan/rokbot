@@ -2,7 +2,7 @@ import React, { useEffect } from 'react';
 import { Loader2 } from 'lucide-react';
 import { useRosterStore } from '@/stores/roster-store';
 import { resetWorkspaceForAccountSwitch, useSessionStore } from '@/stores/session-store';
-import { useUiStore } from '@/stores/ui-store';
+import { useUiStore, type SettingsAnchor } from '@/stores/ui-store';
 import { computeHostId, HostLocalCache } from '@/storage/local-cache';
 import { getBootSnapshot, getDesktopBridge } from '@/transport/desktop-bridge';
 import { ToastHost } from '@/components/common/ToastHost';
@@ -10,7 +10,7 @@ import { RokBotLivingLogo } from '@/components/common/LivingLogo';
 import { LoginPage, parseConnectDeepLink } from '@/components/login/LoginPage';
 import { PopoutChatShell } from '@/components/workspace/PopoutChatShell';
 import { SpotlightShell } from '@/components/workspace/SpotlightShell';
-import { WorkspacePage } from '@/components/workspace/WorkspacePage';
+import { mapDeepLinkAnchor, WorkspacePage } from '@/components/workspace/WorkspacePage';
 
 export const App: React.FC = () => {
   const initialized = useSessionStore((s) => s.initialized);
@@ -71,7 +71,7 @@ export const App: React.FC = () => {
                 useRosterStore.getState().loadAgents(),
               ]);
               if (link.tab === 'connectors') openConnectors('catalog');
-              else if (link.tab === 'settings') openSettings('account');
+              else if (link.tab === 'settings') openSettings('account' as SettingsAnchor);
             })
             .catch(() => {
               setRoute('login');
@@ -82,7 +82,7 @@ export const App: React.FC = () => {
       } else if (link.kind === 'agent') {
         useRosterStore.getState().selectAgent(link.agentId);
       } else if (link.kind === 'settings') {
-        openSettings('account');
+        openSettings(mapDeepLinkAnchor(link.anchor));
       }
     };
 

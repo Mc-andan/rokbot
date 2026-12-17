@@ -36,7 +36,7 @@ interface MessageHit {
 }
 
 type RoutineHit = AutomationSummary & {
-  triggerType?: 'cron' | 'webhook';
+  triggerType?: 'cron' | 'webhook' | 'event' | 'manual' | string;
   agentName?: string;
 };
 

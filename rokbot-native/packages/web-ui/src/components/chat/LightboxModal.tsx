@@ -392,6 +392,8 @@ export const LightboxModal: React.FC = () => {
   const isVideo =
     current?.kind === 'video' || /\.(mp4|mov|webm|mkv|avi|m4v|ogv)(\?.*)?$/i.test(current?.name ?? '');
 
+  const requestedKeysRef = useRef<Set<string>>(new Set());
+
   useEffect(() => {
     if (!lightbox || lightbox.images.length === 0) return;
     let cancelled = false;
@@ -400,7 +402,8 @@ export const LightboxModal: React.FC = () => {
       const isVid = item.kind === 'video' || /\.(mp4|mov|webm|mkv|avi|m4v|ogv)(\?.*)?$/i.test(item.name ?? '');
       if (isVid) continue;
       const key = `${item.id}:${item.path}`;
-      if (resolvedMap[key]) continue;
+      if (requestedKeysRef.current.has(key)) continue;
+      requestedKeysRef.current.add(key);
       void api
         .readAttachmentImage(item.path)
         .then((res) => {
@@ -419,7 +422,7 @@ export const LightboxModal: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [lightbox, resolvedMap]);
+  }, [lightbox]);
 
   const minimapRect = useMemo(() => {
     if (isVideo || scale <= MIN_SCALE) return null;
@@ -905,18 +908,10 @@ export const LightboxModal: React.FC = () => {
               if (gestureRef.current.moved) return;
               if (e.altKey) {
                 applyScaleAtFocal(scaleRef.current / CLICK_ZOOM_FACTOR, e.clientX, e.clientY, true);
-              } else if (scaleRef.current >= MAX_SCALE) {
+              } else if (scaleRef.current >= MAX_SCALE || scaleRef.current > MIN_SCALE + 0.05) {
                 resetTransform(true);
               } else {
                 applyScaleAtFocal(scaleRef.current * CLICK_ZOOM_FACTOR, e.clientX, e.clientY, true);
-              }
-            }}
-            onDoubleClick={(e) => {
-              e.stopPropagation();
-              if (scaleRef.current > MIN_SCALE) {
-                resetTransform(true);
-              } else {
-                applyScaleAtFocal(CLICK_ZOOM_FACTOR, e.clientX, e.clientY, true);
               }
             }}
             style={{

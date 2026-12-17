@@ -282,7 +282,11 @@ export const useUiStore = create<UiState>((set) => ({
   setRoute: (route) => set({ route }),
   setMobileView: (mobileView) => set({ mobileView }),
   setRightPanelOpen: (rightPanelOpen) => set({ rightPanelOpen }),
-  toggleRightPanel: () => set((s) => ({ rightPanelOpen: !s.rightPanelOpen })),
+  toggleRightPanel: () =>
+    set((s) => ({
+      rightPanelOpen: !s.rightPanelOpen,
+      ...(!s.rightPanelOpen ? { rightPanelTab: 'detail' as const } : {}),
+    })),
   setRightPanelTab: (rightPanelTab) => set({ rightPanelTab, rightPanelOpen: true }),
   setRightPanelWidth: (width) => set({ rightPanelWidth: Math.min(680, Math.max(300, width)) }),
   setSidebarWidth: (width) => set({ sidebarWidth: Math.min(340, Math.max(240, width)) }),

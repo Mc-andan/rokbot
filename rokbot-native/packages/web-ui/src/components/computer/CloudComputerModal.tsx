@@ -214,6 +214,7 @@ export const CloudComputerModal: React.FC = () => {
 
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const initialViewOnlyRef = useRef(true);
+  const initialPointerModeRef = useRef<VncPointerMode>(pointerMode);
   const interactiveRef = useRef(false);
   const pendingCopyToLocalRef = useRef(false);
   const watchHintTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -327,7 +328,9 @@ export const CloudComputerModal: React.FC = () => {
     setClipboardText('');
     setRemoteClipboard('');
     setZoom(1.0);
-    setPointerMode(readLocalPointerMode());
+    const nextPtr = readLocalPointerMode();
+    initialPointerModeRef.current = nextPtr;
+    setPointerMode(nextPtr);
     setStickyModifiers({ ctrl: false, alt: false, meta: false });
     setBox(null);
     setResolvedBaseUrl('');
@@ -383,11 +386,11 @@ export const CloudComputerModal: React.FC = () => {
       autoconnect: 'true',
       reconnect: 'true',
       view_only: initialViewOnlyRef.current ? 'true' : 'false',
-      pointer_mode: pointerMode,
+      pointer_mode: initialPointerModeRef.current,
       ...(initialViewOnlyRef.current ? {} : { sandInteractive: '1' }),
       ...(reloadNonce > 0 ? { _r: reloadNonce } : {}),
     });
-  }, [resolvedBaseUrl, reloadNonce, pointerMode]);
+  }, [resolvedBaseUrl, reloadNonce]);
 
   // Listen to rokbotVnc postMessage updates from embedded noVNC iframe
   useEffect(() => {

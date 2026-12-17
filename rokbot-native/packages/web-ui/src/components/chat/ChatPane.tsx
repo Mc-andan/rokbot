@@ -82,6 +82,7 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
   const toggleTtsPause = useTtsStore((s) => s.togglePause);
   const stopTts = useTtsStore((s) => s.stop);
 
+  const mobileView = useUiStore((s) => s.mobileView);
   const setMobileView = useUiStore((s) => s.setMobileView);
   const rightPanelOpen = useUiStore((s) => s.rightPanelOpen);
   const toggleRightPanel = useUiStore((s) => s.toggleRightPanel);
@@ -396,13 +397,14 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
         }
       } else if (e.kind === 'send-message') {
         const sm = e as { id: string; message?: { attachments?: Array<Record<string, unknown>> } };
-        for (const att of sm.message?.attachments ?? []) {
+        for (let attIdx = 0; attIdx < (sm.message?.attachments ?? []).length; attIdx++) {
+          const att = (sm.message?.attachments ?? [])[attIdx]!;
           const p = typeof att.path === 'string' ? att.path : undefined;
           const u = typeof att.url === 'string' ? att.url : undefined;
           const name = (typeof att.fileName === 'string' ? att.fileName : undefined) ?? 'image.png';
           if (att.kind === 'image') {
             imgs.push({
-              id: `${sm.id}-${name}`,
+              id: `${sm.id}-${attIdx}-${name}`,
               name,
               path: p,
               src: u ? api.transport.assetUrl(u) : '',
@@ -491,6 +493,11 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
             {bi('松开即可添加图片、视频、音频或文件', 'Drop files, images, video, or audio to attach', lang)}
           </div>
         </div>
+      )}
+      {hostedInWorkspace ? (
+        <VoiceCallOverlay hiddenByNav={isCompact && mobileView !== 'chat'} />
+      ) : (
+        <VoiceCallOverlay />
       )}
       {/* Top header */}
       {multiSelectMode ? (
@@ -979,7 +986,6 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
       )}
 
       {/* Floating Voice Call Card pinned at top-center while chat stays 100% visible & interactive */}
-      {!hostedInWorkspace && <VoiceCallOverlay />}
       {!hostedInWorkspace && <VoiceCallFeedbackSheet />}
 
       {/* Transcript */}

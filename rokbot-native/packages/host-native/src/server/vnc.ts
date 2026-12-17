@@ -1856,6 +1856,64 @@ const VNC_EMBED_SCRIPT = `<script id="rokbot-vnc-embed-bridge">
         emitState();
       }
     }, { capture: true, passive: false });
+
+    // Desktop mouse drag-to-pan when zoomed > 1x (in View-Only mode or Space+Drag)
+    var spacePanHeld = false;
+    var mousePanState = null;
+    var isMacClient = typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent || '');
+    var CMD_CTRL_MAP = { c: 1, v: 1, x: 1, a: 1, z: 1, y: 1, s: 1, f: 1, w: 1, t: 1, r: 1, l: 1, p: 1, n: 1, k: 1 };
+
+    document.addEventListener('keydown', function (e) {
+      if (!e || !e.isTrusted) return;
+      if (e.code === 'Space' && !e.ctrlKey && !e.altKey && !e.metaKey && zoomScale > 1.01) {
+        spacePanHeld = true;
+      }
+      if (isMacClient && e.metaKey && !e.ctrlKey && !e.altKey && !getViewOnly()) {
+        var lowerKey = typeof e.key === 'string' ? e.key.toLowerCase() : '';
+        if (CMD_CTRL_MAP[lowerKey]) {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          var mods = e.shiftKey ? ['Control_L', 'Shift_L', lowerKey] : ['Control_L', lowerKey];
+          sendCombo(mods);
+        }
+      }
+    }, { capture: true });
+
+    document.addEventListener('keyup', function (e) {
+      if (e && e.code === 'Space') spacePanHeld = false;
+    }, { capture: true });
+
+    document.addEventListener('mousedown', function (e) {
+      if (!e || e.button !== 0 || !isStageEvent(e)) return;
+      if (zoomScale > 1.01 && (getViewOnly() || spacePanHeld)) {
+        mousePanState = { startX: e.clientX, startY: e.clientY, startPanX: panX, startPanY: panY };
+        e.preventDefault();
+        e.stopImmediatePropagation();
+      }
+    }, { capture: true });
+
+    document.addEventListener('mousemove', function (e) {
+      if (!mousePanState) return;
+      var next = clampPan(
+        mousePanState.startPanX + (e.clientX - mousePanState.startX),
+        mousePanState.startPanY + (e.clientY - mousePanState.startY),
+        zoomScale,
+        false,
+      );
+      panX = next.x;
+      panY = next.y;
+      applyViewportTransform();
+      e.preventDefault();
+      e.stopImmediatePropagation();
+    }, { capture: true });
+
+    document.addEventListener('mouseup', function (e) {
+      if (!mousePanState) return;
+      mousePanState = null;
+      emitState();
+      e.preventDefault();
+      e.stopImmediatePropagation();
+    }, { capture: true });
   }
 
   function triggerReconnect() {
@@ -2146,9 +2204,15 @@ const VNC_EMBED_SCRIPT = `<script id="rokbot-vnc-embed-bridge">
 
   if (typeof document.addEventListener === 'function') {
     document.addEventListener('visibilitychange', function () {
-      if (document.visibilityState === 'visible' && !isConnected() && hasConnectedOnce) {
-        triggerReconnect();
+      if (document.visibilityState === 'visible') {
+        if (!isConnected() && hasConnectedOnce) triggerReconnect();
+        if (isConnected()) syncRemoteClipboardValue();
       }
+    });
+  }
+  if (typeof window.addEventListener === 'function') {
+    window.addEventListener('focus', function () {
+      if (isConnected()) syncRemoteClipboardValue();
     });
   }
 

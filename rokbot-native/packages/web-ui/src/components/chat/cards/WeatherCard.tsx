@@ -1,19 +1,43 @@
 import React from 'react';
 import { Cloud, CloudRain, Droplets, Sun, Wind } from 'lucide-react';
 
+export interface WeatherTemperatureObject {
+  current?: number | string;
+  value?: number | string;
+  temp?: number | string;
+  high?: number | string;
+  low?: number | string;
+  unit?: string;
+}
+
 export interface WeatherCardData {
   location?: string;
   city?: string;
-  temperature?: number | string;
-  temp?: number | string;
+  temperature?: number | string | WeatherTemperatureObject;
+  temp?: number | string | WeatherTemperatureObject;
   unit?: string;
-  condition?: string;
-  summary?: string;
-  high?: number | string;
-  low?: number | string;
-  humidity?: string | number;
-  wind?: string;
-  forecast?: Array<{ label?: string; day?: string; temp?: string | number; condition?: string }>;
+  condition?: string | Record<string, unknown>;
+  summary?: string | Record<string, unknown>;
+  high?: number | string | Record<string, unknown>;
+  low?: number | string | Record<string, unknown>;
+  humidity?: string | number | Record<string, unknown>;
+  wind?: string | Record<string, unknown>;
+  forecast?: Array<{ label?: string; day?: string; temp?: string | number | WeatherTemperatureObject; condition?: string }>;
+}
+
+function toScalarText(value: unknown): string {
+  if (value == null) return '';
+  if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') {
+    return String(value);
+  }
+  if (typeof value === 'object') {
+    const obj = value as Record<string, unknown>;
+    const candidate = obj.current ?? obj.value ?? obj.temp ?? obj.label ?? obj.text ?? obj.name;
+    if (candidate !== undefined && candidate !== value) {
+      return toScalarText(candidate);
+    }
+  }
+  return '';
 }
 
 export const WeatherCard: React.FC<{
@@ -21,10 +45,19 @@ export const WeatherCard: React.FC<{
   subtitle?: string;
   data: WeatherCardData;
 }> = ({ title, subtitle, data }) => {
-  const loc = data.location || data.city || title || 'Weather';
-  const temp = data.temperature ?? data.temp ?? '--';
-  const unit = data.unit || '°C';
-  const cond = data.condition || data.summary || subtitle || '';
+  const loc = toScalarText(data.location) || toScalarText(data.city) || title || 'Weather';
+  const tempSource = data.temperature ?? data.temp;
+  const tempRecord =
+    tempSource && typeof tempSource === 'object' ? (tempSource as Record<string, unknown>) : null;
+  const temp = toScalarText(tempSource) || '--';
+  const unit = toScalarText(data.unit ?? tempRecord?.unit) || '°C';
+  const highRaw = data.high ?? tempRecord?.high;
+  const lowRaw = data.low ?? tempRecord?.low;
+  const highText = highRaw !== undefined ? toScalarText(highRaw) : '';
+  const lowText = lowRaw !== undefined ? toScalarText(lowRaw) : '';
+  const humidityText = data.humidity !== undefined ? toScalarText(data.humidity) : '';
+  const windText = toScalarText(data.wind);
+  const cond = toScalarText(data.condition) || toScalarText(data.summary) || subtitle || '';
   const isRain = /rain|shower|storm|雨/i.test(cond);
   const isCloud = /cloud|overcast|fog|阴|多云/i.test(cond);
 
@@ -48,25 +81,25 @@ export const WeatherCard: React.FC<{
           {temp}
           <span className="text-[16px] font-medium ml-0.5 text-[var(--rok-text-secondary)]">{unit}</span>
         </div>
-        {(data.high !== undefined || data.low !== undefined) && (
+        {(highText || lowText) && (
           <div className="text-[12px] text-[var(--rok-text-secondary)] font-mono tabular-nums">
-            H:{data.high ?? '--'}° · L:{data.low ?? '--'}°
+            H:{highText || '--'}° · L:{lowText || '--'}°
           </div>
         )}
       </div>
 
-      {(data.humidity !== undefined || data.wind) && (
+      {(humidityText || windText) && (
         <div className="flex items-center gap-3 text-[11.5px] text-[var(--rok-text-secondary)] pt-2 border-t border-[var(--rok-hairline-ring)]">
-          {data.humidity !== undefined && (
+          {humidityText && (
             <span className="inline-flex items-center gap-1">
               <Droplets className="w-3.5 h-3.5 text-sky-500" />
-              {data.humidity}
+              {humidityText}
             </span>
           )}
-          {data.wind && (
+          {windText && (
             <span className="inline-flex items-center gap-1">
               <Wind className="w-3.5 h-3.5 text-sky-500" />
-              {data.wind}
+              {windText}
             </span>
           )}
         </div>
@@ -76,8 +109,8 @@ export const WeatherCard: React.FC<{
         <div className="grid grid-cols-4 gap-1.5 pt-2 border-t border-[var(--rok-hairline-ring)]">
           {data.forecast.slice(0, 4).map((f, idx) => (
             <div key={idx} className="rounded-[10px] bg-[var(--rok-bg-surface-2)]/70 p-1.5 text-center text-[11px]">
-              <div className="text-[var(--rok-text-muted)] truncate">{f.label || f.day || ''}</div>
-              <div className="font-semibold mt-0.5 tabular-nums">{f.temp ?? '--'}°</div>
+              <div className="text-[var(--rok-text-muted)] truncate">{toScalarText(f.label) || toScalarText(f.day)}</div>
+              <div className="font-semibold mt-0.5 tabular-nums">{toScalarText(f.temp) || '--'}°</div>
             </div>
           ))}
         </div>

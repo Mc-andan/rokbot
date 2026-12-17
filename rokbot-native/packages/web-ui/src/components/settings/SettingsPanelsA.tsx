@@ -1398,6 +1398,7 @@ export const ModelsSettingsPanel: React.FC = () => {
   const [testResult, setTestResult] = useState<{ ok: boolean; text: string } | null>(null);
   const [modelSearch, setModelSearch] = useState('');
   const [scenariosOpen, setScenariosOpen] = useState(false);
+  const scenariosInitRef = React.useRef(false);
 
   const isAdmin = activeAccount?.user?.role === 'admin';
   const hostUrl = activeAccount?.gatewayUrl ? activeAccount.gatewayUrl.replace(/\/+$/, '') : '';
@@ -1409,6 +1410,10 @@ export const ModelsSettingsPanel: React.FC = () => {
       .then((res) => {
         setConfig(res.config);
         setCanConfigure(res.canConfigureModel ?? true);
+        if (!scenariosInitRef.current && res.config?.scenarioRoutes && Object.keys(res.config.scenarioRoutes).length > 0) {
+          scenariosInitRef.current = true;
+          setScenariosOpen(true);
+        }
       })
       .catch(() => setCanConfigure(false));
   };
@@ -1965,8 +1970,8 @@ export const ModelsSettingsPanel: React.FC = () => {
             }`}
           />
         </button>
-        <div className={`rok-accordion ${scenariosOpen || scenarioOverrideCount > 0 ? 'open' : ''}`}>
-          <div>
+        <div className="rok-accordion" data-open={scenariosOpen ? 'true' : 'false'}>
+          <div className="rok-accordion-inner">
             <div className="px-4 pb-3.5 pt-1 grid grid-cols-1 sm:grid-cols-2 gap-2.5 border-t border-[var(--rok-border-subtle)]">
               {SCENARIOS.map((sc) => {
                 const cur = config.scenarioRoutes?.[sc.key]?.profileId ?? '';

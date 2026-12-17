@@ -83,9 +83,6 @@ export function startRealtimeSync(): Unsub {
 
     onNotification: (notif) => {
       const session = useSessionStore.getState();
-      session.pushNotification(notif);
-      syncUnreadBadge();
-
       const notificationsEnabled = session.hostSettings.notifications?.isEnabled !== false;
       const playSound =
         session.playNotificationSound && session.hostSettings.playNotificationSound !== false;
@@ -99,9 +96,18 @@ export function startRealtimeSync(): Unsub {
       const isViewingTarget =
         Boolean(notifAgentId) && selectedAgentId === notifAgentId && isDocFocused;
 
-      if (!notificationsEnabled || isViewingTarget) {
+      if (isViewingTarget || !notificationsEnabled) {
+        if (isViewingTarget) {
+          void fetch(api.transport.assetUrl(`/notifications/${encodeURIComponent(notif.id)}/read`), {
+            method: 'POST',
+            credentials: 'include',
+          }).catch(() => undefined);
+        }
         return;
       }
+
+      session.pushNotification(notif);
+      syncUnreadBadge();
 
       const bridge = getDesktopBridge();
       if (bridge?.notify?.show) {
@@ -150,7 +156,23 @@ export function startRealtimeSync(): Unsub {
           break;
         }
         case 'agent-upserted': {
-          useRosterStore.getState().upsertAgent(env.payload.agent);
+          const incomingAgent = env.payload.agent;
+          const selectedId = useRosterStore.getState().selectedAgentId;
+          const isFocusedView =
+            typeof document !== 'undefined' &&
+            !document.hidden &&
+            (typeof document.hasFocus !== 'function' || document.hasFocus());
+          if (incomingAgent.id === selectedId && isFocusedView && (incomingAgent.hasUnread || (incomingAgent.unreadCount ?? 0) > 0)) {
+            useRosterStore.getState().upsertAgent({
+              ...incomingAgent,
+              hasUnread: false,
+              unreadCount: 0,
+              lastViewedAt: Date.now(),
+            });
+            void api.markAgentRead(selectedId).catch(() => undefined);
+          } else {
+            useRosterStore.getState().upsertAgent(incomingAgent);
+          }
           syncUnreadBadge();
           break;
         }
@@ -226,6 +248,9 @@ export function startRealtimeSync(): Unsub {
         default:
           if ((env as { channel?: string }).channel === 'task-progress') {
             useUiStore.getState().bumpTaskProgressRevision();
+          } else if ((env as { channel?: string }).channel === 'notifications-read') {
+            useSessionStore.getState().clearUnreadNotifications();
+            syncUnreadBadge();
           }
           break;
       }

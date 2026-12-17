@@ -984,7 +984,7 @@ export class RokBotApi {
   }
 
   // Automations, Workflows, Subagents, Agent Exchange
-  getAgentAutomations(id: string): Promise<Array<AutomationSummary & { triggerType?: 'cron' | 'webhook'; webhook?: { id: string } | null }>> {
+  getAgentAutomations(id: string): Promise<Array<AutomationSummary & { triggerType?: 'cron' | 'webhook' | 'event' | 'manual' | string; timeZone?: string; eventTrigger?: Record<string, unknown>; webhook?: { id: string } | null }>> {
     return this.transport.rpc('getAgentAutomations', { id });
   }
 
@@ -992,13 +992,15 @@ export class RokBotApi {
     id: string,
     automation: {
       name: string;
-      triggerType?: 'cron' | 'webhook';
+      triggerType?: 'cron' | 'webhook' | 'event' | 'manual';
       cron?: string;
+      timeZone?: string;
+      eventTrigger?: Record<string, unknown>;
       prompt: string;
       enabled?: boolean;
-      schedule?: { kind: 'cron' | 'webhook'; cron?: string };
+      schedule?: { kind: 'cron' | 'webhook' | 'event' | 'manual'; cron?: string; timeZone?: string };
     },
-  ): Promise<AutomationSummary & { triggerType?: 'cron' | 'webhook'; webhook?: { id: string } | null }> {
+  ): Promise<AutomationSummary & { triggerType?: 'cron' | 'webhook' | 'event' | 'manual' | string; timeZone?: string; eventTrigger?: Record<string, unknown>; webhook?: { id: string } | null }> {
     return this.transport.rpc('createAgentAutomation', { id, automation });
   }
 
@@ -1007,13 +1009,15 @@ export class RokBotApi {
     automationId: string,
     automation: {
       name?: string;
-      triggerType?: 'cron' | 'webhook';
+      triggerType?: 'cron' | 'webhook' | 'event' | 'manual';
       cron?: string;
+      timeZone?: string;
+      eventTrigger?: Record<string, unknown>;
       prompt?: string;
       enabled?: boolean;
-      schedule?: { kind: 'cron' | 'webhook'; cron?: string };
+      schedule?: { kind: 'cron' | 'webhook' | 'event' | 'manual'; cron?: string; timeZone?: string };
     },
-  ): Promise<AutomationSummary & { triggerType?: 'cron' | 'webhook'; webhook?: { id: string } | null }> {
+  ): Promise<AutomationSummary & { triggerType?: 'cron' | 'webhook' | 'event' | 'manual' | string; timeZone?: string; eventTrigger?: Record<string, unknown>; webhook?: { id: string } | null }> {
     return this.transport.rpc('updateAgentAutomation', { id, automationId, automation });
   }
 

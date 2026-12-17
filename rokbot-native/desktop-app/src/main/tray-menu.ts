@@ -78,7 +78,7 @@ export function buildTrayMenuTemplate(
     { label: 'Show Main Window', click: () => deps.onShowWindow() },
     {
       label: 'Spotlight',
-      accelerator: 'Alt+Space',
+      accelerator: 'CmdOrCtrl+Shift+Space',
       click: () => deps.onToggleSpotlight?.(),
     },
     {
@@ -110,16 +110,16 @@ export function buildTrayMenuTemplate(
     {
       label: 'Open Host Admin Console',
       click: () => {
-        deps.onOpenHostAdmin?.();
-        deps.onMenuCommand('open-host-admin');
+        if (deps.onOpenHostAdmin) deps.onOpenHostAdmin();
+        else deps.onMenuCommand('open-host-admin');
       },
     },
     { type: 'separator' },
     {
       label: 'CUA Emergency Stop (⌘⇧.)',
       click: () => {
-        deps.onCuaEmergencyStop?.();
-        deps.onMenuCommand('cua-emergency-stop');
+        if (deps.onCuaEmergencyStop) deps.onCuaEmergencyStop();
+        else deps.onMenuCommand('cua-emergency-stop');
       },
     },
     { type: 'separator' },
@@ -223,8 +223,8 @@ export function installApplicationMenu(
               {
                 label: 'Open Host Admin Console',
                 click: () => {
-                  onOpenHostAdmin?.();
-                  onMenuCommand('open-host-admin');
+                  if (onOpenHostAdmin) onOpenHostAdmin();
+                  else onMenuCommand('open-host-admin');
                 },
               },
               { type: 'separator' as const },
@@ -250,8 +250,8 @@ export function installApplicationMenu(
               {
                 label: 'Open Host Admin Console',
                 click: () => {
-                  onOpenHostAdmin?.();
-                  onMenuCommand('open-host-admin');
+                  if (onOpenHostAdmin) onOpenHostAdmin();
+                  else onMenuCommand('open-host-admin');
                 },
               },
               { label: 'Quit', accelerator: 'CmdOrCtrl+Q', click: onQuit },
@@ -277,7 +277,7 @@ export function installApplicationMenu(
         { label: 'Search', accelerator: 'CmdOrCtrl+K', click: send('search') },
         {
           label: 'Spotlight',
-          accelerator: 'Alt+Space',
+          accelerator: 'CmdOrCtrl+Shift+Space',
           click: () => onToggleSpotlight?.(),
         },
         { label: 'Toggle Detail Panel', accelerator: 'CmdOrCtrl+\\', click: send('toggle-right-panel') },
@@ -289,8 +289,8 @@ export function installApplicationMenu(
           label: 'CUA Emergency Stop',
           accelerator: 'CmdOrCtrl+Shift+.',
           click: () => {
-            onCuaEmergencyStop?.();
-            onMenuCommand('cua-emergency-stop');
+            if (onCuaEmergencyStop) onCuaEmergencyStop();
+            else onMenuCommand('cua-emergency-stop');
           },
         },
         { type: 'separator' },

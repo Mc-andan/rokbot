@@ -44,19 +44,21 @@ export function isEntryRenderable(entry: TolerantTranscriptEntry): boolean {
   if (IGNORED_DISPLAY_KINDS.has(entry.kind)) return false;
 
   if (entry.kind === 'message') {
-    const rec = entry as { role?: string; channel?: string; fromAgent?: unknown; toAgent?: unknown };
+    const rec = entry as { role?: string; channel?: string; voiceCallId?: string; fromAgent?: unknown; toAgent?: unknown };
     if (rec.role === 'system') return false;
+    if (rec.channel === 'voice' || Boolean(rec.voiceCallId)) return false;
     if (rec.channel && OFFCHAT_CHANNEL_PREFIXES.some((p) => rec.channel!.startsWith(p))) {
       return false;
     }
   }
 
   if (entry.kind === 'send-message') {
-    const rec = entry as { message?: { channel?: string; type?: string } };
+    const rec = entry as { voiceCallId?: string; message?: { channel?: string; type?: string } };
     if (rec.message?.type === 'voice-call-receipt') {
       return true;
     }
     const ch = rec.message?.channel;
+    if (ch === 'voice' || Boolean(rec.voiceCallId)) return false;
     if (ch && OFFCHAT_CHANNEL_PREFIXES.some((p) => ch.startsWith(p))) {
       return false;
     }
@@ -535,7 +537,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
       // Navigation signals per API_CONTRACT §2.3
       void api.markAgentRead(agentId).catch(() => undefined);
       void api.markAgentViewed(agentId).catch(() => undefined);
-      if (agent && (agent.hasUnread || agent.unreadCount > 0)) {
+      if (agent) {
         useRosterStore.getState().upsertAgent({
           ...agent,
           hasUnread: false,

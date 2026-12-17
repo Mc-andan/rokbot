@@ -15,7 +15,6 @@ import {
   HiddenCallButton,
   VoiceCallFeedbackSheet,
   VoiceCallHostContext,
-  VoiceCallOverlay,
 } from '@/components/chat/VoiceCallOverlay';
 import { AccountSwitcherModal } from '@/components/common/AccountSwitcherModal';
 import { OnboardingTour } from '@/components/common/OnboardingTour';
@@ -47,7 +46,7 @@ const LazyPluginStudioModal = lazy(() =>
   import('@/components/plugins/PluginStudioModal').then((m) => ({ default: m.PluginStudioModal })),
 );
 
-function mapDeepLinkAnchor(anchor: string): SettingsAnchor {
+export function mapDeepLinkAnchor(anchor: string): SettingsAnchor {
   const a = anchor.toLowerCase();
   if (a.includes('usage') || a === 'billing' || a === 'plan') return 'usage';
   if (a.includes('model')) return 'models';
@@ -698,7 +697,6 @@ export const WorkspacePage: React.FC = () => {
           <HiddenCallButton />
         </div>
       )}
-      <VoiceCallOverlay hiddenByNav={isCompact && mobileView !== 'chat'} />
       <VoiceCallFeedbackSheet />
       <NewBotDialog />
       <NewGroupDialog />

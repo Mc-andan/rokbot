@@ -177,6 +177,7 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
   const hostSettings = useSessionStore((s) => s.hostSettings);
   const updateHostSettings = useSessionStore((s) => s.updateHostSettings);
   const needsModel = useSessionStore((s) => s.needsModel);
+  const unreadNotificationCount = useSessionStore((s) => s.unreadNotificationCount);
 
   const agents = useRosterStore((s) => s.agents);
   const selectedAgentId = useRosterStore((s) => s.selectedAgentId);
@@ -259,6 +260,7 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
   const [selectedBatchIds, setSelectedBatchIds] = useState<string[]>([]);
   const [batchBusy, setBatchBusy] = useState(false);
   const longPressTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const longPressFiredRef = useRef(false);
 
   const pinnedIds = hostSettings.pinnedAgentIds ?? [];
   const sidebarSections: SidebarSection[] = hostSettings.sidebarSections ?? [];
@@ -645,6 +647,14 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
           e.dataTransfer?.setData('text/plain', agent.id);
         }}
         onClick={() => {
+          if (longPressTimer.current) {
+            clearTimeout(longPressTimer.current);
+            longPressTimer.current = null;
+          }
+          if (longPressFiredRef.current) {
+            longPressFiredRef.current = false;
+            return;
+          }
           if (multiSelectMode) {
             toggleBatchId(agent.id);
             return;
@@ -666,14 +676,19 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
           openContextMenu(agent, e.clientX, e.clientY);
         }}
         onTouchStart={(e) => {
+          longPressFiredRef.current = false;
           const touch = e.touches[0];
           if (!touch) return;
           const { clientX, clientY } = touch;
           longPressTimer.current = setTimeout(() => {
+            longPressFiredRef.current = true;
             openContextMenu(agent, clientX, clientY);
           }, 450);
         }}
         onTouchEnd={() => {
+          if (longPressTimer.current) clearTimeout(longPressTimer.current);
+        }}
+        onTouchCancel={() => {
           if (longPressTimer.current) clearTimeout(longPressTimer.current);
         }}
         onTouchMove={() => {
@@ -758,10 +773,28 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
         onDragStart={(e) => {
           e.dataTransfer?.setData('text/plain', agent.id);
         }}
-        onClick={() => selectAgent(agent.id)}
+        onClick={() => {
+          if (longPressTimer.current) {
+            clearTimeout(longPressTimer.current);
+            longPressTimer.current = null;
+          }
+          if (longPressFiredRef.current) {
+            longPressFiredRef.current = false;
+            return;
+          }
+          if (multiSelectMode) {
+            toggleBatchId(agent.id);
+            return;
+          }
+          selectAgent(agent.id);
+        }}
         onKeyDown={(e) => {
           if (e.key === 'Enter' || e.key === ' ') {
             e.preventDefault();
+            if (multiSelectMode) {
+              toggleBatchId(agent.id);
+              return;
+            }
             selectAgent(agent.id);
           }
         }}
@@ -770,14 +803,19 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
           openContextMenu(agent, e.clientX, e.clientY);
         }}
         onTouchStart={(e) => {
+          longPressFiredRef.current = false;
           const touch = e.touches[0];
           if (!touch) return;
           const { clientX, clientY } = touch;
           longPressTimer.current = setTimeout(() => {
+            longPressFiredRef.current = true;
             openContextMenu(agent, clientX, clientY);
           }, 450);
         }}
         onTouchEnd={() => {
+          if (longPressTimer.current) clearTimeout(longPressTimer.current);
+        }}
+        onTouchCancel={() => {
           if (longPressTimer.current) clearTimeout(longPressTimer.current);
         }}
         onTouchMove={() => {
@@ -1071,6 +1109,13 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
                 : 'text-[var(--rok-text-secondary)]'
             }`}
           />
+          {unreadNotificationCount > 0 && (
+            <span
+              data-testid="sidebar-notifications-dot"
+              aria-hidden="true"
+              className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-[var(--rok-blue-accent)] ring-1 ring-[var(--rok-surface-sidebar)]"
+            />
+          )}
         </button>
 
         <button

@@ -360,7 +360,7 @@ export const RoutinesSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
     try {
       const payload = {
         name: name.trim(),
-        triggerType: (triggerType === 'webhook' ? 'webhook' : 'cron') as 'cron' | 'webhook',
+        triggerType: triggerType as 'cron' | 'webhook' | 'event' | 'manual',
         ...(triggerType === 'cron' ? { cron: cron.trim() || '0 9 * * *', timeZone } : { cron: '' }),
         ...(triggerType === 'event' ? { eventTrigger: { event: eventName } } : {}),
         prompt: prompt.trim(),
@@ -368,9 +368,9 @@ export const RoutinesSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
           triggerType === 'webhook'
             ? { kind: 'webhook' as const }
             : triggerType === 'event'
-              ? { kind: 'event' as unknown as 'cron' }
+              ? { kind: 'event' as const }
               : triggerType === 'manual'
-                ? { kind: 'manual' as unknown as 'cron' }
+                ? { kind: 'manual' as const }
                 : { kind: 'cron' as const, cron: cron.trim() || '0 9 * * *', timeZone },
       };
 

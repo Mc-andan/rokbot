@@ -1209,6 +1209,7 @@ export class HostServer {
             voice: this.voice,
             localExec: this.localExec,
             oauth: this.oauth,
+            modelOAuth: this.modelOAuth,
             linkPreview: this.linkPreview,
             rpc: this.rpc,
             fetchImpl: this.fetchImpl,

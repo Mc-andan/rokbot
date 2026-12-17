@@ -1,9 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, Check, ChevronDown, Clock, Cpu, ExternalLink, Loader2, Search, Settings2 } from 'lucide-react';
+import { AlertTriangle, Check, ChevronDown, Clock, Cpu, ExternalLink, Loader2, RefreshCw, Search, Settings2 } from 'lucide-react';
 import type { AgentSummary, EffortLevel, ModelSummaryProfile } from '@rokbot/protocol';
 import { bi } from '@/lib/i18n';
 import { useSessionStore } from '@/stores/session-store';
 import { useUiStore } from '@/stores/ui-store';
+import { api } from '@/transport';
 
 interface QuickModelSwitcherProps {
   agent: AgentSummary;
@@ -54,6 +55,7 @@ export const QuickModelSwitcher: React.FC<QuickModelSwitcherProps> = ({
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState('');
   const [switching, setSwitching] = useState(false);
+  const [refreshingOAuth, setRefreshingOAuth] = useState(false);
   const [applyNotice, setApplyNotice] = useState<{
     applied: 'immediate' | 'next_turn';
     label: string;
@@ -260,11 +262,30 @@ export const QuickModelSwitcher: React.FC<QuickModelSwitcherProps> = ({
   const oauthStatus = effectiveProfile?.oauthStatus;
   const isOAuthIssue = authType === 'oauth' && (oauthStatus === 'expired' || oauthStatus === 'error');
   const isAdmin = activeAccount?.user?.role === 'admin';
+  const canEditDefault = Boolean(modelSummary?.canEditDefaultRoute || isAdmin);
   const hostUrl = activeAccount?.gatewayUrl ? activeAccount.gatewayUrl.replace(/\/+$/, '') : '';
   const adminModelsUrl = hostUrl ? `${hostUrl}/admin/#models` : '';
-  const hasAnyOAuthIssue = profiles.some(
+  const firstExpiredOAuthProfile = profiles.find(
     (p) => p.authType === 'oauth' && (p.oauthStatus === 'expired' || p.oauthStatus === 'error'),
-  );
+  ) ?? null;
+  const hasAnyOAuthIssue = Boolean(firstExpiredOAuthProfile);
+
+  const handleRefreshOAuth = async (prof: ModelSummaryProfile) => {
+    if (refreshingOAuth) return;
+    setRefreshingOAuth(true);
+    try {
+      await api.refreshModelOAuth({ profileId: prof.id, providerId: prof.providerId });
+      await loadModelSummary();
+      pushToast(bi('OAuth 授权已刷新', 'OAuth credentials refreshed', lang), 'success');
+    } catch (err) {
+      pushToast(
+        err instanceof Error ? err.message : bi('OAuth 刷新失败', 'OAuth refresh failed', lang),
+        'danger',
+      );
+    } finally {
+      setRefreshingOAuth(false);
+    }
+  };
 
   return (
     <div ref={containerRef} className={`relative inline-flex items-center gap-1.5 min-w-0 ${className}`}>
@@ -549,22 +570,38 @@ export const QuickModelSwitcher: React.FC<QuickModelSwitcherProps> = ({
             </div>
           )}
 
-          {/* Admin re-auth notice for expired/error OAuth profiles */}
-          {hasAnyOAuthIssue && isAdmin && adminModelsUrl && (
+          {/* Admin re-auth & inline OAuth refresh notice for expired/error OAuth profiles */}
+          {hasAnyOAuthIssue && (canEditDefault || (isAdmin && adminModelsUrl)) && (
             <div className="pt-1.5 border-t border-[var(--rok-border-subtle)] flex items-center justify-between gap-2 px-1">
               <span className="text-[11px] text-[var(--rok-warning)] truncate">
                 {bi('部分 OAuth 授权已过期', 'OAuth credentials expired', lang)}
               </span>
-              <a
-                data-testid="quick-model-admin-oauth-link"
-                href={adminModelsUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="text-[11px] font-semibold text-[var(--rok-blue-accent)] hover:underline inline-flex items-center gap-0.5 shrink-0"
-              >
-                <span>{bi('后台续期', 'Admin Models', lang)}</span>
-                <ExternalLink className="w-2.5 h-2.5" />
-              </a>
+              <div className="flex items-center gap-2 shrink-0">
+                {canEditDefault && firstExpiredOAuthProfile && (
+                  <button
+                    type="button"
+                    data-testid="quick-model-oauth-refresh"
+                    disabled={refreshingOAuth}
+                    onClick={() => void handleRefreshOAuth(firstExpiredOAuthProfile)}
+                    className="h-6 px-2 rounded-full bg-[var(--rok-warning)]/18 hover:bg-[var(--rok-warning)]/28 text-[var(--rok-warning)] text-[10.5px] font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                  >
+                    <RefreshCw className={`w-2.5 h-2.5 ${refreshingOAuth ? 'animate-spin' : ''}`} />
+                    <span>{bi('刷新', 'Refresh', lang)}</span>
+                  </button>
+                )}
+                {isAdmin && adminModelsUrl && (
+                  <a
+                    data-testid="quick-model-admin-oauth-link"
+                    href={adminModelsUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-[11px] font-semibold text-[var(--rok-blue-accent)] hover:underline inline-flex items-center gap-0.5 shrink-0"
+                  >
+                    <span>{bi('后台续期', 'Admin Models', lang)}</span>
+                    <ExternalLink className="w-2.5 h-2.5" />
+                  </a>
+                )}
+              </div>
             </div>
           )}
 

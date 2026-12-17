@@ -248,6 +248,7 @@ export const InteractiveFormCard: React.FC<InteractiveFormCardProps> = ({ agentI
     async (opt: unknown, optIdx?: number) => {
       const val = resolveWidgetOptionValue(opt).trim();
       if (!val) return;
+      setValidationError(null);
       if (isMultiSelect) {
         setStepSelections((prev) => {
           const existing = prev[activeStepIndex] ?? [];
@@ -272,8 +273,15 @@ export const InteractiveFormCard: React.FC<InteractiveFormCardProps> = ({ agentI
     const parts: string[] = isMultiSelect ? [...currentSelected] : [];
     const customTrimmed = currentCustom.trim();
     if (customTrimmed) parts.push(customTrimmed);
+    if (parts.length === 0) {
+      setValidationError(
+        bi('请先选择一个选项或输入内容', 'Please select an option or enter a response', lang),
+      );
+      return;
+    }
+    setValidationError(null);
     await commitStepAnswer(parts);
-  }, [commitStepAnswer, currentCustom, currentSelected, isMultiSelect]);
+  }, [commitStepAnswer, currentCustom, currentSelected, isMultiSelect, lang]);
 
   const handleDismiss = useCallback(async () => {
     const run = async () => {
@@ -728,9 +736,16 @@ export const InteractiveFormCard: React.FC<InteractiveFormCardProps> = ({ agentI
                     data-testid={`form-custom-input-${entry.id}`}
                     disabled={busy}
                     value={currentCustom}
-                    onChange={(e) =>
-                      setStepCustomInputs((prev) => ({ ...prev, [activeStepIndex]: e.target.value }))
-                    }
+                    onChange={(e) => {
+                      setValidationError(null);
+                      setStepCustomInputs((prev) => ({ ...prev, [activeStepIndex]: e.target.value }));
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) {
+                        e.preventDefault();
+                        void submitCurrentStep();
+                      }
+                    }}
                     placeholder={
                       stepOptions.length > 0
                         ? bi('其他回答（可选）…', 'Something else…', lang)
@@ -740,12 +755,23 @@ export const InteractiveFormCard: React.FC<InteractiveFormCardProps> = ({ agentI
                   />
                 </div>
               )}
+              {validationError && (
+                <div
+                  data-testid="form-validation-hint"
+                  className="text-[12px] text-[var(--rok-danger)] font-medium"
+                >
+                  {validationError}
+                </div>
+              )}
               <div className="flex items-center justify-end gap-2">
                 {steps && activeStepIndex > 0 && (
                   <button
                     type="button"
                     disabled={busy}
-                    onClick={() => setStepIdx((i) => Math.max(0, i - 1))}
+                    onClick={() => {
+                      setValidationError(null);
+                      setStepIdx((i) => Math.max(0, i - 1));
+                    }}
                     className="h-8 px-3.5 rounded-full bg-[var(--rok-bg-surface-2)] text-[13px] font-medium cursor-pointer"
                   >
                     {bi('上一步', 'Back', lang)}
@@ -753,10 +779,8 @@ export const InteractiveFormCard: React.FC<InteractiveFormCardProps> = ({ agentI
                 )}
                 <button
                   type="submit"
-                  disabled={
-                    busy ||
-                    ((!isMultiSelect || currentSelected.length === 0) && currentCustom.trim().length === 0)
-                  }
+                  data-testid={`form-step-submit-${entry.id}`}
+                  disabled={busy}
                   className="h-8 px-4 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-[13px] font-semibold cursor-pointer disabled:opacity-40"
                 >
                   {steps && activeStepIndex < steps.length - 1
@@ -943,12 +967,19 @@ export const InteractiveFormCard: React.FC<InteractiveFormCardProps> = ({ agentI
                     required={field.required}
                     placeholder={field.placeholder}
                     value={String(values[field.id] ?? '')}
-                    onChange={(e) =>
+                    onChange={(e) => {
+                      setValidationError(null);
                       setValues((v) => ({
                         ...v,
                         [field.id]: field.type === 'number' ? Number(e.target.value) : e.target.value,
-                      }))
-                    }
+                      }));
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) {
+                        e.preventDefault();
+                        void handleFormSubmit(e);
+                      }
+                    }}
                     className="w-full h-10 px-3 rounded-[12px] bg-[var(--rok-bg-surface-2)] border border-[var(--rok-border-subtle)] text-[14px] outline-none focus:border-[var(--rok-blue-accent)]"
                   />
                 )}
@@ -961,7 +992,7 @@ export const InteractiveFormCard: React.FC<InteractiveFormCardProps> = ({ agentI
               data-testid={`form-validation-error-${entry.id}`}
               className="text-[12px] text-[var(--rok-danger)] font-medium"
             >
-              {validationError}
+              <span data-testid="form-validation-hint">{validationError}</span>
             </div>
           )}
 

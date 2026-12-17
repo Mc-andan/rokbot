@@ -1057,18 +1057,26 @@ export class RpcRouter {
         const rec = this.deps.auth.assertAgentAccess(auth, agentId);
         const entry = this.deps.db.getTranscriptEntry(agentId, entryId);
         if (!entry) throw notFound(`entry not found: ${entryId}`);
-        if (entry.kind !== 'message' || (entry as { role?: string }).role !== 'user') {
+        const isEditableUserEntry =
+          (entry.kind === 'message' && (entry as { role?: string }).role === 'user') ||
+          entry.kind === 'user-attachment';
+        if (!isEditableUserEntry) {
           throw badRequest(`${method}: only user messages can be edited`);
         }
         if ((entry as { branched?: boolean }).branched) {
           throw badRequest(`${method}: cannot edit a branched message`);
         }
         this.deps.kernel.interruptAgentRun(agentId);
-        const prevContent = String((entry as { content?: string }).content ?? '');
+        const prevContent = String(
+          (entry as { content?: string; caption?: string }).content ??
+            (entry as { caption?: string }).caption ??
+            '',
+        );
         const existingOriginal = (entry as { originalContent?: string }).originalContent;
         const updatedEntry = this.deps.db.updateTranscriptEntry(agentId, {
           ...entry,
           content,
+          ...(entry.kind === 'user-attachment' ? { caption: content } : {}),
           editedAtMs: Date.now(),
           ...(existingOriginal === undefined ? { originalContent: prevContent } : {}),
         } as TolerantTranscriptEntry);
@@ -1080,7 +1088,32 @@ export class RpcRouter {
           { ownerUserId: rec.ownerUserId, agentId },
         );
         if (rerun) {
-          const seq = typeof updatedEntry.seq === 'number' ? updatedEntry.seq : 0;
+          let seq = typeof updatedEntry.seq === 'number' ? updatedEntry.seq : 0;
+          const batchId = (updatedEntry as { batchId?: string }).batchId;
+          const clientNonce = (updatedEntry as { clientNonce?: string }).clientNonce;
+          if (batchId || clientNonce) {
+            const active = this.deps.db.getTranscriptTail(agentId, undefined, 2000).entries.filter(
+              (e) => !(e as { branched?: boolean }).branched,
+            );
+            const pos = active.findIndex((e) => e.id === updatedEntry.id);
+            if (pos !== -1) {
+              let j = pos;
+              while (j + 1 < active.length) {
+                const next = active[j + 1]!;
+                const nextIsUser =
+                  (next.kind === 'message' && (next as { role?: string }).role === 'user') ||
+                  next.kind === 'user-attachment';
+                const nextBatch = (next as { batchId?: string }).batchId;
+                const nextNonce = (next as { clientNonce?: string }).clientNonce;
+                const sameBatch =
+                  nextIsUser &&
+                  ((batchId && nextBatch === batchId) || (clientNonce && nextNonce === clientNonce));
+                if (!sameBatch) break;
+                j += 1;
+              }
+              seq = typeof active[j]!.seq === 'number' ? active[j]!.seq! : seq;
+            }
+          }
           branchedIds = this.deps.db.markBranchedFromSeq(agentId, seq + 1);
           this.deps.db.expirePendingApprovalsForEntries(agentId, branchedIds);
           this.deps.db.updateAgentFields(agentId, { awaitingUserResponse: null });
@@ -1106,7 +1139,12 @@ export class RpcRouter {
           (e) => !(e as { branched?: boolean }).branched,
         );
 
+        const isUserTurnEntry = (e: TolerantTranscriptEntry): boolean =>
+          (e.kind === 'message' && (e as { role?: string }).role === 'user') ||
+          e.kind === 'user-attachment';
+
         let targetUser: TolerantTranscriptEntry | null = null;
+        let targetIdx = -1;
         let cutSeq = 0;
         let regeneratedFromId: string | undefined;
 
@@ -1114,18 +1152,16 @@ export class RpcRouter {
           const idx = all.findIndex((e) => e.id === entryId);
           if (idx === -1) throw notFound(`entry not found: ${entryId}`);
           const target = all[idx]!;
-          if (target.kind === 'message' && (target as { role?: string }).role === 'user') {
+          if (isUserTurnEntry(target)) {
             targetUser = target;
-            cutSeq = (target.seq ?? 0) + 1;
-            const nextAssistant = all.slice(idx + 1).find((e) => e.kind === 'send-message' || (e.kind === 'message' && (e as { role?: string }).role === 'assistant'));
-            regeneratedFromId = nextAssistant?.id ?? entryId;
+            targetIdx = idx;
           } else {
             regeneratedFromId = target.id;
             for (let i = idx - 1; i >= 0; i--) {
               const cand = all[i]!;
-              if (cand.kind === 'message' && (cand as { role?: string }).role === 'user') {
+              if (isUserTurnEntry(cand)) {
                 targetUser = cand;
-                cutSeq = (cand.seq ?? 0) + 1;
+                targetIdx = i;
                 break;
               }
             }
@@ -1133,20 +1169,90 @@ export class RpcRouter {
         } else {
           for (let i = all.length - 1; i >= 0; i--) {
             const cand = all[i]!;
-            if (cand.kind === 'message' && (cand as { role?: string }).role === 'user') {
+            if (isUserTurnEntry(cand)) {
               targetUser = cand;
-              cutSeq = (cand.seq ?? 0) + 1;
-              const nextAssistant = all.slice(i + 1).find((e) => e.kind === 'send-message' || (e.kind === 'message' && (e as { role?: string }).role === 'assistant'));
-              regeneratedFromId = nextAssistant?.id;
+              targetIdx = i;
               break;
             }
           }
         }
 
-        if (!targetUser) {
+        if (!targetUser || targetIdx === -1) {
           throw badRequest(`${method}: no user message found to regenerate from`);
         }
-        const promptText = String((targetUser as { content?: string }).content ?? '');
+
+        const targetBatchId = (targetUser as { batchId?: string }).batchId;
+        const targetClientNonce = (targetUser as { clientNonce?: string }).clientNonce;
+        let firstBatchIdx = targetIdx;
+        if (targetBatchId || targetClientNonce) {
+          while (firstBatchIdx - 1 >= 0) {
+            const cand = all[firstBatchIdx - 1]!;
+            if (!isUserTurnEntry(cand)) break;
+            const candBatchId = (cand as { batchId?: string }).batchId;
+            const candClientNonce = (cand as { clientNonce?: string }).clientNonce;
+            const sameBatch =
+              (targetBatchId && candBatchId === targetBatchId) ||
+              (targetClientNonce && candClientNonce === targetClientNonce);
+            if (!sameBatch) break;
+            firstBatchIdx -= 1;
+          }
+        }
+        let lastBatchIdx = targetIdx;
+        if (targetBatchId || targetClientNonce) {
+          while (lastBatchIdx + 1 < all.length) {
+            const cand = all[lastBatchIdx + 1]!;
+            if (!isUserTurnEntry(cand)) break;
+            const candBatchId = (cand as { batchId?: string }).batchId;
+            const candClientNonce = (cand as { clientNonce?: string }).clientNonce;
+            const sameBatch =
+              (targetBatchId && candBatchId === targetBatchId) ||
+              (targetClientNonce && candClientNonce === targetClientNonce);
+            if (!sameBatch) break;
+            lastBatchIdx += 1;
+          }
+        }
+        cutSeq = (all[lastBatchIdx]!.seq ?? 0) + 1;
+
+        if (!regeneratedFromId) {
+          const nextAssistant = all
+            .slice(lastBatchIdx + 1)
+            .find((e) => e.kind === 'send-message' || (e.kind === 'message' && (e as { role?: string }).role === 'assistant'));
+          regeneratedFromId = nextAssistant?.id ?? (entryId || undefined);
+        }
+
+        let promptText = '';
+        for (let k = firstBatchIdx; k <= lastBatchIdx; k++) {
+          const item = all[k] as { content?: string; caption?: string };
+          const text = String(item.content ?? item.caption ?? '').trim();
+          if (text) {
+            promptText = text;
+            if (all[k]!.kind === 'message') break;
+          }
+        }
+        if (!promptText) {
+          for (let k = firstBatchIdx; k <= lastBatchIdx; k++) {
+            const fallbackAtt = all[k] as {
+              caption?: string;
+              fileName?: string;
+              file_name?: string;
+              name?: string;
+            };
+            const fb = String(
+              fallbackAtt.caption ??
+                fallbackAtt.fileName ??
+                fallbackAtt.file_name ??
+                fallbackAtt.name ??
+                '',
+            ).trim();
+            if (fb) {
+              promptText = fb;
+              break;
+            }
+          }
+        }
+        if (!promptText) {
+          promptText = '[Attachment]';
+        }
         const branchedIds = this.deps.db.markBranchedFromSeq(agentId, cutSeq);
         this.deps.db.expirePendingApprovalsForEntries(agentId, branchedIds);
         this.deps.db.updateAgentFields(agentId, { awaitingUserResponse: null });

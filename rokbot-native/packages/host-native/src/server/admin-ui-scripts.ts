@@ -1315,10 +1315,22 @@ export const ADMIN_SCRIPTS = `
       var oauthCardsHtml = oauthCatalog.map(function (tpl) {
         var linked = oauthAccounts.filter(function (a) { return a.oauthProviderId === tpl.oauthProviderId; });
         var activeAcc = linked[0] || null;
+        var expiryBadge = '';
+        if (activeAcc && typeof activeAcc.expiresAtMs === 'number') {
+          var remMs = activeAcc.expiresAtMs - Date.now();
+          if (remMs <= 0 || activeAcc.status === 'expired') {
+            expiryBadge = ' <span class="badge badge-danger">' + esc(t('已过期', 'Expired')) + '</span>';
+          } else if (remMs <= 30 * 60 * 1000) {
+            expiryBadge = ' <span class="badge badge-warning">' + esc(t('即将过期', 'Expiring soon')) + ' (' + Math.max(1, Math.ceil(remMs / 60000)) + 'm)</span>';
+          } else {
+            var remHrs = Math.round(remMs / 3600000);
+            expiryBadge = ' <span class="badge">' + esc(remHrs >= 1 ? remHrs + 'h' : Math.max(1, Math.ceil(remMs / 60000)) + 'm') + '</span>';
+          }
+        }
         var badgeHtml = activeAcc
           ? (activeAcc.status === 'connected' || activeAcc.status === 'expiring'
-              ? '<span class="badge badge-success">' + esc(activeAcc.accountLabel || t('已连接', 'Connected')) + '</span>'
-              : '<span class="badge badge-warning">' + esc(activeAcc.status) + '</span>')
+              ? '<span class="badge badge-success">' + esc(activeAcc.accountLabel || t('已连接', 'Connected')) + '</span>' + expiryBadge
+              : '<span class="badge badge-warning">' + esc(activeAcc.status) + '</span>' + expiryBadge)
           : '<span class="badge">' + esc(tpl.flowType === 'device' ? 'Device Code' : (tpl.flowType === 'custom' ? 'Custom OAuth' : 'PKCE')) + '</span>';
         var actionsHtml = activeAcc
           ? '<button type="button" class="btn btn-secondary btn-sm" data-oauth-refresh="' + esc(activeAcc.id) + '">' + t('刷新', 'Refresh') + '</button>' +
@@ -1342,7 +1354,10 @@ export const ADMIN_SCRIPTS = `
         '<div class="row" style="justify-content:space-between;margin-bottom:10px">' +
         '<div><strong style="font-size:14.5px">' + t('OAuth 账号一键授权接入 (Magpie Style)', 'OAuth Account Onboarding') + '</strong>' +
         '<div style="font-size:12px;color:var(--text-secondary)">' + t('支持 OpenAI/Codex、Claude、Gemini、GitHub Copilot、Qwen Portal 与自定义 OAuth，自动刷新令牌与回退', 'PKCE & Device Code flows with encrypted token storage, live polling & auto-refresh') + '</div></div>' +
+        '<div class="row" style="gap:8px">' +
         '<span class="badge badge-info">' + oauthAccounts.length + t(' 个已连账号', ' connected') + '</span>' +
+        (oauthAccounts.length > 0 ? '<button class="btn btn-sm" type="button" id="oauthRefreshAllBtn">' + t('全部刷新', 'Refresh All') + '</button>' : '') +
+        '</div>' +
         '</div>' +
         '<div class="grid-3">' + oauthCardsHtml + '</div>' +
         '</div>';
@@ -2372,6 +2387,26 @@ export const ADMIN_SCRIPTS = `
         var opid = this.getAttribute('data-oauth-start');
         var tpl = (state.oauthCatalog || []).find(function (x) { return x.oauthProviderId === opid; });
         if (tpl) openOAuthOnboardingModal(tpl);
+      };
+    }
+
+    var oauthRefreshAllBtn = document.getElementById('oauthRefreshAllBtn');
+    if (oauthRefreshAllBtn) {
+      oauthRefreshAllBtn.onclick = async function () {
+        oauthRefreshAllBtn.disabled = true;
+        try {
+          var res = await api('/model/oauth/refresh-all', { method: 'POST', body: '{}' });
+          toast(
+            t('已刷新 ', 'Refreshed ') + (res.refreshed || 0) + (res.failed ? (', ' + t('失败 ', 'failed ') + res.failed) : ''),
+            res.failed && !res.refreshed ? 'danger' : 'success'
+          );
+          await loadModels();
+          render();
+        } catch (err) {
+          toast(err.message || t('批量刷新失败', 'Refresh all failed'), 'danger');
+        } finally {
+          oauthRefreshAllBtn.disabled = false;
+        }
       };
     }
 

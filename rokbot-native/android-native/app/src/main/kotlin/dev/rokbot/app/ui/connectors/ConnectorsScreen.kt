@@ -143,6 +143,21 @@ fun ConnectorsScreen(
     }
 }
 
+internal fun reconcileSelectedBotId(
+    currentBotId: String,
+    initialAgentId: String?,
+    agents: List<AgentSummary>
+): String {
+    if (currentBotId.isNotBlank() && (agents.isEmpty() || agents.any { it.id == currentBotId })) {
+        return currentBotId
+    }
+    val preferred = initialAgentId?.takeIf { it.isNotBlank() }
+    if (preferred != null && (agents.isEmpty() || agents.any { it.id == preferred })) {
+        return preferred
+    }
+    return agents.firstOrNull()?.id.orEmpty()
+}
+
 @Composable
 private fun BotToolPolicyDock(
     repository: ChatRepository,
@@ -156,11 +171,17 @@ private fun BotToolPolicyDock(
     val haptics = rememberRokBotHaptics()
 
     var expanded by remember(initialAgentId) { mutableStateOf(!initialAgentId.isNullOrBlank()) }
-    var selectedBotId by remember(initialAgentId, agents) {
+    var selectedBotId by remember(initialAgentId) {
         mutableStateOf(
             initialAgentId?.takeIf { it.isNotBlank() }
                 ?: agents.firstOrNull()?.id.orEmpty()
         )
+    }
+    LaunchedEffect(agents, initialAgentId) {
+        val next = reconcileSelectedBotId(selectedBotId, initialAgentId, agents)
+        if (next != selectedBotId) {
+            selectedBotId = next
+        }
     }
     var policy by remember(selectedBotId) {
         mutableStateOf(BotToolPermissions(agentId = selectedBotId))

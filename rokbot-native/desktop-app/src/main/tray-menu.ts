@@ -354,6 +354,67 @@ export function createTrayController(deps: TrayAndMenuDeps): TrayController {
   };
 }
 
+export interface DockMenuDeps {
+  onShowWindow: () => void;
+  onToggleSpotlight?: () => void;
+  onMenuCommand: (cmd: DesktopMenuCommand) => void;
+  onOpenAgent?: (agentId: string) => void;
+  onOpenHostAdmin?: () => void;
+  attentionBots?: TrayAttentionBot[];
+}
+
+export function buildDockMenuTemplate(deps: DockMenuDeps): MenuItemConstructorOptions[] {
+  const attentionBots = (deps.attentionBots ?? []).slice(0, 3);
+  return [
+    ...(attentionBots.length > 0
+      ? [
+          { label: 'Needs Attention', enabled: false } as MenuItemConstructorOptions,
+          ...attentionBots.map((bot) => ({
+            label: bot.label ? `${bot.name} — ${bot.label}` : bot.name,
+            click: () => {
+              deps.onShowWindow();
+              deps.onOpenAgent?.(bot.id);
+            },
+          })),
+          { type: 'separator' as const },
+        ]
+      : []),
+    {
+      label: 'New Bot',
+      click: () => {
+        deps.onShowWindow();
+        deps.onMenuCommand('new-bot');
+      },
+    },
+    {
+      label: 'New Group',
+      click: () => {
+        deps.onShowWindow();
+        deps.onMenuCommand('new-group');
+      },
+    },
+    {
+      label: 'Spotlight',
+      click: () => deps.onToggleSpotlight?.(),
+    },
+    { type: 'separator' },
+    {
+      label: 'Settings…',
+      click: () => {
+        deps.onShowWindow();
+        deps.onMenuCommand('settings');
+      },
+    },
+    {
+      label: 'Open Host Admin Console',
+      click: () => {
+        if (deps.onOpenHostAdmin) deps.onOpenHostAdmin();
+        else deps.onMenuCommand('open-host-admin');
+      },
+    },
+  ];
+}
+
 export function installApplicationMenu(
   onMenuCommand: (cmd: DesktopMenuCommand) => void,
   onQuit: () => void,

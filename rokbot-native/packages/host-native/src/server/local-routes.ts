@@ -23,6 +23,7 @@ import { handlePluginRoutes } from '../plugins/routes.js';
 import type { EventBus } from '../events/bus.js';
 import type { CuaRelay } from '../kernel/cua-relay.js';
 import { isUserVoiceHabitCandidate, type AgentKernel } from '../kernel/kernel.js';
+import { sanitizeOAuthErrorMessage, type ModelOAuthManager } from '../kernel/oauth-providers.js';
 import type { FetchLike } from '../kernel/providers/types.js';
 import type { ModelRouter } from '../kernel/router.js';
 import { isValidCron, type AutomationScheduler } from '../kernel/scheduler.js';
@@ -68,6 +69,7 @@ export interface LocalDeps {
   voice: VoiceGateway;
   localExec?: LocalExecBridge;
   oauth?: OAuthPkceManager;
+  modelOAuth?: ModelOAuthManager;
   linkPreview: LinkPreviewService;
   rpc: RpcRouter;
   fetchImpl?: FetchLike;
@@ -604,10 +606,21 @@ export async function handleLocalRoute(
     const provMap = new Map(cfg.providers.map((p) => [p.id, p]));
     const profiles = cfg.profiles.map((pr) => {
       const prov = provMap.get(pr.providerId);
-      const oauthStatus =
-        prov?.oauthStatus === 'connected' || prov?.oauthStatus === 'expired' || prov?.oauthStatus === 'error'
-          ? prov.oauthStatus
+      const rawOAuthStatus = prov?.oauthStatus as string | undefined;
+      let oauthStatus =
+        rawOAuthStatus === 'connected' ||
+        rawOAuthStatus === 'expiring' ||
+        rawOAuthStatus === 'expired' ||
+        rawOAuthStatus === 'error'
+          ? (rawOAuthStatus === 'expiring' ? 'connected' : rawOAuthStatus)
           : undefined;
+      if (
+        (rawOAuthStatus === 'connected' || rawOAuthStatus === 'expiring') &&
+        typeof prov?.oauthExpiresAtMs === 'number' &&
+        prov.oauthExpiresAtMs <= Date.now()
+      ) {
+        oauthStatus = 'expired';
+      }
       return {
         id: pr.id,
         name: pr.name,
@@ -676,6 +689,63 @@ export async function handleLocalRoute(
       ok: true,
       defaultRoute: mutated.result,
       revision: String(mutated.revision),
+    });
+    return true;
+  }
+
+  if (pathname === '/local/model/oauth/refresh' && method === 'POST') {
+    if (auth.user.role !== 'admin' && !auth.hasAdminStepUp) {
+      throw forbidden('admin access required');
+    }
+    if (!deps.modelOAuth) {
+      sendJson(res, 503, { error: 'model OAuth manager unavailable' });
+      return true;
+    }
+    const body = (await readJson(req, 32 * 1024).catch(() => ({}))) as Record<string, unknown>;
+    const profileId = typeof body.profileId === 'string' ? body.profileId.trim() : '';
+    const providerId = typeof body.providerId === 'string' ? body.providerId.trim() : '';
+    const directAccountId = typeof body.oauthAccountId === 'string' ? body.oauthAccountId.trim() : '';
+    if (!profileId && !providerId && !directAccountId) {
+      throw badRequest('profileId, providerId, or oauthAccountId is required');
+    }
+
+    const cfg = deps.router.getPublicResponse(true).config;
+    let resolvedAccountId = directAccountId;
+    if (!resolvedAccountId && profileId) {
+      const prof = cfg.profiles.find((p) => p.id === profileId);
+      if (!prof) throw notFound(`profile not found: ${profileId}`);
+      const prov = cfg.providers.find((p) => p.id === prof.providerId);
+      if (!prov) throw notFound(`provider not found: ${prof.providerId}`);
+      if (prov.authType !== 'oauth' || !prov.oauthAccountId) {
+        throw badRequest(`profile ${profileId} does not use OAuth`);
+      }
+      resolvedAccountId = prov.oauthAccountId;
+    } else if (!resolvedAccountId && providerId) {
+      const prov = cfg.providers.find((p) => p.id === providerId);
+      if (!prov) throw notFound(`provider not found: ${providerId}`);
+      if (prov.authType !== 'oauth' || !prov.oauthAccountId) {
+        throw badRequest(`provider ${providerId} does not use OAuth`);
+      }
+      resolvedAccountId = prov.oauthAccountId;
+    }
+
+    let account;
+    try {
+      account = await deps.modelOAuth.refreshAccount(resolvedAccountId);
+    } catch (err) {
+      const safeMsg = sanitizeOAuthErrorMessage(err);
+      if (err instanceof HttpError) {
+        throw new HttpError(err.status, safeMsg);
+      }
+      throw new HttpError(502, safeMsg);
+    }
+    const reloaded = deps.hotReloadConfig?.('models');
+    sendJson(res, 200, {
+      ok: true,
+      account,
+      revision: deps.router.getPublicResponse(true).reload.revision,
+      pid: reloaded?.pid ?? process.pid,
+      uptimeSec: reloaded?.uptimeSec ?? Math.round(process.uptime()),
     });
     return true;
   }

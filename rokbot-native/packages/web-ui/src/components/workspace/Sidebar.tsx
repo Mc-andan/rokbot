@@ -423,6 +423,29 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
     };
   }, [newMenuOpen, isCompact]);
 
+  // Click-outside + Escape handling for failed outbox popover
+  useEffect(() => {
+    if (!outboxOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      const container = outboxContainerRef.current;
+      if (container && !container.contains(e.target as Node)) {
+        setOutboxOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        setOutboxOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [outboxOpen]);
+
   // Escape key close for row context menu
   useEffect(() => {
     if (!menuAgent) return;

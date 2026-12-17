@@ -1403,6 +1403,7 @@ export const ModelsSettingsPanel: React.FC = () => {
   const [savingDefault, setSavingDefault] = useState(false);
   const [testing, setTesting] = useState(false);
   const [testingProfileId, setTestingProfileId] = useState<string | null>(null);
+  const [refreshingOAuthId, setRefreshingOAuthId] = useState<string | null>(null);
   const [profileLatency, setProfileLatency] = useState<Record<string, { ok: boolean; latencyMs?: number }>>({});
   const [testResult, setTestResult] = useState<{ ok: boolean; text: string } | null>(null);
   const [modelSearch, setModelSearch] = useState('');
@@ -1642,6 +1643,24 @@ export const ModelsSettingsPanel: React.FC = () => {
     }
   };
 
+  const handleRefreshOAuth = async (profileId: string, providerId?: string) => {
+    if (!profileId || refreshingOAuthId) return;
+    setRefreshingOAuthId(profileId);
+    try {
+      await api.refreshModelOAuth({ profileId, ...(providerId ? { providerId } : {}) });
+      await loadModelSummary();
+      if (canEditDefault) loadFullConfigBestEffort();
+      pushToast(bi('OAuth 授权已刷新', 'OAuth credentials refreshed', lang), 'success');
+    } catch (err) {
+      pushToast(
+        err instanceof Error ? err.message : bi('OAuth 刷新失败', 'OAuth refresh failed', lang),
+        'danger',
+      );
+    } finally {
+      setRefreshingOAuthId(null);
+    }
+  };
+
   const defaultProfile =
     summaryProfiles.find((p) => p.id === effectiveDefaultRoute?.profileId) ?? null;
   const defaultProvider = defaultProfile
@@ -1845,6 +1864,23 @@ export const ModelsSettingsPanel: React.FC = () => {
 
           {canEditDefault && (
             <div className="flex items-center gap-1.5 shrink-0">
+              {defaultProfile?.authType === 'oauth' &&
+                (defaultProfile.oauthStatus === 'expired' || defaultProfile.oauthStatus === 'error') && (
+                  <button
+                    type="button"
+                    data-testid="models-oauth-refresh-default"
+                    disabled={refreshingOAuthId === defaultProfile.id}
+                    onClick={() => void handleRefreshOAuth(defaultProfile.id, defaultProfile.providerId)}
+                    className="h-8 px-3 rounded-full bg-[var(--rok-warning)]/18 hover:bg-[var(--rok-warning)]/28 text-[var(--rok-warning)] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  >
+                    <RefreshCw
+                      className={`w-3.5 h-3.5 ${
+                        refreshingOAuthId === defaultProfile.id ? 'animate-spin' : ''
+                      }`}
+                    />
+                    <span>{bi('刷新授权', 'Refresh', lang)}</span>
+                  </button>
+                )}
               <button
                 type="button"
                 data-testid="models-test-default-btn"
@@ -2088,6 +2124,24 @@ export const ModelsSettingsPanel: React.FC = () => {
                               {lat.ok ? `${lat.latencyMs ?? 0}ms` : bi('失败', 'Err', lang)}
                             </span>
                           )}
+                          {canEditDefault &&
+                            prof.authType === 'oauth' &&
+                            (prof.oauthStatus === 'expired' || prof.oauthStatus === 'error') && (
+                              <button
+                                type="button"
+                                data-testid={`models-oauth-refresh-${prof.id}`}
+                                disabled={refreshingOAuthId === prof.id}
+                                onClick={() => void handleRefreshOAuth(prof.id, prof.providerId)}
+                                className="h-6 px-2.5 rounded-full bg-[var(--rok-warning)]/18 hover:bg-[var(--rok-warning)]/28 text-[var(--rok-warning)] text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                              >
+                                <RefreshCw
+                                  className={`w-3 h-3 ${
+                                    refreshingOAuthId === prof.id ? 'animate-spin' : ''
+                                  }`}
+                                />
+                                <span>{bi('刷新', 'Refresh', lang)}</span>
+                              </button>
+                            )}
                           {canEditDefault && (
                             <button
                               type="button"

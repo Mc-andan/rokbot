@@ -6,6 +6,7 @@ import {
   dialog,
   globalShortcut,
   ipcMain,
+  Menu,
   nativeImage,
   nativeTheme,
   Notification,
@@ -59,6 +60,7 @@ import { PluginHost } from './plugin-sdk.js';
 import { readSoundBase64 } from './sound-assets.js';
 import { TailcatManager } from './tailcat.js';
 import {
+  buildDockMenuTemplate,
   createTrayController,
   deriveTrayAttentionBots,
   installApplicationMenu,
@@ -367,6 +369,20 @@ async function main(): Promise<void> {
   let cuaRelayRef: CuaHostRelay | null = null;
   let updaterRef: UpdaterController | null = null;
 
+  const openAgentInMainWindow = (agentId: string) => {
+    showAndFocusMainWindow();
+    if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isLoading()) {
+      mainWindow.webContents.send(IPC.NAV_DEEP_LINK, {
+        kind: 'agent',
+        agentId,
+      } satisfies DesktopDeepLink);
+    } else {
+      pendingDeepLink = { kind: 'agent', agentId };
+    }
+  };
+
+  let dockMenuSyncedRef: (() => void) | null = null;
+
   const syncTrayStatus = () => {
     if (!trayController) return;
     const updState = updaterRef?.getState();
@@ -398,6 +414,7 @@ async function main(): Promise<void> {
       badgeCount: currentBadgeCount,
       attentionBots: currentAttentionBots,
     });
+    dockMenuSyncedRef?.();
   };
 
   const syncTrackedAgentAttention = () => {
@@ -1663,23 +1680,34 @@ async function main(): Promise<void> {
       },
       onCheckForUpdates: triggerCheckForUpdates,
       onMenuCommand: emitMenuCommand,
-      onOpenAgent: (agentId) => {
-        showAndFocusMainWindow();
-        if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isLoading()) {
-          mainWindow.webContents.send(IPC.NAV_DEEP_LINK, {
-            kind: 'agent',
-            agentId,
-          } satisfies DesktopDeepLink);
-        } else {
-          pendingDeepLink = { kind: 'agent', agentId };
-        }
-      },
+      onOpenAgent: openAgentInMainWindow,
       onOpenHostAdmin: () => {
         void openHostAdminConsole().catch(() => undefined);
       },
       onCuaEmergencyStop: triggerCuaEmergencyStop,
       onQuit: quitApp,
     });
+    if (process.platform === 'darwin' && app.dock?.setMenu) {
+      dockMenuSyncedRef = () => {
+        app.dock?.setMenu(
+          Menu.buildFromTemplate(
+            buildDockMenuTemplate({
+              onShowWindow: showAndFocusMainWindow,
+              onToggleSpotlight: () => {
+                void toggleSpotlight().catch(() => undefined);
+              },
+              onMenuCommand: emitMenuCommand,
+              onOpenAgent: openAgentInMainWindow,
+              onOpenHostAdmin: () => {
+                void openHostAdminConsole().catch(() => undefined);
+              },
+              attentionBots: currentAttentionBots,
+            }),
+          ),
+        );
+      };
+      dockMenuSyncedRef();
+    }
     syncTrayStatus();
 
     try {

@@ -36,6 +36,7 @@ public final class SettingsViewModel {
     public private(set) var contextOverview: [JSONValue] = []
     public private(set) var localStatus: JSONValue?
     public private(set) var isLoading: Bool = false
+    public private(set) var refreshingOAuthProfileIds: Set<String> = []
 
     public var botColorInChat: Bool { session.botColorInChat }
     public var hapticsEnabled: Bool { session.hapticsEnabled }
@@ -247,6 +248,15 @@ public final class SettingsViewModel {
     public func forceModelReload() async throws {
         _ = try await http.forceModelReload()
         try await loadModels()
+    }
+
+    @discardableResult
+    public func refreshModelOAuth(profileId: String, providerId: String? = nil) async throws -> JSONValue {
+        refreshingOAuthProfileIds.insert(profileId)
+        defer { refreshingOAuthProfileIds.remove(profileId) }
+        let res = try await http.refreshModelOAuth(profileId: profileId, providerId: providerId)
+        try await loadModels()
+        return res
     }
 
     @discardableResult

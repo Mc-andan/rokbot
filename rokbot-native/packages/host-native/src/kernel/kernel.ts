@@ -1293,6 +1293,7 @@ export class AgentKernel {
     };
 
     let pendingRefs: RawAttachmentRef[] = [];
+    let pendingAttachmentText = '';
     let pendingBatchId: string | undefined;
     let pendingClientNonce: string | undefined;
     let pendingToolCalls: ToolCall[] = [];
@@ -1300,8 +1301,9 @@ export class AgentKernel {
 
     const flushPending = () => {
       if (pendingRefs.length === 0) return;
-      msgs.push(this.buildUserChatMessage(conversationAgentId, '', pendingRefs));
+      msgs.push(this.buildUserChatMessage(conversationAgentId, pendingAttachmentText, pendingRefs));
       pendingRefs = [];
+      pendingAttachmentText = '';
       pendingBatchId = undefined;
       pendingClientNonce = undefined;
     };
@@ -1368,6 +1370,8 @@ export class AgentKernel {
           sizeBytes?: number;
           batchId?: string;
           clientNonce?: string;
+          content?: string;
+          caption?: string;
         };
         const attPath = att.file_path ?? att.path ?? '';
         if (!attPath) continue;
@@ -1381,6 +1385,12 @@ export class AgentKernel {
         }
         if (!pendingBatchId && att.batchId) pendingBatchId = att.batchId;
         if (!pendingClientNonce && att.clientNonce) pendingClientNonce = att.clientNonce;
+        const attText = (typeof att.content === 'string' && att.content.trim())
+          ? att.content.trim()
+          : (typeof att.caption === 'string' && att.caption.trim() ? att.caption.trim() : '');
+        if (attText && !pendingAttachmentText) {
+          pendingAttachmentText = attText;
+        }
         pendingRefs.push({
           path: attPath,
           name: att.file_name ?? att.fileName ?? att.name,
@@ -1405,18 +1415,22 @@ export class AgentKernel {
             (!pendingBatchId || !m.batchId || pendingBatchId === m.batchId) &&
             (!pendingClientNonce || !m.clientNonce || pendingClientNonce === m.clientNonce);
           let combinedRefs: RawAttachmentRef[] = [];
+          let carriedAttachmentText = '';
           if (sameBatch) {
             combinedRefs = [...pendingRefs];
+            carriedAttachmentText = pendingAttachmentText;
             pendingRefs = [];
+            pendingAttachmentText = '';
             pendingBatchId = undefined;
             pendingClientNonce = undefined;
           } else {
             flushPending();
           }
           combinedRefs.push(...this.extractInlineMessageAttachments(m));
+          const rawMsgText = m.content || carriedAttachmentText;
           const msgText = m.fromAgent
-            ? `[Message from ${m.fromAgent.name ?? m.fromAgent.id ?? 'peer agent'}]: ${m.content}`
-            : m.content;
+            ? `[Message from ${m.fromAgent.name ?? m.fromAgent.id ?? 'peer agent'}]: ${rawMsgText}`
+            : rawMsgText;
           msgs.push(this.buildUserChatMessage(conversationAgentId, msgText, combinedRefs));
         } else if (m.role === 'assistant') {
           flushPending();

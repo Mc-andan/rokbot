@@ -1234,6 +1234,19 @@ export class RokBotApi {
     return r.data;
   }
 
+  async refreshModelOAuth(params: {
+    profileId?: string;
+    providerId?: string;
+    oauthAccountId?: string;
+  }): Promise<{ ok: boolean; account?: Record<string, unknown> }> {
+    const r = await this.transport.request<{ ok: boolean; account?: Record<string, unknown> }>({
+      method: 'POST',
+      path: '/local/model/oauth/refresh',
+      body: params,
+    });
+    return r.data ?? { ok: true };
+  }
+
   // Context
   async getContextDetail(agentId: string, includeItems = true): Promise<ContextOverviewItem> {
     const r = await this.transport.request<ContextOverviewItem>({

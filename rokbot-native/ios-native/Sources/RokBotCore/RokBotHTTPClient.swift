@@ -1058,6 +1058,24 @@ public actor RokBotHTTPClient {
         try await sendJSON("POST", path: "/local/model/reload/force", body: .object([:]), includeAdmin: true)
     }
 
+    @discardableResult
+    public func refreshModelOAuth(profileId: String? = nil, providerId: String? = nil) async throws -> JSONValue {
+        var body: [String: JSONValue] = [:]
+        if let profileId {
+            let trimmed = profileId.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                body["profileId"] = .string(trimmed)
+            }
+        }
+        if let providerId {
+            let trimmed = providerId.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                body["providerId"] = .string(trimmed)
+            }
+        }
+        return try await sendJSON("POST", path: "/local/model/oauth/refresh", body: .object(body), includeAdmin: true)
+    }
+
     // MARK: - Cross-Device Per-Bot Draft Sync (Round 4 Track D4)
 
     public struct RemoteAgentDraft: Sendable, Equatable {

@@ -11,7 +11,7 @@ import type { EventBus } from '../events/bus.js';
 import type { CuaRelay } from '../kernel/cua-relay.js';
 import { deliverOutboundWebhook, type AgentKernel } from '../kernel/kernel.js';
 import { FREE_MODEL_PRESETS, quickConnectPreset, type QuickConnectBody } from '../kernel/model-presets.js';
-import type { ModelOAuthManager } from '../kernel/oauth-providers.js';
+import { sanitizeOAuthErrorMessage, type ModelOAuthManager } from '../kernel/oauth-providers.js';
 import type { ModelRouter } from '../kernel/router.js';
 import { isValidCron, type AutomationScheduler } from '../kernel/scheduler.js';
 import type { HostDatabase, UserRole } from '../storage/db.js';
@@ -608,12 +608,75 @@ export async function handleAdminApi(
     return true;
   }
 
+  if (sub === '/model/oauth/refresh-all' && method === 'POST') {
+    if (!deps.modelOAuth) {
+      sendJson(res, 503, { error: 'model OAuth manager unavailable' });
+      return true;
+    }
+    await readJson(req, 16 * 1024).catch(() => ({}));
+    const accounts = deps.modelOAuth.listAccounts();
+    const results: Array<{
+      id: string;
+      providerId: string;
+      accountLabel: string;
+      ok: boolean;
+      status?: string;
+      expiresAtMs?: number | null;
+      error?: string;
+    }> = [];
+    let refreshed = 0;
+    let failed = 0;
+    for (const acc of accounts) {
+      try {
+        const updated = await deps.modelOAuth.refreshAccount(acc.id);
+        refreshed += 1;
+        results.push({
+          id: updated.id,
+          providerId: updated.providerId,
+          accountLabel: updated.accountLabel,
+          ok: true,
+          status: updated.status,
+          expiresAtMs: updated.expiresAtMs,
+        });
+      } catch (err) {
+        failed += 1;
+        results.push({
+          id: acc.id,
+          providerId: acc.providerId,
+          accountLabel: acc.accountLabel,
+          ok: false,
+          status: 'error',
+          error: sanitizeOAuthErrorMessage(err),
+        });
+      }
+    }
+    const reloaded = refreshed > 0 ? deps.hotReloadConfig?.('models') : undefined;
+    sendJson(res, 200, {
+      ok: true,
+      refreshed,
+      failed,
+      results,
+      pid: reloaded?.pid ?? process.pid,
+      uptimeSec: reloaded?.uptimeSec ?? Math.round(process.uptime()),
+    });
+    return true;
+  }
+
   const oauthRefreshMatch = /^\/model\/oauth\/accounts\/([^/]+)\/refresh$/.exec(sub);
   if (oauthRefreshMatch && method === 'POST') {
     if (!deps.modelOAuth) throw notFound('model OAuth manager unavailable');
     await readJson(req, 16 * 1024).catch(() => ({}));
     const accountId = decodeURIComponent(oauthRefreshMatch[1]!);
-    const account = await deps.modelOAuth.refreshAccount(accountId);
+    let account;
+    try {
+      account = await deps.modelOAuth.refreshAccount(accountId);
+    } catch (err) {
+      const safeMsg = sanitizeOAuthErrorMessage(err);
+      if (err instanceof HttpError) {
+        throw new HttpError(err.status, safeMsg);
+      }
+      throw new HttpError(502, safeMsg);
+    }
     const reloaded = deps.hotReloadConfig?.('models');
     sendJson(res, 200, {
       ok: true,
@@ -1632,6 +1695,13 @@ export async function handleAdminApi(
   }
 
   if (sub === '/diagnostics' && method === 'GET') {
+    const accounts = deps.modelOAuth?.listAccounts() ?? [];
+    const oauthHealth = {
+      total: accounts.length,
+      connected: accounts.filter((a) => a.status === 'connected' || a.status === 'expiring').length,
+      expired: accounts.filter((a) => a.status === 'expired').length,
+      error: accounts.filter((a) => a.status === 'error').length,
+    };
     sendJson(res, 200, {
       ok: true,
       hostVersion: HOST_VERSION,
@@ -1641,6 +1711,7 @@ export async function handleAdminApi(
       users: deps.db.countUsers(),
       activeDevices: deps.db.countActiveDevices(),
       demoLlm: deps.router.isDemoForced() || !deps.router.hasRealConfiguredKey(),
+      oauthHealth,
     });
     return true;
   }

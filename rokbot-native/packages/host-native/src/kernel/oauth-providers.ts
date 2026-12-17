@@ -296,6 +296,23 @@ function makeUniqueProfileId(prefix: string, model: string, existing: Set<string
   return candidate;
 }
 
+export function sanitizeOAuthErrorMessage(raw: unknown): string {
+  const msg = raw instanceof Error ? raw.message : String(raw ?? '');
+  return msg
+    .replace(
+      /(sk-[A-Za-z0-9_-]{8,}|gh[opu]_[A-Za-z0-9_]{8,}|(?:access_token|refresh_token|client_secret|id_token|code_verifier)=[^\s&"']+)/gi,
+      (m) => {
+        const eqIdx = m.indexOf('=');
+        return eqIdx !== -1 ? `${m.slice(0, eqIdx + 1)}[REDACTED]` : '[REDACTED]';
+      },
+    )
+    .replace(
+      /"(access_token|refresh_token|client_secret|id_token|code_verifier|accessToken|refreshToken|clientSecret|idToken)"\s*:\s*"[^"]*"/gi,
+      '"$1":"[REDACTED]"',
+    )
+    .replace(/Bearer\s+[^\s"',}]+/gi, 'Bearer [REDACTED]');
+}
+
 function decodeJwtLabel(token: string): string | null {
   const parts = token.split('.');
   if (parts.length !== 3) return null;
@@ -1388,7 +1405,7 @@ export class ModelOAuthManager {
       });
       return nextAccess;
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = sanitizeOAuthErrorMessage(err);
       this.markAccountStatus(accountId, 'expired', msg);
       throw err;
     }
@@ -1444,11 +1461,12 @@ export class ModelOAuthManager {
   }
 
   private markAccountStatus(accountId: string, status: ModelOAuthStatus, lastError: string): void {
+    const safeError = sanitizeOAuthErrorMessage(lastError).slice(0, 500);
     const tx = this.db.db.transaction(() => {
       const now = Date.now();
       this.db.db
         .prepare('UPDATE model_oauth_accounts SET status = ?, last_error = ?, updated_at_ms = ? WHERE id = ?')
-        .run(status, lastError.slice(0, 500), now, accountId);
+        .run(status, safeError, now, accountId);
 
       this.db.mutateModelConfig((cfg) => {
         for (const p of cfg.providers) {
@@ -1559,11 +1577,16 @@ export class ModelOAuthManager {
         return [];
       }
     })();
+    const expiresAtMs =
+      r.expires_at_ms !== null && r.expires_at_ms !== undefined ? Number(r.expires_at_ms) : null;
     const rawStatus = String(r.status ?? 'connected');
-    const status: OAuthAccountSummary['status'] =
+    let status: OAuthAccountSummary['status'] =
       rawStatus === 'expiring' || rawStatus === 'expired' || rawStatus === 'error'
         ? rawStatus
         : 'connected';
+    if ((status === 'connected' || status === 'expiring') && expiresAtMs !== null && expiresAtMs <= Date.now()) {
+      status = 'expired';
+    }
     const rawMode = String(r.auth_mode ?? 'pkce');
     const authMode: OAuthAccountSummary['authMode'] =
       rawMode === 'device' || rawMode === 'token' ? rawMode : 'pkce';
@@ -1577,8 +1600,8 @@ export class ModelOAuthManager {
       clientId: r.client_id ? String(r.client_id) : null,
       scopes,
       status,
-      expiresAtMs: r.expires_at_ms !== null && r.expires_at_ms !== undefined ? Number(r.expires_at_ms) : null,
-      lastError: r.last_error ? String(r.last_error) : null,
+      expiresAtMs,
+      lastError: r.last_error ? sanitizeOAuthErrorMessage(String(r.last_error)) : null,
       createdAtMs: Number(r.created_at_ms),
       updatedAtMs: Number(r.updated_at_ms),
     };

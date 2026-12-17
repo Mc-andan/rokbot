@@ -247,6 +247,7 @@ public final class ChatViewModel {
         }
     }
     public private(set) var modelSwitchBusy: Bool = false
+    public private(set) var refreshingOAuthProfileIds: Set<String> = []
     public private(set) var modelSwitchNotice: ModelSwitchFeedback?
     private var modelNoticeClearTask: Task<Void, Never>?
 
@@ -373,6 +374,34 @@ public final class ChatViewModel {
         modelNoticeClearTask?.cancel()
         modelNoticeClearTask = nil
         modelSwitchNotice = nil
+    }
+
+    @discardableResult
+    public func refreshModelOAuth(profileId: String, providerId: String? = nil) async throws -> JSONValue {
+        refreshingOAuthProfileIds.insert(profileId)
+        modelSwitchBusy = true
+        defer {
+            refreshingOAuthProfileIds.remove(profileId)
+            modelSwitchBusy = false
+        }
+        do {
+            let res = try await http.refreshModelOAuth(profileId: profileId, providerId: providerId)
+            await session.loadModelSummary()
+            let resolvedName = session.modelSummary?.profile(for: profileId)?.name ?? profileId
+            setModelSwitchNotice(ModelSwitchFeedback(
+                message: L10n.t("OAuth 凭证已刷新 · \(resolvedName)", "OAuth refreshed · \(resolvedName)"),
+                isNextTurn: false,
+                isError: false
+            ))
+            return res
+        } catch {
+            setModelSwitchNotice(ModelSwitchFeedback(
+                message: error.localizedDescription,
+                isNextTurn: false,
+                isError: true
+            ))
+            throw error
+        }
     }
 
     private func setModelSwitchNotice(_ feedback: ModelSwitchFeedback) {
@@ -1863,5 +1892,51 @@ public final class ChatViewModel {
             unreadBelowCount = 0
         }
         firstArrivalEntryId = nil
+    }
+
+    // MARK: - Form Validation & Lightbox Presentation Helpers (Round 5 Track D3)
+
+    public static func validateRequiredFormFields(
+        _ fields: [FormFieldDescriptor],
+        values: [String: String]
+    ) -> String? {
+        var missingLabels: [String] = []
+        for f in fields where f.required {
+            let t = f.type.lowercased()
+            if t == "boolean" || t == "switch" || t == "toggle" { continue }
+            let val = (values[f.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if val.isEmpty {
+                let label = f.label.trimmingCharacters(in: .whitespacesAndNewlines)
+                missingLabels.append(label.isEmpty ? f.id : label)
+            }
+        }
+        guard !missingLabels.isEmpty else { return nil }
+        if missingLabels.count == 1, let first = missingLabels.first {
+            return L10n.t("请填写必填项：\(first)", "Please fill in required field: \(first)")
+        }
+        return L10n.t(
+            "请填写 \(missingLabels.count) 个必填项",
+            "Please fill in \(missingLabels.count) required fields."
+        )
+    }
+
+    public static func validateWidgetAnswers(
+        selectedValues: [String],
+        customInput: String
+    ) -> String? {
+        let hasSelection = selectedValues.contains {
+            !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+        let hasCustom = !customInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if hasSelection || hasCustom {
+            return nil
+        }
+        return L10n.t("请选择至少一项或输入内容", "Please select an option or enter a response.")
+    }
+
+    public static func lightboxCounterLabel(currentIndex: Int, totalCount: Int) -> String? {
+        guard totalCount > 1 else { return nil }
+        let clamped = min(max(0, currentIndex), totalCount - 1)
+        return "\(clamped + 1) / \(totalCount)"
     }
 }

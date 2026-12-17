@@ -2850,6 +2850,37 @@ private struct ChatContentView: View {
                     .buttonStyle(RokBotTactileButtonStyle())
                     .disabled(vm.modelSwitchBusy)
                     .accessibilityLabel(L10n.t("切换模型", "Switch model"))
+
+                    if let profile, profile.isOAuthExpiredOrError, summary.canEditDefaultRoute {
+                        let isRefreshing = vm.refreshingOAuthProfileIds.contains(profile.id)
+                        Button {
+                            RokBotHaptics.tick()
+                            Task {
+                                _ = try? await vm.refreshModelOAuth(profileId: profile.id, providerId: profile.providerId)
+                            }
+                        } label: {
+                            HStack(spacing: 4) {
+                                if isRefreshing {
+                                    ProgressView()
+                                        .controlSize(.mini)
+                                } else {
+                                    Image(systemName: "arrow.clockwise")
+                                        .font(.system(size: 10, weight: .semibold))
+                                }
+                                Text(L10n.t("刷新", "Refresh"))
+                                    .font(.system(size: 11, weight: .semibold))
+                            }
+                            .foregroundStyle(p.blueAccent)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 5)
+                            .background(p.blueAccent.opacity(0.12))
+                            .clipShape(Capsule())
+                            .overlay(Capsule().stroke(p.blueAccent.opacity(0.32), lineWidth: 0.75))
+                        }
+                        .buttonStyle(RokBotTactileButtonStyle())
+                        .disabled(isRefreshing || vm.modelSwitchBusy)
+                        .accessibilityLabel(L10n.t("刷新 OAuth 凭证", "Refresh OAuth credentials"))
+                    }
                 } else {
                     Button {
                         Task { await session.loadModelSummary() }
@@ -6882,6 +6913,7 @@ private struct InteractiveFormCard: View {
     @State private var settledBrowseIndex: Int = 0
     @State private var isSettledExpanded: Bool = false
     @State private var isSubmitting = false
+    @State private var validationError: String?
 
     private var accentColor: Color {
         botTint.enabled ? botTint.strong : p.blueAccent
@@ -7257,6 +7289,7 @@ private struct InteractiveFormCard: View {
                             let isSelected = currentStep.multiSelect && selectedValues.contains(opt.value)
                             Button {
                                 RokBotHaptics.tick()
+                                validationError = nil
                                 if currentStep.multiSelect {
                                     var list = selectedValues
                                     if let pos = list.firstIndex(of: opt.value) {
@@ -7324,6 +7357,7 @@ private struct InteractiveFormCard: View {
                         text: Binding(
                             get: { stepCustomInputs[activeIdx] ?? "" },
                             set: {
+                                validationError = nil
                                 stepCustomInputs[activeIdx] = $0
                                 syncDraftToStore()
                             }
@@ -7343,6 +7377,7 @@ private struct InteractiveFormCard: View {
                     if activeSteps != nil && activeIdx > 0 {
                         Button {
                             RokBotHaptics.tick()
+                            validationError = nil
                             withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
                                 stepIndex = max(0, activeIdx - 1)
                             }
@@ -7361,6 +7396,7 @@ private struct InteractiveFormCard: View {
 
                     Button {
                         RokBotHaptics.tick()
+                        validationError = nil
                         if let activeSteps {
                             commitWidgetStep(answers: [L10n.t("已跳过", "Skipped")], steps: activeSteps, activeIdx: activeIdx)
                         } else {
@@ -7386,6 +7422,17 @@ private struct InteractiveFormCard: View {
 
                     if currentStep.allowCustom || currentStep.multiSelect {
                         Button {
+                            if let hint = ChatViewModel.validateWidgetAnswers(
+                                selectedValues: selectedValues,
+                                customInput: customText
+                            ) {
+                                RokBotHaptics.reject()
+                                withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
+                                    validationError = hint
+                                }
+                                return
+                            }
+                            validationError = nil
                             var parts: [String] = currentStep.multiSelect ? selectedValues : []
                             let trimmedCustom = customText.trimmingCharacters(in: .whitespacesAndNewlines)
                             if !trimmedCustom.isEmpty { parts.append(trimmedCustom) }
@@ -7402,7 +7449,7 @@ private struct InteractiveFormCard: View {
                                 .clipShape(Capsule())
                         }
                         .buttonStyle(.plain)
-                        .disabled(isSubmitting || !hasAnswers)
+                        .disabled(isSubmitting)
                     }
                 }
             }
@@ -7436,6 +7483,7 @@ private struct InteractiveFormCard: View {
                                             return rawVal == "true" || rawVal == "1" || rawVal == "yes"
                                         },
                                         set: {
+                                            validationError = nil
                                             fieldValues[f.id] = $0 ? "true" : "false"
                                             syncDraftToStore()
                                         }
@@ -7457,6 +7505,7 @@ private struct InteractiveFormCard: View {
                                             value: Binding(
                                                 get: { min(max(curDouble, minVal), maxVal) },
                                                 set: { newVal in
+                                                    validationError = nil
                                                     let snapped = stepVal > 0 ? (newVal / stepVal).rounded() * stepVal : newVal
                                                     fieldValues[f.id] = stepVal >= 1 ? String(Int(snapped.rounded())) : String(format: "%.2f", snapped)
                                                     syncDraftToStore()
@@ -7487,6 +7536,7 @@ private struct InteractiveFormCard: View {
                                             : (fieldValues[f.id] == optLabel)
                                         Button {
                                             RokBotHaptics.tick()
+                                            validationError = nil
                                             if isMulti {
                                                 var list = multiFieldSelections[f.id] ?? []
                                                 if let pos = list.firstIndex(of: optLabel) { list.remove(at: pos) } else { list.append(optLabel) }
@@ -7532,6 +7582,7 @@ private struct InteractiveFormCard: View {
                                     text: Binding(
                                         get: { fieldValues[f.id] ?? "" },
                                         set: {
+                                            validationError = nil
                                             fieldValues[f.id] = $0
                                             syncDraftToStore()
                                         }
@@ -7550,6 +7601,7 @@ private struct InteractiveFormCard: View {
                                     text: Binding(
                                         get: { fieldValues[f.id] ?? "" },
                                         set: {
+                                            validationError = nil
                                             fieldValues[f.id] = $0
                                             syncDraftToStore()
                                         }
@@ -7566,6 +7618,7 @@ private struct InteractiveFormCard: View {
                                     text: Binding(
                                         get: { fieldValues[f.id] ?? "" },
                                         set: {
+                                            validationError = nil
                                             fieldValues[f.id] = $0
                                             syncDraftToStore()
                                         }
@@ -7585,6 +7638,7 @@ private struct InteractiveFormCard: View {
                         Spacer()
                         Button {
                             RokBotHaptics.tick()
+                            validationError = nil
                             isSubmitting = true
                             Task {
                                 let ok = await onDismiss()
@@ -7614,13 +7668,29 @@ private struct InteractiveFormCard: View {
                                 .clipShape(Capsule())
                         }
                         .buttonStyle(.plain)
-                        .disabled(isSubmitting || !canSubmitStructuredForm)
+                        .disabled(isSubmitting)
                     }
                     .padding(.top, 2)
                 }
             }
 
             PrivacyNote(palette: p)
+
+            if let validationError, !validationError.isEmpty {
+                HStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.circle.fill")
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(Color.orange)
+                    Text(validationError)
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(Color.orange)
+                    Spacer()
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .background(Color.orange.opacity(0.10))
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            }
 
             // Inline error & "Try again" retry
             if let inlineError, !inlineError.isEmpty {
@@ -7677,8 +7747,6 @@ private struct InteractiveFormCard: View {
     }
 
     private func submitStructuredForm() {
-        RokBotHaptics.confirm()
-        isSubmitting = true
         var finalVals = fieldValues
         for (fIdx, f) in form.fields.enumerated() {
             let t = f.type.lowercased()
@@ -7686,6 +7754,16 @@ private struct InteractiveFormCard: View {
                 finalVals[f.id] = fieldMetadata(for: f, index: fIdx)?["defaultValue"]?.text ?? "false"
             }
         }
+        if let hint = ChatViewModel.validateRequiredFormFields(form.fields, values: finalVals) {
+            RokBotHaptics.reject()
+            withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
+                validationError = hint
+            }
+            return
+        }
+        validationError = nil
+        RokBotHaptics.confirm()
+        isSubmitting = true
         Task {
             let ok = await onSubmitForm(finalVals)
             if !ok { isSubmitting = false }
@@ -7703,6 +7781,7 @@ private struct InteractiveFormCard: View {
     }
 
     private func commitWidgetStep(answers: [String], steps: [StepSpec]?, activeIdx: Int) {
+        validationError = nil
         let cleaned = answers.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
         guard !cleaned.isEmpty else { return }
         var nextMap = stepSelections
@@ -8750,16 +8829,32 @@ private struct ZoomableLightboxView: View {
                     // Top bar: [X] --- [Pencil] --- [...]
                     ZStack(alignment: .topTrailing) {
                         HStack {
-                            Button(action: onDismiss) {
-                                Image(systemName: "xmark")
-                                    .font(.system(size: 16, weight: .semibold))
-                                    .foregroundStyle(.white)
-                                    .frame(width: 42, height: 42)
-                                    .background(Color.white.opacity(0.16))
-                                    .clipShape(Circle())
+                            HStack(spacing: 8) {
+                                Button(action: onDismiss) {
+                                    Image(systemName: "xmark")
+                                        .font(.system(size: 16, weight: .semibold))
+                                        .foregroundStyle(.white)
+                                        .frame(width: 42, height: 42)
+                                        .background(Color.white.opacity(0.16))
+                                        .clipShape(Circle())
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel(L10n.t("关闭", "Close"))
+
+                                if let counterLabel = ChatViewModel.lightboxCounterLabel(
+                                    currentIndex: currentIndex,
+                                    totalCount: items.count
+                                ) {
+                                    Text(counterLabel)
+                                        .font(.system(size: 12.5, weight: .semibold, design: .monospaced))
+                                        .monospacedDigit()
+                                        .foregroundStyle(.white)
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 6)
+                                        .background(.ultraThinMaterial, in: Capsule())
+                                        .accessibilityLabel(counterLabel)
+                                }
                             }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel(L10n.t("关闭", "Close"))
 
                             Spacer()
 
@@ -10369,6 +10464,7 @@ private struct QuickModelSwitcherSheet: View {
         let activeProfile = vm.effectiveModelProfile
         let defaultProfile = summary?.profile(for: summary?.defaultRoute?.profileId)
         let groups = summary?.groupedProfiles(matching: searchQuery) ?? []
+        let canRefreshOAuth = summary?.canEditDefaultRoute ?? false
 
         NavigationStack {
             List {
@@ -10410,6 +10506,10 @@ private struct QuickModelSwitcherSheet: View {
                                             .padding(.vertical, 2)
                                             .background(p.danger.opacity(0.14))
                                             .clipShape(Capsule())
+
+                                        if canRefreshOAuth {
+                                            refreshOAuthButton(for: activeProfile, palette: p, accent: accent)
+                                        }
                                     }
                                 }
                                 Spacer()
@@ -10508,61 +10608,69 @@ private struct QuickModelSwitcherSheet: View {
                             ForEach(group.profiles) { prof in
                                 let isSelected = effective.isCustom && effective.route?.profileId == prof.id
                                 let isInherited = !effective.isCustom && effective.route?.profileId == prof.id
-                                Button {
-                                    RokBotHaptics.confirm()
-                                    Task {
-                                        let nextEffort = isSelected ? effective.route?.effort : "default"
-                                        if let result = try? await vm.switchModelRoute(profileId: prof.id, effort: nextEffort),
-                                           !result.isNextTurn {
-                                            dismiss()
+                                HStack(spacing: 10) {
+                                    Button {
+                                        RokBotHaptics.confirm()
+                                        Task {
+                                            let nextEffort = isSelected ? effective.route?.effort : "default"
+                                            if let result = try? await vm.switchModelRoute(profileId: prof.id, effort: nextEffort),
+                                               !result.isNextTurn {
+                                                dismiss()
+                                            }
                                         }
-                                    }
-                                } label: {
-                                    HStack(spacing: 10) {
-                                        VStack(alignment: .leading, spacing: 3) {
-                                            HStack(spacing: 6) {
-                                                Text(prof.name)
-                                                    .font(.system(size: 14.5, weight: .medium))
-                                                    .foregroundStyle(p.textPrimary)
-                                                if prof.authType == "oauth" || prof.authType == "api-key" {
-                                                    Text(prof.oauthDisplayBadge)
-                                                        .font(.system(size: 9.5, weight: .bold))
-                                                        .foregroundStyle(prof.isOAuthExpiredOrError ? Color.orange : (prof.authType == "oauth" ? p.success : p.blueAccent))
-                                                        .padding(.horizontal, 5)
-                                                        .padding(.vertical, 1.5)
-                                                        .background((prof.isOAuthExpiredOrError ? Color.orange : (prof.authType == "oauth" ? p.success : p.blueAccent)).opacity(0.12))
-                                                        .clipShape(Capsule())
-                                                        .lineLimit(1)
-
-                                                    if prof.isOAuthExpiredOrError {
-                                                        Text(L10n.t("已过期", "Expired"))
+                                    } label: {
+                                        HStack(spacing: 10) {
+                                            VStack(alignment: .leading, spacing: 3) {
+                                                HStack(spacing: 6) {
+                                                    Text(prof.name)
+                                                        .font(.system(size: 14.5, weight: .medium))
+                                                        .foregroundStyle(p.textPrimary)
+                                                    if prof.authType == "oauth" || prof.authType == "api-key" {
+                                                        Text(prof.oauthDisplayBadge)
                                                             .font(.system(size: 9.5, weight: .bold))
-                                                            .foregroundStyle(p.danger)
+                                                            .foregroundStyle(prof.isOAuthExpiredOrError ? Color.orange : (prof.authType == "oauth" ? p.success : p.blueAccent))
                                                             .padding(.horizontal, 5)
                                                             .padding(.vertical, 1.5)
-                                                            .background(p.danger.opacity(0.14))
+                                                            .background((prof.isOAuthExpiredOrError ? Color.orange : (prof.authType == "oauth" ? p.success : p.blueAccent)).opacity(0.12))
                                                             .clipShape(Capsule())
+                                                            .lineLimit(1)
+
+                                                        if prof.isOAuthExpiredOrError {
+                                                            Text(L10n.t("已过期", "Expired"))
+                                                                .font(.system(size: 9.5, weight: .bold))
+                                                                .foregroundStyle(p.danger)
+                                                                .padding(.horizontal, 5)
+                                                                .padding(.vertical, 1.5)
+                                                                .background(p.danger.opacity(0.14))
+                                                                .clipShape(Capsule())
+                                                        }
                                                     }
                                                 }
+                                                Text(prof.model)
+                                                    .font(.system(size: 12))
+                                                    .foregroundStyle(p.textSecondary)
+                                                    .lineLimit(1)
                                             }
-                                            Text(prof.model)
-                                                .font(.system(size: 12))
-                                                .foregroundStyle(p.textSecondary)
-                                                .lineLimit(1)
+                                            Spacer()
+                                            if isSelected {
+                                                Image(systemName: "checkmark")
+                                                    .font(.system(size: 13, weight: .semibold))
+                                                    .foregroundStyle(accent)
+                                            } else if isInherited {
+                                                Text(L10n.t("默认", "Default"))
+                                                    .font(.system(size: 11, weight: .medium))
+                                                    .foregroundStyle(p.textMuted)
+                                            }
                                         }
-                                        Spacer()
-                                        if isSelected {
-                                            Image(systemName: "checkmark")
-                                                .font(.system(size: 13, weight: .semibold))
-                                                .foregroundStyle(accent)
-                                        } else if isInherited {
-                                            Text(L10n.t("默认", "Default"))
-                                                .font(.system(size: 11, weight: .medium))
-                                                .foregroundStyle(p.textMuted)
-                                        }
+                                        .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .disabled(vm.modelSwitchBusy)
+
+                                    if canRefreshOAuth && prof.isOAuthExpiredOrError {
+                                        refreshOAuthButton(for: prof, palette: p, accent: accent)
                                     }
                                 }
-                                .disabled(vm.modelSwitchBusy)
                             }
                         }
                     }
@@ -10580,6 +10688,36 @@ private struct QuickModelSwitcherSheet: View {
                 await vm.refreshModelSummaryIfNeeded()
             }
         }
+    }
+
+    @ViewBuilder
+    private func refreshOAuthButton(for prof: ModelSummaryProfile, palette p: RokBotPalette, accent: Color) -> some View {
+        let isRefreshing = vm.refreshingOAuthProfileIds.contains(prof.id)
+        Button {
+            RokBotHaptics.tick()
+            Task {
+                _ = try? await vm.refreshModelOAuth(profileId: prof.id, providerId: prof.providerId)
+            }
+        } label: {
+            HStack(spacing: 4) {
+                if isRefreshing {
+                    ProgressView()
+                        .controlSize(.mini)
+                } else {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 10, weight: .semibold))
+                }
+                Text(L10n.t("刷新", "Refresh"))
+                    .font(.system(size: 11, weight: .semibold))
+            }
+            .foregroundStyle(accent)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(accent.opacity(0.12))
+            .clipShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .disabled(isRefreshing || vm.modelSwitchBusy)
     }
 }
 

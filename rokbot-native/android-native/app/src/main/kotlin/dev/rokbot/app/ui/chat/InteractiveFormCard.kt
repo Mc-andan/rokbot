@@ -16,6 +16,7 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
@@ -35,10 +36,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -668,6 +672,7 @@ private fun WidgetFormBody(
 ) {
     val colors = RokBotPalette
     val haptics = rememberRokBotHaptics()
+    val focusManager = LocalFocusManager.current
     var stepIndex by remember(item.entryId) { mutableIntStateOf(0) }
     val stepCustomInputs = remember(item.entryId) { mutableStateMapOf<Int, String>() }
     var validationError by remember(item.entryId) { mutableStateOf<String?>(null) }
@@ -692,6 +697,8 @@ private fun WidgetFormBody(
     val currentStep = steps[activeIdx]
     val selectedValues = stepSelections[activeIdx].orEmpty()
     val customText = stepCustomInputs[activeIdx].orEmpty()
+    val isLastStep = !isMultiStep || activeIdx >= steps.lastIndex
+    val emptyResponseErr = tr("请选择或输入内容后再提交", "Please select or enter a response")
 
     fun commitStep(answers: List<String>) {
         val cleaned = answers.map { it.trim() }.filter { it.isNotEmpty() }
@@ -711,6 +718,21 @@ private fun WidgetFormBody(
             "$promptLine\n$ans"
         }.joinToString("\n\n")
         onSubmit(merged, merged)
+    }
+
+    fun submitCurrentStep() {
+        val parts = validateWidgetStepAnswers(
+            multiSelect = currentStep.multiSelect,
+            selectedValues = selectedValues,
+            customText = customText
+        )
+        if (parts.isEmpty()) {
+            haptics.reject()
+            validationError = emptyResponseErr
+        } else {
+            validationError = null
+            commitStep(parts)
+        }
     }
 
     Column(
@@ -796,6 +818,7 @@ private fun WidgetFormBody(
 
         // Only render custom input when allowCustom == true (or when no options exist)
         if (currentStep.allowCustom || currentStep.options.isEmpty()) {
+            val useSingleLine = currentStep.options.isNotEmpty()
             OutlinedTextField(
                 value = customText,
                 onValueChange = {
@@ -804,8 +827,20 @@ private fun WidgetFormBody(
                 },
                 enabled = !isSubmitting,
                 placeholder = { Text(tr("输入回答…", "Type your reply…")) },
+                singleLine = useSingleLine,
                 minLines = if (currentStep.options.isEmpty()) 2 else 1,
-                maxLines = 4,
+                maxLines = if (useSingleLine) 1 else 4,
+                isError = !validationError.isNullOrBlank(),
+                keyboardOptions = KeyboardOptions(
+                    imeAction = if (isLastStep) ImeAction.Done else ImeAction.Next
+                ),
+                keyboardActions = KeyboardActions(
+                    onNext = { submitCurrentStep() },
+                    onDone = {
+                        focusManager.clearFocus()
+                        submitCurrentStep()
+                    }
+                ),
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.fillMaxWidth()
             )
@@ -850,22 +885,9 @@ private fun WidgetFormBody(
             }
 
             if (currentStep.multiSelect || currentStep.allowCustom || currentStep.options.isEmpty()) {
-                val emptyResponseErr = tr("请选择或输入内容后再提交", "Please select or enter a response")
-                val hasAnswers = selectedValues.isNotEmpty() || customText.trim().isNotEmpty()
                 Button(
-                    enabled = !isSubmitting && hasAnswers,
-                    onClick = {
-                        val parts = buildList {
-                            if (currentStep.multiSelect) addAll(selectedValues)
-                            val trimmedCustom = customText.trim()
-                            if (trimmedCustom.isNotEmpty()) add(trimmedCustom)
-                        }
-                        if (parts.isEmpty()) {
-                            validationError = emptyResponseErr
-                        } else {
-                            commitStep(parts)
-                        }
-                    },
+                    enabled = !isSubmitting,
+                    onClick = { submitCurrentStep() },
                     shape = RoundedCornerShape(RokBotRadius.pill),
                     colors = ButtonDefaults.buttonColors(containerColor = accentColor, contentColor = onAccentColor)
                 ) {
@@ -898,6 +920,7 @@ private fun StructuredFormBody(
 ) {
     val colors = RokBotPalette
     val haptics = rememberRokBotHaptics()
+    val focusManager = LocalFocusManager.current
     val textValues = remember(item.entryId) { mutableStateMapOf<String, String>() }
     val multiValues = remember(item.entryId) { mutableStateMapOf<String, Set<String>>() }
     val boolValues = remember(item.entryId) { mutableStateMapOf<String, Boolean>() }
@@ -905,6 +928,45 @@ private fun StructuredFormBody(
     val otherTextValues = remember(item.entryId) { mutableStateMapOf<String, String>() }
     val otherSelectedFlags = remember(item.entryId) { mutableStateMapOf<String, Boolean>() }
     val fieldErrors = remember(item.entryId) { mutableStateMapOf<String, String>() }
+    var validationError by remember(item.entryId) { mutableStateOf<String?>(null) }
+    val requiredSummaryErr = tr("请检查并填写带 * 的必填项", "Please complete all required fields")
+
+    fun submitStructuredForm() {
+        val errors = validateStructuredForm(
+            fields = item.fields,
+            textValues = textValues,
+            multiValues = multiValues,
+            boolValues = boolValues,
+            sliderValues = sliderValues,
+            otherSelectedFlags = otherSelectedFlags,
+            otherTextValues = otherTextValues
+        )
+        fieldErrors.clear()
+        fieldErrors.putAll(errors)
+        if (errors.isEmpty()) {
+            validationError = null
+            val payload = buildStructuredFormPayload(
+                fields = item.fields,
+                textValues = textValues,
+                multiValues = multiValues,
+                boolValues = boolValues,
+                sliderValues = sliderValues,
+                otherSelectedFlags = otherSelectedFlags,
+                otherTextValues = otherTextValues
+            )
+            onSubmit(payload, formatSubmittedSummary(payload.toString()))
+        } else {
+            validationError = requiredSummaryErr
+            haptics.reject()
+        }
+    }
+
+    val lastSingleLineFieldIndex = remember(item.fields) {
+        item.fields.indexOfLast { field ->
+            val t = field.type.lowercase().trim()
+            t !in setOf("boolean", "bool", "switch", "toggle", "slider", "range", "textarea", "multiline", "longtext")
+        }
+    }
 
     Column(
         modifier = Modifier.padding(16.dp),
@@ -937,9 +999,17 @@ private fun StructuredFormBody(
             )
         }
 
-        item.fields.forEach { field ->
+        item.fields.forEachIndexed { fieldIndex, field ->
             val fType = field.type.lowercase().trim()
             val error = fieldErrors[field.id]
+            val fieldImeAction = if (fieldIndex >= lastSingleLineFieldIndex) ImeAction.Done else ImeAction.Next
+            val fieldKeyboardActions = KeyboardActions(
+                onNext = { focusManager.moveFocus(FocusDirection.Down) },
+                onDone = {
+                    focusManager.clearFocus()
+                    submitStructuredForm()
+                }
+            )
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 val labelText = if (field.required) "${field.label} *" else field.label
                 when {
@@ -972,6 +1042,7 @@ private fun StructuredFormBody(
                                     onCheckedChange = { next ->
                                         boolValues[field.id] = next
                                         fieldErrors.remove(field.id)
+                                        validationError = null
                                     }
                                 )
                             }
@@ -998,6 +1069,7 @@ private fun StructuredFormBody(
                                     onClick = {
                                         haptics.tick()
                                         fieldErrors.remove(field.id)
+                                        validationError = null
                                         if (isOther) {
                                             otherSelectedFlags[field.id] = !useOther
                                         } else {
@@ -1018,6 +1090,7 @@ private fun StructuredFormBody(
                                     onClick = {
                                         haptics.tick()
                                         fieldErrors.remove(field.id)
+                                        validationError = null
                                         otherSelectedFlags[field.id] = !useOther
                                     }
                                 )
@@ -1029,10 +1102,13 @@ private fun StructuredFormBody(
                                 onValueChange = {
                                     otherTextValues[field.id] = it
                                     fieldErrors.remove(field.id)
+                                    validationError = null
                                 },
                                 enabled = !isSubmitting,
                                 placeholder = { Text(tr("请输入其他选项…", "Specify other…")) },
                                 singleLine = true,
+                                keyboardOptions = KeyboardOptions(imeAction = fieldImeAction),
+                                keyboardActions = fieldKeyboardActions,
                                 shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier.fillMaxWidth()
                             )
@@ -1058,6 +1134,7 @@ private fun StructuredFormBody(
                                     onClick = {
                                         haptics.tick()
                                         fieldErrors.remove(field.id)
+                                        validationError = null
                                         if (isOther) {
                                             otherSelectedFlags[field.id] = true
                                             textValues.remove(field.id)
@@ -1093,10 +1170,13 @@ private fun StructuredFormBody(
                                 onValueChange = {
                                     otherTextValues[field.id] = it
                                     fieldErrors.remove(field.id)
+                                    validationError = null
                                 },
                                 enabled = !isSubmitting,
                                 placeholder = { Text(tr("请输入其他选项…", "Specify other…")) },
                                 singleLine = true,
+                                keyboardOptions = KeyboardOptions(imeAction = fieldImeAction),
+                                keyboardActions = fieldKeyboardActions,
                                 shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier.fillMaxWidth()
                             )
@@ -1133,6 +1213,7 @@ private fun StructuredFormBody(
                             onValueChange = { next ->
                                 sliderValues[field.id] = next.roundToInt().toFloat()
                                 fieldErrors.remove(field.id)
+                                validationError = null
                             },
                             valueRange = minVal..maxVal,
                             colors = SliderDefaults.colors(
@@ -1154,12 +1235,17 @@ private fun StructuredFormBody(
                                 onValueChange = {
                                     textValues[field.id] = it
                                     fieldErrors.remove(field.id)
+                                    validationError = null
                                 },
                                 enabled = !isSubmitting,
                                 label = { Text(labelText) },
                                 placeholder = field.placeholder?.let { p -> { Text(p) } },
                                 singleLine = true,
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                keyboardOptions = KeyboardOptions(
+                                    keyboardType = KeyboardType.Number,
+                                    imeAction = fieldImeAction
+                                ),
+                                keyboardActions = fieldKeyboardActions,
                                 isError = error != null,
                                 shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier.weight(1f)
@@ -1170,6 +1256,7 @@ private fun StructuredFormBody(
                                     val cur = rawNum.toIntOrNull() ?: 0
                                     textValues[field.id] = (cur - 1).toString()
                                     fieldErrors.remove(field.id)
+                                    validationError = null
                                 },
                                 enabled = !isSubmitting,
                                 shape = RoundedCornerShape(10.dp),
@@ -1187,6 +1274,7 @@ private fun StructuredFormBody(
                                     val cur = rawNum.toIntOrNull() ?: 0
                                     textValues[field.id] = (cur + 1).toString()
                                     fieldErrors.remove(field.id)
+                                    validationError = null
                                 },
                                 enabled = !isSubmitting,
                                 shape = RoundedCornerShape(10.dp),
@@ -1207,6 +1295,7 @@ private fun StructuredFormBody(
                             onValueChange = {
                                 textValues[field.id] = it
                                 fieldErrors.remove(field.id)
+                                validationError = null
                             },
                             enabled = !isSubmitting,
                             label = { Text(labelText) },
@@ -1225,11 +1314,14 @@ private fun StructuredFormBody(
                             onValueChange = {
                                 textValues[field.id] = it
                                 fieldErrors.remove(field.id)
+                                validationError = null
                             },
                             enabled = !isSubmitting,
                             label = { Text(labelText) },
                             placeholder = field.placeholder?.let { p -> { Text(p) } },
                             singleLine = true,
+                            keyboardOptions = KeyboardOptions(imeAction = fieldImeAction),
+                            keyboardActions = fieldKeyboardActions,
                             isError = error != null,
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier.fillMaxWidth()
@@ -1245,6 +1337,14 @@ private fun StructuredFormBody(
                     )
                 }
             }
+        }
+
+        if (!validationError.isNullOrBlank()) {
+            Text(
+                text = validationError.orEmpty(),
+                color = colors.danger,
+                fontSize = 12.sp
+            )
         }
 
         val effectivePrivacy = item.privacyNote?.takeIf { it.isNotBlank() }
@@ -1263,33 +1363,7 @@ private fun StructuredFormBody(
             Spacer(Modifier.width(6.dp))
             Button(
                 enabled = !isSubmitting,
-                onClick = {
-                    val errors = validateStructuredForm(
-                        fields = item.fields,
-                        textValues = textValues,
-                        multiValues = multiValues,
-                        boolValues = boolValues,
-                        sliderValues = sliderValues,
-                        otherSelectedFlags = otherSelectedFlags,
-                        otherTextValues = otherTextValues
-                    )
-                    fieldErrors.clear()
-                    fieldErrors.putAll(errors)
-                    if (errors.isEmpty()) {
-                        val payload = buildStructuredFormPayload(
-                            fields = item.fields,
-                            textValues = textValues,
-                            multiValues = multiValues,
-                            boolValues = boolValues,
-                            sliderValues = sliderValues,
-                            otherSelectedFlags = otherSelectedFlags,
-                            otherTextValues = otherTextValues
-                        )
-                        onSubmit(payload, formatSubmittedSummary(payload.toString()))
-                    } else {
-                        haptics.reject()
-                    }
-                },
+                onClick = { submitStructuredForm() },
                 shape = RoundedCornerShape(RokBotRadius.pill),
                 colors = ButtonDefaults.buttonColors(containerColor = accentColor, contentColor = onAccentColor)
             ) {
@@ -1386,7 +1460,19 @@ private fun ChoiceOptionCard(
     }
 }
 
-private fun validateStructuredForm(
+internal fun validateWidgetStepAnswers(
+    multiSelect: Boolean,
+    selectedValues: List<String>,
+    customText: String
+): List<String> = buildList {
+    if (multiSelect) {
+        addAll(selectedValues.map { it.trim() }.filter { it.isNotEmpty() })
+    }
+    val trimmedCustom = customText.trim()
+    if (trimmedCustom.isNotEmpty()) add(trimmedCustom)
+}
+
+internal fun validateStructuredForm(
     fields: List<FormFieldSpec>,
     textValues: Map<String, String>,
     multiValues: Map<String, Set<String>>,

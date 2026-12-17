@@ -1281,6 +1281,19 @@ class HostApiService(
 
     suspend fun getModelSummary(): ModelSummaryResponse = getJson("/local/model/summary")
 
+    suspend fun refreshModelOAuth(
+        profileId: String?,
+        providerId: String? = null
+    ): Boolean {
+        val body = buildRefreshModelOAuthPayload(profileId = profileId, providerId = providerId)
+        val raw = postJsonRaw("/local/model/oauth/refresh", body)
+        if (raw.isBlank()) return true
+        val parsedOk = runCatching {
+            json.parseToJsonElement(raw).jsonObject["ok"]?.jsonPrimitive?.booleanOrNull
+        }.getOrNull()
+        return parsedOk != false
+    }
+
     suspend fun switchBotModelRoute(
         agentId: String,
         profileId: String?,
@@ -2885,6 +2898,14 @@ class HostApiService(
         URLEncoder.encode(value, StandardCharsets.UTF_8.name()).replace("+", "%20")
 
     companion object {
+        fun buildRefreshModelOAuthPayload(
+            profileId: String? = null,
+            providerId: String? = null
+        ): JsonObject = buildJsonObject {
+            profileId?.trim()?.takeIf { it.isNotEmpty() }?.let { put("profileId", it) }
+            providerId?.trim()?.takeIf { it.isNotEmpty() }?.let { put("providerId", it) }
+        }
+
         fun decodeBotToolPermissionsResponse(
             raw: String,
             fallbackAgentId: String = ""

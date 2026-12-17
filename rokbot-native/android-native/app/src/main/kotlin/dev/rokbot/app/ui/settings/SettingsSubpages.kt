@@ -68,6 +68,7 @@ import dev.rokbot.app.data.model.QuickPhrase
 import dev.rokbot.app.data.model.SuggestionSettings
 import dev.rokbot.app.data.repo.ChatRepository
 import dev.rokbot.app.ui.chat.QuickAuthBadge
+import dev.rokbot.app.ui.chat.canShowAdminOAuthRefreshAction
 import dev.rokbot.app.ui.chat.formatAuthBadgeLabel
 import dev.rokbot.app.ui.chat.formatEffortLabel
 import dev.rokbot.app.ui.chat.isOAuthTokenExpired
@@ -2256,6 +2257,7 @@ fun ModelSettingsSubpage(
     var loadError by remember { mutableStateOf<String?>(null) }
     var busyProfileId by remember { mutableStateOf<String?>(null) }
     var testingProfileId by remember { mutableStateOf<String?>(null) }
+    var refreshingOAuthProfileId by remember { mutableStateOf<String?>(null) }
     var testResults by remember { mutableStateOf<Map<String, ModelTestResponse>>(emptyMap()) }
     var heroTestStatus by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
     var scenariosExpanded by remember { mutableStateOf(false) }
@@ -2375,6 +2377,50 @@ fun ModelSettingsSubpage(
             } else {
                 haptics.reject()
                 Toast.makeText(context, if (isZh) "更新模型配置失败" else "Failed to update model config", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    fun triggerOAuthRefresh(prof: ModelSummaryProfile) {
+        if (!canEditDefault || refreshingOAuthProfileId != null) return
+        refreshingOAuthProfileId = prof.id
+        haptics.tick()
+        scope.launch {
+            val res = runCatching {
+                repository.api.refreshModelOAuth(
+                    profileId = prof.id,
+                    providerId = prof.providerId.takeIf { it.isNotBlank() }
+                )
+            }
+            refreshingOAuthProfileId = null
+            res.onSuccess { ok ->
+                if (ok) {
+                    haptics.confirm()
+                    Toast.makeText(
+                        context,
+                        if (isZh) "OAuth 授权已刷新" else "OAuth credentials refreshed",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                    reload()
+                } else {
+                    haptics.reject()
+                    Toast.makeText(
+                        context,
+                        if (isZh) "OAuth 刷新未成功，请前往 /admin/#models 重新授权" else "OAuth refresh failed — re-auth in /admin/#models",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            }.onFailure { err ->
+                haptics.reject()
+                val detail = err.message?.takeIf { it.isNotBlank() }
+                val msg = if (detail != null) {
+                    if (isZh) "刷新失败：$detail（如授权已失效请前往 /admin/#models）"
+                    else "Refresh failed: $detail (re-auth in /admin/#models if revoked)"
+                } else {
+                    if (isZh) "OAuth 刷新失败，请前往 /admin/#models 重新授权"
+                    else "OAuth refresh failed — re-auth in /admin/#models"
+                }
+                Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
             }
         }
     }
@@ -2615,17 +2661,17 @@ fun ModelSettingsSubpage(
                     }
                 }
 
-                val hasExpiredOAuth = remember(summaryProfiles) {
-                    summaryProfiles.any { isOAuthTokenExpired(it.authType, it.oauthStatus, it.oauthExpiresAtMs) }
+                val expiredOAuthProfiles = remember(summaryProfiles) {
+                    summaryProfiles.filter { isOAuthTokenExpired(it.authType, it.oauthStatus, it.oauthExpiresAtMs) }
                 }
-                if (hasExpiredOAuth) {
+                if (expiredOAuthProfiles.isNotEmpty()) {
+                    val targetOAuthProfile = expiredOAuthProfiles.first()
+                    val isRefreshingBanner = refreshingOAuthProfileId == targetOAuthProfile.id
                     Surface(
                         shape = RoundedCornerShape(14.dp),
                         color = colors.warning.copy(alpha = if (colors.isDark) 0.16f else 0.10f),
                         border = BorderStroke(RokBotSize.border, colors.warning.copy(alpha = 0.40f)),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { haptics.tick() }
+                        modifier = Modifier.fillMaxWidth()
                     ) {
                         Row(
                             modifier = Modifier.padding(12.dp),
@@ -2634,14 +2680,39 @@ fun ModelSettingsSubpage(
                         ) {
                             Icon(Icons.Rounded.WarningAmber, contentDescription = null, tint = colors.warning, modifier = Modifier.size(18.dp))
                             Text(
-                                text = tr(
-                                    "检测到 OAuth 模型授权已过期或异常，请前往 Host 管理后台 (/admin/#models) 重新授权。",
-                                    "OAuth authorization has expired for a model profile. Re-authenticate in Host Admin (/admin/#models)."
-                                ),
+                                text = if (canEditDefault) {
+                                    tr(
+                                        "检测到 OAuth 模型授权已过期或异常，可点击右侧刷新或前往 Host 管理后台 (/admin/#models) 重新授权。",
+                                        "OAuth authorization has expired for a model profile. Refresh now or re-auth in Host Admin (/admin/#models)."
+                                    )
+                                } else {
+                                    tr(
+                                        "检测到 OAuth 模型授权已过期或异常，请前往 Host 管理后台 (/admin/#models) 重新授权。",
+                                        "OAuth authorization has expired for a model profile. Re-authenticate in Host Admin (/admin/#models)."
+                                    )
+                                },
                                 color = colors.warning,
                                 fontSize = 12.5.sp,
-                                lineHeight = 17.sp
+                                lineHeight = 17.sp,
+                                modifier = Modifier.weight(1f)
                             )
+                            if (canEditDefault) {
+                                Surface(
+                                    onClick = { triggerOAuthRefresh(targetOAuthProfile) },
+                                    enabled = refreshingOAuthProfileId == null,
+                                    shape = RoundedCornerShape(RokBotRadius.pill),
+                                    color = colors.warning.copy(alpha = if (colors.isDark) 0.28f else 0.18f),
+                                    border = BorderStroke(RokBotSize.border, colors.warning.copy(alpha = 0.45f))
+                                ) {
+                                    Text(
+                                        text = if (isRefreshingBanner) "…" else tr("刷新", "Refresh"),
+                                        color = colors.warning,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -2748,6 +2819,24 @@ fun ModelSettingsSubpage(
                                 }
                                 if (canEditDefault) {
                                     Spacer(Modifier.width(8.dp))
+                                    if (canShowAdminOAuthRefreshAction(canEditDefault, prof, hasCallback = true)) {
+                                        val isRefreshingRow = refreshingOAuthProfileId == prof.id
+                                        Surface(
+                                            onClick = { triggerOAuthRefresh(prof) },
+                                            enabled = refreshingOAuthProfileId == null,
+                                            shape = RoundedCornerShape(RokBotRadius.pill),
+                                            color = colors.warning.copy(alpha = if (colors.isDark) 0.22f else 0.14f)
+                                        ) {
+                                            Text(
+                                                text = if (isRefreshingRow) "…" else tr("刷新", "Refresh"),
+                                                color = colors.warning,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+                                            )
+                                        }
+                                        Spacer(Modifier.width(6.dp))
+                                    }
                                     if (testRes != null) {
                                         Surface(
                                             shape = RoundedCornerShape(RokBotRadius.pill),

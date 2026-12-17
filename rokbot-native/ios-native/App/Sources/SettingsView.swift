@@ -3345,6 +3345,10 @@ private struct ModelsSettingsView: View {
                                                         .padding(.vertical, 2)
                                                         .background(p.danger.opacity(0.14))
                                                         .clipShape(Capsule())
+
+                                                    if canEdit {
+                                                        refreshOAuthButton(for: activeProfile, palette: p)
+                                                    }
                                                 }
                                             }
                                         }
@@ -3538,60 +3542,66 @@ private struct ModelsSettingsView: View {
                                     if idx > 0 {
                                         RokBotDivider()
                                     }
-                                    Button {
-                                        guard canEdit, !isSwitchingRoute else { return }
-                                        RokBotHaptics.tick()
-                                        let nextEffort = isSelected ? activeEffort : "default"
-                                        switchDefaultRoute(profileId: prof.id, effort: nextEffort)
-                                    } label: {
-                                        HStack(spacing: 12) {
-                                            VStack(alignment: .leading, spacing: 2) {
-                                                HStack(spacing: 6) {
-                                                    Text(prof.name)
-                                                        .font(.system(size: 15, weight: isSelected ? .semibold : .medium))
-                                                        .foregroundStyle(p.textPrimary)
-                                                    if prof.authType == "oauth" || prof.authType == "api-key" {
-                                                        Text(prof.oauthDisplayBadge)
-                                                            .font(.system(size: 10, weight: .bold))
-                                                            .foregroundStyle(prof.isOAuthExpiredOrError ? Color.orange : (prof.authType == "oauth" ? p.success : p.blueAccent))
-                                                            .padding(.horizontal, 6)
-                                                            .padding(.vertical, 1.5)
-                                                            .background((prof.isOAuthExpiredOrError ? Color.orange : (prof.authType == "oauth" ? p.success : p.blueAccent)).opacity(0.12))
-                                                            .clipShape(Capsule())
-                                                            .lineLimit(1)
-
-                                                        if prof.isOAuthExpiredOrError {
-                                                            Text(L10n.t("已过期", "Expired"))
+                                    HStack(spacing: 10) {
+                                        Button {
+                                            guard canEdit, !isSwitchingRoute else { return }
+                                            RokBotHaptics.tick()
+                                            let nextEffort = isSelected ? activeEffort : "default"
+                                            switchDefaultRoute(profileId: prof.id, effort: nextEffort)
+                                        } label: {
+                                            HStack(spacing: 12) {
+                                                VStack(alignment: .leading, spacing: 2) {
+                                                    HStack(spacing: 6) {
+                                                        Text(prof.name)
+                                                            .font(.system(size: 15, weight: isSelected ? .semibold : .medium))
+                                                            .foregroundStyle(p.textPrimary)
+                                                        if prof.authType == "oauth" || prof.authType == "api-key" {
+                                                            Text(prof.oauthDisplayBadge)
                                                                 .font(.system(size: 10, weight: .bold))
-                                                                .foregroundStyle(p.danger)
+                                                                .foregroundStyle(prof.isOAuthExpiredOrError ? Color.orange : (prof.authType == "oauth" ? p.success : p.blueAccent))
                                                                 .padding(.horizontal, 6)
                                                                 .padding(.vertical, 1.5)
-                                                                .background(p.danger.opacity(0.14))
+                                                                .background((prof.isOAuthExpiredOrError ? Color.orange : (prof.authType == "oauth" ? p.success : p.blueAccent)).opacity(0.12))
                                                                 .clipShape(Capsule())
+                                                                .lineLimit(1)
+
+                                                            if prof.isOAuthExpiredOrError {
+                                                                Text(L10n.t("已过期", "Expired"))
+                                                                    .font(.system(size: 10, weight: .bold))
+                                                                    .foregroundStyle(p.danger)
+                                                                    .padding(.horizontal, 6)
+                                                                    .padding(.vertical, 1.5)
+                                                                    .background(p.danger.opacity(0.14))
+                                                                    .clipShape(Capsule())
+                                                            }
                                                         }
                                                     }
+                                                    Text(prof.model)
+                                                        .font(.system(size: 12, design: .monospaced))
+                                                        .foregroundStyle(p.textSecondary)
                                                 }
-                                                Text(prof.model)
-                                                    .font(.system(size: 12, design: .monospaced))
-                                                    .foregroundStyle(p.textSecondary)
+                                                Spacer()
+                                                if isSelected {
+                                                    Image(systemName: "checkmark.circle.fill")
+                                                        .font(.system(size: 17))
+                                                        .foregroundStyle(p.blueAccent)
+                                                } else if canEdit {
+                                                    Image(systemName: "circle")
+                                                        .font(.system(size: 17))
+                                                        .foregroundStyle(p.border)
+                                                }
                                             }
-                                            Spacer()
-                                            if isSelected {
-                                                Image(systemName: "checkmark.circle.fill")
-                                                    .font(.system(size: 17))
-                                                    .foregroundStyle(p.blueAccent)
-                                            } else if canEdit {
-                                                Image(systemName: "circle")
-                                                    .font(.system(size: 17))
-                                                    .foregroundStyle(p.border)
-                                            }
+                                            .contentShape(Rectangle())
                                         }
-                                        .padding(.horizontal, 16)
-                                        .padding(.vertical, 12)
-                                        .contentShape(Rectangle())
+                                        .buttonStyle(.plain)
+                                        .disabled(!canEdit || isSwitchingRoute)
+
+                                        if canEdit && prof.isOAuthExpiredOrError {
+                                            refreshOAuthButton(for: prof, palette: p)
+                                        }
                                     }
-                                    .buttonStyle(.plain)
-                                    .disabled(!canEdit || isSwitchingRoute)
+                                    .padding(.horizontal, 16)
+                                    .padding(.vertical, 12)
                                 }
                             }
                         }
@@ -3655,6 +3665,50 @@ private struct ModelsSettingsView: View {
             do {
                 _ = try await vm.setDefaultModelRoute(profileId: profileId, effort: effort)
                 statusBanner = L10n.t("已更新默认模型路由", "Default model route updated")
+                RokBotHaptics.confirm()
+            } catch {
+                RokBotHaptics.reject()
+                self.error = error.localizedDescription
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func refreshOAuthButton(for prof: ModelSummaryProfile, palette p: RokBotPalette) -> some View {
+        let isRefreshing = vm.refreshingOAuthProfileIds.contains(prof.id)
+        Button {
+            RokBotHaptics.tick()
+            triggerOAuthRefresh(for: prof)
+        } label: {
+            HStack(spacing: 4) {
+                if isRefreshing {
+                    ProgressView()
+                        .controlSize(.mini)
+                } else {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 10.5, weight: .semibold))
+                }
+                Text(L10n.t("刷新", "Refresh"))
+                    .font(.system(size: 11, weight: .semibold))
+            }
+            .foregroundStyle(p.blueAccent)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(p.blueAccent.opacity(0.12))
+            .clipShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .disabled(isRefreshing || isSwitchingRoute)
+    }
+
+    private func triggerOAuthRefresh(for prof: ModelSummaryProfile) {
+        guard !vm.refreshingOAuthProfileIds.contains(prof.id) else { return }
+        error = nil
+        statusBanner = nil
+        Task {
+            do {
+                _ = try await vm.refreshModelOAuth(profileId: prof.id, providerId: prof.providerId)
+                statusBanner = L10n.t("OAuth 凭证已刷新 · \(prof.name)", "OAuth refreshed · \(prof.name)")
                 RokBotHaptics.confirm()
             } catch {
                 RokBotHaptics.reject()

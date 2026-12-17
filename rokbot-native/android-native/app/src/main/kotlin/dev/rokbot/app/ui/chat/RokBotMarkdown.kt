@@ -1351,6 +1351,8 @@ internal fun buildInlineAnnotatedString(
     parseRange(0, raw.length, SpanStyle(color = textColor), allowLinksAndFavicons = true)
 }
 
+internal fun resolveCodeBlockControlHighlighted(enabled: Boolean): Boolean = enabled
+
 /**
  * Minimal CodeBlock: quaternaryFill, r = 8.dp, NO header bar, NO border, 8v/12h pad,
  * 14/20 textSecondary soft-wrapping + top-right 34x34.dp icon copy (no streaming cursor).
@@ -1429,12 +1431,12 @@ private fun CodeBlockCard(
                     showLineNumbers = !showLineNumbers
                 },
                 shape = RoundedCornerShape(RokBotRadius.pill),
-                color = if (showLineNumbers) colors.blueAccent.copy(alpha = 0.16f) else Color.Transparent,
-                border = BorderStroke(0.6.dp, if (showLineNumbers) colors.blueAccent.copy(alpha = 0.45f) else sand.strokeSoft)
+                color = if (resolveCodeBlockControlHighlighted(showLineNumbers)) colors.blueAccent.copy(alpha = 0.16f) else Color.Transparent,
+                border = BorderStroke(0.6.dp, if (resolveCodeBlockControlHighlighted(showLineNumbers)) colors.blueAccent.copy(alpha = 0.45f) else sand.strokeSoft)
             ) {
                 Text(
                     text = "#",
-                    color = if (showLineNumbers) colors.blueAccent else colors.textSecondary,
+                    color = if (resolveCodeBlockControlHighlighted(showLineNumbers)) colors.blueAccent else colors.textSecondary,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
@@ -1446,12 +1448,12 @@ private fun CodeBlockCard(
                     wordWrap = !wordWrap
                 },
                 shape = RoundedCornerShape(RokBotRadius.pill),
-                color = if (!wordWrap) colors.blueAccent.copy(alpha = 0.16f) else Color.Transparent,
-                border = BorderStroke(0.6.dp, if (!wordWrap) colors.blueAccent.copy(alpha = 0.45f) else sand.strokeSoft)
+                color = if (resolveCodeBlockControlHighlighted(wordWrap)) colors.blueAccent.copy(alpha = 0.16f) else Color.Transparent,
+                border = BorderStroke(0.6.dp, if (resolveCodeBlockControlHighlighted(wordWrap)) colors.blueAccent.copy(alpha = 0.45f) else sand.strokeSoft)
             ) {
                 Text(
                     text = tr("换行", "Wrap"),
-                    color = if (!wordWrap) colors.blueAccent else colors.textSecondary,
+                    color = if (resolveCodeBlockControlHighlighted(wordWrap)) colors.blueAccent else colors.textSecondary,
                     fontSize = 10.5.sp,
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)

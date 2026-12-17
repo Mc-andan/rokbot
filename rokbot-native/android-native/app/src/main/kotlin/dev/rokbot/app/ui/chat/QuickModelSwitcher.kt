@@ -55,6 +55,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -82,6 +83,7 @@ import dev.rokbot.app.ui.theme.RokBotSandTokens
 import dev.rokbot.app.ui.theme.tr
 import dev.rokbot.design.tokens.RokBotRadius
 import dev.rokbot.design.tokens.RokBotSize
+import kotlinx.coroutines.launch
 
 data class EffectiveBotModelState(
     val isGroup: Boolean,
@@ -190,6 +192,15 @@ fun isOAuthTokenExpired(
     }
     return oauthExpiresAtMs != null && oauthExpiresAtMs > 0L && oauthExpiresAtMs <= nowMs
 }
+
+fun canShowAdminOAuthRefreshAction(
+    canEditDefaultRoute: Boolean,
+    profile: ModelSummaryProfile,
+    hasCallback: Boolean = true
+): Boolean =
+    canEditDefaultRoute &&
+        hasCallback &&
+        isOAuthTokenExpired(profile.authType, profile.oauthStatus, profile.oauthExpiresAtMs)
 
 fun formatAuthBadgeLabel(authType: String?, accountLabel: String? = null): String {
     if (!authType.equals("oauth", ignoreCase = true)) return "API"
@@ -437,14 +448,51 @@ fun QuickModelSwitcherSheet(
     onSelectProfile: (profileId: String?, effort: String) -> Unit,
     onSelectEffort: (effort: String) -> Unit,
     onRefresh: () -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    canEditDefaultRoute: Boolean = false,
+    onRefreshOAuth: (suspend (ModelSummaryProfile) -> Result<Unit>)? = null
 ) {
     val colors = RokBotPalette
     val sand = RokBotSandTokens
     val isZh = LocalIsChinese.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val haptics = rememberRokBotHaptics()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var searchQuery by remember { mutableStateOf("") }
+    var refreshingOAuthProfileId by remember { mutableStateOf<String?>(null) }
+    var oauthRefreshNotice by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
+
+    fun triggerOAuthRefresh(prof: ModelSummaryProfile) {
+        val cb = onRefreshOAuth ?: return
+        if (!canEditDefaultRoute || refreshingOAuthProfileId != null) return
+        refreshingOAuthProfileId = prof.id
+        oauthRefreshNotice = null
+        haptics.tick()
+        scope.launch {
+            val res = cb(prof)
+            refreshingOAuthProfileId = null
+            res.onSuccess {
+                haptics.confirm()
+                val msg = if (isZh) "OAuth 授权已刷新" else "OAuth credentials refreshed"
+                oauthRefreshNotice = true to msg
+                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                onRefresh()
+            }.onFailure { err ->
+                haptics.reject()
+                val detail = err.message?.takeIf { it.isNotBlank() }
+                val msg = if (detail != null) {
+                    if (isZh) "刷新失败：$detail（如授权已失效请前往 /admin/#models 重新登录）"
+                    else "Refresh failed: $detail (re-auth in /admin/#models if revoked)"
+                } else {
+                    if (isZh) "OAuth 刷新失败，请前往 /admin/#models 重新授权"
+                    else "OAuth refresh failed — re-auth in /admin/#models"
+                }
+                oauthRefreshNotice = false to msg
+                Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+            }
+        }
+    }
 
     val profiles = summary?.profiles.orEmpty()
     val filteredProfiles = remember(profiles, searchQuery) {
@@ -524,24 +572,73 @@ fun QuickModelSwitcherSheet(
                 }
             }
 
-            val hasExpiredOAuth = remember(profiles) {
-                profiles.any { isOAuthTokenExpired(it.authType, it.oauthStatus, it.oauthExpiresAtMs) }
+            val expiredOAuthProfiles = remember(profiles) {
+                profiles.filter { isOAuthTokenExpired(it.authType, it.oauthStatus, it.oauthExpiresAtMs) }
             }
-            if (hasExpiredOAuth) {
+            if (expiredOAuthProfiles.isNotEmpty()) {
+                val targetOAuthProfile = expiredOAuthProfiles.first()
+                val isRefreshingBanner = refreshingOAuthProfileId == targetOAuthProfile.id
                 Surface(
                     shape = RoundedCornerShape(12.dp),
                     color = colors.warning.copy(alpha = if (colors.isDark) 0.16f else 0.10f),
                     border = BorderStroke(RokBotSize.border, colors.warning.copy(alpha = 0.40f)),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { haptics.tick() }
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = if (canEditDefaultRoute && onRefreshOAuth != null) {
+                                tr(
+                                    "部分 OAuth 模型凭证已过期，可点击右侧刷新或前往 /admin/#models 重新授权。",
+                                    "OAuth credentials expired. Refresh now or re-auth in /admin/#models."
+                                )
+                            } else {
+                                tr(
+                                    "部分 OAuth 模型凭证已过期，请联系管理员或在 Host 管理后台 (/admin/#models) 重新授权。",
+                                    "One or more OAuth credentials expired. Re-authenticate in Host Admin (/admin/#models)."
+                                )
+                            },
+                            color = colors.warning,
+                            fontSize = 12.sp,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (canEditDefaultRoute && onRefreshOAuth != null) {
+                            Surface(
+                                onClick = { triggerOAuthRefresh(targetOAuthProfile) },
+                                enabled = !isBusy && refreshingOAuthProfileId == null,
+                                shape = RoundedCornerShape(RokBotRadius.pill),
+                                color = colors.warning.copy(alpha = if (colors.isDark) 0.28f else 0.20f),
+                                border = BorderStroke(RokBotSize.border, colors.warning.copy(alpha = 0.50f))
+                            ) {
+                                Text(
+                                    text = if (isRefreshingBanner) "…" else tr("刷新", "Refresh"),
+                                    color = colors.warning,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            oauthRefreshNotice?.let { (ok, msg) ->
+                val bannerColor = if (ok) colors.success else colors.danger
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = bannerColor.copy(alpha = 0.12f),
+                    border = BorderStroke(RokBotSize.border, bannerColor.copy(alpha = 0.35f)),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
-                        text = tr(
-                            "部分 OAuth 模型凭证已过期，请在 Host 管理后台 (/admin/#models) 中重新登录授权。",
-                            "One or more OAuth credentials expired. Re-authenticate in Host Admin (/admin/#models)."
-                        ),
-                        color = colors.warning,
+                        text = msg,
+                        color = bannerColor,
                         fontSize = 12.sp,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
                     )
@@ -817,17 +914,26 @@ fun QuickModelSwitcherSheet(
                                     val selected = state.isOverridden && state.activeRoute?.profileId == prof.id
                                     val nextEffort = resolveEffortForProfileSwitch(state.activeEffort, prof)
                                     val ctxK = ((prof.contextWindowTokens ?: 0) / 1000)
+                                    val showRowOAuthRefresh = canShowAdminOAuthRefreshAction(
+                                        canEditDefaultRoute = canEditDefaultRoute,
+                                        profile = prof,
+                                        hasCallback = onRefreshOAuth != null
+                                    )
+                                    val isRefreshingRow = refreshingOAuthProfileId == prof.id
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .clickable(enabled = !isBusy) {
-                                                haptics.tick()
-                                                onSelectProfile(prof.id, nextEffort)
-                                            }
                                             .padding(horizontal = 14.dp, vertical = 11.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Column(modifier = Modifier.weight(1f)) {
+                                        Column(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .clickable(enabled = !isBusy) {
+                                                    haptics.tick()
+                                                    onSelectProfile(prof.id, nextEffort)
+                                                }
+                                        ) {
                                             Row(
                                                 verticalAlignment = Alignment.CenterVertically,
                                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -870,8 +976,25 @@ fun QuickModelSwitcherSheet(
                                                 }
                                             }
                                         }
-                                        Spacer(Modifier.width(8.dp))
+                                        if (showRowOAuthRefresh) {
+                                            Spacer(Modifier.width(8.dp))
+                                            Surface(
+                                                onClick = { triggerOAuthRefresh(prof) },
+                                                enabled = !isBusy && refreshingOAuthProfileId == null,
+                                                shape = RoundedCornerShape(RokBotRadius.pill),
+                                                color = colors.warning.copy(alpha = if (colors.isDark) 0.22f else 0.14f)
+                                            ) {
+                                                Text(
+                                                    text = if (isRefreshingRow) "…" else tr("刷新", "Refresh"),
+                                                    color = colors.warning,
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                                                )
+                                            }
+                                        }
                                         if (selected) {
+                                            Spacer(Modifier.width(8.dp))
                                             Icon(
                                                 imageVector = Icons.Rounded.Check,
                                                 contentDescription = null,

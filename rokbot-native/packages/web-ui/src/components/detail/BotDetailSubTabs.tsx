@@ -45,6 +45,7 @@ import { useSessionStore } from '@/stores/session-store';
 import { useUiStore } from '@/stores/ui-store';
 import {
   api,
+  TransportError,
   type AutomationWebhookCredentialResponse,
   type ComputerNodeInfo,
   type ContextOverviewItem,
@@ -145,6 +146,7 @@ export const RoutinesSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
   const [testStatus, setTestStatus] = useState<{ ok: boolean; text: string } | null>(null);
   const [testingWebhook, setTestingWebhook] = useState(false);
   const [webhookTestDelivery, setWebhookTestDelivery] = useState<WebhookTestDelivery | null>(null);
+  const [webhookTestStatus, setWebhookTestStatus] = useState<number | null>(null);
   const [webhookTestError, setWebhookTestError] = useState<string | null>(null);
   const [webhookLogsOpen, setWebhookLogsOpen] = useState(false);
   const [webhookLogsLoading, setWebhookLogsLoading] = useState(false);
@@ -235,6 +237,7 @@ export const RoutinesSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
     setShowHeader(false);
     setWebhookCred(null);
     setWebhookTestDelivery(null);
+    setWebhookTestStatus(null);
     setWebhookTestError(null);
     setWebhookLogsOpen(false);
     setWebhookLogs([]);
@@ -290,10 +293,21 @@ export const RoutinesSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
     if (!webhookId || testingWebhook) return;
     setTestingWebhook(true);
     setWebhookTestDelivery(null);
+    setWebhookTestStatus(null);
     setWebhookTestError(null);
     try {
       const res = await api.testWebhook(webhookId);
-      const delivery = res?.delivery ?? { ok: Boolean(res?.ok), statusCode: res?.ok ? 200 : 500 };
+      const status =
+        typeof res?.delivery?.statusCode === 'number'
+          ? res.delivery.statusCode
+          : res?.ok
+            ? 200
+            : null;
+      const delivery = res?.delivery ?? {
+        ok: Boolean(res?.ok),
+        ...(status !== null ? { statusCode: status } : {}),
+      };
+      setWebhookTestStatus(status);
       setWebhookTestDelivery(delivery);
       if (delivery.ok) {
         pushToast(bi('Webhook 测试投递成功', 'Webhook test delivered', lang), 'success');
@@ -302,7 +316,9 @@ export const RoutinesSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
       }
       await loadWebhookLogs(webhookId);
     } catch (err) {
+      const status = err instanceof TransportError && err.status > 0 ? err.status : null;
       const msg = err instanceof Error ? err.message : bi('Webhook 测试失败', 'Webhook test failed', lang);
+      setWebhookTestStatus(status);
       setWebhookTestError(msg);
       pushToast(msg, 'danger');
       await loadWebhookLogs(webhookId);
@@ -885,7 +901,11 @@ export const RoutinesSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
                       >
                         <div className="flex items-center gap-1.5 min-w-0">
                           <span className="font-mono font-semibold shrink-0">
-                            HTTP {webhookTestDelivery?.statusCode ?? (webhookTestDelivery?.ok ? 200 : 409)}
+                            {webhookTestStatus !== null
+                              ? `HTTP ${webhookTestStatus}`
+                              : webhookTestDelivery?.ok
+                                ? 'HTTP 200'
+                                : 'ERR'}
                           </span>
                           <span className="truncate">
                             {webhookTestError ||

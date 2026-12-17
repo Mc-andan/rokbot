@@ -1272,7 +1272,8 @@ final class VoiceMemoPlaybackCoordinator {
         if wasActive {
             activeMemoId = nil
         }
-        guard autoAdvanceEnabled,
+        guard wasActive,
+              autoAdvanceEnabled,
               let idx = entries.firstIndex(where: { $0.id == id }),
               idx + 1 < entries.count else {
             return
@@ -2002,7 +2003,7 @@ struct VoiceMemoPellet: View {
                 }
                 if let itemDur = streamPlayer.currentItem?.duration.seconds, itemDur.isFinite, itemDur > 0 {
                     duration = itemDur
-                    if currentTime >= itemDur - 0.06 {
+                    if isPlaying, currentTime >= itemDur - 0.06 {
                         isPlaying = false
                         streamPlayer.seek(to: .zero)
                         streamPlayer.pause()

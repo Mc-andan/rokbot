@@ -63,6 +63,17 @@ import java.io.File
 import java.util.LinkedHashMap
 import kotlin.math.abs
 
+internal fun buildVoiceMemoKey(
+    agentId: String,
+    ref: AttachmentRef,
+    transcript: String?,
+    estimatedFallbackMs: Long
+): String {
+    val disambiguator = ref.resolvedPath?.takeIf { it.isNotBlank() }
+        ?: "${ref.resolvedName}:${transcript?.hashCode() ?: 0}:$estimatedFallbackMs"
+    return "$agentId:$disambiguator"
+}
+
 internal object AudioBubbleCoordinator {
     private data class Entry(
         val onStart: () -> Unit,
@@ -346,8 +357,8 @@ fun AudioWaveformBubble(
     var playerInstance by remember { mutableStateOf<ExoPlayer?>(null) }
     var isScrubbing by remember { mutableStateOf(false) }
     var scrubFraction by remember { mutableFloatStateOf(0f) }
-    val memoKey = remember(agentId, ref) {
-        "$agentId:${ref.resolvedPath ?: ref.resolvedName}"
+    val memoKey = remember(agentId, ref, transcript, estimatedFallbackMs) {
+        buildVoiceMemoKey(agentId, ref, transcript, estimatedFallbackMs)
     }
     val latestOnOpenTranscript by rememberUpdatedState(onOpenTranscript)
     val autoAdvanceEnabled by AudioBubbleCoordinator.autoAdvanceEnabled.collectAsState()

@@ -969,6 +969,17 @@ fun BotDetailScreen(
             onDismiss = {
                 modelSummaryError = null
                 showModelRouteSheet = false
+            },
+            canEditDefaultRoute = homeState.modelSummary?.canEditDefaultRoute == true,
+            onRefreshOAuth = { prof ->
+                runCatching {
+                    repository.api.refreshModelOAuth(
+                        profileId = prof.id,
+                        providerId = prof.providerId.takeIf { it.isNotBlank() }
+                    )
+                    repository.refreshModelSummary()
+                    Unit
+                }
             }
         )
     }

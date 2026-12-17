@@ -105,4 +105,35 @@ class SseParserTest {
         assertEquals("43", defaultOnly.revision)
         assertNull(defaultOnly.changedAgentId)
     }
+
+    @Test
+    fun decodesActivityInboxAndVoiceCallNudgeEvents() {
+        val activityEv = HostEventDecoder.decodeEventFrame(
+            SseFrame(
+                data = """{"channel":"activity-inbox","payload":{"action":"created","itemId":"act-1","agentId":"bot-2"}}"""
+            )
+        )
+        assertTrue(activityEv is HostEvent.ActivityInboxChanged)
+        val act = activityEv as HostEvent.ActivityInboxChanged
+        assertEquals("created", act.action)
+        assertEquals("act-1", act.itemId)
+        assertEquals("bot-2", act.agentId)
+
+        val nudgeEv = HostEventDecoder.decodeEventFrame(
+            SseFrame(
+                data = """{"channel":"voice-call-nudge","payload":{"agentId":"bot-2","callId":"call-99","reason":"transfer","label":"Join call with Nova"}}"""
+            )
+        )
+        assertTrue(nudgeEv is HostEvent.VoiceCallNudge)
+        val nudge = nudgeEv as HostEvent.VoiceCallNudge
+        assertEquals("bot-2", nudge.agentId)
+        assertEquals("call-99", nudge.callId)
+        assertEquals("transfer", nudge.reason)
+        assertEquals("Join call with Nova", nudge.label)
+
+        val invalidNudge = HostEventDecoder.decodeEventFrame(
+            SseFrame(data = """{"channel":"voice-call-nudge","payload":{"agentId":""}}""")
+        )
+        assertNull(invalidNudge)
+    }
 }

@@ -21,6 +21,8 @@ import type { Lang } from '@/lib/i18n';
 import { computeHostId, HostLocalCache } from '@/storage/local-cache';
 import {
   api,
+  type ActivityInboxItem,
+  type ActivityInboxStatus,
   type PairParams,
   type TransportAccount,
 } from '@/transport';
@@ -210,6 +212,14 @@ function mergeSavedAccounts(
   return writeSavedAccountsToStorage(merged, activeId);
 }
 
+export interface VoiceCallNudge {
+  agentId: string;
+  callId?: string;
+  reason?: string;
+  label?: string;
+  receivedAtMs: number;
+}
+
 interface SessionState {
   initialized: boolean;
   authenticated: boolean;
@@ -243,11 +253,28 @@ interface SessionState {
   notifications: NotificationItem[];
   unreadNotificationCount: number;
   unreadNotificationIds: string[];
+  activityInbox: ActivityInboxItem[];
+  activityInboxUnreadCount: number;
+  voiceCallNudge: VoiceCallNudge | null;
 
   markSessionActive: () => void;
   markNotificationRead: (id: string) => void;
   clearNotifications: () => Promise<void>;
   setNotificationsEnabled: (enabled: boolean) => Promise<void>;
+  loadActivityInbox: (opts?: {
+    status?: ActivityInboxStatus | 'unresolved';
+    agentId?: string;
+    limit?: number;
+  }) => Promise<ActivityInboxItem[]>;
+  markAllActivityInboxRead: () => Promise<void>;
+  setActivityInboxState: (
+    itemId: string,
+    state: ActivityInboxStatus,
+    resolution?: string,
+  ) => Promise<void>;
+  rerunAutomationFromCard: (automationId: string, activityItemId?: string) => Promise<void>;
+  setVoiceCallNudge: (nudge: Omit<VoiceCallNudge, 'receivedAtMs'> | null) => void;
+  dismissVoiceCallNudge: () => void;
   hydrateSavedAccounts: () => SavedAccount[];
   initSession: () => Promise<TransportAccount | null>;
   pair: (params: PairParams) => Promise<TransportAccount>;
@@ -328,6 +355,9 @@ export function resetWorkspaceForAccountSwitch(opts?: {
     notifications: [],
     unreadNotificationCount: 0,
     unreadNotificationIds: [],
+    activityInbox: [],
+    activityInboxUnreadCount: 0,
+    voiceCallNudge: null,
     trays: [],
     boxDiskPressure: null,
     connectionState: 'closed',
@@ -394,6 +424,9 @@ export const useSessionStore = create<SessionState>((set, get) => {
     notifications: [],
     unreadNotificationCount: 0,
     unreadNotificationIds: [],
+    activityInbox: [],
+    activityInboxUnreadCount: 0,
+    voiceCallNudge: null,
 
     markSessionActive: () => set({ hadSession: true }),
 
@@ -588,14 +621,16 @@ export const useSessionStore = create<SessionState>((set, get) => {
 
     refreshHostContext: async () => {
       if (!get().authenticated) return;
-      const [statusRes, settingsRes, profileRes, notifRes, traysRes, modelSummaryRes] = await Promise.allSettled([
-        api.localStatus(),
-        api.getHostSettings(),
-        api.getProfile(),
-        api.getNotifications(),
-        api.getTrays(),
-        api.getModelSummary(),
-      ]);
+      const [statusRes, settingsRes, profileRes, notifRes, traysRes, modelSummaryRes, activityRes] =
+        await Promise.allSettled([
+          api.localStatus(),
+          api.getHostSettings(),
+          api.getProfile(),
+          api.getNotifications(),
+          api.getTrays(),
+          api.getModelSummary(),
+          typeof api.getActivityInbox === 'function' ? api.getActivityInbox() : Promise.resolve(null),
+        ]);
 
       set((s) => {
         const nextProfile = profileRes.status === 'fulfilled' ? profileRes.value : s.profile;
@@ -640,6 +675,12 @@ export const useSessionStore = create<SessionState>((set, get) => {
           notifications: nextNotifications,
           unreadNotificationIds: nextUnreadIds,
           unreadNotificationCount: nextUnreadIds.length,
+          ...(activityRes.status === 'fulfilled' && Array.isArray(activityRes.value)
+            ? {
+                activityInbox: activityRes.value,
+                activityInboxUnreadCount: activityRes.value.filter((it) => it.status === 'unread').length,
+              }
+            : {}),
           trays: traysRes.status === 'fulfilled' && Array.isArray(traysRes.value) ? traysRes.value : s.trays,
         };
       });
@@ -854,5 +895,67 @@ export const useSessionStore = create<SessionState>((set, get) => {
         // ignore
       }
     },
+    loadActivityInbox: async (opts) => {
+      const items = await api.getActivityInbox(opts);
+      set({
+        activityInbox: items,
+        activityInboxUnreadCount: items.filter((it) => it.status === 'unread').length,
+      });
+      return items;
+    },
+    markAllActivityInboxRead: async () => {
+      const prev = get().activityInbox;
+      const prevCount = get().activityInboxUnreadCount;
+      const now = Date.now();
+      set({
+        activityInbox: prev.map((it) =>
+          it.status === 'unread' ? { ...it, status: 'read', readAtMs: it.readAtMs ?? now, updatedAtMs: now } : it,
+        ),
+        activityInboxUnreadCount: 0,
+      });
+      try {
+        await api.markAllActivityInboxRead();
+      } catch (err) {
+        set({ activityInbox: prev, activityInboxUnreadCount: prevCount });
+        throw err;
+      }
+    },
+    setActivityInboxState: async (itemId, state, resolution) => {
+      const prev = get().activityInbox;
+      const prevCount = get().activityInboxUnreadCount;
+      const now = Date.now();
+      const next = prev.map((it) =>
+        it.id === itemId
+          ? {
+              ...it,
+              status: state,
+              readAtMs: state === 'unread' ? it.readAtMs : it.readAtMs ?? now,
+              resolvedAtMs: state === 'resolved' ? now : it.resolvedAtMs,
+              updatedAtMs: now,
+            }
+          : it,
+      );
+      set({
+        activityInbox: next,
+        activityInboxUnreadCount: next.filter((it) => it.status === 'unread').length,
+      });
+      try {
+        await api.setActivityInboxState(itemId, state, resolution);
+      } catch (err) {
+        set({ activityInbox: prev, activityInboxUnreadCount: prevCount });
+        throw err;
+      }
+    },
+    rerunAutomationFromCard: async (automationId, activityItemId) => {
+      await api.rerunAutomationFromCard(automationId);
+      if (activityItemId) {
+        await get().setActivityInboxState(activityItemId, 'read').catch(() => undefined);
+      }
+    },
+    setVoiceCallNudge: (nudge) =>
+      set({
+        voiceCallNudge: nudge ? { ...nudge, receivedAtMs: Date.now() } : null,
+      }),
+    dismissVoiceCallNudge: () => set({ voiceCallNudge: null }),
   };
 });

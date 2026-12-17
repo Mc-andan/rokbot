@@ -69,7 +69,7 @@ struct SettingsView: View {
     @State private var mutationError: String? = nil
 
     @State private var showSignOutConfirm = false
-    @State private var showPairingSheet = false
+    @State private var showAccountSignInSheet = false
     @State private var showAccountSwitcher = false
 
     init(session: AppSessionViewModel) {
@@ -525,7 +525,7 @@ struct SettingsView: View {
                                     icon: "link",
                                     palette: p
                                 ) {
-                                    showPairingSheet = true
+                                    showAccountSignInSheet = true
                                 }
                                 .id("connection")
 
@@ -636,9 +636,9 @@ struct SettingsView: View {
                 destination(for: page)
                     .enableInteractivePopGesture()
             }
-            .sheet(isPresented: $showPairingSheet) {
+            .sheet(isPresented: $showAccountSignInSheet) {
                 PairingView(session: session, isModal: true, startInLoginForm: true) {
-                    showPairingSheet = false
+                    showAccountSignInSheet = false
                 }
             }
             .sheet(isPresented: $showAccountSwitcher) {
@@ -650,7 +650,7 @@ struct SettingsView: View {
                     },
                     onAddAccount: {
                         showAccountSwitcher = false
-                        showPairingSheet = true
+                        showAccountSignInSheet = true
                     }
                 )
                 .presentationDetents([.medium, .large])
@@ -3328,13 +3328,24 @@ private struct ModelsSettingsView: View {
                                                 .font(.system(size: 16, weight: .bold))
                                                 .foregroundStyle(p.textPrimary)
                                             if activeProfile.authType == "oauth" || activeProfile.authType == "api-key" {
-                                                Text(activeProfile.authBadgeLabel)
+                                                Text(activeProfile.oauthDisplayBadge)
                                                     .font(.system(size: 10, weight: .bold))
-                                                    .foregroundStyle(activeProfile.authType == "oauth" ? p.success : p.blueAccent)
+                                                    .foregroundStyle(activeProfile.isOAuthExpiredOrError ? Color.orange : (activeProfile.authType == "oauth" ? p.success : p.blueAccent))
                                                     .padding(.horizontal, 6)
                                                     .padding(.vertical, 2)
-                                                    .background((activeProfile.authType == "oauth" ? p.success : p.blueAccent).opacity(0.12))
+                                                    .background((activeProfile.isOAuthExpiredOrError ? Color.orange : (activeProfile.authType == "oauth" ? p.success : p.blueAccent)).opacity(0.12))
                                                     .clipShape(Capsule())
+                                                    .lineLimit(1)
+
+                                                if activeProfile.isOAuthExpiredOrError {
+                                                    Text(L10n.t("已过期", "Expired"))
+                                                        .font(.system(size: 10, weight: .bold))
+                                                        .foregroundStyle(p.danger)
+                                                        .padding(.horizontal, 6)
+                                                        .padding(.vertical, 2)
+                                                        .background(p.danger.opacity(0.14))
+                                                        .clipShape(Capsule())
+                                                }
                                             }
                                         }
                                         Text(activeProfile.model)
@@ -3540,13 +3551,24 @@ private struct ModelsSettingsView: View {
                                                         .font(.system(size: 15, weight: isSelected ? .semibold : .medium))
                                                         .foregroundStyle(p.textPrimary)
                                                     if prof.authType == "oauth" || prof.authType == "api-key" {
-                                                        Text(prof.authBadgeLabel)
+                                                        Text(prof.oauthDisplayBadge)
                                                             .font(.system(size: 10, weight: .bold))
-                                                            .foregroundStyle(prof.authType == "oauth" ? p.success : p.blueAccent)
+                                                            .foregroundStyle(prof.isOAuthExpiredOrError ? Color.orange : (prof.authType == "oauth" ? p.success : p.blueAccent))
                                                             .padding(.horizontal, 6)
                                                             .padding(.vertical, 1.5)
-                                                            .background((prof.authType == "oauth" ? p.success : p.blueAccent).opacity(0.12))
+                                                            .background((prof.isOAuthExpiredOrError ? Color.orange : (prof.authType == "oauth" ? p.success : p.blueAccent)).opacity(0.12))
                                                             .clipShape(Capsule())
+                                                            .lineLimit(1)
+
+                                                        if prof.isOAuthExpiredOrError {
+                                                            Text(L10n.t("已过期", "Expired"))
+                                                                .font(.system(size: 10, weight: .bold))
+                                                                .foregroundStyle(p.danger)
+                                                                .padding(.horizontal, 6)
+                                                                .padding(.vertical, 1.5)
+                                                                .background(p.danger.opacity(0.14))
+                                                                .clipShape(Capsule())
+                                                        }
                                                     }
                                                 }
                                                 Text(prof.model)

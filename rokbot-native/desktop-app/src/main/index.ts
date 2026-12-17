@@ -60,8 +60,13 @@ import { readSoundBase64 } from './sound-assets.js';
 import { TailcatManager } from './tailcat.js';
 import {
   createTrayController,
+  deriveTrayAttentionBots,
   installApplicationMenu,
   resolveIconAsset,
+  toTrackedTrayAgent,
+  TrayBadgeCoordinator,
+  type TrackedTrayAgent,
+  type TrayAttentionBot,
   type TrayController,
 } from './tray-menu.js';
 import { UPDATE_CHECK_INTERVAL_MS, UpdaterController } from './updater.js';
@@ -217,6 +222,9 @@ async function main(): Promise<void> {
   let currentViewingAgentId: string | null = null;
   let latestHostStreamOpen = true;
   let blurIdleTimer: ReturnType<typeof setTimeout> | null = null;
+  const trayBadgeCoordinator = new TrayBadgeCoordinator();
+  const trackedTrayAgents = new Map<string, TrackedTrayAgent>();
+  let currentAttentionBots: TrayAttentionBot[] = [];
 
   const initialArgLink = findDeepLinkInArgv(process.argv);
   if (initialArgLink) {
@@ -367,6 +375,7 @@ async function main(): Promise<void> {
     const needsAttention =
       cuaStopped ||
       currentBadgeCount > 0 ||
+      currentAttentionBots.length > 0 ||
       updState?.status === 'available' ||
       updState?.status === 'downloaded' ||
       updState?.status === 'error' ||
@@ -379,6 +388,7 @@ async function main(): Promise<void> {
     else if (updState?.status === 'available') detail = `Update v${updState.latestVersion ?? ''}`.trim();
     else if (cuaStopped) detail = 'CUA Halted';
     else if (!latestHostStreamOpen) detail = 'Reconnecting';
+    else if (currentAttentionBots.length > 0) detail = `${currentAttentionBots.length} active`;
 
     trayController.updateState({
       status,
@@ -386,7 +396,28 @@ async function main(): Promise<void> {
       updateAvailable: Boolean(updState?.available),
       updateReadyToInstall: updState?.status === 'downloaded',
       badgeCount: currentBadgeCount,
+      attentionBots: currentAttentionBots,
     });
+  };
+
+  const syncTrackedAgentAttention = () => {
+    currentAttentionBots = deriveTrayAttentionBots(trackedTrayAgents.values(), 3);
+    let attentionCount = 0;
+    for (const a of trackedTrayAgents.values()) {
+      if (a.isHiddenFromSidebar) continue;
+      if (a.pendingApproval || a.hasUnread || (a.unreadCount ?? 0) > 0) {
+        attentionCount += 1;
+      }
+    }
+    applyBadgeCount(trayBadgeCoordinator.setFromSseAgents(attentionCount));
+  };
+
+  const resetAccountTrayState = () => {
+    notificationDecider.resetAccountState();
+    trayBadgeCoordinator.reset();
+    trackedTrayAgents.clear();
+    currentAttentionBots = [];
+    applyBadgeCount(0);
   };
 
   const hostBridge = new HostBridge({
@@ -394,6 +425,14 @@ async function main(): Promise<void> {
     platform: desktopPlatform(),
     clientDeviceId,
     clientVersion: app.getVersion(),
+    requiredEventChannels: [
+      'agents',
+      'agent-upserted',
+      'agent-deleted',
+      'activity-inbox',
+      'notifications-read',
+      'voice-call-nudge',
+    ],
     onConnectionChange: (state) => {
       if (state.stream === 'events') {
         latestHostStreamOpen = state.state === 'open';
@@ -403,6 +442,61 @@ async function main(): Promise<void> {
     },
     onEvent: (stream, event) => {
       broadcastToAllRenderers(IPC.HOST_STREAM_EVENT, { stream, event });
+      if (stream === 'events' && event.channel === 'agents' && event.payload && typeof event.payload === 'object') {
+        const list = (event.payload as { agents?: unknown[] }).agents;
+        if (Array.isArray(list)) {
+          trackedTrayAgents.clear();
+          for (const raw of list) {
+            const item = toTrackedTrayAgent(raw);
+            if (item) trackedTrayAgents.set(item.id, item);
+          }
+          syncTrackedAgentAttention();
+        }
+      } else if (
+        stream === 'events' &&
+        event.channel === 'agent-upserted' &&
+        event.payload &&
+        typeof event.payload === 'object'
+      ) {
+        const item = toTrackedTrayAgent((event.payload as { agent?: unknown }).agent);
+        if (item) {
+          trackedTrayAgents.set(item.id, item);
+          syncTrackedAgentAttention();
+        }
+      } else if (
+        stream === 'events' &&
+        event.channel === 'agent-deleted' &&
+        event.payload &&
+        typeof event.payload === 'object'
+      ) {
+        const id = (event.payload as { id?: unknown }).id;
+        if (typeof id === 'string' && trackedTrayAgents.delete(id)) {
+          syncTrackedAgentAttention();
+        }
+      } else if (stream === 'events' && event.channel === 'activity-inbox') {
+        const action = (event.payload as { action?: unknown } | undefined)?.action;
+        if (action === 'read-all') {
+          applyBadgeCount(trayBadgeCoordinator.setFromSseActivity(0));
+        } else {
+          void hostBridge
+            .request({ method: 'GET', path: '/local/activity-inbox?status=unread&limit=50', responseType: 'json' })
+            .then((res) => {
+              if (res.status >= 200 && res.status < 300) {
+                const items = Array.isArray(res.body)
+                  ? res.body
+                  : res.body && typeof res.body === 'object' && Array.isArray((res.body as { items?: unknown[] }).items)
+                    ? (res.body as { items: unknown[] }).items
+                    : [];
+                applyBadgeCount(trayBadgeCoordinator.setFromSseActivity(items.length));
+              }
+            })
+            .catch(() => undefined);
+        }
+      } else if (stream === 'events' && event.channel === 'notifications-read') {
+        applyBadgeCount(trayBadgeCoordinator.clearFromSseNotificationsRead());
+      } else if (stream === 'notifications') {
+        applyBadgeCount(trayBadgeCoordinator.bumpFromSseNotification());
+      }
       if (stream === 'events' && event.channel === 'host-settings' && event.payload && typeof event.payload === 'object') {
         const payload = event.payload as { localToolPermission?: unknown; fields?: unknown };
         const applyPermissionMode = (mode: unknown) => {
@@ -1047,7 +1141,7 @@ async function main(): Promise<void> {
     async (_event, req) => {
       try {
         const account = await hostBridge.pair(req);
-        notificationDecider.resetAccountState();
+        resetAccountTrayState();
         broadcastToAllRenderers(IPC.ACCOUNTS_CHANGED, account);
         if ((await localPermissions.getPermission()) !== 'never') {
           void cuaRelay.registerNow().catch(() => undefined);
@@ -1065,8 +1159,7 @@ async function main(): Promise<void> {
     IPC_ARG_SCHEMAS[IPC.ACCOUNTS_SWITCH],
     async (_event, id) => {
       const account = await credentialStore.switchActive(id);
-      notificationDecider.resetAccountState();
-      applyBadgeCount(0);
+      resetAccountTrayState();
       hostBridge.restartStreams();
       broadcastToAllRenderers(IPC.ACCOUNTS_CHANGED, account);
       if ((await localPermissions.getPermission()) !== 'never') {
@@ -1082,8 +1175,7 @@ async function main(): Promise<void> {
     IPC_ARG_SCHEMAS[IPC.ACCOUNTS_REMOVE],
     async (_event, id) => {
       const nextActive = await credentialStore.removeAccount(id);
-      notificationDecider.resetAccountState();
-      applyBadgeCount(0);
+      resetAccountTrayState();
       hostBridge.restartStreams();
       broadcastToAllRenderers(IPC.ACCOUNTS_CHANGED, nextActive);
       if (!nextActive) cuaRelay.stop();
@@ -1177,7 +1269,7 @@ async function main(): Promise<void> {
   });
 
   secureIpc.handleValidated(IPC.NOTIFY_SET_BADGE, IPC_ARG_SCHEMAS[IPC.NOTIFY_SET_BADGE], (_event, count) => {
-    applyBadgeCount(count);
+    applyBadgeCount(trayBadgeCoordinator.setFromRenderer(count));
   });
 
   secureIpc.handle(IPC.NOTIFY_GET_PREFS, () => notificationPrefsStore.load());
@@ -1561,6 +1653,17 @@ async function main(): Promise<void> {
       },
       onCheckForUpdates: triggerCheckForUpdates,
       onMenuCommand: emitMenuCommand,
+      onOpenAgent: (agentId) => {
+        showAndFocusMainWindow();
+        if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isLoading()) {
+          mainWindow.webContents.send(IPC.NAV_DEEP_LINK, {
+            kind: 'agent',
+            agentId,
+          } satisfies DesktopDeepLink);
+        } else {
+          pendingDeepLink = { kind: 'agent', agentId };
+        }
+      },
       onOpenHostAdmin: () => {
         void openHostAdminConsole().catch(() => undefined);
       },

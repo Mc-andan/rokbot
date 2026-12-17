@@ -702,6 +702,17 @@ export class VoiceGateway {
       { ownerUserId: params.userId, agentId: params.toAgentId },
     );
 
+    this.bus?.publish(
+      'voice-call-nudge',
+      {
+        agentId: params.toAgentId,
+        callId: params.callId,
+        reason: 'transfer',
+        label: `Voice transfer to ${targetName}`,
+      },
+      { ownerUserId: params.userId, agentId: params.toAgentId },
+    );
+
     return {
       ok: true,
       callId: params.callId,

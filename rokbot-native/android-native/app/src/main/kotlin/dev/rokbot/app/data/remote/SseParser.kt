@@ -103,6 +103,13 @@ sealed interface HostEvent {
     data class ReasoningDelta(val agentId: String, val entryId: String, val delta: String) : HostEvent
     data class TaskProgressUpdated(val agentId: String, val progress: ActiveProgress?) : HostEvent
     data class ModelConfigChanged(val revision: String?, val updatedAt: String?, val changedAgentId: String?) : HostEvent
+    data class ActivityInboxChanged(val action: String?, val itemId: String?, val agentId: String?) : HostEvent
+    data class VoiceCallNudge(
+        val agentId: String,
+        val callId: String?,
+        val reason: String?,
+        val label: String?
+    ) : HostEvent
     data class InvalidateChannel(val channel: String, val agentId: String?) : HostEvent
     data class VoiceTransferred(
         val callId: String,
@@ -189,6 +196,21 @@ object HostEventDecoder {
                 val updatedAt = obj?.get("updatedAt")?.jsonPrimitive?.contentOrNull
                 val changedAgentId = obj?.get("changedAgentId")?.jsonPrimitive?.contentOrNull
                 HostEvent.ModelConfigChanged(revision, updatedAt, changedAgentId)
+            }
+            "activity-inbox" -> {
+                val obj = payload as? JsonObject
+                val action = obj?.get("action")?.jsonPrimitive?.contentOrNull
+                val itemId = obj?.get("itemId")?.jsonPrimitive?.contentOrNull
+                val agentId = obj?.get("agentId")?.jsonPrimitive?.contentOrNull
+                HostEvent.ActivityInboxChanged(action, itemId, agentId)
+            }
+            "voice-call-nudge" -> {
+                val obj = payload as? JsonObject ?: return null
+                val agentId = obj["agentId"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: return null
+                val callId = obj["callId"]?.jsonPrimitive?.contentOrNull
+                val reason = obj["reason"]?.jsonPrimitive?.contentOrNull
+                val label = obj["label"]?.jsonPrimitive?.contentOrNull
+                HostEvent.VoiceCallNudge(agentId, callId, reason, label)
             }
             "forever-box", "automations", "workflows", "outline", "todos", "mcp-servers", "mcp-auth", "tray", "skills-review", "main-agent" -> {
                 val obj = payload as? JsonObject

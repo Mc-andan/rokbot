@@ -26,7 +26,8 @@ export function computeUnreadBadgeCount(): number {
     return g === 'pending' || g === 'unread';
   }).length;
   const notifUnread = useSessionStore.getState().unreadNotificationCount;
-  return Math.max(0, agentAttention, notifUnread);
+  const activityUnread = useSessionStore.getState().activityInboxUnreadCount;
+  return Math.max(0, agentAttention, notifUnread, activityUnread);
 }
 
 export function syncUnreadBadge(explicitCount?: number): void {
@@ -61,6 +62,7 @@ export function startRealtimeSync(): Unsub {
         wasClosed = false;
         void useRosterStore.getState().loadAgents();
         void useSessionStore.getState().loadModelSummary();
+        void useSessionStore.getState().loadActivityInbox().catch(() => undefined);
         const selected = useRosterStore.getState().selectedAgentId;
         if (selected) {
           void useChatStore.getState().refreshTail(selected);
@@ -243,6 +245,40 @@ export function startRealtimeSync(): Unsub {
           }
           break;
         }
+        case 'activity-inbox': {
+          void useSessionStore
+            .getState()
+            .loadActivityInbox()
+            .then(() => syncUnreadBadge())
+            .catch(() => undefined);
+          break;
+        }
+        case 'voice-call-nudge': {
+          const p = (env.payload ?? {}) as {
+            agentId?: unknown;
+            callId?: unknown;
+            reason?: unknown;
+            label?: unknown;
+          };
+          const agentId = typeof p.agentId === 'string' && p.agentId ? p.agentId : null;
+          if (!agentId) break;
+          const callId = typeof p.callId === 'string' && p.callId ? p.callId : undefined;
+          const reason = typeof p.reason === 'string' && p.reason ? p.reason : undefined;
+          const label = typeof p.label === 'string' && p.label ? p.label : undefined;
+          const ui = useUiStore.getState();
+          const alreadyInCallWithBot = ui.voiceCallAgentId === agentId && ui.voiceCallPhase !== 'idle';
+          const matchesActiveCallId = Boolean(callId && ui.voiceCallFeedback?.callId === callId);
+          if (alreadyInCallWithBot || matchesActiveCallId) {
+            break;
+          }
+          useSessionStore.getState().setVoiceCallNudge({
+            agentId,
+            ...(callId ? { callId } : {}),
+            ...(reason ? { reason } : {}),
+            ...(label ? { label } : {}),
+          });
+          break;
+        }
         default:
           if ((env as { channel?: string }).channel === 'task-progress') {
             useUiStore.getState().bumpTaskProgressRevision();
@@ -261,7 +297,10 @@ export function startRealtimeSync(): Unsub {
     }
   });
   storeUnsubSession = useSessionStore.subscribe((state, prev) => {
-    if (state.unreadNotificationCount !== prev.unreadNotificationCount) {
+    if (
+      state.unreadNotificationCount !== prev.unreadNotificationCount ||
+      state.activityInboxUnreadCount !== prev.activityInboxUnreadCount
+    ) {
       syncUnreadBadge();
     }
   });

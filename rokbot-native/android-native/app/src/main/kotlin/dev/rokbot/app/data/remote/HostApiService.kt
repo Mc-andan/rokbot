@@ -2215,6 +2215,87 @@ class HostApiService(
         postJsonRaw("/local/automations/${encodeSegment(automationId)}/rerun", JsonObject(emptyMap()))
     }
 
+    suspend fun rerunAutomationFromCard(automationId: String) {
+        try {
+            postJsonRaw("/local/automations/${encodeSegment(automationId)}/rerun", JsonObject(emptyMap()))
+        } catch (e: HostHttpException) {
+            if (e.statusCode == 404 || e.statusCode == 501) {
+                rpcUnit("AutomationsService/RerunFromCard", buildJsonObject {
+                    put("automationId", automationId)
+                })
+            } else {
+                throw e
+            }
+        }
+    }
+
+    suspend fun getActivityInbox(
+        status: String? = null,
+        agentId: String? = null,
+        limit: Int = 50
+    ): ActivityInboxResponse {
+        val safeLimit = limit.coerceIn(1, 200)
+        val params = buildList {
+            add("limit=$safeLimit")
+            if (!status.isNullOrBlank()) add("status=${encodeSegment(status.trim())}")
+            if (!agentId.isNullOrBlank()) add("agentId=${encodeSegment(agentId.trim())}")
+        }.joinToString("&")
+        return try {
+            getJson("/local/activity-inbox?$params")
+        } catch (e: HostHttpException) {
+            if (e.statusCode == 404 || e.statusCode == 501) {
+                rpc("listActivityInbox", buildJsonObject {
+                    put("limit", safeLimit)
+                    if (!status.isNullOrBlank()) put("status", status.trim())
+                    if (!agentId.isNullOrBlank()) put("agentId", agentId.trim())
+                })
+            } else {
+                throw e
+            }
+        }
+    }
+
+    suspend fun markAllActivityInboxRead() {
+        try {
+            postJsonRaw("/local/activity-inbox/read-all", JsonObject(emptyMap()))
+        } catch (e: HostHttpException) {
+            if (e.statusCode == 404 || e.statusCode == 501) {
+                rpcUnit("markActivityRead", JsonObject(emptyMap()))
+            } else {
+                throw e
+            }
+        }
+    }
+
+    suspend fun setActivityInboxState(
+        itemId: String,
+        state: String,
+        resolution: String? = null
+    ) {
+        val body = buildJsonObject {
+            put("state", state)
+            if (!resolution.isNullOrBlank()) put("resolution", resolution)
+        }
+        try {
+            postJsonRaw("/local/activity-inbox/${encodeSegment(itemId)}/state", body)
+        } catch (e: HostHttpException) {
+            if (e.statusCode == 404 || e.statusCode == 501) {
+                when (state) {
+                    "resolved" -> rpcUnit("resolveActivityItem", buildJsonObject {
+                        put("id", itemId)
+                        if (!resolution.isNullOrBlank()) put("resolution", resolution)
+                    })
+                    "read" -> rpcUnit("markActivityRead", buildJsonObject {
+                        put("id", itemId)
+                    })
+                    else -> throw e
+                }
+            } else {
+                throw e
+            }
+        }
+    }
+
     suspend fun createLocalAutomation(
         agentId: String,
         name: String,

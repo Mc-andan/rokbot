@@ -660,6 +660,14 @@ private struct ChatContentView: View {
                             chatHeader(palette: p)
                         }
 
+                        if let nudge = session.activeVoiceCallNudge,
+                           !(session.voiceCall.isCallActive && (session.voiceCallAgentId == nudge.agentId || session.voiceCall.activeAgentId == nudge.agentId || (nudge.callId != nil && session.voiceCall.activeCallId == nudge.callId))) {
+                            voiceCallNudgeBanner(nudge, palette: p)
+                                .padding(.horizontal, 14)
+                                .padding(.top, 4)
+                                .transition(.move(edge: .top).combined(with: .opacity))
+                        }
+
                         if showFindBar {
                             ChatFindBar(
                                 query: $findQuery,
@@ -2675,6 +2683,77 @@ private struct ChatContentView: View {
     }
 
     @ViewBuilder
+    private func voiceCallNudgeBanner(_ nudge: VoiceCallNudge, palette p: RokBotPalette) -> some View {
+        let targetName = session.home.agent(for: nudge.agentId)?.name ?? nudge.agentId
+        let bannerText = (nudge.label?.isEmpty == false)
+            ? nudge.label!
+            : L10n.t("加入与 \(targetName) 的语音通话", "Join Voice Call with \(targetName)")
+
+        HStack(spacing: 10) {
+            Image(systemName: "phone.wave.2.fill")
+                .font(.system(size: 13.5, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 28, height: 28)
+                .background(p.blueAccent)
+                .clipShape(Circle())
+
+            VStack(alignment: .leading, spacing: 1) {
+                Text(bannerText)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(p.textPrimary)
+                    .lineLimit(1)
+                if let reason = nudge.reason, !reason.isEmpty {
+                    Text(reason)
+                        .font(.system(size: 11))
+                        .foregroundStyle(p.textSecondary)
+                        .lineLimit(1)
+                }
+            }
+
+            Spacer(minLength: 4)
+
+            Button {
+                RokBotHaptics.confirm()
+                withAnimation(.spring(response: 0.32, dampingFraction: 0.82)) {
+                    session.joinVoiceCallFromNudge(nudge)
+                }
+            } label: {
+                Text(L10n.t("加入语音通话", "Join Voice Call"))
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 6)
+                    .background(p.blueAccent)
+                    .clipShape(Capsule())
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                RokBotHaptics.tick()
+                withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) {
+                    session.dismissVoiceCallNudge()
+                }
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(p.textMuted)
+                    .frame(width: 24, height: 24)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(L10n.t("忽略提示", "Dismiss"))
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .stroke(p.blueAccent.opacity(0.32), lineWidth: 1)
+        )
+        .shadow(color: Color.black.opacity(0.10), radius: 8, y: 3)
+        .animation(.spring(response: 0.34, dampingFraction: 0.82), value: session.activeVoiceCallNudge?.id)
+    }
+
+    @ViewBuilder
     private func quickModelComposerStrip(palette p: RokBotPalette, accent: Color) -> some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 6) {
@@ -2733,13 +2812,24 @@ private struct ChatContentView: View {
                             }
 
                             if let profile, profile.authType == "oauth" || profile.authType == "api-key" {
-                                Text(profile.authBadgeLabel)
+                                Text(profile.oauthDisplayBadge)
                                     .font(.system(size: 9.5, weight: .bold))
-                                    .foregroundStyle(profile.authType == "oauth" ? p.success : p.blueAccent)
+                                    .foregroundStyle(profile.isOAuthExpiredOrError ? Color.orange : (profile.authType == "oauth" ? p.success : p.blueAccent))
                                     .padding(.horizontal, 5)
                                     .padding(.vertical, 1.5)
-                                    .background((profile.authType == "oauth" ? p.success : p.blueAccent).opacity(0.12))
+                                    .background((profile.isOAuthExpiredOrError ? Color.orange : (profile.authType == "oauth" ? p.success : p.blueAccent)).opacity(0.12))
                                     .clipShape(Capsule())
+                                    .lineLimit(1)
+
+                                if profile.isOAuthExpiredOrError {
+                                    Text(L10n.t("已过期", "Expired"))
+                                        .font(.system(size: 9.5, weight: .bold))
+                                        .foregroundStyle(p.danger)
+                                        .padding(.horizontal, 5)
+                                        .padding(.vertical, 1.5)
+                                        .background(p.danger.opacity(0.14))
+                                        .clipShape(Capsule())
+                                }
                             }
 
                             Image(systemName: "chevron.up.chevron.down")
@@ -10215,13 +10305,24 @@ private struct QuickModelSwitcherSheet: View {
                                     .font(.system(size: 15, weight: .semibold))
                                     .foregroundStyle(p.textPrimary)
                                 if activeProfile.authType == "oauth" || activeProfile.authType == "api-key" {
-                                    Text(activeProfile.authBadgeLabel)
+                                    Text(activeProfile.oauthDisplayBadge)
                                         .font(.system(size: 10, weight: .bold))
-                                        .foregroundStyle(activeProfile.authType == "oauth" ? p.success : p.blueAccent)
+                                        .foregroundStyle(activeProfile.isOAuthExpiredOrError ? Color.orange : (activeProfile.authType == "oauth" ? p.success : p.blueAccent))
                                         .padding(.horizontal, 6)
                                         .padding(.vertical, 2)
-                                        .background((activeProfile.authType == "oauth" ? p.success : p.blueAccent).opacity(0.14))
+                                        .background((activeProfile.isOAuthExpiredOrError ? Color.orange : (activeProfile.authType == "oauth" ? p.success : p.blueAccent)).opacity(0.14))
                                         .clipShape(Capsule())
+                                        .lineLimit(1)
+
+                                    if activeProfile.isOAuthExpiredOrError {
+                                        Text(L10n.t("已过期", "Expired"))
+                                            .font(.system(size: 10, weight: .bold))
+                                            .foregroundStyle(p.danger)
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 2)
+                                            .background(p.danger.opacity(0.14))
+                                            .clipShape(Capsule())
+                                    }
                                 }
                                 Spacer()
                                 Text(effective.isCustom ? L10n.t("助手专属", "Custom") : L10n.t("继承默认", "Inherited"))
@@ -10336,13 +10437,24 @@ private struct QuickModelSwitcherSheet: View {
                                                     .font(.system(size: 14.5, weight: .medium))
                                                     .foregroundStyle(p.textPrimary)
                                                 if prof.authType == "oauth" || prof.authType == "api-key" {
-                                                    Text(prof.authBadgeLabel)
+                                                    Text(prof.oauthDisplayBadge)
                                                         .font(.system(size: 9.5, weight: .bold))
-                                                        .foregroundStyle(prof.authType == "oauth" ? p.success : p.blueAccent)
+                                                        .foregroundStyle(prof.isOAuthExpiredOrError ? Color.orange : (prof.authType == "oauth" ? p.success : p.blueAccent))
                                                         .padding(.horizontal, 5)
                                                         .padding(.vertical, 1.5)
-                                                        .background((prof.authType == "oauth" ? p.success : p.blueAccent).opacity(0.12))
+                                                        .background((prof.isOAuthExpiredOrError ? Color.orange : (prof.authType == "oauth" ? p.success : p.blueAccent)).opacity(0.12))
                                                         .clipShape(Capsule())
+                                                        .lineLimit(1)
+
+                                                    if prof.isOAuthExpiredOrError {
+                                                        Text(L10n.t("已过期", "Expired"))
+                                                            .font(.system(size: 9.5, weight: .bold))
+                                                            .foregroundStyle(p.danger)
+                                                            .padding(.horizontal, 5)
+                                                            .padding(.vertical, 1.5)
+                                                            .background(p.danger.opacity(0.14))
+                                                            .clipShape(Capsule())
+                                                    }
                                                 }
                                             }
                                             Text(prof.model)

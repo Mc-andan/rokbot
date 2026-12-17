@@ -365,6 +365,8 @@ fun PairingScreen(
 
                 Spacer(Modifier.height(10.dp))
 
+                var showHostSessionInfoSheet by remember { mutableStateOf(false) }
+
                 if (state.isPaired && !showPairingForm) {
                     ConnectedDiagnosticsCard(
                         context = context,
@@ -384,9 +386,18 @@ fun PairingScreen(
                             errorMessage = null
                             showPairingForm = true
                         },
-                        onOpenFullDiagnostics = { NativeActivityLauncher.launchPairing(context, fromModal = true) },
+                        onOpenFullDiagnostics = { showHostSessionInfoSheet = true },
                         onUnpair = { showUnpairConfirm = true }
                     )
+                    if (showHostSessionInfoSheet) {
+                        HostSessionInfoSheet(
+                            context = context,
+                            repository = repository,
+                            gatewayUrl = Storage.getGatewayUrl(context).orEmpty(),
+                            routeLabel = state.routeLabel,
+                            onDismiss = { showHostSessionInfoSheet = false }
+                        )
+                    }
                 } else {
                     // Flagship Glass Card
                     Surface(
@@ -1107,13 +1118,14 @@ private fun ConnectedDiagnosticsCard(
         )
         InsetDivider()
         InsetNavRow(
-            title = tr("网络诊断与测速", "Diagnostics & Speed Test"),
-            leadingIcon = Icons.Rounded.Speed,
+            title = tr("Host 会话信息", "Host Session Info"),
+            subtitle = tr("查看节点路线、设备标识与登录状态", "Inspect Host route, device ID & session state"),
+            leadingIcon = Icons.Rounded.Info,
             onClick = onOpenFullDiagnostics
         )
         InsetDivider()
         InsetNavRow(
-            title = tr("编辑 Host 连接", "Edit Host Connection"),
+            title = tr("切换或重新登录 Host", "Host Sign-In Settings"),
             leadingIcon = Icons.Rounded.Edit,
             onClick = onEditConnection
         )
@@ -1124,6 +1136,107 @@ private fun ConnectedDiagnosticsCard(
             titleColor = colors.danger,
             trailingIcon = null,
             onClick = onUnpair
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun HostSessionInfoSheet(
+    context: Context,
+    repository: ChatRepository,
+    gatewayUrl: String,
+    routeLabel: String?,
+    onDismiss: () -> Unit
+) {
+    val colors = RokBotPalette
+    val haptics = rememberRokBotHaptics()
+    val hostName = remember { HostProfile.hostName(context).orEmpty().ifBlank { "RokBot Host" } }
+    val username = remember { Storage.getAccountUsername(context).orEmpty() }
+    val displayName = remember {
+        HostProfile.displayName(context)?.takeIf { it.isNotBlank() }
+            ?: Storage.getAccountDisplayName(context)?.takeIf { it.isNotBlank() }
+            ?: username
+    }
+    val role = remember { Storage.getAccountRole(context).orEmpty() }
+    val deviceId = remember { Storage.getDeviceId(context).orEmpty() }
+    val activeRoute = routeLabel?.uppercase()?.takeIf { it.isNotBlank() } ?: "DIRECT"
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = colors.bgHeader,
+        shape = RoundedCornerShape(topStart = RokBotRadius.sheet, topEnd = RokBotRadius.sheet)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = tr("Host 会话信息", "Host Session Info"),
+                color = colors.textPrimary,
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Bold
+            )
+            InsetGroup {
+                InsetInfoRow(label = tr("Host 名称", "Host Name"), value = hostName)
+                InsetDivider()
+                InsetInfoRow(label = tr("Host 地址", "Host URL"), value = gatewayUrl.ifBlank { "-" })
+                InsetDivider()
+                InsetInfoRow(label = tr("连接通道", "Route"), value = activeRoute)
+                if (username.isNotBlank() || displayName.isNotBlank()) {
+                    InsetDivider()
+                    InsetInfoRow(
+                        label = tr("账号", "Account"),
+                        value = listOfNotNull(
+                            displayName.takeIf { it.isNotBlank() },
+                            username.takeIf { it.isNotBlank() }?.let { "@$it" },
+                            role.takeIf { it.isNotBlank() }
+                        ).joinToString(" · ")
+                    )
+                }
+                if (deviceId.isNotBlank()) {
+                    InsetDivider()
+                    InsetInfoRow(label = tr("设备 ID", "Device ID"), value = deviceId)
+                }
+            }
+            Button(
+                onClick = {
+                    haptics.tick()
+                    repository.reconnectNow()
+                    onDismiss()
+                },
+                shape = RoundedCornerShape(RokBotRadius.pill),
+                colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.accentText),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(tr("刷新会话流", "Refresh Event Stream"))
+            }
+            Spacer(Modifier.height(10.dp))
+        }
+    }
+}
+
+@Composable
+private fun InsetInfoRow(label: String, value: String) {
+    val colors = RokBotPalette
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(label, color = colors.textSecondary, fontSize = 13.sp, modifier = Modifier.width(104.dp))
+        Text(
+            text = value,
+            color = colors.textPrimary,
+            fontSize = 13.5.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
         )
     }
 }

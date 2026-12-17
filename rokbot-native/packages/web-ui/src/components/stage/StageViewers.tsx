@@ -140,10 +140,33 @@ export function buildLineDiffRows(oldText: string, newText: string, unifiedText?
   return rows;
 }
 
-function sanitizeSvgMarkup(svg: string): string {
-  return svg
-    .replace(/<script[\s\S]*?>[\s\S]*?<\/script>/gi, '')
-    .replace(/\son[a-z]+\s*=\s*(['"]).*?\1/gi, '');
+const STAGE_SANDBOX_CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:;";
+
+function stripDangerousMarkup(markup: string): string {
+  return markup
+    .replace(/<script\b[\s\S]*?>[\s\S]*?<\/script>/gi, '')
+    .replace(/<foreignObject\b[\s\S]*?>[\s\S]*?<\/foreignObject>/gi, '')
+    .replace(/<\/?(?:script|iframe|object|embed|foreignObject)\b[^>]*>/gi, '')
+    .replace(/(?:^|[\s/])on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, ' ')
+    .replace(
+      /(\s(?:href|xlink:href|src|action|formaction)\s*=\s*)(?:"\s*(?:javascript|vbscript):[^"]*"|'\s*(?:javascript|vbscript):[^']*'|(?:javascript|vbscript):[^\s>]+)/gi,
+      '$1"#"',
+    );
+}
+
+function buildSandboxedHtmlSrcDoc(rawHtml: string): string {
+  const safeHtml = stripDangerousMarkup(rawHtml);
+  const cspTag = `<meta http-equiv="Content-Security-Policy" content="${STAGE_SANDBOX_CSP}">`;
+  if (/<head[\s>]/i.test(safeHtml)) {
+    return safeHtml.replace(/<head([^>]*)>/i, `<head$1>${cspTag}`);
+  }
+  return `<!doctype html><html><head><meta charset="utf-8">${cspTag}</head><body style="margin:0;padding:16px;font-family:system-ui,-apple-system,sans-serif;">${safeHtml}</body></html>`;
+}
+
+function buildSandboxedSvgSrcDoc(rawSvg: string): string {
+  const safeSvg = stripDangerousMarkup(rawSvg);
+  const cspTag = `<meta http-equiv="Content-Security-Policy" content="${STAGE_SANDBOX_CSP}">`;
+  return `<!doctype html><html><head><meta charset="utf-8">${cspTag}</head><body style="margin:0;display:flex;align-items:center;justify-content:center;min-height:100vh;background:transparent;">${safeSvg}</body></html>`;
 }
 
 export const StageViewerPane: React.FC<{
@@ -400,6 +423,14 @@ export const StageViewerPane: React.FC<{
               <pre className="p-3 text-[12px] font-mono whitespace-pre-wrap break-all max-h-[420px] overflow-auto">
                 {item.content ?? item.url ?? ''}
               </pre>
+            ) : item.language === 'html' ? (
+              <iframe
+                data-testid="stage-html-sandbox-iframe"
+                title={item.title}
+                sandbox=""
+                srcDoc={buildSandboxedHtmlSrcDoc(item.content ?? '')}
+                className="w-full h-[420px] border-0 bg-white"
+              />
             ) : (
               <iframe
                 title={item.title}
@@ -424,13 +455,16 @@ export const StageViewerPane: React.FC<{
         )}
 
         {item.kind === 'svg' && (
-          <div data-testid="stage-svg-viewer" className="rounded-[12px] border border-[var(--rok-border-subtle)] bg-[var(--rok-bg-card)] p-4">
+          <div data-testid="stage-svg-viewer" className="rounded-[12px] border border-[var(--rok-border-subtle)] bg-[var(--rok-bg-card)] overflow-hidden">
             {showSource ? (
-              <pre className="text-[12px] font-mono whitespace-pre-wrap break-all">{item.content ?? ''}</pre>
+              <pre className="p-4 text-[12px] font-mono whitespace-pre-wrap break-all">{item.content ?? ''}</pre>
             ) : (
-              <div
-                className="flex items-center justify-center max-w-full overflow-auto"
-                dangerouslySetInnerHTML={{ __html: sanitizeSvgMarkup(item.content ?? '') }}
+              <iframe
+                data-testid="stage-svg-sandbox-iframe"
+                title={item.title}
+                sandbox=""
+                srcDoc={buildSandboxedSvgSrcDoc(item.content ?? '')}
+                className="w-full h-[360px] border-0 bg-transparent"
               />
             )}
           </div>

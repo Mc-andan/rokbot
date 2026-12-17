@@ -7,11 +7,13 @@ import { useSessionStore } from '@/stores/session-store';
 import { useUiStore } from '@/stores/ui-store';
 import { api } from '@/transport';
 import { getDesktopBridge } from '@/transport/desktop-bridge';
+import { QuickModelSwitcher } from '@/components/chat/QuickModelSwitcher';
 
 export const SpotlightShell: React.FC = () => {
   const lang = useSessionStore((s) => s.lang);
   const hostSettings = useSessionStore((s) => s.hostSettings);
   const refreshHostContext = useSessionStore((s) => s.refreshHostContext);
+  const loadModelSummary = useSessionStore((s) => s.loadModelSummary);
   const agents = useRosterStore((s) => s.agents);
   const loadAgents = useRosterStore((s) => s.loadAgents);
   const pushToast = useUiStore((s) => s.pushToast);
@@ -21,8 +23,10 @@ export const SpotlightShell: React.FC = () => {
   const [sending, setSending] = useState(false);
 
   useEffect(() => {
-    void Promise.all([refreshHostContext(), loadAgents()]);
-  }, [refreshHostContext, loadAgents]);
+    void Promise.all([refreshHostContext(), loadAgents(), loadModelSummary()]);
+  }, [refreshHostContext, loadAgents, loadModelSummary]);
+
+  const selectedAgent = agents.find((a) => a.id === targetAgentId) ?? null;
 
   useEffect(() => {
     if (targetAgentId) return;
@@ -87,7 +91,7 @@ export const SpotlightShell: React.FC = () => {
               data-testid="spotlight-agent-select"
               value={targetAgentId}
               onChange={(e) => setTargetAgentId(e.target.value)}
-              className="h-7 px-2.5 rounded-full bg-[var(--rok-bg-surface-2)] text-[12px] font-medium outline-none max-w-[200px]"
+              className="h-7 px-2.5 rounded-full bg-[var(--rok-bg-surface-2)] text-[12px] font-medium outline-none max-w-[160px]"
             >
               {agents
                 .filter((a) => !a.isHiddenFromSidebar)
@@ -97,6 +101,9 @@ export const SpotlightShell: React.FC = () => {
                   </option>
                 ))}
             </select>
+            {selectedAgent && (
+              <QuickModelSwitcher agent={selectedAgent} popoverDirection="down" compact />
+            )}
           </div>
           <button
             type="button"

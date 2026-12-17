@@ -2260,14 +2260,15 @@ export class HostDatabase {
     };
   }
 
-  listActivityInbox(userId: string, opts: { status?: string; agentId?: string; limit?: number } = {}) {
+  listActivityInbox(userId: string, opts: { status?: string; unreadOnly?: boolean; agentId?: string; limit?: number } = {}) {
     const cap = Math.max(1, Math.min(200, opts.limit ?? 50));
     const where: string[] = ['user_id = ?'];
     const params: unknown[] = [userId];
-    if (opts.status === 'unread' || opts.status === 'read' || opts.status === 'resolved') {
+    const effectiveStatus = opts.status ?? (opts.unreadOnly === true ? 'unread' : undefined);
+    if (effectiveStatus === 'unread' || effectiveStatus === 'read' || effectiveStatus === 'resolved') {
       where.push('status = ?');
-      params.push(opts.status);
-    } else if (opts.status === 'unresolved') {
+      params.push(effectiveStatus);
+    } else if (effectiveStatus === 'unresolved') {
       where.push("status != 'resolved'");
     }
     if (opts.agentId) {
@@ -2317,6 +2318,55 @@ export class HostDatabase {
       .prepare("UPDATE activity_inbox SET status = 'resolved', read_at_ms = COALESCE(read_at_ms, ?), resolved_at_ms = ?, payload_json = ?, updated_at_ms = ? WHERE id = ? AND user_id = ?")
       .run(now, now, JSON.stringify(payload), now, itemId, userId);
     return true;
+  }
+
+  setActivityItemState(
+    userId: string,
+    itemId: string,
+    state: 'unread' | 'read' | 'resolved',
+    resolution?: string,
+  ) {
+    const now = Date.now();
+    const row = this.db
+      .prepare('SELECT * FROM activity_inbox WHERE id = ? AND user_id = ?')
+      .get(itemId, userId) as Record<string, unknown> | undefined;
+    if (!row) return null;
+    const payload = safeJsonParse<Record<string, unknown>>(String(row.payload_json ?? '{}'), {});
+    if (resolution !== undefined && resolution.trim()) {
+      payload.resolution = resolution.trim().slice(0, 500);
+    }
+    const readAtMs =
+      state === 'unread'
+        ? null
+        : row.read_at_ms !== null && row.read_at_ms !== undefined
+          ? Number(row.read_at_ms)
+          : now;
+    const resolvedAtMs = state === 'resolved' ? now : null;
+    this.db
+      .prepare(
+        `UPDATE activity_inbox
+         SET status = ?, read_at_ms = ?, resolved_at_ms = ?, payload_json = ?, updated_at_ms = ?
+         WHERE id = ? AND user_id = ?`,
+      )
+      .run(state, readAtMs, resolvedAtMs, JSON.stringify(payload), now, itemId, userId);
+    const updated = this.db
+      .prepare('SELECT * FROM activity_inbox WHERE id = ? AND user_id = ?')
+      .get(itemId, userId) as Record<string, unknown> | undefined;
+    if (!updated) return null;
+    return {
+      id: String(updated.id),
+      userId: String(updated.user_id),
+      agentId: updated.agent_id ? String(updated.agent_id) : null,
+      kind: String(updated.kind),
+      title: String(updated.title),
+      body: String(updated.body ?? ''),
+      status: String(updated.status),
+      payload: safeJsonParse<Record<string, unknown>>(String(updated.payload_json ?? '{}'), {}),
+      readAtMs: updated.read_at_ms !== null && updated.read_at_ms !== undefined ? Number(updated.read_at_ms) : null,
+      resolvedAtMs: updated.resolved_at_ms !== null && updated.resolved_at_ms !== undefined ? Number(updated.resolved_at_ms) : null,
+      createdAtMs: Number(updated.created_at_ms),
+      updatedAtMs: Number(updated.updated_at_ms),
+    };
   }
 
   recordSecurityAudit(entry: {

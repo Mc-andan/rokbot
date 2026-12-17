@@ -4,12 +4,157 @@ import type { DesktopMenuCommand } from '../shared/desktop-bridge.js';
 
 export type TrayStatus = 'connected' | 'updating' | 'attention';
 
+export interface TrayAttentionBot {
+  id: string;
+  name: string;
+  label: string;
+}
+
 export interface TrayStateSnapshot {
   status: TrayStatus;
   detail?: string;
   updateAvailable?: boolean;
   updateReadyToInstall?: boolean;
   badgeCount?: number;
+  attentionBots?: TrayAttentionBot[];
+}
+
+export interface TrackedTrayAgent {
+  id: string;
+  name: string;
+  hasUnread?: boolean;
+  unreadCount?: number;
+  pendingApproval?: boolean;
+  pendingAction?: unknown;
+  awaitingUserResponse?: boolean;
+  isHiddenFromSidebar?: boolean;
+  updatedAt?: string | number;
+  updatedAtMs?: number;
+}
+
+export function toTrackedTrayAgent(raw: unknown): TrackedTrayAgent | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  if (typeof obj.id !== 'string' || !obj.id) return null;
+  const updatedAtMs =
+    typeof obj.updatedAtMs === 'number'
+      ? obj.updatedAtMs
+      : typeof obj.updatedAt === 'number' || typeof obj.updatedAt === 'string'
+        ? obj.updatedAt
+        : undefined;
+  return {
+    id: obj.id,
+    name: typeof obj.name === 'string' && obj.name ? obj.name : obj.id,
+    hasUnread: Boolean(obj.hasUnread),
+    unreadCount: typeof obj.unreadCount === 'number' ? obj.unreadCount : 0,
+    pendingApproval: Boolean(obj.pendingAction || obj.awaitingUserResponse || obj.pendingApproval),
+    isHiddenFromSidebar: Boolean(obj.isHiddenFromSidebar),
+    updatedAt: updatedAtMs,
+  };
+}
+
+export function deriveTrayAttentionBots(
+  agents: Iterable<TrackedTrayAgent>,
+  max = 3,
+): TrayAttentionBot[] {
+  const candidates: Array<{
+    bot: TrayAttentionBot;
+    pending: number;
+    unread: number;
+    updatedMs: number;
+  }> = [];
+  for (const a of agents) {
+    if (!a || !a.id || a.isHiddenFromSidebar) continue;
+    const pending = a.pendingApproval || a.pendingAction || a.awaitingUserResponse ? 1 : 0;
+    const unread = typeof a.unreadCount === 'number' && a.unreadCount > 0 ? Math.floor(a.unreadCount) : a.hasUnread ? 1 : 0;
+    if (!pending && unread <= 0) continue;
+    const rawUpdated = a.updatedAtMs !== undefined ? a.updatedAtMs : a.updatedAt;
+    const updatedMs =
+      typeof rawUpdated === 'number'
+        ? rawUpdated
+        : typeof rawUpdated === 'string'
+          ? Date.parse(rawUpdated) || 0
+          : 0;
+    const label = pending
+      ? 'Approval'
+      : unread > 1
+        ? `${unread} unread`
+        : 'Unread';
+    candidates.push({
+      bot: { id: a.id, name: a.name || a.id, label },
+      pending,
+      unread,
+      updatedMs,
+    });
+  }
+  candidates.sort((x, y) => {
+    if (y.pending !== x.pending) return y.pending - x.pending;
+    if (y.unread !== x.unread) return y.unread - x.unread;
+    return y.updatedMs - x.updatedMs;
+  });
+  return candidates.slice(0, Math.max(0, max)).map((c) => c.bot);
+}
+
+export class TrayBadgeCoordinator {
+  private rendererCount: number | null = null;
+  private sseAgentCount = 0;
+  private sseActivityCount = 0;
+  private sseNotifCount = 0;
+  private lastSource: 'renderer' | 'sse' | null = null;
+
+  private static normalize(n: number): number {
+    return Number.isFinite(n) ? Math.max(0, Math.floor(n)) : 0;
+  }
+
+  setFromRenderer(count: number): number {
+    const safe = TrayBadgeCoordinator.normalize(count);
+    this.rendererCount = safe;
+    this.lastSource = 'renderer';
+    this.sseAgentCount = Math.min(this.sseAgentCount, safe);
+    this.sseActivityCount = Math.min(this.sseActivityCount, safe);
+    this.sseNotifCount = Math.min(this.sseNotifCount, safe);
+    return this.getEffectiveBadgeCount();
+  }
+
+  setFromSseAgents(attentionCount: number): number {
+    this.sseAgentCount = TrayBadgeCoordinator.normalize(attentionCount);
+    this.lastSource = 'sse';
+    return this.getEffectiveBadgeCount();
+  }
+
+  setFromSseActivity(unreadCount: number): number {
+    this.sseActivityCount = TrayBadgeCoordinator.normalize(unreadCount);
+    this.lastSource = 'sse';
+    return this.getEffectiveBadgeCount();
+  }
+
+  bumpFromSseNotification(): number {
+    this.sseNotifCount += 1;
+    this.lastSource = 'sse';
+    return this.getEffectiveBadgeCount();
+  }
+
+  clearFromSseNotificationsRead(): number {
+    this.sseNotifCount = 0;
+    this.lastSource = 'sse';
+    return this.getEffectiveBadgeCount();
+  }
+
+  reset(): number {
+    this.rendererCount = null;
+    this.sseAgentCount = 0;
+    this.sseActivityCount = 0;
+    this.sseNotifCount = 0;
+    this.lastSource = null;
+    return 0;
+  }
+
+  getEffectiveBadgeCount(): number {
+    const sseTotal = Math.max(this.sseAgentCount, this.sseActivityCount, this.sseNotifCount);
+    if (this.rendererCount === null) return sseTotal;
+    if (this.lastSource === 'renderer') return this.rendererCount;
+    return Math.max(this.rendererCount, sseTotal);
+  }
 }
 
 export interface TrayAndMenuDeps {
@@ -20,6 +165,7 @@ export interface TrayAndMenuDeps {
   onToggleSpotlight?: () => void;
   onCheckForUpdates?: () => void;
   onMenuCommand: (cmd: DesktopMenuCommand) => void;
+  onOpenAgent?: (agentId: string) => void;
   onOpenHostAdmin?: () => void;
   onCuaEmergencyStop?: () => void;
   onQuit: () => void;
@@ -61,6 +207,7 @@ export function buildTrayMenuTemplate(
     | 'onToggleSpotlight'
     | 'onCheckForUpdates'
     | 'onMenuCommand'
+    | 'onOpenAgent'
     | 'onOpenHostAdmin'
     | 'onCuaEmergencyStop'
     | 'onQuit'
@@ -71,10 +218,24 @@ export function buildTrayMenuTemplate(
     : state.updateAvailable
       ? 'Download Available Update…'
       : 'Check for Updates…';
+  const attentionBots = (state.attentionBots ?? []).slice(0, 3);
 
   return [
     { label: formatTrayStatusLabel(state), enabled: false },
     { type: 'separator' },
+    ...(attentionBots.length > 0
+      ? [
+          { label: 'Needs Attention', enabled: false } as MenuItemConstructorOptions,
+          ...attentionBots.map((bot) => ({
+            label: bot.label ? `${bot.name} — ${bot.label}` : bot.name,
+            click: () => {
+              deps.onShowWindow();
+              deps.onOpenAgent?.(bot.id);
+            },
+          })),
+          { type: 'separator' as const },
+        ]
+      : []),
     { label: 'Show Main Window', click: () => deps.onShowWindow() },
     {
       label: 'Spotlight',

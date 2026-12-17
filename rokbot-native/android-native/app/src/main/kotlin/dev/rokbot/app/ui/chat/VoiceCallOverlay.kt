@@ -468,6 +468,8 @@ private val CURATED_TTS_VOICES = listOf(
 class VoiceCallSessionController {
     var activeAgent by mutableStateOf<AgentSummary?>(null)
         private set
+    var activeCallId by mutableStateOf<String?>(null)
+        private set
     var allAgents by mutableStateOf<List<AgentSummary>>(emptyList())
         private set
     var gatewayUrl by mutableStateOf<String?>(null)
@@ -498,23 +500,31 @@ class VoiceCallSessionController {
     fun isCallActiveFor(agentId: String): Boolean =
         activeAgent?.id == agentId && phase != VoiceCallPhase.ENDING
 
-    fun updateTransferredAgent(target: AgentSummary) {
+    fun updateTransferredAgent(target: AgentSummary, newCallId: String? = null) {
         activeAgent = target
+        if (!newCallId.isNullOrBlank()) {
+            activeCallId = newCallId
+        }
     }
 
     fun startOrExpandCall(
         agent: AgentSummary,
         agents: List<AgentSummary>,
-        gateway: String?
+        gateway: String?,
+        callId: String? = null
     ) {
         allAgents = agents
         gatewayUrl = gateway
         val current = activeAgent
         if (current != null && current.id == agent.id && phase != VoiceCallPhase.ENDING) {
+            if (activeCallId.isNullOrBlank()) {
+                activeCallId = callId?.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString()
+            }
             isSheetVisible = true
             return
         }
         activeAgent = agent
+        activeCallId = callId?.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString()
         phase = VoiceCallPhase.CONNECTING
         activity = VoiceCallActivity.QUIET
         elapsedSec = 0
@@ -557,6 +567,7 @@ class VoiceCallSessionController {
 
     fun clearSession() {
         activeAgent = null
+        activeCallId = null
         isSheetVisible = false
         turnSender = null
         hangupTrigger = null
@@ -1023,7 +1034,9 @@ private fun VoiceCallSessionContent(
         mutableFloatStateOf((savedPref?.speed ?: 1.0f).coerceIn(0.5f, 2.0f))
     }
 
-    val callId = remember(controller.sessionKey) { UUID.randomUUID().toString() }
+    val callId = remember(controller.sessionKey) {
+        controller.activeCallId?.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString()
+    }
     val callStartedAtMs = remember(controller.sessionKey) { System.currentTimeMillis() }
     var currentAgent by remember(controller.sessionKey) { mutableStateOf(agent) }
     var showTransferSheet by remember { mutableStateOf(false) }

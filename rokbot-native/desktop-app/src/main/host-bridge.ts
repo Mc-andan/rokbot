@@ -34,6 +34,7 @@ export interface HostBridgeOptions {
   onConnectionChange?: (state: HostConnectionState) => void;
   onEvent?: (stream: 'events' | 'notifications', event: HostEvent) => void;
   onAuthInvalid?: (accountId: string) => void;
+  requiredEventChannels?: string[];
 }
 
 export function normalizeGatewayUrl(raw: string): string {
@@ -343,6 +344,7 @@ export class HostBridge {
   private readonly onConnectionChange?: (state: HostConnectionState) => void;
   private readonly onEvent?: (stream: 'events' | 'notifications', event: HostEvent) => void;
   private readonly onAuthInvalid?: (accountId: string) => void;
+  private readonly requiredEventChannels: string[];
   private readonly streams = new Map<'events' | 'notifications', ManagedSseStream>();
   private readonly streamStates = new Map<'events' | 'notifications', HostConnectionState>();
   private readonly inflightRequests = new Map<string, AbortController>();
@@ -360,6 +362,9 @@ export class HostBridge {
     this.onConnectionChange = options.onConnectionChange;
     this.onEvent = options.onEvent;
     this.onAuthInvalid = options.onAuthInvalid;
+    this.requiredEventChannels = Array.isArray(options.requiredEventChannels)
+      ? options.requiredEventChannels.filter(Boolean)
+      : [];
   }
 
   setForeground(focused: boolean): void {
@@ -769,9 +774,12 @@ export class HostBridge {
   }
 
   ensureStream(stream: 'events' | 'notifications', channels?: string[]): void {
-    if (stream === 'events' && Array.isArray(channels)) {
+    if (stream === 'events' && Array.isArray(channels) && channels.length > 0) {
       for (const ch of channels) {
         if (ch) this.subscribedChannels.add(ch);
+      }
+      for (const reqCh of this.requiredEventChannels) {
+        this.subscribedChannels.add(reqCh);
       }
     }
     let existing = this.streams.get(stream);

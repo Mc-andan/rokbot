@@ -396,6 +396,14 @@ struct MarkdownRenderer: View {
                 activeFindOccurrence: activeFindOccurrence
             )
 
+        case .mermaid(_, let source, let diagram):
+            MermaidDiagramCard(
+                source: source,
+                diagram: diagram,
+                accentColor: accentColor,
+                palette: p
+            )
+
         case .math(_, let expression, let isUnclosed):
             MathDisplayCard(
                 expression: expression,
@@ -781,6 +789,7 @@ struct StandaloneMarkdownTableCard: View {
     @State private var viewportWidth: CGFloat = 0
     @State private var contentMetrics = TableScrollMetricsKey.Metrics()
     @State private var copiedTable = false
+    @State private var copiedCSV = false
     @State private var showFullscreenReader = false
 
     private var canScrollHorizontally: Bool {
@@ -807,9 +816,13 @@ struct StandaloneMarkdownTableCard: View {
         return ([headerLine, sepLine] + bodyLines).joined(separator: "\n")
     }
 
+    private var formattedCSV: String {
+        MarkdownCSVFormatter.formatCSV(headers: headers, rows: rows)
+    }
+
     var body: some View {
         VStack(spacing: 0) {
-            // Subtle utility bar: Copy table + Fullscreen table reader
+            // Subtle utility bar: Copy Markdown + Copy CSV + Fullscreen table reader
             HStack(spacing: 6) {
                 Spacer(minLength: 0)
                 Button {
@@ -834,6 +847,35 @@ struct StandaloneMarkdownTableCard: View {
                             .font(.system(size: 11, weight: .medium))
                     }
                     .foregroundStyle(copiedTable ? palette.success : palette.textSecondary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(palette.bgSurface2.opacity(0.75))
+                    .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    RokBotHaptics.tick()
+                    UIPasteboard.general.string = formattedCSV
+                    withAnimation(.spring(response: 0.24, dampingFraction: 0.72)) {
+                        copiedCSV = true
+                    }
+                    Task {
+                        try? await Task.sleep(nanoseconds: 1_500_000_000)
+                        await MainActor.run {
+                            withAnimation(.easeOut(duration: 0.2)) {
+                                copiedCSV = false
+                            }
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: copiedCSV ? "checkmark" : "tablecells")
+                            .font(.system(size: 11, weight: .semibold))
+                        Text(copiedCSV ? L10n.t("已复制 CSV", "Copied CSV") : L10n.t("复制 CSV", "Copy CSV"))
+                            .font(.system(size: 11, weight: .medium))
+                    }
+                    .foregroundStyle(copiedCSV ? palette.success : palette.textSecondary)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 4)
                     .background(palette.bgSurface2.opacity(0.75))
@@ -1162,5 +1204,363 @@ private struct MinimalCodeBlockCard: View {
         }
         .background(palette.bgCodeBlock)
         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+    }
+}
+
+// MARK: - Native SwiftUI Mermaid Diagram Card + Zoom Sheet (Track D1)
+
+private struct MermaidDiagramCard: View {
+    let source: String
+    let diagram: MermaidDiagramGraph
+    let accentColor: Color
+    let palette: RokBotPalette
+
+    @State private var copiedSource = false
+    @State private var showZoomSheet = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 8) {
+                Image(systemName: "point.3.connected.trianglepath.dotted")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(accentColor)
+                Text(diagram.kind.displayTitle)
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(palette.textSecondary)
+                if !diagram.nodes.isEmpty {
+                    Text("\(diagram.nodes.count) · \(diagram.edges.count)")
+                        .font(.system(size: 10.5, design: .monospaced))
+                        .foregroundStyle(palette.textMuted)
+                }
+                Spacer(minLength: 0)
+
+                Button {
+                    RokBotHaptics.tick()
+                    UIPasteboard.general.string = source
+                    withAnimation(.spring(response: 0.24, dampingFraction: 0.72)) {
+                        copiedSource = true
+                    }
+                    Task {
+                        try? await Task.sleep(nanoseconds: 1_500_000_000)
+                        await MainActor.run {
+                            withAnimation(.easeOut(duration: 0.2)) {
+                                copiedSource = false
+                            }
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: copiedSource ? "checkmark" : "doc.on.doc")
+                            .font(.system(size: 11, weight: .semibold))
+                        Text(copiedSource ? L10n.t("已复制", "Copied") : L10n.t("复制源码", "Copy source"))
+                            .font(.system(size: 11, weight: .medium))
+                    }
+                    .foregroundStyle(copiedSource ? palette.success : palette.textSecondary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(palette.bgSurface2.opacity(0.85))
+                    .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    RokBotHaptics.lightClick()
+                    showZoomSheet = true
+                } label: {
+                    Image(systemName: "arrow.up.left.and.arrow.down.right")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(palette.textSecondary)
+                        .frame(width: 24, height: 24)
+                        .background(palette.bgSurface2.opacity(0.85))
+                        .clipShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(L10n.t("放大查看图表", "Zoom diagram"))
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .background(palette.bgSurface2.opacity(0.55))
+
+            Divider()
+                .overlay(palette.borderSubtle)
+
+            if diagram.isRenderable {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    MermaidVectorCanvas(diagram: diagram, accentColor: accentColor, palette: palette, scale: 1.0)
+                        .padding(14)
+                }
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    RokBotHaptics.lightClick()
+                    showZoomSheet = true
+                }
+            } else {
+                Text(source)
+                    .font(.system(size: 13, design: .monospaced))
+                    .foregroundStyle(palette.textSecondary)
+                    .padding(12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .background(palette.bgCard)
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .stroke(palette.borderSubtle, lineWidth: 0.75)
+        )
+        .sheet(isPresented: $showZoomSheet) {
+            MermaidZoomSheet(source: source, diagram: diagram, accentColor: accentColor, palette: palette)
+        }
+    }
+}
+
+private struct MermaidVectorCanvas: View {
+    let diagram: MermaidDiagramGraph
+    let accentColor: Color
+    let palette: RokBotPalette
+    let scale: CGFloat
+
+    var body: some View {
+        let layout = computeLayout()
+        ZStack(alignment: .topLeading) {
+            Canvas { ctx, _ in
+                for edge in diagram.edges {
+                    guard let fromRect = layout.frames[edge.fromId],
+                          let toRect = layout.frames[edge.toId] else { continue }
+                    let start = CGPoint(x: fromRect.midX, y: diagram.direction == .leftToRight && diagram.kind == .flowchart ? fromRect.midY : fromRect.maxY)
+                    let end = CGPoint(x: toRect.midX, y: diagram.direction == .leftToRight && diagram.kind == .flowchart ? toRect.midY : toRect.minY)
+                    let p0: CGPoint
+                    let p1: CGPoint
+                    if diagram.kind == .sequence {
+                        let rowY = fromRect.maxY + CGFloat(edge.index) * 44.0 * scale + 26.0 * scale
+                        p0 = CGPoint(x: fromRect.midX, y: rowY)
+                        p1 = CGPoint(x: toRect.midX, y: rowY)
+                    } else if diagram.direction == .leftToRight {
+                        p0 = CGPoint(x: fromRect.maxX, y: fromRect.midY)
+                        p1 = CGPoint(x: toRect.minX, y: toRect.midY)
+                    } else {
+                        p0 = start
+                        p1 = end
+                    }
+
+                    var path = Path()
+                    path.move(to: p0)
+                    if diagram.kind == .sequence {
+                        path.addLine(to: p1)
+                    } else {
+                        let midY = (p0.y + p1.y) / 2
+                        let midX = (p0.x + p1.x) / 2
+                        if diagram.direction == .leftToRight {
+                            path.addCurve(to: p1, control1: CGPoint(x: midX, y: p0.y), control2: CGPoint(x: midX, y: p1.y))
+                        } else {
+                            path.addCurve(to: p1, control1: CGPoint(x: p0.x, y: midY), control2: CGPoint(x: p1.x, y: midY))
+                        }
+                    }
+
+                    let style = edge.isDashed
+                        ? StrokeStyle(lineWidth: 1.5 * scale, dash: [5 * scale, 4 * scale])
+                        : StrokeStyle(lineWidth: 1.5 * scale)
+                    ctx.stroke(path, with: .color(accentColor.opacity(0.85)), style: style)
+
+                    // Arrowhead
+                    let angle = atan2(p1.y - p0.y, p1.x - p0.x)
+                    let arrowLen: CGFloat = 7.0 * scale
+                    var head = Path()
+                    head.move(to: p1)
+                    head.addLine(to: CGPoint(x: p1.x - arrowLen * cos(angle - .pi / 6), y: p1.y - arrowLen * sin(angle - .pi / 6)))
+                    head.move(to: p1)
+                    head.addLine(to: CGPoint(x: p1.x - arrowLen * cos(angle + .pi / 6), y: p1.y - arrowLen * sin(angle + .pi / 6)))
+                    ctx.stroke(head, with: .color(accentColor), style: StrokeStyle(lineWidth: 1.6 * scale, lineCap: .round))
+                }
+
+                // Sequence lifelines
+                if diagram.kind == .sequence {
+                    let bottomY = layout.size.height - 8 * scale
+                    for node in diagram.nodes {
+                        guard let rect = layout.frames[node.id] else { continue }
+                        var lifeline = Path()
+                        lifeline.move(to: CGPoint(x: rect.midX, y: rect.maxY))
+                        lifeline.addLine(to: CGPoint(x: rect.midX, y: bottomY))
+                        ctx.stroke(lifeline, with: .color(palette.border), style: StrokeStyle(lineWidth: 1.0 * scale, dash: [4 * scale, 4 * scale]))
+                    }
+                }
+            }
+            .frame(width: layout.size.width, height: layout.size.height)
+
+            // Vector Node Shapes
+            ForEach(diagram.nodes) { node in
+                if let rect = layout.frames[node.id] {
+                    nodeView(node, size: rect.size)
+                        .position(x: rect.midX, y: rect.midY)
+                }
+            }
+
+            // Edge Labels
+            ForEach(diagram.edges) { edge in
+                if let label = edge.label, !label.isEmpty,
+                   let fromRect = layout.frames[edge.fromId],
+                   let toRect = layout.frames[edge.toId] {
+                    let pos: CGPoint = {
+                        if diagram.kind == .sequence {
+                            let rowY = fromRect.maxY + CGFloat(edge.index) * 44.0 * scale + 15.0 * scale
+                            return CGPoint(x: (fromRect.midX + toRect.midX) / 2, y: rowY)
+                        }
+                        return CGPoint(x: (fromRect.midX + toRect.midX) / 2, y: (fromRect.midY + toRect.midY) / 2)
+                    }()
+                    Text(label)
+                        .font(.system(size: 10.5 * scale, weight: .medium))
+                        .foregroundStyle(palette.textSecondary)
+                        .padding(.horizontal, 6 * scale)
+                        .padding(.vertical, 2 * scale)
+                        .background(palette.bgPaper.opacity(0.92))
+                        .clipShape(Capsule())
+                        .overlay(Capsule().stroke(palette.borderSubtle, lineWidth: 0.6))
+                        .position(pos)
+                }
+            }
+        }
+        .frame(width: layout.size.width, height: layout.size.height)
+    }
+
+    @ViewBuilder
+    private func nodeView(_ node: MermaidNode, size: CGSize) -> some View {
+        let corner: CGFloat = {
+            switch node.shape {
+            case .circle: return min(size.width, size.height) / 2
+            case .round: return 14 * scale
+            case .diamond: return 6 * scale
+            case .database, .rect: return 9 * scale
+            }
+        }()
+        Text(node.label)
+            .font(.system(size: 12.5 * scale, weight: .semibold))
+            .foregroundStyle(palette.textPrimary)
+            .multilineTextAlignment(.center)
+            .lineLimit(2)
+            .padding(.horizontal, 10 * scale)
+            .padding(.vertical, 6 * scale)
+            .frame(width: size.width, height: size.height)
+            .background(palette.bgSurface2)
+            .clipShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: corner, style: .continuous)
+                    .stroke(node.shape == .diamond ? accentColor : palette.border, lineWidth: node.shape == .diamond ? 1.4 : 1.0)
+            )
+    }
+
+    private func computeLayout() -> (frames: [String: CGRect], size: CGSize) {
+        let nodeW: CGFloat = 132 * scale
+        let nodeH: CGFloat = 44 * scale
+        let gapX: CGFloat = 42 * scale
+        let gapY: CGFloat = 44 * scale
+
+        var frames: [String: CGRect] = [:]
+        if diagram.kind == .sequence {
+            for (idx, node) in diagram.nodes.enumerated() {
+                let x = CGFloat(idx) * (nodeW + gapX) + 8 * scale
+                frames[node.id] = CGRect(x: x, y: 8 * scale, width: nodeW, height: nodeH)
+            }
+            let totalW = max(240 * scale, CGFloat(diagram.nodes.count) * (nodeW + gapX) - gapX + 16 * scale)
+            let totalH = max(140 * scale, nodeH + 36 * scale + CGFloat(max(1, diagram.edges.count)) * 44 * scale)
+            return (frames, CGSize(width: totalW, height: totalH))
+        }
+
+        if diagram.direction == .leftToRight {
+            for (idx, node) in diagram.nodes.enumerated() {
+                let col = idx
+                let row = idx % 2
+                let x = CGFloat(col) * (nodeW + gapX) + 8 * scale
+                let y = CGFloat(row) * (nodeH + 22 * scale) + 12 * scale
+                frames[node.id] = CGRect(x: x, y: y, width: nodeW, height: nodeH)
+            }
+            let totalW = max(240 * scale, CGFloat(diagram.nodes.count) * (nodeW + gapX) - gapX + 16 * scale)
+            let totalH = diagram.nodes.count > 1 ? (nodeH * 2 + 46 * scale) : (nodeH + 24 * scale)
+            return (frames, CGSize(width: totalW, height: totalH))
+        }
+
+        // Top-to-bottom flowchart/state layout (2 columns when branching)
+        for (idx, node) in diagram.nodes.enumerated() {
+            let y = CGFloat(idx) * (nodeH + gapY) + 8 * scale
+            let xOffset: CGFloat = (idx % 2 == 1 && diagram.nodes.count > 2) ? 28 * scale : 8 * scale
+            frames[node.id] = CGRect(x: xOffset, y: y, width: nodeW, height: nodeH)
+        }
+        let maxX = frames.values.map(\.maxX).max() ?? nodeW
+        let totalW = max(240 * scale, maxX + 16 * scale)
+        let totalH = max(110 * scale, CGFloat(diagram.nodes.count) * (nodeH + gapY) - gapY + 16 * scale)
+        return (frames, CGSize(width: totalW, height: totalH))
+    }
+}
+
+private struct MermaidZoomSheet: View {
+    let source: String
+    let diagram: MermaidDiagramGraph
+    let accentColor: Color
+    let palette: RokBotPalette
+    @Environment(\.dismiss) private var dismiss
+    @State private var zoomScale: CGFloat = 1.25
+    @State private var showSource = false
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 0) {
+                if showSource {
+                    ScrollView {
+                        Text(source)
+                            .font(.system(size: 13.5, design: .monospaced))
+                            .foregroundStyle(palette.textPrimary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(16)
+                            .textSelection(.enabled)
+                    }
+                } else {
+                    ScrollView([.horizontal, .vertical]) {
+                        MermaidVectorCanvas(
+                            diagram: diagram,
+                            accentColor: accentColor,
+                            palette: palette,
+                            scale: zoomScale
+                        )
+                        .padding(24)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+
+                Divider()
+                HStack(spacing: 12) {
+                    Button {
+                        RokBotHaptics.tick()
+                        zoomScale = max(0.8, zoomScale - 0.25)
+                    } label: {
+                        Image(systemName: "minus.magnifyingglass")
+                    }
+                    Text("\(Int((zoomScale * 100).rounded()))%")
+                        .font(.system(size: 12.5, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(palette.textSecondary)
+                    Button {
+                        RokBotHaptics.tick()
+                        zoomScale = min(2.5, zoomScale + 0.25)
+                    } label: {
+                        Image(systemName: "plus.magnifyingglass")
+                    }
+                    Spacer()
+                    Button(showSource ? L10n.t("查看图表", "View Diagram") : L10n.t("查看源码", "View Source")) {
+                        RokBotHaptics.tick()
+                        showSource.toggle()
+                    }
+                    .font(.system(size: 13, weight: .semibold))
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+                .background(palette.bgSurface2)
+            }
+            .background(palette.bgPaper.ignoresSafeArea())
+            .navigationTitle(diagram.kind.displayTitle)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(L10n.t("关闭", "Close")) { dismiss() }
+                }
+            }
+        }
     }
 }

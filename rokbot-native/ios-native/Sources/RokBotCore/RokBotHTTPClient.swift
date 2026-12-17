@@ -1000,6 +1000,67 @@ public actor RokBotHTTPClient {
         try await sendJSON("POST", path: "/local/model/reload/force", body: .object([:]), includeAdmin: true)
     }
 
+    // MARK: - Activity Inbox & RerunFromCard (Track D3)
+
+    public func getActivityInbox(
+        status: String? = nil,
+        agentId: String? = nil,
+        limit: Int = 50
+    ) async throws -> [ActivityInboxItem] {
+        var queryItems: [String] = ["limit=\(max(1, min(200, limit)))"]
+        if let status, !status.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            queryItems.append("status=\(urlEscaped(status))")
+        }
+        if let agentId, !agentId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            queryItems.append("agentId=\(urlEscaped(agentId))")
+        }
+        let path = "/local/activity-inbox?\(queryItems.joined(separator: "&"))"
+        let json = try await getJSON(path)
+        let rawItems = json["items"]?.array ?? json.array ?? []
+        return rawItems.compactMap(ActivityInboxItem.init(json:))
+    }
+
+    public func markAllActivityInboxRead() async throws {
+        _ = try await sendJSON("POST", path: "/local/activity-inbox/read-all", body: .object([:]))
+    }
+
+    @discardableResult
+    public func setActivityInboxState(
+        id: String,
+        state: String,
+        resolution: String? = nil
+    ) async throws -> ActivityInboxItem? {
+        var body: [String: JSONValue] = ["state": .string(state)]
+        if let resolution, !resolution.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            body["resolution"] = .string(resolution)
+        }
+        let json = try await sendJSON(
+            "POST",
+            path: "/local/activity-inbox/\(urlEscaped(id))/state",
+            body: .object(body)
+        )
+        if let itemJson = json["item"] {
+            return ActivityInboxItem(json: itemJson)
+        }
+        return ActivityInboxItem(json: json)
+    }
+
+    @discardableResult
+    public func rerunAutomationFromCard(
+        automationId: String,
+        agentId: String? = nil
+    ) async throws -> JSONValue {
+        var body: [String: JSONValue] = [:]
+        if let agentId, !agentId.isEmpty {
+            body["agentId"] = .string(agentId)
+        }
+        return try await sendJSON(
+            "POST",
+            path: "/local/automations/\(urlEscaped(automationId))/rerun",
+            body: .object(body)
+        )
+    }
+
     public func getModelConfig() async throws -> JSONValue { try await getJSON("/local/model", includeAdmin: true) }
     public func putModelConfig(_ config: JSONValue) async throws -> JSONValue { try await sendJSON("PUT", path: "/local/model", body: config, includeAdmin: true) }
     public func fetchModelCatalog(providerId: String? = nil) async throws -> JSONValue {

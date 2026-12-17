@@ -781,6 +781,19 @@ export class AgentKernel {
           { type: 'appended', agentId, entry: errEntry },
           { ownerUserId: agent.ownerUserId, agentId },
         );
+        const errAct = this.db.createActivityItem({
+          userId: agent.ownerUserId,
+          agentId,
+          kind: 'run-error',
+          title: `${agent.name} encountered an error`,
+          body: errorMsg.slice(0, 500),
+          payload: { turnId, requestId },
+        });
+        this.bus.publish(
+          'activity-inbox',
+          { action: 'created', itemId: errAct.id, agentId },
+          { ownerUserId: agent.ownerUserId, agentId },
+        );
       }
     } finally {
       if (this.activeAborts.get(agentId) === ac) {
@@ -1925,6 +1938,19 @@ export class AgentKernel {
             expiresAtMs,
             timestampMs: now,
           });
+          const aprAct = this.db.createActivityItem({
+            userId: conversation.ownerUserId,
+            agentId: convId,
+            kind: 'approval-needed',
+            title: String(tc.arguments.title ?? `Approval needed: ${tc.name}`),
+            body: review.reason ?? String(tc.arguments.reason ?? tc.name),
+            payload: { entryId: cardId, requestId, approvalType, toolName: tc.name },
+          });
+          this.bus.publish(
+            'activity-inbox',
+            { action: 'created', itemId: aprAct.id, agentId: convId },
+            { ownerUserId: conversation.ownerUserId, agentId: convId },
+          );
           pauseForCard = true;
           continue;
         }
@@ -2448,9 +2474,43 @@ export class AgentKernel {
           });
         }
       }
-      return { ok: true, result: finalText || 'Subagent task completed.' };
+      const resultText = finalText || 'Subagent task completed.';
+      const ownerId = conv.ownerUserId || params.userId;
+      if (ownerId) {
+        const subAct = this.db.createActivityItem({
+          userId: ownerId,
+          agentId: conv.id,
+          kind: 'subagent-completed',
+          title: `Subagent completed (${params.subagentType})`,
+          body: resultText.slice(0, 300),
+          payload: { parentAgentId: params.parentAgentId, subagentType: params.subagentType },
+        });
+        this.bus.publish(
+          'activity-inbox',
+          { action: 'created', itemId: subAct.id, agentId: conv.id },
+          { ownerUserId: ownerId, agentId: conv.id },
+        );
+      }
+      return { ok: true, result: resultText };
     } catch (err) {
-      return { ok: false, result: '', error: err instanceof Error ? err.message : String(err) };
+      const errText = err instanceof Error ? err.message : String(err);
+      const ownerId = conv.ownerUserId || params.userId;
+      if (ownerId) {
+        const subErrAct = this.db.createActivityItem({
+          userId: ownerId,
+          agentId: conv.id,
+          kind: 'subagent-failed',
+          title: `Subagent failed (${params.subagentType})`,
+          body: errText.slice(0, 300),
+          payload: { parentAgentId: params.parentAgentId, subagentType: params.subagentType },
+        });
+        this.bus.publish(
+          'activity-inbox',
+          { action: 'created', itemId: subErrAct.id, agentId: conv.id },
+          { ownerUserId: ownerId, agentId: conv.id },
+        );
+      }
+      return { ok: false, result: '', error: errText };
     }
   }
 

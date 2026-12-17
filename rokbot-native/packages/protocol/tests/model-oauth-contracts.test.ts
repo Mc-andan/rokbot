@@ -89,6 +89,36 @@ describe('M0 model summary, per-bot route, OAuth & SSE contracts', () => {
       model: 'qwen-max',
     });
     expect(defaultAuthProfile.authType).toBe('api-key');
+    expect(defaultAuthProfile.accountLabel).toBeUndefined();
+    expect(defaultAuthProfile.oauthStatus).toBeUndefined();
+    expect(defaultAuthProfile.oauthExpiresAtMs).toBeUndefined();
+
+    const oauthProfileWithStatus = ModelSummaryProfileSchema.parse({
+      id: 'prof-claude-oauth',
+      name: 'Claude Sonnet 4.6',
+      providerId: 'prov-anthropic-oauth',
+      providerName: 'Anthropic (OAuth)',
+      model: 'claude-sonnet-4-6',
+      authType: 'oauth',
+      accountLabel: 'alice@example.com',
+      oauthStatus: 'expired',
+      oauthExpiresAtMs: 1_800_000_000_000,
+    });
+    expect(oauthProfileWithStatus.accountLabel).toBe('alice@example.com');
+    expect(oauthProfileWithStatus.oauthStatus).toBe('expired');
+    expect(oauthProfileWithStatus.oauthExpiresAtMs).toBe(1_800_000_000_000);
+
+    expect(() =>
+      ModelSummaryProfileSchema.parse({
+        id: 'prof-bad-oauth',
+        name: 'Bad OAuth',
+        providerId: 'prov-oauth',
+        providerName: 'OAuth',
+        model: 'gpt-5.4',
+        authType: 'oauth',
+        oauthStatus: 'revoked',
+      }),
+    ).toThrow();
 
     const summary = ModelSummaryResponseSchema.parse({
       ok: true,
@@ -240,5 +270,36 @@ describe('M0 model summary, per-bot route, OAuth & SSE contracts', () => {
       },
     });
     expect(hostSettingsFieldsEvent.channel).toBe('host-settings');
+
+    expect(SseChannelSchema.options).toContain('activity-inbox');
+    expect(SseEventTypeSchema.parse('activity-inbox')).toBe('activity-inbox');
+
+    const activityCreated = HostSseEnvelopeSchema.parse({
+      channel: 'activity-inbox',
+      payload: {
+        action: 'created',
+        itemId: 'act-1',
+        agentId: 'bot-a',
+      },
+    });
+    expect(activityCreated.channel).toBe('activity-inbox');
+
+    const activityReadAll = HostSseEnvelopeSchema.parse({
+      channel: 'activity-inbox',
+      payload: {
+        action: 'read-all',
+        agentId: null,
+      },
+    });
+    expect(activityReadAll.channel).toBe('activity-inbox');
+
+    expect(() =>
+      HostSseEnvelopeSchema.parse({
+        channel: 'activity-inbox',
+        payload: {
+          action: 'deleted',
+        },
+      }),
+    ).toThrow();
   });
 });

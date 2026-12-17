@@ -223,6 +223,18 @@ export class HostServer {
         await this.kernel.runHiddenTurn(agentId, ag.ownerUserId, prompt, { role: 'automation' });
       }
       await this.kernel.drainAgent(agentId);
+      const tail = this.db.getTranscriptTail(agentId, undefined, 20).entries;
+      for (let i = tail.length - 1; i >= 0; i--) {
+        const entry = tail[i];
+        if (entry?.kind === 'send-message') {
+          const msg = (entry as { message?: { type?: string; content?: string; text?: string } }).message;
+          const raw = (msg?.content ?? msg?.text ?? '').trim();
+          if (raw && (!msg?.type || msg.type === 'text')) {
+            return raw.replace(/\s+/g, ' ').slice(0, 240);
+          }
+        }
+      }
+      return undefined;
     });
     this.voice = new VoiceGateway(this.db, this.bus, this.kernel, opts.fetchImpl);
     this.vnc = new VncProxy(this.boxManager);

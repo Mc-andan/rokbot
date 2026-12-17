@@ -3,7 +3,7 @@ import RokBotCore
 import SwiftUI
 import UIKit
 
-// MARK: - PairingView (Account-Only Login — ZERO Connection Check)
+// MARK: - Host Sign-In View (Account-Only Login — ZERO Connection Check)
 
 struct PairingView: View {
     @Bindable var session: AppSessionViewModel
@@ -17,7 +17,8 @@ struct PairingView: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var showWelcome: Bool = true
-    @State private var showPairingForm: Bool = true
+    @State private var showSignInForm: Bool = true
+    @State private var isScanningLAN: Bool = false
     @State private var keepPreviousAccount: Bool = false
     @State private var hostURL: String = "http://127.0.0.1:18990"
     @State private var username: String = "admin"
@@ -56,7 +57,7 @@ struct PairingView: View {
         self.initialUsername = initialUsername
         self.onDismissModal = onDismissModal
         _showWelcome = State(initialValue: !session.isPaired && !isModal && !startInLoginForm && session.pendingConnectParams == nil)
-        _showPairingForm = State(initialValue: !session.isPaired || startInLoginForm)
+        _showSignInForm = State(initialValue: !session.isPaired || startInLoginForm)
         _keepPreviousAccount = State(initialValue: session.isPaired && startInLoginForm)
         if let initialHostUrl, !initialHostUrl.isEmpty {
             _hostURL = State(initialValue: initialHostUrl)
@@ -105,10 +106,10 @@ struct PairingView: View {
                                 CircleIconButton(systemName: "chevron.left", accessibilityLabel: L10n.t("返回", "Back")) {
                                     if let onDismissModal { onDismissModal() } else { dismiss() }
                                 }
-                            } else if session.isPaired && showPairingForm {
+                            } else if session.isPaired && showSignInForm {
                                 CircleIconButton(systemName: "chevron.left", accessibilityLabel: L10n.t("返回", "Back")) {
                                     keepPreviousAccount = false
-                                    showPairingForm = false
+                                    showSignInForm = false
                                 }
                             } else if !session.isPaired {
                                 CircleIconButton(systemName: "chevron.left", accessibilityLabel: L10n.t("返回", "Back")) {
@@ -141,11 +142,11 @@ struct PairingView: View {
                             }
                         }
 
-                        if session.isPaired && !showPairingForm {
+                        if session.isPaired && !showSignInForm {
                             connectedDiagnosticsCard(palette: p)
                                 .frame(maxWidth: 460)
                         } else {
-                            pairingFormCard(palette: p)
+                            signInFormCard(palette: p)
                                 .frame(maxWidth: 460)
                         }
 
@@ -179,11 +180,9 @@ struct PairingView: View {
             if session.isPaired {
                 Task { await session.syncCurrentAccountToStore() }
             }
-            lanScanner.start { hosts in
-                discoveredHosts = hosts
-            }
         }
         .onDisappear {
+            isScanningLAN = false
             lanScanner.stop()
         }
         .onChange(of: session.pendingConnectParams) { _, _ in
@@ -289,7 +288,7 @@ struct PairingView: View {
             Button(L10n.t("退出连接", "Disconnect"), role: .destructive) {
                 Task {
                     await session.signOut(revokeOnHost: false)
-                    showPairingForm = true
+                    showSignInForm = true
                 }
             }
             Button(L10n.t("取消", "Cancel"), role: .cancel) {}
@@ -361,7 +360,7 @@ struct PairingView: View {
                 password = ""
                 errorText = nil
                 logoState = .idle
-                showPairingForm = true
+                showSignInForm = true
             }
 
             RokBotDivider()
@@ -386,7 +385,7 @@ struct PairingView: View {
                 if let u = session.hostProfile?.user?.username { username = u }
                 password = ""
                 errorText = nil
-                showPairingForm = true
+                showSignInForm = true
             }
 
             RokBotDivider()
@@ -458,7 +457,7 @@ struct PairingView: View {
                     .font(.system(size: RokBotType.sectionLabelSize, weight: RokBotType.sectionLabelWeight))
                     .foregroundStyle(p.textSecondary)
                 Spacer()
-                if !showPairingForm {
+                if !showSignInForm {
                     Button {
                         RokBotHaptics.lightClick()
                         keepPreviousAccount = true
@@ -466,7 +465,7 @@ struct PairingView: View {
                         password = ""
                         errorText = nil
                         logoState = .idle
-                        showPairingForm = true
+                        showSignInForm = true
                     } label: {
                         Label(L10n.t("添加账号", "Add account"), systemImage: "plus")
                             .font(.system(size: 12, weight: .semibold))
@@ -557,9 +556,9 @@ struct PairingView: View {
         }
     }
 
-    // MARK: - Pairing Form Card (Pure Host URL + Username + Password)
+    // MARK: - Account Sign-In Form Card (Pure Host URL + Username + Password)
 
-    private func pairingFormCard(palette p: RokBotPalette) -> some View {
+    private func signInFormCard(palette p: RokBotPalette) -> some View {
         VStack(alignment: .leading, spacing: 18) {
             if keepPreviousAccount && session.isPaired {
                 HStack(spacing: 8) {
@@ -578,13 +577,13 @@ struct PairingView: View {
             VStack(spacing: 10) {
                 RokBotLivingLogo(state: logoState, size: 80)
 
-                Text("RokBot")
-                    .font(.system(size: 26, weight: .bold, design: .rounded))
+                Text(L10n.t("Host 账号登录", "Host Sign-In"))
+                    .font(.system(size: 24, weight: .bold, design: .rounded))
                     .foregroundStyle(p.textPrimary)
 
                 Text(L10n.t(
                     "使用管理员或成员账号密码登录 Host",
-                    "Sign in to your RokBot Host with username and password"
+                    "Account Sign-In · Username & password for your RokBot Host"
                 ))
                 .font(.system(size: 14))
                 .foregroundStyle(p.textSecondary)
@@ -632,11 +631,26 @@ struct PairingView: View {
                         .stroke(p.borderSubtle, lineWidth: 1)
                 )
 
-                // Quick LAN discovery / Link paste chips (no /health probe)
+                // User-initiated LAN scan + Link paste chips (no auto LAN probe / no /health check)
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
                         quickChip(icon: "link", title: L10n.t("粘贴链接", "Paste link"), palette: p) {
                             pasteMagicLinkOrHost()
+                        }
+                        quickChip(
+                            icon: isScanningLAN ? "stop.circle" : "bonjour",
+                            title: isScanningLAN ? L10n.t("停止扫描", "Stop scan") : L10n.t("扫描局域网", "Scan LAN"),
+                            palette: p
+                        ) {
+                            if isScanningLAN {
+                                isScanningLAN = false
+                                lanScanner.stop()
+                            } else {
+                                isScanningLAN = true
+                                lanScanner.start { hosts in
+                                    discoveredHosts = hosts
+                                }
+                            }
                         }
                         ForEach(discoveredHosts) { host in
                             quickChip(icon: "bonjour", title: host.displayName, palette: p) {
@@ -837,11 +851,11 @@ struct PairingView: View {
         showWelcome = false
         if let url = params.url, !url.isEmpty {
             hostURL = url
-            showPairingForm = true
+            showSignInForm = true
         }
         if let user = params.username, !user.isEmpty {
             username = user
-            showPairingForm = true
+            showSignInForm = true
         }
         if let pass = params.password, !pass.isEmpty {
             password = pass
@@ -875,7 +889,7 @@ struct PairingView: View {
             hostURL = entry.hostUrl
             username = entry.username
             password = ""
-            showPairingForm = true
+            showSignInForm = true
             RokBotHaptics.reject()
             session.showToast(L10n.t("该账号需重新输入密码登录", "Please re-enter password for this account"))
             return
@@ -883,7 +897,7 @@ struct PairingView: View {
 
         RokBotHaptics.confirm()
         session.showToast(L10n.t("已切换到 \(entry.effectiveTitle)", "Switched to \(entry.effectiveTitle)"))
-        showPairingForm = false
+        showSignInForm = false
         if isModal {
             if let onDismissModal { onDismissModal() } else { dismiss() }
         }
@@ -902,7 +916,7 @@ struct PairingView: View {
                 password: password
             )
             keepPreviousAccount = false
-            showPairingForm = false
+            showSignInForm = false
             logoState = .success
             RokBotHaptics.confirm()
             if isModal {

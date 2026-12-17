@@ -85,7 +85,10 @@ data class HomeUiState(
     val onboardingCompleted: Boolean = true,
     val mainAgentId: String? = null,
     val trays: List<TrayItem> = emptyList(),
-    val modelSummary: ModelSummaryResponse? = null
+    val modelSummary: ModelSummaryResponse? = null,
+    val activityInbox: List<ActivityInboxItem> = emptyList(),
+    val unreadActivityCount: Int = 0,
+    val voiceCallNudges: Map<String, VoiceCallNudgeEvent> = emptyMap()
 )
 
 data class ChatSessionState(
@@ -375,7 +378,10 @@ class ChatRepository(
                     unreadNotificationCount = 0,
                     pluginRuntime = null,
                     savedAccounts = updatedAccounts,
-                    modelSummary = null
+                    modelSummary = null,
+                    activityInbox = emptyList(),
+                    unreadActivityCount = 0,
+                    voiceCallNudges = emptyMap()
                 )
             }
             withContext(Dispatchers.Main) {
@@ -618,7 +624,14 @@ class ChatRepository(
         TailcatManager.get().clear()
         Storage.clearCredentials(context)
         PluginThemeTokenBridge.clear()
-        _homeState.update { it.copy(modelSummary = null) }
+        _homeState.update {
+            it.copy(
+                modelSummary = null,
+                activityInbox = emptyList(),
+                unreadActivityCount = 0,
+                voiceCallNudges = emptyMap()
+            )
+        }
         PushManager.getInstance(context).onForegroundChanged(false)
         NotificationService.sync(context)
         withContext(Dispatchers.Main) {
@@ -724,6 +737,7 @@ class ChatRepository(
                 val mainAgentDeferred = async { runCatching { api.getMainAgentId() }.getOrNull() }
                 val traysDeferred = async { runCatching { api.listTrays() }.getOrNull() }
                 val modelSummaryDeferred = async { runCatching { api.getModelSummary() }.getOrNull() }
+                val activityInboxDeferred = async { runCatching { api.getActivityInbox(limit = 50) }.getOrNull() }
 
                 val agents = agentsDeferred.await()
                 val settings = settingsDeferred.await() ?: _homeState.value.hostSettings
@@ -737,6 +751,7 @@ class ChatRepository(
                     ?: agents.firstOrNull { it.isMain }?.id
                 val trays = traysDeferred.await() ?: _homeState.value.trays
                 val modelSummary = modelSummaryDeferred.await() ?: _homeState.value.modelSummary
+                val activityRes = activityInboxDeferred.await()
                 pluginRuntime?.let { PluginThemeTokenBridge.update(it.themeTokens) }
                 if (!profile.avatarDataUrl.isNullOrBlank()) {
                     runCatching {
@@ -769,7 +784,9 @@ class ChatRepository(
                         savedAccounts = savedAccounts,
                         mainAgentId = fetchedMainId,
                         trays = trays,
-                        modelSummary = modelSummary
+                        modelSummary = modelSummary,
+                        activityInbox = activityRes?.items ?: it.activityInbox,
+                        unreadActivityCount = activityRes?.unreadCount ?: it.unreadActivityCount
                     )
                 }
                 scheduleHomeSnapshotSave()
@@ -824,6 +841,70 @@ class ChatRepository(
         val next = runCatching { api.getModelSummary() }.getOrNull() ?: return null
         _homeState.update { it.copy(modelSummary = next) }
         return next
+    }
+
+    suspend fun refreshActivityInbox(): ActivityInboxResponse? {
+        val res = runCatching { api.getActivityInbox(limit = 50) }.getOrNull() ?: return null
+        _homeState.update {
+            it.copy(
+                activityInbox = res.items,
+                unreadActivityCount = res.unreadCount
+            )
+        }
+        return res
+    }
+
+    suspend fun markAllActivityInboxRead(): Result<Unit> = runCatching {
+        api.markAllActivityInboxRead()
+        val now = System.currentTimeMillis()
+        _homeState.update { st ->
+            st.copy(
+                activityInbox = st.activityInbox.map { item ->
+                    if (item.status == "unread") item.copy(status = "read", readAtMs = item.readAtMs ?: now, updatedAtMs = now)
+                    else item
+                },
+                unreadActivityCount = 0
+            )
+        }
+    }
+
+    suspend fun setActivityInboxState(
+        itemId: String,
+        state: String,
+        resolution: String? = null
+    ): Result<Unit> = runCatching {
+        api.setActivityInboxState(itemId, state, resolution)
+        val now = System.currentTimeMillis()
+        _homeState.update { st ->
+            val updated = st.activityInbox.map { item ->
+                if (item.id == itemId) {
+                    item.copy(
+                        status = state,
+                        readAtMs = if (state == "read" || state == "resolved") (item.readAtMs ?: now) else item.readAtMs,
+                        resolvedAtMs = if (state == "resolved") now else if (state == "unread") null else item.resolvedAtMs,
+                        updatedAtMs = now
+                    )
+                } else {
+                    item
+                }
+            }
+            st.copy(
+                activityInbox = updated,
+                unreadActivityCount = updated.count { it.status == "unread" }
+            )
+        }
+    }
+
+    suspend fun rerunAutomationFromCard(automationId: String): Result<Unit> = runCatching {
+        api.rerunAutomationFromCard(automationId)
+    }
+
+    fun dismissVoiceCallNudge(agentId: String) {
+        if (agentId.isBlank()) return
+        _homeState.update { st ->
+            if (!st.voiceCallNudges.containsKey(agentId)) st
+            else st.copy(voiceCallNudges = st.voiceCallNudges - agentId)
+        }
     }
 
     suspend fun switchBotModelRoute(
@@ -2550,6 +2631,23 @@ class ChatRepository(
                     }
                     is HostEvent.ModelConfigChanged -> {
                         scope.launch { refreshModelSummary() }
+                    }
+                    is HostEvent.ActivityInboxChanged -> {
+                        scope.launch { refreshActivityInbox() }
+                    }
+                    is HostEvent.VoiceCallNudge -> {
+                        _homeState.update { st ->
+                            st.copy(
+                                voiceCallNudges = st.voiceCallNudges + (
+                                    ev.agentId to VoiceCallNudgeEvent(
+                                        agentId = ev.agentId,
+                                        callId = ev.callId,
+                                        reason = ev.reason,
+                                        label = ev.label
+                                    )
+                                )
+                            )
+                        }
                     }
                     is HostEvent.InvalidateChannel -> {
                         when (ev.channel) {

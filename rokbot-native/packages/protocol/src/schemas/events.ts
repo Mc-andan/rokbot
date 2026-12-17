@@ -19,6 +19,7 @@ export const SseChannelSchema = z.enum([
   'reasoning',
   'task-progress',
   'voice-call-nudge',
+  'activity-inbox',
   'mcp-servers',
   'mcp-auth',
   'messages-grants',
@@ -147,6 +148,16 @@ export const HostSseEnvelopeSchema = z.discriminatedUnion('channel', [
   z.object({
     channel: z.literal('voice-call-nudge'),
     payload: z.object({ agentId: z.string().optional() }).passthrough(),
+  }),
+  z.object({
+    channel: z.literal('activity-inbox'),
+    payload: z
+      .object({
+        action: z.enum(['created', 'updated', 'read-all']).optional(),
+        itemId: z.string().optional(),
+        agentId: z.string().nullable().optional(),
+      })
+      .passthrough(),
   }),
   z.object({
     channel: z.literal('mcp-servers'),

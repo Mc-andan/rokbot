@@ -144,6 +144,9 @@ struct VoiceCallView: View {
 
     @State private var showInlineOptions = false
     @State private var showTranscriptDrawer = false
+    @State private var showTransferSheet = false
+    @State private var isTransferring = false
+    @State private var handoffBannerMessage: String?
     @State private var didEndCall = false
     @State private var selectedVoiceId: String = ""
     @State private var selectedSpeed: Double = 1.0
@@ -310,6 +313,40 @@ struct VoiceCallView: View {
         .onDisappear {
             liveSpeechPlayer.stop()
         }
+        .sheet(isPresented: $showTransferSheet) {
+            VoiceCallTransferSheet(
+                currentAgentId: agentId,
+                candidates: session.home.agents.filter { !$0.isGroup && !$0.isHiddenFromSidebar && $0.id != agentId },
+                session: session,
+                isTransferring: isTransferring
+            ) { target, reason in
+                Task {
+                    isTransferring = true
+                    defer { isTransferring = false }
+                    let ok = await session.transferVoiceCall(toAgentId: target.id, reason: reason)
+                    if ok {
+                        RokBotHaptics.confirm()
+                        withAnimation(.spring(response: 0.32, dampingFraction: 0.82)) {
+                            handoffBannerMessage = L10n.t("已转接至 \(target.name)", "Transferred to \(target.name)")
+                            showTransferSheet = false
+                        }
+                        Task {
+                            try? await Task.sleep(nanoseconds: 3_200_000_000)
+                            await MainActor.run {
+                                withAnimation(.easeOut(duration: 0.2)) {
+                                    handoffBannerMessage = nil
+                                }
+                            }
+                        }
+                    } else {
+                        RokBotHaptics.reject()
+                        session.showToast(L10n.t("转接失败，请重试", "Transfer failed"))
+                    }
+                }
+            }
+            .presentationDetents([.medium, .large])
+            .presentationCornerRadius(RokBotRadius.sheet)
+        }
     }
 
     private func triggerFallbackTTSIfNoRealtimeAudio() {
@@ -402,6 +439,16 @@ struct VoiceCallView: View {
                                 showTranscriptDrawer.toggle()
                                 if showTranscriptDrawer { showInlineOptions = false }
                             }
+                        }
+
+                        dockIconButton(
+                            icon: "phone.arrow.up.right",
+                            label: L10n.t("转接通话", "Transfer"),
+                            active: showTransferSheet,
+                            palette: p
+                        ) {
+                            RokBotHaptics.tick()
+                            showTransferSheet = true
                         }
 
                         dockIconButton(
@@ -719,8 +766,27 @@ struct VoiceCallView: View {
                     .padding(.horizontal, 16)
                     .padding(.bottom, 16)
 
-                // Bottom Official Phone Call Dock: [🎤] [🔊] [💬] [🔴 📞]
-                HStack(spacing: 22) {
+                if let handoffBannerMessage {
+                    HStack(spacing: 8) {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(p.success)
+                        Text(handoffBannerMessage)
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(inkPrimary)
+                        Spacer()
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background(chromeBg)
+                    .clipShape(Capsule())
+                    .padding(.horizontal, 24)
+                    .padding(.bottom, 8)
+                    .transition(.opacity.combined(with: .move(edge: .top)))
+                }
+
+                // Bottom Official Phone Call Dock: [🎤] [🔊] [↗️] [💬] [🔴 📞]
+                HStack(spacing: 16) {
                     modalDockButton(
                         icon: engine.isMuted ? "mic.slash.fill" : "mic.fill",
                         label: engine.isMuted ? L10n.t("取消静音", "Unmute") : L10n.t("静音", "Mute"),
@@ -740,6 +806,16 @@ struct VoiceCallView: View {
                     ) {
                         RokBotHaptics.tick()
                         engine.toggleSpeaker()
+                    }
+
+                    modalDockButton(
+                        icon: "phone.arrow.up.right",
+                        label: L10n.t("转接", "Transfer"),
+                        active: showTransferSheet,
+                        palette: p
+                    ) {
+                        RokBotHaptics.tick()
+                        showTransferSheet = true
                     }
 
                     modalDockButton(
@@ -2205,4 +2281,93 @@ func formatVoiceCallDuration(_ durationMs: Double) -> String {
         return L10n.t("\(min)分\(sec)秒", "\(min)m \(sec)s")
     }
     return L10n.t("\(sec)秒", "\(sec)s")
+}
+
+private struct VoiceCallTransferSheet: View {
+    let currentAgentId: String
+    let candidates: [AgentSummary]
+    let session: AppSessionViewModel
+    let isTransferring: Bool
+    let onSelectTarget: (AgentSummary, String?) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var scheme
+    @State private var reason: String = ""
+
+    var body: some View {
+        let p = RokBotPalette.forScheme(scheme)
+        NavigationStack {
+            List {
+                Section {
+                    TextField(
+                        L10n.t("转接说明（可选）", "Handoff note (optional)"),
+                        text: $reason
+                    )
+                    .font(.system(size: 14))
+                } header: {
+                    Text(L10n.t("转接上下文", "Transfer context"))
+                }
+
+                Section {
+                    if candidates.isEmpty {
+                        ContentUnavailableView(
+                            L10n.t("暂无可转接助手", "No other bots available"),
+                            systemImage: "person.slash"
+                        )
+                        .listRowBackground(Color.clear)
+                    } else {
+                        ForEach(candidates) { bot in
+                            Button {
+                                RokBotHaptics.tick()
+                                let trimmed = reason.trimmingCharacters(in: .whitespacesAndNewlines)
+                                onSelectTarget(bot, trimmed.isEmpty ? nil : trimmed)
+                            } label: {
+                                HStack(spacing: 12) {
+                                    AgentAvatarView(
+                                        agent: bot,
+                                        members: session.home.memberAvatars(for: bot),
+                                        size: 34,
+                                        globalStyle: session.globalAvatarStyle,
+                                        http: session.http
+                                    )
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(bot.name)
+                                            .font(.system(size: 15, weight: .semibold))
+                                            .foregroundStyle(p.textPrimary)
+                                        let subtitle = !bot.description.isEmpty ? bot.description : bot.title
+                                        if !subtitle.isEmpty {
+                                            Text(subtitle)
+                                                .font(.system(size: 12))
+                                                .foregroundStyle(p.textSecondary)
+                                                .lineLimit(1)
+                                        }
+                                    }
+                                    Spacer()
+                                    if isTransferring {
+                                        ProgressView()
+                                            .controlSize(.small)
+                                    } else {
+                                        Image(systemName: "phone.arrow.up.right")
+                                            .font(.system(size: 13, weight: .semibold))
+                                            .foregroundStyle(p.blueAccent)
+                                    }
+                                }
+                                .padding(.vertical, 2)
+                            }
+                            .disabled(isTransferring)
+                        }
+                    }
+                } header: {
+                    Text(L10n.t("选择转接目标助手", "Transfer call to"))
+                }
+            }
+            .navigationTitle(L10n.t("转接通话", "Transfer Call"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(L10n.t("取消", "Cancel")) { dismiss() }
+                }
+            }
+        }
+    }
 }

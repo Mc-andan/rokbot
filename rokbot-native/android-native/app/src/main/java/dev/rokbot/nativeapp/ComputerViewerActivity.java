@@ -718,7 +718,7 @@ public class ComputerViewerActivity extends Activity {
         mBottomBarsStack.setOrientation(LinearLayout.VERTICAL);
         mBottomBarsStack.setGravity(Gravity.CENTER_HORIZONTAL);
 
-        // 5.0 Floating Reset Zoom pill (visible only when zoomScale > 1.05)
+        // 5.0 Always-accessible Fit / 100% zoom reset pill when live
         mZoomResetBtn = new LinearLayout(this);
         mZoomResetBtn.setOrientation(LinearLayout.HORIZONTAL);
         mZoomResetBtn.setGravity(Gravity.CENTER_VERTICAL);
@@ -736,7 +736,7 @@ public class ComputerViewerActivity extends Activity {
         zrIconLp.rightMargin = dp(6);
         mZoomResetBtn.addView(zoomResetIcon, zrIconLp);
         mZoomResetText = new TextView(this);
-        mZoomResetText.setText("100%");
+        mZoomResetText.setText("Fit / 100%");
         mZoomResetText.setTextColor(COLOR_TEXT_PRIMARY);
         mZoomResetText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
         mZoomResetText.setTypeface(Typeface.DEFAULT_BOLD);
@@ -1229,10 +1229,9 @@ public class ComputerViewerActivity extends Activity {
             mBottomBarScrim.setVisibility(isLive ? View.VISIBLE : View.GONE);
         }
         if (mZoomResetBtn != null) {
-            boolean showZoomReset = isLive && mZoomScale > 1.05;
-            mZoomResetBtn.setVisibility(showZoomReset ? View.VISIBLE : View.GONE);
-            if (showZoomReset && mZoomResetText != null) {
-                mZoomResetText.setText(Math.round(mZoomScale * 100) + "%");
+            mZoomResetBtn.setVisibility(isLive ? View.VISIBLE : View.GONE);
+            if (isLive && mZoomResetText != null) {
+                mZoomResetText.setText(mZoomScale > 1.05 ? ("Fit · " + Math.round(mZoomScale * 100) + "%") : "Fit / 100%");
             }
         }
         if (isLive) {

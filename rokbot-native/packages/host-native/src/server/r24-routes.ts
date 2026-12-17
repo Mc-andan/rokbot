@@ -286,6 +286,22 @@ export function createSkillReviewProposal(
   const row = deps.db.db.prepare('SELECT * FROM skill_reviews WHERE id = ?').get(id) as Record<string, unknown>;
   const review = mapSkillReviewRow(row);
   deps.bus.publish('skills-review', { agentId: params.agentId, reviewId: id, status: 'pending' }, { agentId: params.agentId });
+  const ownerUserId = deps.db.getAgentRecord(params.agentId)?.ownerUserId;
+  if (ownerUserId) {
+    const actItem = deps.db.createActivityItem({
+      userId: ownerUserId,
+      agentId: params.agentId,
+      kind: 'skills-review',
+      title: `Skill review pending: ${review.skillName}`,
+      body: review.reason || review.description || 'Skill proposal awaiting review',
+      payload: { reviewId: id, skillId: resolvedSkillId },
+    });
+    deps.bus.publish(
+      'activity-inbox',
+      { action: 'created', itemId: actItem.id, agentId: params.agentId },
+      { ownerUserId, agentId: params.agentId },
+    );
+  }
   return review;
 }
 

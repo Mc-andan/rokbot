@@ -85,6 +85,23 @@ import { BrowserTransport } from './browser-transport';
 import { DesktopTransport } from './desktop-transport';
 import type { RokBotTransport } from './transport';
 
+export type ActivityInboxStatus = 'unread' | 'read' | 'resolved';
+
+export interface ActivityInboxItem {
+  id: string;
+  userId: string;
+  agentId: string | null;
+  kind: string;
+  title: string;
+  body: string;
+  status: ActivityInboxStatus | string;
+  payload?: Record<string, unknown>;
+  readAtMs?: number | null;
+  resolvedAtMs?: number | null;
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
 export interface ContextOverviewItem {
   agentId: string;
   usedTokens: number;
@@ -2026,6 +2043,51 @@ export class RokBotApi {
       path: '/notifications/test',
       body: agentId ? { agentId } : {},
     });
+  }
+
+  // Activity Inbox
+  async getActivityInbox(
+    query: { status?: ActivityInboxStatus | 'unresolved'; agentId?: string; limit?: number } = {},
+  ): Promise<ActivityInboxItem[]> {
+    const qs = new URLSearchParams();
+    if (query.status) qs.set('status', query.status);
+    if (query.agentId) qs.set('agentId', query.agentId);
+    if (query.limit !== undefined) qs.set('limit', String(query.limit));
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    const r = await this.transport.request<ActivityInboxItem[] | { items?: ActivityInboxItem[] }>({
+      method: 'GET',
+      path: `/local/activity-inbox${suffix}`,
+    });
+    if (Array.isArray(r.data)) return r.data;
+    if (r.data && typeof r.data === 'object' && Array.isArray(r.data.items)) {
+      return r.data.items;
+    }
+    return [];
+  }
+
+  async markAllActivityInboxRead(): Promise<void> {
+    await this.transport.request({
+      method: 'POST',
+      path: '/local/activity-inbox/read-all',
+      body: {},
+    });
+  }
+
+  async setActivityInboxState(
+    itemId: string,
+    state: ActivityInboxStatus,
+    resolution?: string,
+  ): Promise<Record<string, unknown>> {
+    const r = await this.transport.request<Record<string, unknown>>({
+      method: 'POST',
+      path: `/local/activity-inbox/${encodeURIComponent(itemId)}/state`,
+      body: { state, ...(resolution !== undefined ? { resolution } : {}) },
+    });
+    return r.data ?? {};
+  }
+
+  async rerunAutomationFromCard(automationId: string): Promise<Record<string, unknown>> {
+    return this.rerunAutomation(automationId);
   }
 
   // Audio & Voice

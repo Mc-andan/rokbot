@@ -1774,15 +1774,48 @@ export const ModelsSettingsPanel: React.FC = () => {
                 </span>
                 {defaultProfile?.authType && defaultProfile.authType !== 'none' && (
                   <span
+                    data-testid="models-default-auth-badge"
                     className={`text-[10.5px] px-1.5 py-0.5 rounded-full font-semibold ${
-                      defaultProfile.authType === 'oauth'
-                        ? 'bg-[var(--rok-success)]/14 text-[var(--rok-success)]'
-                        : 'bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-muted)]'
+                      defaultProfile.authType === 'oauth' &&
+                      (defaultProfile.oauthStatus === 'expired' || defaultProfile.oauthStatus === 'error')
+                        ? 'bg-[var(--rok-danger)]/14 text-[var(--rok-danger)]'
+                        : defaultProfile.authType === 'oauth'
+                          ? 'bg-[var(--rok-success)]/14 text-[var(--rok-success)]'
+                          : 'bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-muted)]'
                     }`}
                   >
-                    {defaultProfile.authType === 'oauth' ? 'OAuth' : 'API'}
+                    {defaultProfile.authType === 'oauth'
+                      ? defaultProfile.accountLabel
+                        ? `OAuth · ${defaultProfile.accountLabel}`
+                        : 'OAuth'
+                      : 'API'}
                   </span>
                 )}
+                {defaultProfile?.authType === 'oauth' &&
+                  (defaultProfile.oauthStatus === 'expired' || defaultProfile.oauthStatus === 'error') && (
+                    <>
+                      <span
+                        data-testid="models-default-oauth-expired"
+                        className="text-[10.5px] px-1.5 py-0.5 rounded-full font-semibold bg-[var(--rok-warning)]/18 text-[var(--rok-warning)]"
+                      >
+                        {defaultProfile.oauthStatus === 'error'
+                          ? bi('授权异常', 'Error', lang)
+                          : bi('已过期', 'Expired', lang)}
+                      </span>
+                      {isAdmin && adminPortalUrl && (
+                        <a
+                          data-testid="models-admin-reauth-link"
+                          href={`${adminPortalUrl}#models`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="text-[11px] font-semibold text-[var(--rok-blue-accent)] hover:underline inline-flex items-center gap-0.5"
+                        >
+                          <span>{bi('前往后台续期', 'Re-auth in Admin', lang)}</span>
+                          <ExternalLink className="w-3 h-3" />
+                        </a>
+                      )}
+                    </>
+                  )}
               </div>
               <div className="flex items-center gap-2 flex-wrap mt-0.5">
                 <span className="text-[15px] font-semibold text-[var(--rok-text-primary)] truncate">
@@ -2014,6 +2047,29 @@ export const ModelsSettingsPanel: React.FC = () => {
                               <span className="text-[11px] font-mono text-[var(--rok-text-muted)] truncate">
                                 {prof.model}
                               </span>
+                              {prof.authType === 'oauth' && (
+                                <span
+                                  data-testid={`models-profile-oauth-${prof.id}`}
+                                  className={`text-[10px] px-1.5 py-0.5 rounded-full font-semibold ${
+                                    prof.oauthStatus === 'expired' || prof.oauthStatus === 'error'
+                                      ? 'bg-[var(--rok-danger)]/14 text-[var(--rok-danger)]'
+                                      : 'bg-[var(--rok-success)]/14 text-[var(--rok-success)]'
+                                  }`}
+                                >
+                                  {prof.accountLabel ? `OAuth · ${prof.accountLabel}` : 'OAuth'}
+                                </span>
+                              )}
+                              {prof.authType === 'oauth' &&
+                                (prof.oauthStatus === 'expired' || prof.oauthStatus === 'error') && (
+                                  <span
+                                    data-testid={`models-profile-expired-${prof.id}`}
+                                    className="text-[10px] px-1.5 py-0.5 rounded-full font-semibold bg-[var(--rok-warning)]/18 text-[var(--rok-warning)]"
+                                  >
+                                    {prof.oauthStatus === 'error'
+                                      ? bi('授权异常', 'Error', lang)
+                                      : bi('已过期', 'Expired', lang)}
+                                  </span>
+                                )}
                             </div>
                           </div>
                         </button>

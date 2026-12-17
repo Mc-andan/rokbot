@@ -206,7 +206,9 @@ const MEMBER_ALLOWED_METHODS = new Set([
   'rokbot.proactive.trigger',
   'getActivityInbox',
   'markActivityRead',
+  'markAllActivityInboxRead',
   'resolveActivityItem',
+  'setActivityInboxState',
   'setScreenSeat',
   'getScreenSeat',
   'startTeachRecording',
@@ -1836,7 +1838,8 @@ export class RpcRouter {
         const id = str(args, 'id', method, { min: 1 });
         this.deps.auth.assertAgentAccess(auth, id);
         const automationId = str(args, 'automationId', method, { min: 1 });
-        const ok = await this.deps.scheduler.triggerNow(id, automationId);
+        const triggerLabel = optStr(args, 'triggerLabel', method);
+        const ok = await this.deps.scheduler.triggerNow(id, automationId, undefined, triggerLabel);
         if (!ok) throw notFound(`automation not found: ${automationId}`);
         return null;
       }
@@ -2049,15 +2052,39 @@ export class RpcRouter {
 
       case 'getActivityInbox': {
         const status = optStr(args, 'status', method);
+        const unreadOnly = optBool(args, 'unreadOnly', method);
         const agentId = optStr(args, 'agentId', method);
+        if (agentId) {
+          this.deps.auth.assertAgentAccess(auth, agentId);
+        }
         const limit = optNum(args, 'limit', method);
-        const items = this.deps.db.listActivityInbox(auth.user.id, { status, agentId, limit });
-        return { ok: true, items, unreadCount: items.filter((i) => i.status === 'unread').length };
+        const items = this.deps.db.listActivityInbox(auth.user.id, { status, unreadOnly, agentId, limit });
+        const unreadCount = this.deps.db.listActivityInbox(auth.user.id, { status: 'unread', limit: 200 }).length;
+        return { ok: true, items, unreadCount };
       }
 
       case 'markActivityRead': {
         const itemId = optStr(args, 'id', method) ?? optStr(args, 'itemId', method);
         const updated = this.deps.db.markActivityRead(auth.user.id, itemId);
+        if (updated > 0) {
+          this.deps.bus.publish(
+            'activity-inbox',
+            { action: itemId ? 'updated' : 'read-all', ...(itemId ? { itemId } : {}) },
+            { ownerUserId: auth.user.id },
+          );
+        }
+        return { ok: true, updated };
+      }
+
+      case 'markAllActivityInboxRead': {
+        const updated = this.deps.db.markActivityRead(auth.user.id);
+        if (updated > 0) {
+          this.deps.bus.publish(
+            'activity-inbox',
+            { action: 'read-all' },
+            { ownerUserId: auth.user.id },
+          );
+        }
         return { ok: true, updated };
       }
 
@@ -2065,7 +2092,33 @@ export class RpcRouter {
         const itemId = optStr(args, 'id', method) ?? str(args, 'itemId', method, { min: 1 });
         const resolution = optStr(args, 'resolution', method);
         const resolved = this.deps.db.resolveActivityItem(auth.user.id, itemId, resolution);
+        if (resolved) {
+          this.deps.bus.publish(
+            'activity-inbox',
+            { action: 'updated', itemId },
+            { ownerUserId: auth.user.id },
+          );
+        }
         return { ok: resolved, resolved };
+      }
+
+      case 'setActivityInboxState': {
+        const itemId = optStr(args, 'id', method) ?? str(args, 'itemId', method, { min: 1 });
+        const rawState = optStr(args, 'state', method) ?? optStr(args, 'status', method);
+        if (rawState !== 'unread' && rawState !== 'read' && rawState !== 'resolved') {
+          throw badRequest(`${method}: state must be unread|read|resolved`);
+        }
+        const resolution = optStr(args, 'resolution', method);
+        const item = this.deps.db.setActivityItemState(auth.user.id, itemId, rawState, resolution);
+        if (!item) {
+          throw notFound(`activity item not found: ${itemId}`);
+        }
+        this.deps.bus.publish(
+          'activity-inbox',
+          { action: 'updated', itemId: item.id, agentId: item.agentId },
+          { ownerUserId: auth.user.id, ...(item.agentId ? { agentId: item.agentId } : {}) },
+        );
+        return { ok: true, item };
       }
 
       /* ---------------------- Voice Calls ---------------------- */

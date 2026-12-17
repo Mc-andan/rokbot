@@ -1385,6 +1385,12 @@ private fun CodeBlockCard(
         } else syntaxHighlighted
     }
 
+    val normLang = remember(lang) { lang.trim().lowercase() }
+    val supportsPreview = remember(normLang, code) {
+        (normLang == "html" || normLang == "htm" || normLang == "svg") && code.isNotBlank()
+    }
+    var showPreviewDialog by remember { mutableStateOf(false) }
+
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -1397,28 +1403,201 @@ private fun CodeBlockCard(
             softWrap = true,
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 12.dp, end = 42.dp, top = 8.dp, bottom = 8.dp)
+                .padding(start = 12.dp, end = if (supportsPreview) 110.dp else 42.dp, top = 8.dp, bottom = 8.dp)
         )
-        Box(
+        Row(
             modifier = Modifier
                 .align(Alignment.TopEnd)
-                .padding(top = 2.dp, end = 2.dp)
-                .size(34.dp)
-                .clip(RoundedCornerShape(8.dp))
-                .clickable {
-                    haptics.tick()
-                    copyToClipboard(context, code)
-                    copied = true
-                    Toast.makeText(context, if (isZh) "已复制" else "Copied", Toast.LENGTH_SHORT).show()
-                },
-            contentAlignment = Alignment.Center
+                .padding(top = 4.dp, end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            AnimatedContent(targetState = copied, label = "code_copy_icon") { isCopied ->
-                Icon(
-                    imageVector = if (isCopied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
-                    contentDescription = "Copy code",
-                    tint = if (isCopied) colors.success else colors.textSecondary,
-                    modifier = Modifier.size(16.dp)
+            if (supportsPreview) {
+                Surface(
+                    onClick = {
+                        haptics.tick()
+                        showPreviewDialog = true
+                    },
+                    shape = RoundedCornerShape(RokBotRadius.pill),
+                    color = colors.bgCard.copy(alpha = 0.88f),
+                    border = BorderStroke(0.6.dp, sand.strokeSoft)
+                ) {
+                    Text(
+                        text = tr("预览", "Preview"),
+                        color = colors.blueAccent,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
+            }
+            Box(
+                modifier = Modifier
+                    .size(30.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable {
+                        haptics.tick()
+                        copyToClipboard(context, code)
+                        copied = true
+                        Toast.makeText(context, if (isZh) "已复制" else "Copied", Toast.LENGTH_SHORT).show()
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                AnimatedContent(targetState = copied, label = "code_copy_icon") { isCopied ->
+                    Icon(
+                        imageVector = if (isCopied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                        contentDescription = "Copy code",
+                        tint = if (isCopied) colors.success else colors.textSecondary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
+        }
+    }
+
+    if (showPreviewDialog) {
+        SandboxedHtmlSvgPreviewDialog(
+            code = code,
+            isSvg = normLang == "svg",
+            onDismiss = { showPreviewDialog = false }
+        )
+    }
+}
+
+internal fun sanitizeUntrustedPreviewMarkup(raw: String): String {
+    if (raw.isBlank()) return ""
+    val dangerousBlockPatterns = listOf(
+        Regex("(?is)<script\\b[^>]*>.*?</script\\s*>"),
+        Regex("(?is)<foreignObject\\b[^>]*>.*?</foreignObject\\s*>"),
+        Regex("(?is)<iframe\\b[^>]*>.*?</iframe\\s*>"),
+        Regex("(?is)<object\\b[^>]*>.*?</object\\s*>"),
+        Regex("(?is)<embed\\b[^>]*>.*?</embed\\s*>")
+    )
+    val dangerousTagPattern = Regex("(?is)</?(?:script|foreignObject|iframe|object|embed|base|meta)\\b[^>]*>")
+    val eventHandlerPattern = Regex("""(?is)(?<=[\s</"'`])on[a-z0-9_-]+\s*=\s*(?:"[^"]*"|'[^']*'|`[^`]*`|[^\s>]+)""")
+    val fallbackEventPattern = Regex("(?i)\\bon[a-z0-9_-]+\\s*=")
+    val unsafeUriSchemePattern = Regex("(?i)\\b(?:javascript|vbscript)\\s*:")
+
+    var cleaned = raw
+    for (pass in 0 until 5) {
+        val before = cleaned
+        for (pat in dangerousBlockPatterns) {
+            cleaned = pat.replace(cleaned, "")
+        }
+        cleaned = dangerousTagPattern.replace(cleaned, "")
+        cleaned = eventHandlerPattern.replace(cleaned, "")
+        cleaned = fallbackEventPattern.replace(cleaned, "data-blocked-")
+        cleaned = unsafeUriSchemePattern.replace(cleaned, "blocked:")
+        if (cleaned == before) break
+    }
+    return cleaned
+}
+
+internal fun buildSandboxedPreviewHtml(code: String, isSvg: Boolean, isDark: Boolean): String {
+    val bg = if (isDark) "#141414" else "#FCFCFC"
+    val fg = if (isDark) "#F5F5F7" else "#141414"
+    val safeCode = sanitizeUntrustedPreviewMarkup(code)
+    val bodyContent = if (isSvg && !safeCode.contains("<html", ignoreCase = true)) {
+        """<div style="display:flex;justify-content:center;align-items:flex-start;padding:12px;">$safeCode</div>"""
+    } else {
+        safeCode
+    }
+    return """
+        <!DOCTYPE html>
+        <html>
+        <head>
+        <meta charset="utf-8">
+        <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=4,user-scalable=yes">
+        <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:;">
+        <style>
+          html, body { margin:0; padding:12px; background:$bg; color:$fg; font-family:-apple-system, Roboto, sans-serif; }
+          svg, img { max-width:100%; height:auto; }
+        </style>
+        </head>
+        <body>$bodyContent</body>
+        </html>
+    """.trimIndent()
+}
+
+@Composable
+private fun SandboxedHtmlSvgPreviewDialog(
+    code: String,
+    isSvg: Boolean,
+    onDismiss: () -> Unit
+) {
+    val colors = RokBotPalette
+    val htmlDoc = remember(code, isSvg, colors.isDark) {
+        buildSandboxedPreviewHtml(code, isSvg, colors.isDark)
+    }
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
+    ) {
+        BackHandler { onDismiss() }
+        Surface(
+            modifier = Modifier.fillMaxSize(),
+            color = colors.bgPaper
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(onClick = onDismiss) {
+                        Icon(Icons.Rounded.Close, contentDescription = tr("关闭", "Close"), tint = colors.textPrimary)
+                    }
+                    Text(
+                        text = if (isSvg) tr("SVG 沙盒预览", "SVG Sandboxed Preview") else tr("HTML 沙盒预览", "HTML Sandboxed Preview"),
+                        color = colors.textPrimary,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                HorizontalDivider(thickness = RokBotSize.divider, color = colors.border)
+                AndroidView(
+                    factory = { ctx ->
+                        WebView(ctx).apply {
+                            setBackgroundColor(android.graphics.Color.TRANSPARENT)
+                            settings.apply {
+                                javaScriptEnabled = false
+                                setSupportMultipleWindows(false)
+                                allowFileAccess = false
+                                allowContentAccess = false
+                                domStorageEnabled = false
+                                builtInZoomControls = true
+                                displayZoomControls = false
+                                useWideViewPort = true
+                                loadWithOverviewMode = true
+                            }
+                            webViewClient = object : WebViewClient() {
+                                override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean = true
+                                override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
+                                    val url = request?.url?.toString().orEmpty()
+                                    if (url == "about:blank" || url.startsWith("data:")) return null
+                                    return WebResourceResponse("text/plain", "utf-8", null)
+                                }
+                            }
+                            loadDataWithBaseURL(null, htmlDoc, "text/html", "UTF-8", null)
+                        }
+                    },
+                    update = { wv ->
+                        val key = "${colors.isDark}:${isSvg}:${code.hashCode()}"
+                        if (wv.tag != key) {
+                            wv.tag = key
+                            wv.loadDataWithBaseURL(null, htmlDoc, "text/html", "UTF-8", null)
+                        }
+                    },
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
                 )
             }
         }
@@ -1575,6 +1754,7 @@ private fun createSandboxedSvgWebView(context: android.content.Context, zoomable
     return WebView(context).apply {
         setBackgroundColor(android.graphics.Color.TRANSPARENT)
         settings.javaScriptEnabled = true
+        settings.setSupportMultipleWindows(false)
         settings.allowFileAccess = false
         settings.allowContentAccess = false
         settings.domStorageEnabled = false
@@ -1837,27 +2017,64 @@ fun StandaloneTableCard(
                 }
             }
 
-            // Minimal subtle expand trigger (Copy Table / Copy Markdown moved into long-press menu)
-            Surface(
-                onClick = {
-                    haptics.tick()
-                    showFullscreenReader = true
-                },
-                shape = CircleShape,
-                color = sand.bgCardOpaque.copy(alpha = 0.90f),
-                border = BorderStroke(0.5.dp, sand.strokeSoft),
+            // Top-end compact actions: one-tap Copy CSV + fullscreen table expand
+            val context = LocalContext.current
+            val isZh = LocalIsChinese.current
+            Row(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .padding(6.dp)
-                    .size(26.dp)
+                    .padding(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = Icons.Rounded.OpenInFull,
-                        contentDescription = tr("全屏表格", "Expand table"),
-                        tint = sand.textTertiary,
-                        modifier = Modifier.size(13.dp)
-                    )
+                Surface(
+                    onClick = {
+                        haptics.tick()
+                        copyToClipboard(context, formatTableAsCsv(table))
+                        Toast.makeText(context, if (isZh) "已复制 CSV" else "Copied CSV", Toast.LENGTH_SHORT).show()
+                    },
+                    shape = CircleShape,
+                    color = sand.bgCardOpaque.copy(alpha = 0.90f),
+                    border = BorderStroke(0.5.dp, sand.strokeSoft),
+                    modifier = Modifier.height(26.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ContentCopy,
+                            contentDescription = tr("复制表格 CSV", "Copy CSV"),
+                            tint = sand.textTertiary,
+                            modifier = Modifier.size(11.dp)
+                        )
+                        Text(
+                            text = tr("复制 CSV", "Copy CSV"),
+                            color = sand.textTertiary,
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                }
+                Surface(
+                    onClick = {
+                        haptics.tick()
+                        showFullscreenReader = true
+                    },
+                    shape = CircleShape,
+                    color = sand.bgCardOpaque.copy(alpha = 0.90f),
+                    border = BorderStroke(0.5.dp, sand.strokeSoft),
+                    modifier = Modifier.size(26.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.OpenInFull,
+                            contentDescription = tr("全屏表格", "Expand table"),
+                            tint = sand.textTertiary,
+                            modifier = Modifier.size(13.dp)
+                        )
+                    }
                 }
             }
         }

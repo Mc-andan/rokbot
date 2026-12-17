@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Check, ChevronDown, Clock, Cpu, Loader2, Search, Settings2 } from 'lucide-react';
+import { AlertTriangle, Check, ChevronDown, Clock, Cpu, ExternalLink, Loader2, Search, Settings2 } from 'lucide-react';
 import type { AgentSummary, EffortLevel, ModelSummaryProfile } from '@rokbot/protocol';
 import { bi } from '@/lib/i18n';
 import { useSessionStore } from '@/stores/session-store';
@@ -8,6 +8,8 @@ import { useUiStore } from '@/stores/ui-store';
 interface QuickModelSwitcherProps {
   agent: AgentSummary;
   className?: string;
+  popoverDirection?: 'up' | 'down';
+  compact?: boolean;
 }
 
 const EFFORT_LABELS: Record<string, { zh: string; en: string }> = {
@@ -37,9 +39,12 @@ function formatContextBadge(tokens?: number): string | null {
 export const QuickModelSwitcher: React.FC<QuickModelSwitcherProps> = ({
   agent,
   className = '',
+  popoverDirection = 'up',
+  compact = false,
 }) => {
   const lang = useSessionStore((s) => s.lang);
   const authenticated = useSessionStore((s) => s.authenticated);
+  const activeAccount = useSessionStore((s) => s.activeAccount);
   const modelSummary = useSessionStore((s) => s.modelSummary);
   const loadModelSummary = useSessionStore((s) => s.loadModelSummary);
   const switchBotModelRoute = useSessionStore((s) => s.switchBotModelRoute);
@@ -251,6 +256,15 @@ export const QuickModelSwitcher: React.FC<QuickModelSwitcherProps> = ({
       : bi('默认模型', 'Host Default', lang);
 
   const authType = effectiveProfile?.authType;
+  const accountLabel = effectiveProfile?.accountLabel;
+  const oauthStatus = effectiveProfile?.oauthStatus;
+  const isOAuthIssue = authType === 'oauth' && (oauthStatus === 'expired' || oauthStatus === 'error');
+  const isAdmin = activeAccount?.user?.role === 'admin';
+  const hostUrl = activeAccount?.gatewayUrl ? activeAccount.gatewayUrl.replace(/\/+$/, '') : '';
+  const adminModelsUrl = hostUrl ? `${hostUrl}/admin/#models` : '';
+  const hasAnyOAuthIssue = profiles.some(
+    (p) => p.authType === 'oauth' && (p.oauthStatus === 'expired' || p.oauthStatus === 'error'),
+  );
 
   return (
     <div ref={containerRef} className={`relative inline-flex items-center gap-1.5 min-w-0 ${className}`}>
@@ -287,26 +301,44 @@ export const QuickModelSwitcher: React.FC<QuickModelSwitcherProps> = ({
         {authType && authType !== 'none' && (
           <span
             data-testid="quick-model-auth-badge"
-            className={`px-1.5 py-0 rounded-full text-[9.5px] font-semibold leading-[1.45] shrink-0 ${
-              authType === 'oauth'
-                ? 'bg-[var(--rok-success)]/14 text-[var(--rok-success)]'
-                : 'bg-[var(--rok-bg-card)] text-[var(--rok-text-muted)] border border-[var(--rok-border-subtle)]'
+            className={`px-1.5 py-0 rounded-full text-[9.5px] font-semibold leading-[1.45] shrink-0 max-w-[130px] truncate ${
+              isOAuthIssue
+                ? 'bg-[var(--rok-danger)]/14 text-[var(--rok-danger)]'
+                : authType === 'oauth'
+                  ? 'bg-[var(--rok-success)]/14 text-[var(--rok-success)]'
+                  : 'bg-[var(--rok-bg-card)] text-[var(--rok-text-muted)] border border-[var(--rok-border-subtle)]'
             }`}
           >
-            {authType === 'oauth' ? 'OAuth' : 'API'}
+            {authType === 'oauth'
+              ? accountLabel
+                ? `OAuth · ${accountLabel}`
+                : 'OAuth'
+              : 'API'}
           </span>
         )}
 
-        <span
-          data-testid="quick-model-origin-badge"
-          className={`hidden sm:inline-block px-1.5 py-0 rounded-full text-[9.5px] font-medium leading-[1.45] shrink-0 ${
-            isCustomRoute
-              ? 'bg-[var(--rok-blue-accent)]/12 text-[var(--rok-blue-accent)]'
-              : 'bg-[var(--rok-bg-card)]/80 text-[var(--rok-text-muted)]'
-          }`}
-        >
-          {isCustomRoute ? bi('专属', 'Custom', lang) : bi('默认', 'Inherited default', lang)}
-        </span>
+        {isOAuthIssue && (
+          <span
+            data-testid="quick-model-oauth-expired-badge"
+            className="px-1.5 py-0 rounded-full text-[9.5px] font-semibold leading-[1.45] shrink-0 bg-[var(--rok-warning)]/18 text-[var(--rok-warning)] inline-flex items-center gap-0.5"
+          >
+            <AlertTriangle className="w-2.5 h-2.5 shrink-0" />
+            <span>{oauthStatus === 'error' ? bi('异常', 'Error', lang) : bi('已过期', 'Expired', lang)}</span>
+          </span>
+        )}
+
+        {!compact && (
+          <span
+            data-testid="quick-model-origin-badge"
+            className={`hidden sm:inline-block px-1.5 py-0 rounded-full text-[9.5px] font-medium leading-[1.45] shrink-0 ${
+              isCustomRoute
+                ? 'bg-[var(--rok-blue-accent)]/12 text-[var(--rok-blue-accent)]'
+                : 'bg-[var(--rok-bg-card)]/80 text-[var(--rok-text-muted)]'
+            }`}
+          >
+            {isCustomRoute ? bi('专属', 'Custom', lang) : bi('默认', 'Inherited default', lang)}
+          </span>
+        )}
 
         {supportedEfforts.length > 1 && effectiveEffort !== 'default' && (
           <span
@@ -357,7 +389,9 @@ export const QuickModelSwitcher: React.FC<QuickModelSwitcherProps> = ({
           data-testid="quick-model-popover"
           role="listbox"
           aria-label={bi('选择 Bot 模型', 'Select Bot model', lang)}
-          className="rok-pop-glass rok-pop-spring absolute bottom-full mb-2 left-0 w-[310px] max-w-[calc(100vw-32px)] rounded-[16px] p-2 z-40 shadow-[var(--rok-shadow-popover)] border border-[var(--rok-border-subtle)] space-y-2"
+          className={`rok-pop-glass rok-pop-spring rok-popover-spring absolute ${
+            popoverDirection === 'down' ? 'top-full mt-2' : 'bottom-full mb-2'
+          } left-0 w-[310px] max-w-[calc(100vw-32px)] rounded-[16px] p-2 z-40 shadow-[var(--rok-shadow-popover)] border border-[var(--rok-border-subtle)] space-y-2`}
         >
           {/* Search filter */}
           {profiles.length > 0 && (
@@ -445,15 +479,33 @@ export const QuickModelSwitcher: React.FC<QuickModelSwitcherProps> = ({
                             <span className="text-[12.5px] font-semibold truncate">{prof.name}</span>
                             {prof.authType && prof.authType !== 'none' && (
                               <span
-                                className={`px-1 py-0 rounded text-[9.5px] font-semibold shrink-0 ${
-                                  prof.authType === 'oauth'
-                                    ? 'bg-[var(--rok-success)]/14 text-[var(--rok-success)]'
-                                    : 'bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-muted)]'
+                                className={`px-1 py-0 rounded text-[9.5px] font-semibold shrink-0 max-w-[130px] truncate ${
+                                  prof.authType === 'oauth' &&
+                                  (prof.oauthStatus === 'expired' || prof.oauthStatus === 'error')
+                                    ? 'bg-[var(--rok-danger)]/14 text-[var(--rok-danger)]'
+                                    : prof.authType === 'oauth'
+                                      ? 'bg-[var(--rok-success)]/14 text-[var(--rok-success)]'
+                                      : 'bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-muted)]'
                                 }`}
                               >
-                                {prof.authType === 'oauth' ? 'OAuth' : 'API'}
+                                {prof.authType === 'oauth'
+                                  ? prof.accountLabel
+                                    ? `OAuth · ${prof.accountLabel}`
+                                    : 'OAuth'
+                                  : 'API'}
                               </span>
                             )}
+                            {prof.authType === 'oauth' &&
+                              (prof.oauthStatus === 'expired' || prof.oauthStatus === 'error') && (
+                                <span
+                                  data-testid={`quick-model-profile-expired-${prof.id}`}
+                                  className="px-1.5 py-0 rounded-full text-[9.5px] font-semibold shrink-0 bg-[var(--rok-warning)]/18 text-[var(--rok-warning)]"
+                                >
+                                  {prof.oauthStatus === 'error'
+                                    ? bi('异常', 'Error', lang)
+                                    : bi('已过期', 'Expired', lang)}
+                                </span>
+                              )}
                             {isInherited && (
                               <span className="text-[9.5px] px-1.5 py-0 rounded-full bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-muted)] shrink-0">
                                 {bi('默认', 'Default', lang)}
@@ -494,6 +546,25 @@ export const QuickModelSwitcher: React.FC<QuickModelSwitcherProps> = ({
                   <span>{bi('查看模型设置', 'Model Settings', lang)}</span>
                 </button>
               )}
+            </div>
+          )}
+
+          {/* Admin re-auth notice for expired/error OAuth profiles */}
+          {hasAnyOAuthIssue && isAdmin && adminModelsUrl && (
+            <div className="pt-1.5 border-t border-[var(--rok-border-subtle)] flex items-center justify-between gap-2 px-1">
+              <span className="text-[11px] text-[var(--rok-warning)] truncate">
+                {bi('部分 OAuth 授权已过期', 'OAuth credentials expired', lang)}
+              </span>
+              <a
+                data-testid="quick-model-admin-oauth-link"
+                href={adminModelsUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-[11px] font-semibold text-[var(--rok-blue-accent)] hover:underline inline-flex items-center gap-0.5 shrink-0"
+              >
+                <span>{bi('后台续期', 'Admin Models', lang)}</span>
+                <ExternalLink className="w-2.5 h-2.5" />
+              </a>
             </div>
           )}
 

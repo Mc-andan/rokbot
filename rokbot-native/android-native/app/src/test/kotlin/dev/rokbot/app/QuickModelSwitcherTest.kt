@@ -12,6 +12,7 @@ import dev.rokbot.app.ui.chat.formatAuthBadgeLabel
 import dev.rokbot.app.ui.chat.formatEffortLabel
 import dev.rokbot.app.ui.chat.formatModelSwitchNotice
 import dev.rokbot.app.ui.chat.groupQuickModelProfilesByProvider
+import dev.rokbot.app.ui.chat.isOAuthTokenExpired
 import dev.rokbot.app.ui.chat.resolveEffectiveBotModelState
 import dev.rokbot.app.ui.chat.resolveEffortForProfileSwitch
 import kotlinx.serialization.decodeFromString
@@ -75,6 +76,9 @@ class QuickModelSwitcherTest {
                   "providerName": "Codex",
                   "model": "gpt-5.4",
                   "authType": "oauth",
+                  "accountLabel": "alice@codex.dev",
+                  "oauthStatus": "expired",
+                  "oauthExpiresAtMs": 1700000000000,
                   "efforts": ["low", "medium", "high", "xhigh"],
                   "contextWindowTokens": 272000,
                   "summaryThresholdTokens": 200000
@@ -88,6 +92,9 @@ class QuickModelSwitcherTest {
         assertEquals("9", parsed.revision)
         assertEquals("medium", parsed.defaultRoute?.effort)
         assertEquals("oauth", parsed.profiles.first().authType)
+        assertEquals("alice@codex.dev", parsed.profiles.first().accountLabel)
+        assertEquals("expired", parsed.profiles.first().oauthStatus)
+        assertEquals(1700000000000L, parsed.profiles.first().oauthExpiresAtMs)
         assertEquals(listOf("low", "medium", "high", "xhigh"), parsed.profiles.first().efforts)
 
         val switchResp = json.decodeFromString<SetBotModelRouteResponse>(
@@ -176,5 +183,18 @@ class QuickModelSwitcherTest {
 
         val resetToDefault = immediate.copy(route = null)
         assertEquals("Switched to Host Default", formatModelSwitchNotice(resetToDefault, null, isZh = false))
+    }
+
+    @Test
+    fun `oauth account label and expiration checks detect expired and error states`() {
+        assertEquals("OAuth · user@example.com", formatAuthBadgeLabel("oauth", "user@example.com"))
+        assertEquals("OAuth", formatAuthBadgeLabel("oauth", "  "))
+        assertEquals("API", formatAuthBadgeLabel("api-key", "ignored@example.com"))
+
+        assertTrue(isOAuthTokenExpired("oauth", "expired", null, nowMs = 1_000L))
+        assertTrue(isOAuthTokenExpired("oauth", "error", null, nowMs = 1_000L))
+        assertTrue(isOAuthTokenExpired("oauth", "connected", 900L, nowMs = 1_000L))
+        assertFalse(isOAuthTokenExpired("oauth", "connected", 2_000L, nowMs = 1_000L))
+        assertFalse(isOAuthTokenExpired("api-key", "expired", 100L, nowMs = 1_000L))
     }
 }

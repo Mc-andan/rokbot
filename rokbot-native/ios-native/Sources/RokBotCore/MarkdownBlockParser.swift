@@ -68,6 +68,7 @@ public enum MarkdownBlock: Identifiable, Sendable, Equatable {
     case taskList(id: Int, items: [MarkdownTaskItem])
     case quote(id: Int, content: String)
     case code(id: Int, lang: String, content: String, isUnclosed: Bool)
+    case mermaid(id: Int, source: String, diagram: MermaidDiagramGraph)
     case math(id: Int, content: String, isUnclosed: Bool)
     case thinking(id: Int, content: String, isUnclosed: Bool)
     case table(id: Int, headers: [String], alignments: [MarkdownTableAlignment], rows: [[String]])
@@ -83,6 +84,7 @@ public enum MarkdownBlock: Identifiable, Sendable, Equatable {
              .taskList(let id, _),
              .quote(let id, _),
              .code(let id, _, _, _),
+             .mermaid(let id, _, _),
              .math(let id, _, _),
              .thinking(let id, _, _),
              .table(let id, _, _, _),
@@ -247,12 +249,18 @@ public enum MarkdownBlockParser {
                     codeLines.append(lines[idx])
                     idx += 1
                 }
-                blocks.append(.code(
-                    id: nextId,
-                    lang: lang,
-                    content: codeLines.joined(separator: "\n"),
-                    isUnclosed: !closed
-                ))
+                let body = codeLines.joined(separator: "\n")
+                if closed && lang.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "mermaid" {
+                    let graph = MermaidDiagramParser.parse(body)
+                    blocks.append(.mermaid(id: nextId, source: body, diagram: graph))
+                } else {
+                    blocks.append(.code(
+                        id: nextId,
+                        lang: lang,
+                        content: body,
+                        isUnclosed: !closed
+                    ))
+                }
                 nextId += 1
                 continue
             }
@@ -1003,5 +1011,326 @@ public enum LightboxPanMath {
             width: min(maxX, max(-maxX, offset.width)),
             height: min(maxY, max(-maxY, offset.height))
         )
+    }
+}
+
+// MARK: - Markdown CSV Formatter & Mermaid Diagram Parser (Track D1)
+
+public enum MarkdownCSVFormatter {
+    public static func formatCSV(headers: [String], rows: [[String]]) -> String {
+        var lines: [String] = []
+        if !headers.isEmpty {
+            lines.append(headers.map(escapeField).joined(separator: ","))
+        }
+        for row in rows {
+            let normalized = headers.isEmpty
+                ? row
+                : (row.count >= headers.count ? Array(row.prefix(headers.count)) : row + Array(repeating: "", count: headers.count - row.count))
+            lines.append(normalized.map(escapeField).joined(separator: ","))
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    private static func escapeField(_ raw: String) -> String {
+        let needsQuotes = raw.contains(",") || raw.contains("\"") || raw.contains("\n") || raw.contains("\r")
+        if !needsQuotes { return raw }
+        return "\"\(raw.replacingOccurrences(of: "\"", with: "\"\""))\""
+    }
+}
+
+public enum MermaidDiagramKind: String, Sendable, Equatable {
+    case flowchart
+    case sequence
+    case state
+    case other
+
+    public var displayTitle: String {
+        switch self {
+        case .flowchart: return "Flowchart"
+        case .sequence: return "Sequence"
+        case .state: return "State"
+        case .other: return "Mermaid"
+        }
+    }
+}
+
+public enum MermaidDirection: String, Sendable, Equatable {
+    case topToBottom
+    case leftToRight
+}
+
+public enum MermaidNodeShape: String, Sendable, Equatable {
+    case rect
+    case round
+    case diamond
+    case circle
+    case database
+}
+
+public struct MermaidNode: Identifiable, Sendable, Equatable {
+    public var id: String
+    public var label: String
+    public var shape: MermaidNodeShape
+
+    public init(id: String, label: String, shape: MermaidNodeShape = .rect) {
+        self.id = id
+        self.label = label
+        self.shape = shape
+    }
+}
+
+public struct MermaidEdge: Identifiable, Sendable, Equatable {
+    public var id: String { "\(index):\(fromId)->\(toId)" }
+    public var index: Int
+    public var fromId: String
+    public var toId: String
+    public var label: String?
+    public var isDashed: Bool
+
+    public init(index: Int, fromId: String, toId: String, label: String? = nil, isDashed: Bool = false) {
+        self.index = index
+        self.fromId = fromId
+        self.toId = toId
+        self.label = label
+        self.isDashed = isDashed
+    }
+}
+
+public struct MermaidDiagramGraph: Sendable, Equatable {
+    public var kind: MermaidDiagramKind
+    public var direction: MermaidDirection
+    public var nodes: [MermaidNode]
+    public var edges: [MermaidEdge]
+
+    public init(
+        kind: MermaidDiagramKind = .flowchart,
+        direction: MermaidDirection = .topToBottom,
+        nodes: [MermaidNode] = [],
+        edges: [MermaidEdge] = []
+    ) {
+        self.kind = kind
+        self.direction = direction
+        self.nodes = nodes
+        self.edges = edges
+    }
+
+    public var isRenderable: Bool {
+        !nodes.isEmpty
+    }
+}
+
+public enum MermaidDiagramParser {
+    public static func parse(_ raw: String) -> MermaidDiagramGraph {
+        let lines = raw
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .components(separatedBy: "\n")
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty && !$0.hasPrefix("%%") }
+
+        var kind: MermaidDiagramKind = .flowchart
+        var direction: MermaidDirection = .topToBottom
+        var nodeOrder: [String] = []
+        var nodeMap: [String: MermaidNode] = [:]
+        var edges: [MermaidEdge] = []
+
+        func upsertNode(_ rawId: String, label: String? = nil, shape: MermaidNodeShape = .rect) {
+            let id = rawId.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !id.isEmpty else { return }
+            let cleanLabel = (label?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
+            if var existing = nodeMap[id] {
+                if let cleanLabel, existing.label == existing.id || existing.label.isEmpty {
+                    existing.label = cleanLabel
+                }
+                if existing.shape == .rect && shape != .rect {
+                    existing.shape = shape
+                }
+                nodeMap[id] = existing
+            } else {
+                nodeOrder.append(id)
+                nodeMap[id] = MermaidNode(id: id, label: cleanLabel ?? id, shape: shape)
+            }
+        }
+
+        for (lineIdx, line) in lines.enumerated() {
+            let lower = line.lowercased()
+            if lineIdx == 0 {
+                if lower.hasPrefix("sequencediagram") {
+                    kind = .sequence
+                    direction = .leftToRight
+                    continue
+                } else if lower.hasPrefix("statediagram") {
+                    kind = .state
+                    direction = .topToBottom
+                    continue
+                } else if lower.hasPrefix("flowchart") || lower.hasPrefix("graph") {
+                    kind = .flowchart
+                    if lower.contains(" lr") || lower.contains(" rl") {
+                        direction = .leftToRight
+                    } else {
+                        direction = .topToBottom
+                    }
+                    continue
+                } else if lower.hasPrefix("classdiagram") || lower.hasPrefix("erdiagram") || lower.hasPrefix("gitgraph") {
+                    kind = .other
+                    continue
+                }
+            }
+
+            if lower.hasPrefix("subgraph ") || lower == "end" || lower.hasPrefix("classdef ") || lower.hasPrefix("style ") || lower.hasPrefix("linkstyle ") || lower.hasPrefix("direction ") {
+                if lower.hasPrefix("direction lr") { direction = .leftToRight }
+                continue
+            }
+
+            if kind == .sequence {
+                if lower.hasPrefix("participant ") || lower.hasPrefix("actor ") {
+                    let rest = line.drop(while: { !$0.isWhitespace }).trimmingCharacters(in: .whitespaces)
+                    if let asRange = rest.range(of: " as ", options: .caseInsensitive) {
+                        let id = String(rest[..<asRange.lowerBound]).trimmingCharacters(in: .whitespaces)
+                        let alias = String(rest[asRange.upperBound...]).trimmingCharacters(in: .whitespaces)
+                        upsertNode(id, label: alias, shape: .round)
+                    } else {
+                        upsertNode(rest, shape: .round)
+                    }
+                    continue
+                }
+                if let seqEdge = parseSequenceLine(line, index: edges.count) {
+                    upsertNode(seqEdge.fromId, shape: .round)
+                    upsertNode(seqEdge.toId, shape: .round)
+                    edges.append(seqEdge)
+                    continue
+                }
+                continue
+            }
+
+            if kind == .state && lower.hasPrefix("state ") {
+                if let asRange = line.range(of: " as ", options: .caseInsensitive) {
+                    let prefix = String(line.dropFirst(6)[..<asRange.lowerBound])
+                        .trimmingCharacters(in: CharacterSet(charactersIn: " \"'"))
+                    let id = String(line[asRange.upperBound...]).trimmingCharacters(in: .whitespaces)
+                    upsertNode(id, label: prefix, shape: .round)
+                    continue
+                }
+            }
+
+            if let parsed = parseFlowOrStateEdgeLine(line) {
+                let fromNode = parseNodeToken(parsed.lhs)
+                let toNode = parseNodeToken(parsed.rhs)
+                if !fromNode.id.isEmpty && !toNode.id.isEmpty {
+                    upsertNode(fromNode.id, label: fromNode.label, shape: fromNode.shape)
+                    upsertNode(toNode.id, label: toNode.label, shape: toNode.shape)
+                    edges.append(MermaidEdge(
+                        index: edges.count,
+                        fromId: fromNode.id,
+                        toId: toNode.id,
+                        label: parsed.label,
+                        isDashed: parsed.isDashed
+                    ))
+                    continue
+                }
+            }
+
+            let standalone = parseNodeToken(line)
+            if !standalone.id.isEmpty && standalone.label != standalone.id {
+                upsertNode(standalone.id, label: standalone.label, shape: standalone.shape)
+            }
+        }
+
+        let orderedNodes = nodeOrder.compactMap { nodeMap[$0] }
+        return MermaidDiagramGraph(kind: kind, direction: direction, nodes: orderedNodes, edges: edges)
+    }
+
+    private static func parseSequenceLine(_ line: String, index: Int) -> MermaidEdge? {
+        let operators = ["-->>", "->>", "-->", "->", "-x", "--x"]
+        for op in operators {
+            if let range = line.range(of: op) {
+                let rawFrom = String(line[..<range.lowerBound])
+                    .trimmingCharacters(in: .whitespaces)
+                    .trimmingCharacters(in: CharacterSet(charactersIn: "+-"))
+                let rest = String(line[range.upperBound...])
+                let parts = rest.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
+                let rawTo = String(parts[0])
+                    .trimmingCharacters(in: .whitespaces)
+                    .trimmingCharacters(in: CharacterSet(charactersIn: "+-"))
+                let label = parts.count > 1 ? String(parts[1]).trimmingCharacters(in: .whitespaces) : nil
+                guard !rawFrom.isEmpty, !rawTo.isEmpty else { return nil }
+                return MermaidEdge(
+                    index: index,
+                    fromId: rawFrom,
+                    toId: rawTo,
+                    label: (label?.isEmpty == false) ? label : nil,
+                    isDashed: op.hasPrefix("--")
+                )
+            }
+        }
+        return nil
+    }
+
+    private static func parseFlowOrStateEdgeLine(_ line: String) -> (lhs: String, rhs: String, label: String?, isDashed: Bool)? {
+        // Handle inline labeled dotted/solid arrows first: `A -. label .-> B` and `A -- text --> B`
+        if let midStart = line.range(of: " -. "),
+           let arrowEnd = line.range(of: " .-> ", range: midStart.upperBound..<line.endIndex) {
+            let lhs = String(line[..<midStart.lowerBound]).trimmingCharacters(in: .whitespaces)
+            let lbl = String(line[midStart.upperBound..<arrowEnd.lowerBound]).trimmingCharacters(in: .whitespaces)
+            let rhs = String(line[arrowEnd.upperBound...]).trimmingCharacters(in: .whitespaces)
+            if !lhs.isEmpty, !rhs.isEmpty {
+                return (lhs, rhs, lbl.isEmpty ? nil : lbl, true)
+            }
+        }
+        if let midStart = line.range(of: " -- "),
+           let arrowEnd = line.range(of: " --> ", range: midStart.upperBound..<line.endIndex) {
+            let lhs = String(line[..<midStart.lowerBound]).trimmingCharacters(in: .whitespaces)
+            let lbl = String(line[midStart.upperBound..<arrowEnd.lowerBound]).trimmingCharacters(in: .whitespaces)
+            let rhs = String(line[arrowEnd.upperBound...]).trimmingCharacters(in: .whitespaces)
+            if !lhs.isEmpty, !rhs.isEmpty {
+                return (lhs, rhs, lbl.isEmpty ? nil : lbl, false)
+            }
+        }
+        // Handle operators & optional |label|: A -->|label| B, A -.-> B, A ==> B
+        let pipeOperators = ["==>", "-.->", "-->", "---", "->"]
+        for op in pipeOperators {
+            if let range = line.range(of: op) {
+                let lhs = String(line[..<range.lowerBound]).trimmingCharacters(in: .whitespaces)
+                var rhs = String(line[range.upperBound...]).trimmingCharacters(in: .whitespaces)
+                var label: String?
+                if rhs.hasPrefix("|"), let closeBar = rhs.dropFirst().firstIndex(of: "|") {
+                    let lbl = String(rhs[rhs.index(after: rhs.startIndex)..<closeBar]).trimmingCharacters(in: .whitespaces)
+                    if !lbl.isEmpty { label = lbl }
+                    rhs = String(rhs[rhs.index(after: closeBar)...]).trimmingCharacters(in: .whitespaces)
+                }
+                if !lhs.isEmpty, !rhs.isEmpty {
+                    return (lhs, rhs, label, op.contains("."))
+                }
+            }
+        }
+        return nil
+    }
+
+    private static func parseNodeToken(_ token: String) -> MermaidNode {
+        let trimmed = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed == "[*]" {
+            return MermaidNode(id: "start_end", label: "●", shape: .circle)
+        }
+        let shapeDelimiters: [(open: String, close: String, shape: MermaidNodeShape)] = [
+            ("[(", ")]", .database),
+            ("((", "))", .circle),
+            ("([", "])", .round),
+            ("[", "]", .rect),
+            ("(", ")", .round),
+            ("{", "}", .diamond),
+        ]
+        for delim in shapeDelimiters {
+            if let openRange = trimmed.range(of: delim.open),
+               let closeRange = trimmed.range(of: delim.close, options: .backwards),
+               openRange.upperBound <= closeRange.lowerBound {
+                let id = String(trimmed[..<openRange.lowerBound]).trimmingCharacters(in: .whitespaces)
+                let label = String(trimmed[openRange.upperBound..<closeRange.lowerBound])
+                    .trimmingCharacters(in: CharacterSet(charactersIn: " \"'`"))
+                if !id.isEmpty {
+                    return MermaidNode(id: id, label: label.isEmpty ? id : label, shape: delim.shape)
+                }
+            }
+        }
+        let simpleId = trimmed.split(whereSeparator: { $0.isWhitespace || $0 == ";" }).first.map(String.init) ?? trimmed
+        return MermaidNode(id: simpleId, label: simpleId, shape: .rect)
     }
 }

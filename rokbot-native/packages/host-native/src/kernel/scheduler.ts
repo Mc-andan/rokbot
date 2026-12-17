@@ -200,7 +200,7 @@ function formatPayloadContextSummary(ctx?: AutomationTriggerPayloadContext | str
   return text;
 }
 
-export type AutomationTriggerFn = (agentId: string, prompt: string, automationId: string) => Promise<void>;
+export type AutomationTriggerFn = (agentId: string, prompt: string, automationId: string) => Promise<string | void>;
 
 export class AutomationScheduler {
   private timer: NodeJS.Timeout | null = null;
@@ -258,30 +258,69 @@ export class AutomationScheduler {
     return runId;
   }
 
-  private finishRun(runId: string, automationId: string, agentId: string, automationName: string, startedAtMs: number, status: 'succeeded' | 'failed', errMsg?: string): void {
+  private finishRun(
+    runId: string,
+    automationId: string,
+    agentId: string,
+    automationName: string,
+    startedAtMs: number,
+    status: 'succeeded' | 'failed',
+    errMsg?: string,
+    outputPreview?: string,
+    trigger?: string,
+  ): void {
     if (!this.db.db.open) return;
     const finishedAtMs = Date.now();
     const durationMs = Math.max(0, finishedAtMs - startedAtMs);
+    const cleanPreview =
+      typeof outputPreview === 'string' && outputPreview.trim()
+        ? outputPreview.trim().replace(/\s+/g, ' ').slice(0, 240)
+        : '';
     try {
       this.db.db
-        .prepare('UPDATE automation_runs SET status = ?, finished_at_ms = ?, duration_ms = ?, error = ? WHERE id = ?')
-        .run(status, finishedAtMs, durationMs, errMsg ?? null, runId);
-      if (status === 'failed') {
-        const ag = this.db.getAgentRecord(agentId);
-        if (ag) {
-          this.db.addTray({
-            userId: ag.ownerUserId,
-            agentId,
-            category: 'automation_failure',
-            severity: 'error',
-            title: `Routine failed: ${automationName}`,
-            body: errMsg || 'Execution failed',
-            resourceId: automationId,
-            actionLabel: 'Inspect',
-            deepLink: `/agents/${agentId}/automations/${automationId}`,
-          });
-          this.bus.publish('tray', { trays: this.db.listTrays(ag.ownerUserId) }, { ownerUserId: ag.ownerUserId });
-        }
+        .prepare('UPDATE automation_runs SET status = ?, finished_at_ms = ?, duration_ms = ?, error = ?, output_preview = ? WHERE id = ?')
+        .run(status, finishedAtMs, durationMs, errMsg ?? null, cleanPreview, runId);
+      const ag = this.db.getAgentRecord(agentId);
+      if (status === 'failed' && ag) {
+        this.db.addTray({
+          userId: ag.ownerUserId,
+          agentId,
+          category: 'automation_failure',
+          severity: 'error',
+          title: `Routine failed: ${automationName}`,
+          body: errMsg || 'Execution failed',
+          resourceId: automationId,
+          actionLabel: 'Inspect',
+          deepLink: `/agents/${agentId}/automations/${automationId}`,
+        });
+        this.bus.publish('tray', { trays: this.db.listTrays(ag.ownerUserId) }, { ownerUserId: ag.ownerUserId });
+        const actItem = this.db.createActivityItem({
+          userId: ag.ownerUserId,
+          agentId,
+          kind: 'automation-failed',
+          title: `Routine failed: ${automationName}`,
+          body: errMsg || 'Execution failed',
+          payload: { automationId, runId, trigger: trigger ?? 'cron' },
+        });
+        this.bus.publish(
+          'activity-inbox',
+          { action: 'created', itemId: actItem.id, agentId },
+          { ownerUserId: ag.ownerUserId, agentId },
+        );
+      } else if (status === 'succeeded' && trigger === 'webhook' && ag) {
+        const actItem = this.db.createActivityItem({
+          userId: ag.ownerUserId,
+          agentId,
+          kind: 'webhook-completed',
+          title: `Webhook completed: ${automationName}`,
+          body: cleanPreview || 'Inbound webhook processed.',
+          payload: { automationId, runId, trigger: 'webhook' },
+        });
+        this.bus.publish(
+          'activity-inbox',
+          { action: 'created', itemId: actItem.id, agentId },
+          { ownerUserId: ag.ownerUserId, agentId },
+        );
       }
     } catch {
       // ignore concurrent DB cleanup
@@ -347,13 +386,13 @@ export class AutomationScheduler {
       ran++;
       if (this.triggerFn) {
         void this.triggerFn(agentId, prompt, id).then(
-          () => {
+          (preview) => {
             this.updateLastStatus(id, 'ok');
-            this.finishRun(runId, id, agentId, name, now, 'succeeded');
+            this.finishRun(runId, id, agentId, name, now, 'succeeded', undefined, typeof preview === 'string' ? preview : undefined, 'cron');
           },
           (err) => {
             this.updateLastStatus(id, 'error');
-            this.finishRun(runId, id, agentId, name, now, 'failed', err instanceof Error ? err.message : String(err));
+            this.finishRun(runId, id, agentId, name, now, 'failed', err instanceof Error ? err.message : String(err), undefined, 'cron');
           },
         );
       }
@@ -664,15 +703,42 @@ export class AutomationScheduler {
 
     if (this.triggerFn) {
       try {
-        await this.triggerFn(agentId, effectivePrompt, automationId);
+        const preview = await this.triggerFn(agentId, effectivePrompt, automationId);
         this.updateLastStatus(automationId, 'ok');
-        this.finishRun(runId, automationId, agentId, auto.name, now, 'succeeded');
+        this.finishRun(
+          runId,
+          automationId,
+          agentId,
+          auto.name,
+          now,
+          'succeeded',
+          undefined,
+          typeof preview === 'string' ? preview : undefined,
+          trig,
+        );
         this.bus.publish('automations', { agentId, automationId, lastRunAt: now, lastStatus: 'ok' }, { agentId });
       } catch (err) {
         this.updateLastStatus(automationId, 'error');
-        this.finishRun(runId, automationId, agentId, auto.name, now, 'failed', err instanceof Error ? err.message : String(err));
+        this.finishRun(runId, automationId, agentId, auto.name, now, 'failed', err instanceof Error ? err.message : String(err), undefined, trig);
         this.bus.publish('automations', { agentId, automationId, lastRunAt: now, lastStatus: 'error' }, { agentId });
         throw err;
+      }
+    } else if (trig === 'webhook') {
+      const ag = this.db.getAgentRecord(agentId);
+      if (ag) {
+        const actItem = this.db.createActivityItem({
+          userId: ag.ownerUserId,
+          agentId,
+          kind: 'webhook-completed',
+          title: `Webhook completed: ${auto.name}`,
+          body: 'Inbound webhook processed.',
+          payload: { automationId, runId, trigger: 'webhook' },
+        });
+        this.bus.publish(
+          'activity-inbox',
+          { action: 'created', itemId: actItem.id, agentId },
+          { ownerUserId: ag.ownerUserId, agentId },
+        );
       }
     }
     return true;

@@ -598,11 +598,16 @@ export async function handleLocalRoute(
 
   /* ---------------------------- 2-6. Model ---------------------------- */
   if (pathname === '/local/model/summary' && method === 'GET') {
-    const row = deps.db.getModelConfigRow();
-    const cfg = row.config;
+    const canEditDefaultRoute = auth.user.role === 'admin' || auth.hasAdminStepUp;
+    const pub = deps.router.getPublicResponse(canEditDefaultRoute);
+    const cfg = pub.config;
     const provMap = new Map(cfg.providers.map((p) => [p.id, p]));
     const profiles = cfg.profiles.map((pr) => {
       const prov = provMap.get(pr.providerId);
+      const oauthStatus =
+        prov?.oauthStatus === 'connected' || prov?.oauthStatus === 'expired' || prov?.oauthStatus === 'error'
+          ? prov.oauthStatus
+          : undefined;
       return {
         id: pr.id,
         name: pr.name,
@@ -610,6 +615,9 @@ export async function handleLocalRoute(
         providerName: prov?.name ?? pr.providerId,
         model: pr.model,
         authType: prov?.authType ?? ('api-key' as const),
+        ...(prov?.accountLabel ? { accountLabel: prov.accountLabel } : {}),
+        ...(oauthStatus ? { oauthStatus } : {}),
+        ...(typeof prov?.oauthExpiresAtMs === 'number' ? { oauthExpiresAtMs: prov.oauthExpiresAtMs } : {}),
         ...(pr.efforts ? { efforts: pr.efforts } : { efforts: ['default', 'low', 'medium', 'high'] as EffortLevel[] }),
         ...(pr.contextWindowTokens !== undefined ? { contextWindowTokens: pr.contextWindowTokens } : {}),
         ...(pr.summaryThresholdTokens !== undefined ? { summaryThresholdTokens: pr.summaryThresholdTokens } : {}),
@@ -617,11 +625,11 @@ export async function handleLocalRoute(
     });
     sendJson(res, 200, {
       ok: true,
-      revision: String(row.revision),
+      revision: pub.reload.revision,
       defaultRoute: cfg.defaultRoute,
       botRoutes: cfg.botRoutes ?? {},
       profiles,
-      canEditDefaultRoute: auth.user.role === 'admin' || auth.hasAdminStepUp,
+      canEditDefaultRoute,
     });
     return true;
   }
@@ -2798,8 +2806,67 @@ export async function handleLocalRoute(
     }
   }
 
-  /* ---------------------- Agents PATCH, Model, Memory, Tool Permissions & Proactive ---------------------- */
-  const agentSubMatch = /^\/local\/agents\/([^/]+)(\/model|\/memory|\/tool-permissions|\/proactive(?:\/test)?)?$/.exec(pathname);
+  /* ---------------------- Activity Inbox ---------------------- */
+  if (pathname === '/local/activity-inbox' && method === 'GET') {
+    const rawStatus = url.searchParams.get('status')?.trim() || undefined;
+    if (
+      rawStatus !== undefined &&
+      rawStatus !== 'unread' &&
+      rawStatus !== 'read' &&
+      rawStatus !== 'resolved' &&
+      rawStatus !== 'unresolved'
+    ) {
+      throw badRequest(`invalid activity status filter: ${rawStatus}`);
+    }
+    const agentId = url.searchParams.get('agentId')?.trim() || undefined;
+    if (agentId) {
+      deps.auth.assertAgentAccess(auth, agentId);
+    }
+    const rawLimit = url.searchParams.get('limit');
+    const limit = rawLimit ? Math.max(1, Math.min(200, Number(rawLimit) || 50)) : 50;
+    const items = deps.db.listActivityInbox(auth.user.id, { status: rawStatus, agentId, limit });
+    const unreadCount = deps.db.listActivityInbox(auth.user.id, { status: 'unread', limit: 200 }).length;
+    sendJson(res, 200, { ok: true, items, unreadCount });
+    return true;
+  }
+
+  if (pathname === '/local/activity-inbox/read-all' && method === 'POST') {
+    const updated = deps.db.markActivityRead(auth.user.id);
+    if (updated > 0) {
+      deps.bus.publish(
+        'activity-inbox',
+        { action: 'read-all' },
+        { ownerUserId: auth.user.id },
+      );
+    }
+    sendJson(res, 200, { ok: true, updated });
+    return true;
+  }
+
+  const activityStateMatch = /^\/local\/activity-inbox\/([^/]+)\/state$/.exec(pathname);
+  if (activityStateMatch && method === 'POST') {
+    const itemId = decodeURIComponent(activityStateMatch[1]!);
+    const body = (await readJson(req, 32 * 1024)) as Record<string, unknown>;
+    const rawState = typeof body.state === 'string' ? body.state.trim() : '';
+    if (rawState !== 'unread' && rawState !== 'read' && rawState !== 'resolved') {
+      throw badRequest('state must be unread, read, or resolved');
+    }
+    const resolution = typeof body.resolution === 'string' ? body.resolution.trim().slice(0, 500) : undefined;
+    const item = deps.db.setActivityItemState(auth.user.id, itemId, rawState, resolution);
+    if (!item) {
+      throw notFound(`activity item not found: ${itemId}`);
+    }
+    deps.bus.publish(
+      'activity-inbox',
+      { action: 'updated', itemId: item.id, agentId: item.agentId },
+      { ownerUserId: auth.user.id, ...(item.agentId ? { agentId: item.agentId } : {}) },
+    );
+    sendJson(res, 200, { ok: true, item });
+    return true;
+  }
+
+  /* ---------------------- Agents PATCH, Model, Memory, Tool Permissions, Voice Nudge & Proactive ---------------------- */
+  const agentSubMatch = /^\/local\/agents\/([^/]+)(\/model|\/memory|\/tool-permissions|\/voice-nudge|\/proactive(?:\/test)?)?$/.exec(pathname);
   if (agentSubMatch) {
     const agentId = decodeURIComponent(agentSubMatch[1]!);
     const sub = agentSubMatch[2] ?? '';
@@ -2957,6 +3024,50 @@ export async function handleLocalRoute(
         );
         return true;
       }
+    }
+
+    if (sub === '/voice-nudge' && method === 'POST') {
+      if (rec.isGroup) {
+        throw badRequest('Voice nudge is only supported for individual bots');
+      }
+      const body = (await readJson(req, 16 * 1024)) as Record<string, unknown>;
+      const rawReason = typeof body.reason === 'string' ? body.reason.trim() : 'nudge';
+      if (rawReason.length > 120) {
+        throw badRequest('reason must be at most 120 characters');
+      }
+      const reason = rawReason || 'nudge';
+      let label: string | undefined;
+      if (body.label !== undefined) {
+        if (typeof body.label !== 'string') throw badRequest('label must be a string');
+        const trimmedLabel = body.label.trim();
+        if (trimmedLabel.length > 120) throw badRequest('label must be at most 120 characters');
+        if (trimmedLabel) label = trimmedLabel;
+      }
+      let callId: string | undefined;
+      if (body.callId !== undefined) {
+        if (typeof body.callId !== 'string') throw badRequest('callId must be a string');
+        const trimmedCallId = body.callId.trim();
+        if (trimmedCallId.length > 128) throw badRequest('callId must be at most 128 characters');
+        if (trimmedCallId) callId = trimmedCallId;
+      }
+      deps.bus.publish(
+        'voice-call-nudge',
+        {
+          agentId,
+          ...(callId ? { callId } : {}),
+          reason,
+          ...(label ? { label } : {}),
+        },
+        { ownerUserId: auth.user.id, agentId },
+      );
+      sendJson(res, 200, {
+        ok: true,
+        agentId,
+        reason,
+        ...(label ? { label } : {}),
+        ...(callId ? { callId } : {}),
+      });
+      return true;
     }
 
     if (sub === '/proactive') {

@@ -2,6 +2,7 @@
 
 package dev.rokbot.app.ui.chat
 
+import android.widget.Toast
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
@@ -60,6 +61,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
@@ -149,7 +151,8 @@ fun filterQuickModelProfiles(
             profile.model.lowercase().contains(needle) ||
             profile.providerName.lowercase().contains(needle) ||
             profile.providerId.lowercase().contains(needle) ||
-            formatAuthBadgeLabel(profile.authType).lowercase().contains(needle)
+            (profile.accountLabel?.lowercase()?.contains(needle) == true) ||
+            formatAuthBadgeLabel(profile.authType, profile.accountLabel).lowercase().contains(needle)
     }
 }
 
@@ -175,8 +178,24 @@ fun resolveEffortForProfileSwitch(
     return if (nextProfile.efforts.contains(clean)) clean else "default"
 }
 
-fun formatAuthBadgeLabel(authType: String?): String =
-    if (authType.equals("oauth", ignoreCase = true)) "OAuth" else "API"
+fun isOAuthTokenExpired(
+    authType: String?,
+    oauthStatus: String?,
+    oauthExpiresAtMs: Long?,
+    nowMs: Long = System.currentTimeMillis()
+): Boolean {
+    if (!authType.equals("oauth", ignoreCase = true)) return false
+    if (oauthStatus.equals("expired", ignoreCase = true) || oauthStatus.equals("error", ignoreCase = true)) {
+        return true
+    }
+    return oauthExpiresAtMs != null && oauthExpiresAtMs > 0L && oauthExpiresAtMs <= nowMs
+}
+
+fun formatAuthBadgeLabel(authType: String?, accountLabel: String? = null): String {
+    if (!authType.equals("oauth", ignoreCase = true)) return "API"
+    val cleanLabel = accountLabel?.trim().orEmpty()
+    return if (cleanLabel.isNotEmpty()) "OAuth · $cleanLabel" else "OAuth"
+}
 
 fun formatEffortLabel(effort: String, isZh: Boolean): String = when (effort.lowercase()) {
     "", "default" -> if (isZh) "自动" else "Auto"
@@ -275,9 +294,13 @@ fun QuickModelTriggerChip(
                     modifier = Modifier.widthIn(max = 160.dp)
                 )
                 if (!state.isGroup && state.activeProfile != null) {
+                    val activeP = state.activeProfile
                     QuickAuthBadge(
                         authType = state.authType,
-                        isOAuth = isOAuth
+                        isOAuth = isOAuth,
+                        accountLabel = activeP.accountLabel,
+                        oauthStatus = activeP.oauthStatus,
+                        oauthExpiresAtMs = activeP.oauthExpiresAtMs
                     )
                 }
                 if (!state.isGroup && state.activeEffort != "default") {
@@ -332,26 +355,75 @@ fun QuickModelTriggerChip(
 @Composable
 fun QuickAuthBadge(
     authType: String,
-    isOAuth: Boolean = authType.equals("oauth", ignoreCase = true)
+    isOAuth: Boolean = authType.equals("oauth", ignoreCase = true),
+    accountLabel: String? = null,
+    oauthStatus: String? = null,
+    oauthExpiresAtMs: Long? = null,
+    onClickExpired: (() -> Unit)? = null
 ) {
     val colors = RokBotPalette
-    val bg = if (isOAuth) {
-        colors.blueAccent.copy(alpha = if (colors.isDark) 0.24f else 0.12f)
-    } else {
-        colors.bgSurface2
+    val context = LocalContext.current
+    val isZh = LocalIsChinese.current
+    val haptics = rememberRokBotHaptics()
+    val expired = isOAuth && isOAuthTokenExpired(authType, oauthStatus, oauthExpiresAtMs)
+    val bg = when {
+        expired -> colors.warning.copy(alpha = if (colors.isDark) 0.22f else 0.14f)
+        isOAuth -> colors.blueAccent.copy(alpha = if (colors.isDark) 0.24f else 0.12f)
+        else -> colors.bgSurface2
     }
-    val fg = if (isOAuth) colors.blueAccent else colors.textMuted
-    Surface(
-        shape = RoundedCornerShape(RokBotRadius.pill),
-        color = bg
+    val fg = when {
+        expired -> colors.warning
+        isOAuth -> colors.blueAccent
+        else -> colors.textMuted
+    }
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
     ) {
-        Text(
-            text = formatAuthBadgeLabel(authType),
-            color = fg,
-            fontSize = 9.5.sp,
-            fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
-        )
+        Surface(
+            shape = RoundedCornerShape(RokBotRadius.pill),
+            color = bg
+        ) {
+            Text(
+                text = formatAuthBadgeLabel(authType, accountLabel),
+                color = fg,
+                fontSize = 9.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .widthIn(max = 136.dp)
+                    .padding(horizontal = 5.dp, vertical = 1.dp)
+            )
+        }
+        if (expired) {
+            Surface(
+                onClick = {
+                    haptics.tick()
+                    if (onClickExpired != null) {
+                        onClickExpired()
+                    } else {
+                        Toast.makeText(
+                            context,
+                            if (isZh) "OAuth 授权已过期，请在 Host 管理后台 (/admin/#models) 重新授权" else "OAuth expired — re-auth in Host Admin (/admin/#models)",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                },
+                shape = RoundedCornerShape(RokBotRadius.pill),
+                color = colors.danger.copy(alpha = if (colors.isDark) 0.24f else 0.12f),
+                border = BorderStroke(RokBotSize.border, colors.danger.copy(alpha = 0.40f))
+            ) {
+                Text(
+                    text = tr("已过期", "Expired"),
+                    color = colors.danger,
+                    fontSize = 9.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                )
+            }
+        }
     }
 }
 
@@ -448,6 +520,30 @@ fun QuickModelSwitcherSheet(
                         contentDescription = tr("刷新模型列表", "Refresh models"),
                         tint = colors.textSecondary,
                         modifier = Modifier.size(19.dp)
+                    )
+                }
+            }
+
+            val hasExpiredOAuth = remember(profiles) {
+                profiles.any { isOAuthTokenExpired(it.authType, it.oauthStatus, it.oauthExpiresAtMs) }
+            }
+            if (hasExpiredOAuth) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = colors.warning.copy(alpha = if (colors.isDark) 0.16f else 0.10f),
+                    border = BorderStroke(RokBotSize.border, colors.warning.copy(alpha = 0.40f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { haptics.tick() }
+                ) {
+                    Text(
+                        text = tr(
+                            "部分 OAuth 模型凭证已过期，请在 Host 管理后台 (/admin/#models) 中重新登录授权。",
+                            "One or more OAuth credentials expired. Re-authenticate in Host Admin (/admin/#models)."
+                        ),
+                        color = colors.warning,
+                        fontSize = 12.sp,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
                     )
                 }
             }
@@ -708,7 +804,12 @@ fun QuickModelSwitcherSheet(
                                         modifier = Modifier.weight(1f)
                                     )
                                     itemsForProvider.firstOrNull()?.let { sample ->
-                                        QuickAuthBadge(authType = sample.authType)
+                                        QuickAuthBadge(
+                                            authType = sample.authType,
+                                            accountLabel = sample.accountLabel,
+                                            oauthStatus = sample.oauthStatus,
+                                            oauthExpiresAtMs = sample.oauthExpiresAtMs
+                                        )
                                     }
                                 }
                                 itemsForProvider.forEach { prof ->
@@ -740,7 +841,12 @@ fun QuickModelSwitcherSheet(
                                                     overflow = TextOverflow.Ellipsis,
                                                     modifier = Modifier.weight(1f, fill = false)
                                                 )
-                                                QuickAuthBadge(authType = prof.authType)
+                                                QuickAuthBadge(
+                                                    authType = prof.authType,
+                                                    accountLabel = prof.accountLabel,
+                                                    oauthStatus = prof.oauthStatus,
+                                                    oauthExpiresAtMs = prof.oauthExpiresAtMs
+                                                )
                                             }
                                             Row(
                                                 verticalAlignment = Alignment.CenterVertically,

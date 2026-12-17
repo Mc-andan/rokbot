@@ -4007,6 +4007,9 @@ public struct ModelSummaryProfile: Sendable, Hashable, Identifiable, Codable {
     public var efforts: [String]
     public var contextWindowTokens: Int?
     public var summaryThresholdTokens: Int?
+    public var accountLabel: String?
+    public var oauthStatus: String?
+    public var oauthExpiresAtMs: Double?
 
     public init(
         id: String,
@@ -4017,7 +4020,10 @@ public struct ModelSummaryProfile: Sendable, Hashable, Identifiable, Codable {
         authType: String = "none",
         efforts: [String] = [],
         contextWindowTokens: Int? = nil,
-        summaryThresholdTokens: Int? = nil
+        summaryThresholdTokens: Int? = nil,
+        accountLabel: String? = nil,
+        oauthStatus: String? = nil,
+        oauthExpiresAtMs: Double? = nil
     ) {
         self.id = id
         self.name = name
@@ -4028,6 +4034,9 @@ public struct ModelSummaryProfile: Sendable, Hashable, Identifiable, Codable {
         self.efforts = efforts
         self.contextWindowTokens = contextWindowTokens
         self.summaryThresholdTokens = summaryThresholdTokens
+        self.accountLabel = accountLabel
+        self.oauthStatus = oauthStatus
+        self.oauthExpiresAtMs = oauthExpiresAtMs
     }
 
     public init?(json: JSONValue) {
@@ -4047,8 +4056,27 @@ public struct ModelSummaryProfile: Sendable, Hashable, Identifiable, Codable {
             authType: authType,
             efforts: efforts,
             contextWindowTokens: json["contextWindowTokens"]?.int,
-            summaryThresholdTokens: json["summaryThresholdTokens"]?.int
+            summaryThresholdTokens: json["summaryThresholdTokens"]?.int,
+            accountLabel: json["accountLabel"]?.text,
+            oauthStatus: json["oauthStatus"]?.text,
+            oauthExpiresAtMs: json["oauthExpiresAtMs"]?.double
         )
+    }
+
+    public var isOAuth: Bool {
+        authType.lowercased() == "oauth"
+    }
+
+    public var isOAuthExpiredOrError: Bool {
+        guard isOAuth else { return false }
+        let st = oauthStatus?.lowercased()
+        if st == "expired" || st == "error" {
+            return true
+        }
+        if let exp = oauthExpiresAtMs, exp > 0, exp <= Date().timeIntervalSince1970 * 1000 {
+            return true
+        }
+        return false
     }
 
     public var authBadgeLabel: String {
@@ -4058,6 +4086,13 @@ public struct ModelSummaryProfile: Sendable, Hashable, Identifiable, Codable {
         case "none": return "Local"
         default: return authType
         }
+    }
+
+    public var oauthDisplayBadge: String {
+        if isOAuth, let label = accountLabel?.trimmingCharacters(in: .whitespacesAndNewlines), !label.isEmpty {
+            return "OAuth · \(label)"
+        }
+        return authBadgeLabel
     }
 
     public var supportedEfforts: [String] {
@@ -4242,6 +4277,132 @@ public struct SetDefaultModelRouteResult: Sendable, Hashable, Codable {
             ok: json["ok"]?.bool ?? true,
             defaultRoute: json["defaultRoute"].flatMap(ModelRoute.init(json:)),
             revision: json["revision"]?.text ?? ""
+        )
+    }
+}
+
+// MARK: - Activity Inbox & Voice Call Nudge (Track D2 / D3)
+
+public struct ActivityInboxItem: Sendable, Hashable, Identifiable, Codable {
+    public var id: String
+    public var userId: String
+    public var agentId: String?
+    public var kind: String
+    public var title: String
+    public var body: String
+    public var status: String
+    public var payload: [String: JSONValue]
+    public var readAtMs: Double?
+    public var resolvedAtMs: Double?
+    public var createdAtMs: Double
+    public var updatedAtMs: Double
+
+    public init(
+        id: String,
+        userId: String = "",
+        agentId: String? = nil,
+        kind: String = "activity",
+        title: String,
+        body: String = "",
+        status: String = "unread",
+        payload: [String: JSONValue] = [:],
+        readAtMs: Double? = nil,
+        resolvedAtMs: Double? = nil,
+        createdAtMs: Double = 0,
+        updatedAtMs: Double = 0
+    ) {
+        self.id = id
+        self.userId = userId
+        self.agentId = agentId
+        self.kind = kind
+        self.title = title
+        self.body = body
+        self.status = status
+        self.payload = payload
+        self.readAtMs = readAtMs
+        self.resolvedAtMs = resolvedAtMs
+        self.createdAtMs = createdAtMs
+        self.updatedAtMs = updatedAtMs
+    }
+
+    public init?(json: JSONValue) {
+        guard let id = json["id"]?.text, !id.isEmpty else { return nil }
+        let title = json["title"]?.text ?? json["kind"]?.text ?? "Activity"
+        let payloadObj = json["payload"]?.object ?? [:]
+        self.init(
+            id: id,
+            userId: json["userId"]?.text ?? json["user_id"]?.text ?? "",
+            agentId: json["agentId"]?.text ?? json["agent_id"]?.text,
+            kind: json["kind"]?.text ?? "activity",
+            title: title,
+            body: json["body"]?.string ?? "",
+            status: json["status"]?.text ?? "unread",
+            payload: payloadObj,
+            readAtMs: json["readAtMs"]?.double ?? json["read_at_ms"]?.double,
+            resolvedAtMs: json["resolvedAtMs"]?.double ?? json["resolved_at_ms"]?.double,
+            createdAtMs: json["createdAtMs"]?.double ?? json["created_at_ms"]?.double ?? 0,
+            updatedAtMs: json["updatedAtMs"]?.double ?? json["updated_at_ms"]?.double ?? 0
+        )
+    }
+
+    public var isUnread: Bool {
+        status.lowercased() == "unread"
+    }
+
+    public var isResolved: Bool {
+        status.lowercased() == "resolved"
+    }
+
+    public var automationId: String? {
+        payload["automationId"]?.text ?? payload["routineId"]?.text
+    }
+
+    public var resolution: String? {
+        payload["resolution"]?.text
+    }
+
+    public var canRerun: Bool {
+        guard let aid = automationId, !aid.isEmpty else { return false }
+        return true
+    }
+}
+
+public struct VoiceCallNudge: Sendable, Hashable, Identifiable, Codable {
+    public var id: String
+    public var agentId: String
+    public var callId: String?
+    public var reason: String?
+    public var label: String?
+    public var createdAtMs: Double
+
+    public init(
+        id: String = UUID().uuidString,
+        agentId: String,
+        callId: String? = nil,
+        reason: String? = nil,
+        label: String? = nil,
+        createdAtMs: Double = Date().timeIntervalSince1970 * 1000
+    ) {
+        self.id = id
+        self.agentId = agentId
+        self.callId = callId
+        self.reason = reason
+        self.label = label
+        self.createdAtMs = createdAtMs
+    }
+
+    public init?(json: JSONValue) {
+        guard let agentId = json["agentId"]?.text, !agentId.isEmpty else { return nil }
+        let callId = json["callId"]?.text
+        let reason = json["reason"]?.text
+        let label = json["label"]?.text
+        let id = callId ?? "\(agentId)-\(reason ?? "nudge")"
+        self.init(
+            id: id,
+            agentId: agentId,
+            callId: callId,
+            reason: reason,
+            label: label
         )
     }
 }

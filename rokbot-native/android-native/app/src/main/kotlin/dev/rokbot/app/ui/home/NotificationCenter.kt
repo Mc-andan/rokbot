@@ -29,9 +29,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.rokbot.app.data.model.ActivityInboxItem
 import dev.rokbot.app.data.model.AgentSummary
 import dev.rokbot.app.data.model.NotificationItem
 import dev.rokbot.app.data.repo.ChatRepository
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonPrimitive
 import dev.rokbot.app.ui.components.AgentAvatar
 import dev.rokbot.app.ui.components.RokBotSwitch
 import dev.rokbot.app.ui.components.rememberRokBotHaptics
@@ -48,9 +51,11 @@ import dev.rokbot.design.tokens.glassSurface
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
+private enum class NotificationCenterTab { NOTIFICATIONS, ACTIVITY }
+
 /**
  * Notification center: global master switch, bulk actions (mark all read / clear / test push),
- * shortcut to push & sound settings and the notification history list.
+ * shortcut to push & sound settings, notification history, and ActivityInbox feed.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -70,8 +75,12 @@ fun NotificationHistorySheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     val notifications = state.notifications
+    val activityItems = state.activityInbox
     val enabled = state.hostSettings.notifications.isEnabled
+    var activeTab by remember { mutableStateOf(NotificationCenterTab.NOTIFICATIONS) }
     var refreshing by remember { mutableStateOf(true) }
+    var refreshingActivity by remember { mutableStateOf(false) }
+    var busyActivityIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var togglingGlobal by remember { mutableStateOf(false) }
     var sendingTest by remember { mutableStateOf(false) }
     var clearing by remember { mutableStateOf(false) }
@@ -88,9 +97,16 @@ fun NotificationHistorySheet(
         refreshing = false
     }
 
+    suspend fun refreshActivity() {
+        refreshingActivity = true
+        runCatching { repository.refreshActivityInbox() }
+        refreshingActivity = false
+    }
+
     LaunchedEffect(Unit) {
         runCatching { repository.markNotificationsReadAll() }
         refresh(silent = false)
+        refreshActivity()
     }
 
     ModalBottomSheet(
@@ -107,22 +123,214 @@ fun NotificationHistorySheet(
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)) {
                 Text(
-                    text = tr("通知中心", "Notifications"),
+                    text = if (activeTab == NotificationCenterTab.NOTIFICATIONS) tr("通知中心", "Notifications") else tr("待办与动态", "Activity"),
                     color = colors.textPrimary,
                     fontSize = 19.sp,
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.weight(1f)
                 )
-                if (state.unreadNotificationCount > 0) {
+                val activeUnread = if (activeTab == NotificationCenterTab.NOTIFICATIONS) {
+                    state.unreadNotificationCount
+                } else {
+                    state.unreadActivityCount
+                }
+                if (activeUnread > 0) {
                     Text(
-                        text = tr("${state.unreadNotificationCount} 条未读", "${state.unreadNotificationCount} unread"),
+                        text = tr("$activeUnread 条未读", "$activeUnread unread"),
                         color = colors.warning,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Medium
                     )
                 }
             }
+            Spacer(Modifier.height(8.dp))
+
+            // Segmented Tabs: Notifications | Activity
+            Surface(
+                shape = RoundedCornerShape(RokBotRadius.pill),
+                color = colors.bgSurface2,
+                border = BorderStroke(RokBotSize.border, colors.border),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    listOf(
+                        Triple(NotificationCenterTab.NOTIFICATIONS, tr("通知", "Notifications"), state.unreadNotificationCount),
+                        Triple(NotificationCenterTab.ACTIVITY, tr("动态", "Activity"), state.unreadActivityCount)
+                    ).forEach { (tab, label, badgeCount) ->
+                        val selected = activeTab == tab
+                        Surface(
+                            onClick = {
+                                if (!selected) {
+                                    haptics.tick()
+                                    activeTab = tab
+                                    if (tab == NotificationCenterTab.ACTIVITY) {
+                                        scope.launch { refreshActivity() }
+                                    }
+                                }
+                            },
+                            shape = RoundedCornerShape(RokBotRadius.pill),
+                            color = if (selected) colors.bgCard else Color.Transparent,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = label,
+                                    color = if (selected) colors.textPrimary else colors.textMuted,
+                                    fontSize = 13.sp,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                                )
+                                if (badgeCount > 0) {
+                                    Spacer(Modifier.width(5.dp))
+                                    Surface(
+                                        shape = RoundedCornerShape(RokBotRadius.pill),
+                                        color = colors.blueAccent.copy(alpha = 0.16f)
+                                    ) {
+                                        Text(
+                                            text = badgeCount.toString(),
+                                            color = colors.blueAccent,
+                                            fontSize = 10.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             Spacer(Modifier.height(10.dp))
+
+            if (activeTab == NotificationCenterTab.ACTIVITY) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Surface(
+                        onClick = {
+                            haptics.tick()
+                            scope.launch {
+                                repository.markAllActivityInboxRead()
+                                    .onSuccess { haptics.confirm(); toast("已全部标为已读", "All activity marked as read") }
+                                    .onFailure { haptics.reject(); toast("操作失败：${it.message ?: ""}", "Failed: ${it.message ?: ""}") }
+                            }
+                        },
+                        enabled = state.unreadActivityCount > 0,
+                        shape = RoundedCornerShape(RokBotRadius.pill),
+                        color = colors.bgCard,
+                        border = BorderStroke(RokBotSize.border, colors.border)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(Icons.Rounded.DoneAll, contentDescription = null, tint = colors.textPrimary, modifier = Modifier.size(16.dp))
+                            Text(tr("全部已读", "Mark all read"), color = colors.textPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
+                        }
+                    }
+                    Spacer(Modifier.weight(1f))
+                    if (refreshingActivity) {
+                        CircularProgressIndicator(strokeWidth = 2.dp, color = colors.textMuted, modifier = Modifier.size(16.dp))
+                    } else {
+                        IconButton(onClick = { haptics.tick(); scope.launch { refreshActivity() } }, modifier = Modifier.size(34.dp)) {
+                            Icon(Icons.Rounded.Refresh, contentDescription = tr("刷新", "Refresh"), tint = colors.textSecondary, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+
+                if (activityItems.isEmpty()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                        verticalArrangement = Arrangement.Center,
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(64.dp)
+                                .clip(CircleShape)
+                                .background(colors.bgSurface2),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Rounded.Inbox, contentDescription = null, tint = colors.textMuted, modifier = Modifier.size(30.dp))
+                        }
+                        Spacer(Modifier.height(12.dp))
+                        Text(tr("暂无待办或动态", "No activity items yet"), color = colors.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            tr("自动化失败、审批请求和工具异常会出现在这里", "Routine failures, approval requests, and action items appear here"),
+                            color = colors.textMuted,
+                            fontSize = 12.sp
+                        )
+                    }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        contentPadding = PaddingValues(bottom = 20.dp)
+                    ) {
+                        items(activityItems, key = { it.id.ifBlank { it.hashCode().toString() } }) { act ->
+                            val isBusy = busyActivityIds.contains(act.id)
+                            val automationId = remember(act.payload) {
+                                act.payload?.get("automationId")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                                    ?: act.payload?.get("routineId")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                            }
+                            ActivityInboxRow(
+                                item = act,
+                                agents = state.agents,
+                                gatewayUrl = gatewayUrl,
+                                isZh = isZh,
+                                timeZone = state.hostSettings.userTimeZone.takeIf { state.hostSettings.userTimeZoneOverride },
+                                isBusy = isBusy,
+                                automationId = automationId,
+                                onOpenChat = { agentId ->
+                                    haptics.tick()
+                                    onOpenAgent(agentId)
+                                },
+                                onRerun = { autoId ->
+                                    if (!isBusy) {
+                                        haptics.tick()
+                                        busyActivityIds = busyActivityIds + act.id
+                                        scope.launch {
+                                            repository.rerunAutomationFromCard(autoId)
+                                                .onSuccess { haptics.confirm(); toast("已触发重新运行", "Rerun triggered") }
+                                                .onFailure { haptics.reject(); toast("重试失败：${it.message ?: ""}", "Rerun failed: ${it.message ?: ""}") }
+                                            busyActivityIds = busyActivityIds - act.id
+                                        }
+                                    }
+                                },
+                                onResolve = {
+                                    if (!isBusy) {
+                                        haptics.tick()
+                                        busyActivityIds = busyActivityIds + act.id
+                                        scope.launch {
+                                            repository.setActivityInboxState(act.id, "resolved")
+                                                .onSuccess { haptics.confirm() }
+                                                .onFailure { haptics.reject(); toast("处理失败：${it.message ?: ""}", "Failed: ${it.message ?: ""}") }
+                                            busyActivityIds = busyActivityIds - act.id
+                                        }
+                                    }
+                                }
+                            )
+                        }
+                    }
+                }
+            } else {
 
             // Master switch
             Surface(
@@ -348,6 +556,7 @@ fun NotificationHistorySheet(
                     }
                 }
             }
+            }
         }
     }
 
@@ -416,6 +625,171 @@ private fun NotifActionButton(
             Icon(icon, contentDescription = null, tint = c, modifier = Modifier.size(20.dp))
             Spacer(Modifier.height(4.dp))
             Text(label, color = c, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+@Composable
+private fun ActivityInboxRow(
+    item: ActivityInboxItem,
+    agents: List<AgentSummary>,
+    gatewayUrl: String?,
+    isZh: Boolean,
+    timeZone: String?,
+    isBusy: Boolean,
+    automationId: String?,
+    onOpenChat: (String) -> Unit,
+    onRerun: (String) -> Unit,
+    onResolve: () -> Unit
+) {
+    val colors = RokBotPalette
+    val agent = remember(item.agentId, agents) { item.agentId?.let { id -> agents.find { it.id == id } } }
+    val isResolved = item.status.equals("resolved", ignoreCase = true)
+    val isUnread = item.status.equals("unread", ignoreCase = true)
+
+    Surface(
+        shape = RoundedCornerShape(RokBotRadius.card),
+        color = colors.bgCard,
+        border = BorderStroke(
+            RokBotSize.border,
+            if (isUnread) colors.blueAccent.copy(alpha = 0.40f) else colors.border
+        )
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(verticalAlignment = Alignment.Top) {
+                if (agent != null) {
+                    AgentAvatar(agent = agent, allAgents = agents, gatewayUrl = gatewayUrl, size = 34.dp)
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(colors.bgSurface2),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Rounded.Bolt, contentDescription = null, tint = colors.textMuted, modifier = Modifier.size(18.dp))
+                    }
+                }
+                Spacer(Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = item.title.ifBlank { agent?.name ?: item.kind.ifBlank { "Activity" } },
+                            color = colors.textPrimary,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 14.5.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Surface(
+                            shape = RoundedCornerShape(RokBotRadius.pill),
+                            color = when {
+                                isResolved -> colors.success.copy(alpha = 0.14f)
+                                isUnread -> colors.blueAccent.copy(alpha = 0.14f)
+                                else -> colors.bgSurface2
+                            }
+                        ) {
+                            Text(
+                                text = when {
+                                    isResolved -> tr("已解决", "Resolved")
+                                    isUnread -> tr("未读", "Unread")
+                                    else -> tr("已读", "Read")
+                                },
+                                color = when {
+                                    isResolved -> colors.success
+                                    isUnread -> colors.blueAccent
+                                    else -> colors.textMuted
+                                },
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                    if (item.body.isNotBlank()) {
+                        Spacer(Modifier.height(3.dp))
+                        Text(
+                            text = item.body,
+                            color = colors.textSecondary,
+                            fontSize = 13.sp,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    if (item.createdAtMs > 0L) {
+                        Spacer(Modifier.height(3.dp))
+                        Text(
+                            text = listOfNotNull(
+                                agent?.name?.takeIf { it.isNotBlank() },
+                                TimeFormatter.formatListTimestamp(item.createdAtMs, isZh, timeZone)
+                            ).joinToString(" · "),
+                            color = colors.textMuted,
+                            fontSize = 11.5.sp
+                        )
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (!item.agentId.isNullOrBlank()) {
+                    Surface(
+                        onClick = { onOpenChat(item.agentId) },
+                        shape = RoundedCornerShape(RokBotRadius.pill),
+                        color = colors.bgSurface2
+                    ) {
+                        Text(
+                            text = tr("打开对话", "Open Chat"),
+                            color = colors.textPrimary,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                        )
+                    }
+                }
+                if (!automationId.isNullOrBlank()) {
+                    Surface(
+                        onClick = { onRerun(automationId) },
+                        enabled = !isBusy,
+                        shape = RoundedCornerShape(RokBotRadius.pill),
+                        color = colors.blueAccent.copy(alpha = 0.14f)
+                    ) {
+                        Text(
+                            text = tr("重新运行", "Rerun"),
+                            color = colors.blueAccent,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                        )
+                    }
+                }
+                Spacer(Modifier.weight(1f))
+                if (!isResolved) {
+                    Surface(
+                        onClick = onResolve,
+                        enabled = !isBusy,
+                        shape = RoundedCornerShape(RokBotRadius.pill),
+                        color = colors.success.copy(alpha = 0.14f)
+                    ) {
+                        Text(
+                            text = tr("解决", "Resolve"),
+                            color = colors.success,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                        )
+                    }
+                }
+            }
         }
     }
 }

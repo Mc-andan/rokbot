@@ -359,7 +359,11 @@ export class EventBus {
 
   private canSeeEvent(sub: EventSubscriber, evt: BufferedEvent): boolean {
     if (sub.channels && !sub.channels.has(evt.channel)) return false;
-    if ((evt.channel === 'host-settings' || evt.channel === 'profile') && evt.ownerUserId && evt.ownerUserId !== sub.userId) {
+    if (
+      (evt.channel === 'host-settings' || evt.channel === 'profile' || evt.channel === 'activity-inbox') &&
+      evt.ownerUserId &&
+      evt.ownerUserId !== sub.userId
+    ) {
       return false;
     }
     if (sub.role === 'admin') return true;

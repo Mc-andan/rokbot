@@ -4,7 +4,7 @@ import ReactMarkdown, { defaultUrlTransform } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
 import rehypeKatex from 'rehype-katex';
-import { Check, ChevronDown, Copy, ListOrdered, Maximize2, Reply, Sparkles, WrapText } from 'lucide-react';
+import { Check, ChevronDown, Copy, Eye, ListOrdered, Maximize2, Reply, Sparkles, WrapText } from 'lucide-react';
 import { parseRokBotInAppUri, type AgentSummary } from '@rokbot/protocol';
 import { bi } from '@/lib/i18n';
 import { dispatchRokBotOAuthCallbackUrl } from '@/lib/oauth-flow';
@@ -626,6 +626,28 @@ const CodeBlock: React.FC<{
           >
             <ListOrdered className="w-3.5 h-3.5" />
           </button>
+          {(normLang === 'html' || normLang === 'svg') && (
+            <button
+              type="button"
+              data-testid="code-preview-stage-btn"
+              onClick={() =>
+                useUiStore.getState().openStageItem({
+                  id: `code-preview-${normLang}-${code.length}`,
+                  kind: normLang === 'svg' ? 'svg' : 'canvas',
+                  title: meta.badge !== normLang ? meta.badge : (normLang === 'svg' ? 'SVG Preview' : 'HTML Preview'),
+                  subtitle: meta.badge,
+                  content: code,
+                  language: normLang,
+                })
+              }
+              title={bi('在舞台中预览', 'Preview in Stage', lang)}
+              aria-label={bi('预览', 'Preview', lang)}
+              className="h-6 px-2 rounded-[6px] flex items-center gap-1 text-[11px] font-medium text-[var(--rok-text-muted)] hover:text-[var(--rok-text-primary)] hover:bg-black/5 dark:hover:bg-white/10 transition cursor-pointer"
+            >
+              <Eye className="w-3 h-3 shrink-0" />
+              <span>{bi('预览', 'Preview', lang)}</span>
+            </button>
+          )}
           {onReplyCode && (
             <button
               type="button"

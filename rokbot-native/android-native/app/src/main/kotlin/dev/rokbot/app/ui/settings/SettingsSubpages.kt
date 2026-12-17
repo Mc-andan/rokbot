@@ -70,6 +70,7 @@ import dev.rokbot.app.data.repo.ChatRepository
 import dev.rokbot.app.ui.chat.QuickAuthBadge
 import dev.rokbot.app.ui.chat.formatAuthBadgeLabel
 import dev.rokbot.app.ui.chat.formatEffortLabel
+import dev.rokbot.app.ui.chat.isOAuthTokenExpired
 import dev.rokbot.app.ui.components.*
 import dev.rokbot.app.ui.connectors.ConnectorsScreen
 import dev.rokbot.app.ui.theme.LocalIsChinese
@@ -2308,6 +2309,9 @@ fun ModelSettingsSubpage(
                     providerName = prov?.name ?: p.providerId,
                     model = p.model,
                     authType = prov?.authType ?: "api-key",
+                    accountLabel = prov?.accountLabel,
+                    oauthStatus = prov?.oauthStatus,
+                    oauthExpiresAtMs = prov?.oauthExpiresAtMs,
                     efforts = p.efforts,
                     contextWindowTokens = p.contextWindowTokens,
                     summaryThresholdTokens = p.summaryThresholdTokens
@@ -2478,7 +2482,14 @@ fun ModelSettingsSubpage(
                                         modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
                                     )
                                 }
-                                defaultProfile?.let { QuickAuthBadge(authType = it.authType) }
+                                defaultProfile?.let {
+                                    QuickAuthBadge(
+                                        authType = it.authType,
+                                        accountLabel = it.accountLabel,
+                                        oauthStatus = it.oauthStatus,
+                                        oauthExpiresAtMs = it.oauthExpiresAtMs
+                                    )
+                                }
                             }
                             Text(
                                 text = defaultProfile?.name?.ifBlank { defaultProfile.model }
@@ -2604,10 +2615,42 @@ fun ModelSettingsSubpage(
                     }
                 }
 
+                val hasExpiredOAuth = remember(summaryProfiles) {
+                    summaryProfiles.any { isOAuthTokenExpired(it.authType, it.oauthStatus, it.oauthExpiresAtMs) }
+                }
+                if (hasExpiredOAuth) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = colors.warning.copy(alpha = if (colors.isDark) 0.16f else 0.10f),
+                        border = BorderStroke(RokBotSize.border, colors.warning.copy(alpha = 0.40f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { haptics.tick() }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(Icons.Rounded.WarningAmber, contentDescription = null, tint = colors.warning, modifier = Modifier.size(18.dp))
+                            Text(
+                                text = tr(
+                                    "检测到 OAuth 模型授权已过期或异常，请前往 Host 管理后台 (/admin/#models) 重新授权。",
+                                    "OAuth authorization has expired for a model profile. Re-authenticate in Host Admin (/admin/#models)."
+                                ),
+                                color = colors.warning,
+                                fontSize = 12.5.sp,
+                                lineHeight = 17.sp
+                            )
+                        }
+                    }
+                }
+
                 SectionLabel(tr("可用模型 (${summaryProfiles.size})", "Available Models (${summaryProfiles.size})"))
                 groupedByProvider.forEach { (prov, pName, items) ->
                     val (pColor, pGlyph) = resolveProviderBrand(pName, prov?.baseUrl.orEmpty())
-                    val groupAuthType = items.firstOrNull()?.authType ?: prov?.authType ?: "api-key"
+                    val sampleItem = items.firstOrNull()
+                    val groupAuthType = sampleItem?.authType ?: prov?.authType ?: "api-key"
                     InsetGroup {
                         Row(
                             modifier = Modifier
@@ -2623,7 +2666,12 @@ fun ModelSettingsSubpage(
                             }
                             Spacer(Modifier.width(8.dp))
                             Text(pName, color = colors.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                            QuickAuthBadge(authType = groupAuthType)
+                            QuickAuthBadge(
+                                authType = groupAuthType,
+                                accountLabel = sampleItem?.accountLabel ?: prov?.accountLabel,
+                                oauthStatus = sampleItem?.oauthStatus ?: prov?.oauthStatus,
+                                oauthExpiresAtMs = sampleItem?.oauthExpiresAtMs ?: prov?.oauthExpiresAtMs
+                            )
                             if (prov != null) {
                                 Spacer(Modifier.width(6.dp))
                                 Text(prov.apiFormat, color = colors.textMuted, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
@@ -2671,7 +2719,12 @@ fun ModelSettingsSubpage(
                                             overflow = TextOverflow.Ellipsis,
                                             modifier = Modifier.weight(1f, fill = false)
                                         )
-                                        QuickAuthBadge(authType = prof.authType)
+                                        QuickAuthBadge(
+                                            authType = prof.authType,
+                                            accountLabel = prof.accountLabel,
+                                            oauthStatus = prof.oauthStatus,
+                                            oauthExpiresAtMs = prof.oauthExpiresAtMs
+                                        )
                                     }
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,

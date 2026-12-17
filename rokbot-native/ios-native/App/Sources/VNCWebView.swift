@@ -1030,6 +1030,32 @@ struct VNCWebViewSheet: View {
 
     private var desktopActionBar: some View {
         HStack(spacing: 10) {
+            Button {
+                RokBotHaptics.tick()
+                controller.resetZoom()
+                showToast(L10n.t("已重置为适配大小 (100%)", "Fit / 100% zoom"))
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "arrow.up.left.and.arrow.down.right")
+                        .font(.system(size: 11.5, weight: .semibold))
+                    Text(
+                        controller.zoomScale > 1.05
+                            ? "\(Int((controller.zoomScale * 100).rounded()))% · \(L10n.t("适配", "Fit"))"
+                            : L10n.t("适配 / 100%", "Fit / 100%")
+                    )
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .monospacedDigit()
+                }
+                .foregroundStyle(.white)
+                .padding(.horizontal, 12)
+                .frame(height: 38)
+                .background(Color(white: 0.16, opacity: 0.92))
+                .clipShape(Capsule())
+                .overlay(Capsule().stroke(Color.white.opacity(0.22), lineWidth: 0.75))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(L10n.t("适配 / 100% 缩放", "Fit / 100%"))
+
             if !controller.interactive {
                 Button {
                     RokBotHaptics.tick()

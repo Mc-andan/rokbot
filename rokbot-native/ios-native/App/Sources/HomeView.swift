@@ -21,7 +21,7 @@ struct HomeView: View {
     @State private var showAccountSwitcherSheet: Bool = false
     @State private var showHiddenBotsSheet: Bool = false
     @State private var showFailuresSheet: Bool = false
-    @State private var showRePairSheet: Bool = false
+    @State private var showSignInSheet: Bool = false
     @State private var deleteCandidate: AgentSummary?
     @State private var openSwipeAgentId: String? = nil
     @State private var listWidth: CGFloat = 390
@@ -234,7 +234,7 @@ struct HomeView: View {
                                 Label(L10n.t("插件市场与扩展", "Plugins Marketplace"), systemImage: "puzzlepiece.extension")
                             }
                             Button {
-                                showRePairSheet = true
+                                showSignInSheet = true
                             } label: {
                                 Label(L10n.t("添加或切换账号", "Add / Switch Account"), systemImage: "person.2")
                             }
@@ -436,7 +436,7 @@ struct HomeView: View {
                 },
                 onAddAccount: {
                     showAccountSwitcherSheet = false
-                    showRePairSheet = true
+                    showSignInSheet = true
                 }
             )
             .presentationDetents([.medium, .large])
@@ -477,9 +477,9 @@ struct HomeView: View {
             .presentationDetents([.medium, .large])
             .presentationCornerRadius(RokBotRadius.sheet)
         }
-        .sheet(isPresented: $showRePairSheet) {
+        .sheet(isPresented: $showSignInSheet) {
             PairingView(session: session, isModal: true, startInLoginForm: true) {
-                showRePairSheet = false
+                showSignInSheet = false
             }
         }
         .confirmationDialog(
@@ -3799,130 +3799,271 @@ private struct FailedSendsSheet: View {
     }
 }
 
+private enum NotificationsInboxTab: String, CaseIterable {
+    case notifications
+    case activity
+}
+
 private struct NotificationsCenterSheet: View {
     let session: AppSessionViewModel
     let onOpenAgent: (String) -> Void
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var scheme
+    @State private var selectedTab: NotificationsInboxTab = .notifications
     @State private var showClearConfirm = false
     @State private var isSendingTest = false
+    @State private var busyItemId: String?
 
     var body: some View {
         let p = RokBotPalette.forScheme(scheme)
         NavigationStack {
             List {
                 Section {
-                    HStack(spacing: 12) {
-                        Image(systemName: session.notificationsEnabled ? "bell.fill" : "bell.slash")
-                            .font(.system(size: 16, weight: .semibold))
-                            .foregroundStyle(session.notificationsEnabled ? p.blueAccent : p.textMuted)
-                            .frame(width: 28)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(L10n.t("通知", "Notifications"))
-                                .font(.system(size: 16, weight: .semibold))
-                                .foregroundStyle(p.textPrimary)
-                            Text(session.notificationsEnabled
-                                 ? L10n.t("Bot 的回复与任务进展会提醒你", "You'll be alerted to replies and task updates")
-                                 : L10n.t("已静音，不再推送新通知", "Muted — no new alerts"))
-                                .font(.system(size: 12))
-                                .foregroundStyle(p.textSecondary)
-                        }
-                        Spacer()
-                        Toggle("", isOn: Binding(
-                            get: { session.notificationsEnabled },
-                            set: { val in Task { await session.setNotificationsEnabled(val) } }
-                        ))
-                        .labelsHidden()
-                        .toggleStyle(RokBotToggleStyle())
+                    Picker(L10n.t("分类", "Category"), selection: $selectedTab) {
+                        Text(session.unreadNotificationCount > 0
+                             ? L10n.t("通知 (\(session.unreadNotificationCount))", "Notifications (\(session.unreadNotificationCount))")
+                             : L10n.t("通知", "Notifications"))
+                        .tag(NotificationsInboxTab.notifications)
+                        Text(session.unreadActivityInboxCount > 0
+                             ? L10n.t("动态 (\(session.unreadActivityInboxCount))", "Activity (\(session.unreadActivityInboxCount))")
+                             : L10n.t("动态", "Activity"))
+                        .tag(NotificationsInboxTab.activity)
                     }
-                    .padding(.vertical, 4)
-
-                    HStack(spacing: 10) {
-                        actionPill(
-                            icon: "paperplane",
-                            title: L10n.t("发送测试通知", "Send test"),
-                            busy: isSendingTest,
-                            palette: p
-                        ) {
-                            isSendingTest = true
-                            Task {
-                                await session.sendTestNotification()
-                                isSendingTest = false
-                            }
-                        }
-                        actionPill(
-                            icon: "checkmark.circle",
-                            title: L10n.t("全部已读", "Mark all read"),
-                            disabled: session.unreadNotificationCount == 0,
-                            palette: p
-                        ) {
-                            session.markAllNotificationsRead()
-                        }
-                        actionPill(
-                            icon: "trash",
-                            title: L10n.t("清空", "Clear"),
-                            destructive: true,
-                            disabled: session.notifications.isEmpty,
-                            palette: p
-                        ) {
-                            showClearConfirm = true
-                        }
-                    }
-                    .listRowSeparator(.hidden)
+                    .pickerStyle(.segmented)
+                    .listRowBackground(Color.clear)
+                    .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
                 }
 
-                Section {
-                    if session.notifications.isEmpty {
-                        ContentUnavailableView(
-                            L10n.t("暂无通知", "No notifications"),
-                            systemImage: "bell.slash"
-                        )
-                        .listRowBackground(Color.clear)
-                    } else {
-                        ForEach(session.notifications) { item in
-                            let unread = session.isNotificationUnread(item.id)
-                            Button {
-                                RokBotHaptics.lightClick()
-                                session.markNotificationRead(item.id)
-                                if let aid = item.agentId, !aid.isEmpty {
-                                    onOpenAgent(aid)
+                if selectedTab == .notifications {
+                    Section {
+                        HStack(spacing: 12) {
+                            Image(systemName: session.notificationsEnabled ? "bell.fill" : "bell.slash")
+                                .font(.system(size: 16, weight: .semibold))
+                                .foregroundStyle(session.notificationsEnabled ? p.blueAccent : p.textMuted)
+                                .frame(width: 28)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(L10n.t("通知", "Notifications"))
+                                    .font(.system(size: 16, weight: .semibold))
+                                    .foregroundStyle(p.textPrimary)
+                                Text(session.notificationsEnabled
+                                     ? L10n.t("Bot 的回复与任务进展会提醒你", "You'll be alerted to replies and task updates")
+                                     : L10n.t("已静音，不再推送新通知", "Muted — no new alerts"))
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(p.textSecondary)
+                            }
+                            Spacer()
+                            Toggle("", isOn: Binding(
+                                get: { session.notificationsEnabled },
+                                set: { val in Task { await session.setNotificationsEnabled(val) } }
+                            ))
+                            .labelsHidden()
+                            .toggleStyle(RokBotToggleStyle())
+                        }
+                        .padding(.vertical, 4)
+
+                        HStack(spacing: 10) {
+                            actionPill(
+                                icon: "paperplane",
+                                title: L10n.t("发送测试通知", "Send test"),
+                                busy: isSendingTest,
+                                palette: p
+                            ) {
+                                isSendingTest = true
+                                Task {
+                                    await session.sendTestNotification()
+                                    isSendingTest = false
                                 }
-                            } label: {
-                                HStack(alignment: .top, spacing: 10) {
-                                    Circle()
-                                        .fill(unread ? p.blueAccent : Color.clear)
-                                        .frame(width: 8, height: 8)
-                                        .padding(.top, 6)
-                                    VStack(alignment: .leading, spacing: 4) {
-                                        Text(item.title)
-                                            .font(.system(size: 15, weight: unread ? .bold : .semibold))
-                                            .foregroundStyle(p.textPrimary)
-                                        if !item.body.isEmpty {
-                                            Text(item.body)
-                                                .font(.system(size: 13))
-                                                .foregroundStyle(p.textSecondary)
-                                                .lineLimit(3)
-                                                .multilineTextAlignment(.leading)
+                            }
+                            actionPill(
+                                icon: "checkmark.circle",
+                                title: L10n.t("全部已读", "Mark all read"),
+                                disabled: session.unreadNotificationCount == 0,
+                                palette: p
+                            ) {
+                                session.markAllNotificationsRead()
+                            }
+                            actionPill(
+                                icon: "trash",
+                                title: L10n.t("清空", "Clear"),
+                                destructive: true,
+                                disabled: session.notifications.isEmpty,
+                                palette: p
+                            ) {
+                                showClearConfirm = true
+                            }
+                        }
+                        .listRowSeparator(.hidden)
+                    }
+
+                    Section {
+                        if session.notifications.isEmpty {
+                            ContentUnavailableView(
+                                L10n.t("暂无通知", "No notifications"),
+                                systemImage: "bell.slash"
+                            )
+                            .listRowBackground(Color.clear)
+                        } else {
+                            ForEach(session.notifications) { item in
+                                let unread = session.isNotificationUnread(item.id)
+                                Button {
+                                    RokBotHaptics.lightClick()
+                                    session.markNotificationRead(item.id)
+                                    if let aid = item.agentId, !aid.isEmpty {
+                                        onOpenAgent(aid)
+                                    }
+                                } label: {
+                                    HStack(alignment: .top, spacing: 10) {
+                                        Circle()
+                                            .fill(unread ? p.blueAccent : Color.clear)
+                                            .frame(width: 8, height: 8)
+                                            .padding(.top, 6)
+                                        VStack(alignment: .leading, spacing: 4) {
+                                            Text(item.title)
+                                                .font(.system(size: 15, weight: unread ? .bold : .semibold))
+                                                .foregroundStyle(p.textPrimary)
+                                            if !item.body.isEmpty {
+                                                Text(item.body)
+                                                    .font(.system(size: 13))
+                                                    .foregroundStyle(p.textSecondary)
+                                                    .lineLimit(3)
+                                                    .multilineTextAlignment(.leading)
+                                            }
+                                        }
+                                        Spacer(minLength: 0)
+                                        if item.agentId != nil {
+                                            ChevronGlyph()
                                         }
                                     }
-                                    Spacer(minLength: 0)
-                                    if item.agentId != nil {
-                                        ChevronGlyph()
-                                    }
+                                    .contentShape(Rectangle())
                                 }
-                                .contentShape(Rectangle())
+                                .buttonStyle(.plain)
                             }
-                            .buttonStyle(.plain)
+                        }
+                    }
+                } else {
+                    Section {
+                        HStack(spacing: 10) {
+                            actionPill(
+                                icon: "arrow.clockwise",
+                                title: L10n.t("刷新", "Refresh"),
+                                palette: p
+                            ) {
+                                Task { await session.loadActivityInbox() }
+                            }
+                            actionPill(
+                                icon: "checkmark.circle",
+                                title: L10n.t("全部已读", "Mark all read"),
+                                disabled: session.unreadActivityInboxCount == 0,
+                                palette: p
+                            ) {
+                                Task { await session.markAllActivityInboxRead() }
+                            }
+                        }
+                        .listRowSeparator(.hidden)
+                    }
+
+                    Section {
+                        if session.activityInbox.isEmpty {
+                            ContentUnavailableView(
+                                L10n.t("暂无活动动态", "No activity items"),
+                                systemImage: "tray"
+                            )
+                            .listRowBackground(Color.clear)
+                        } else {
+                            ForEach(session.activityInbox) { item in
+                                VStack(alignment: .leading, spacing: 8) {
+                                    HStack(alignment: .top, spacing: 8) {
+                                        Circle()
+                                            .fill(item.isUnread ? p.blueAccent : (item.isResolved ? p.success : Color.clear))
+                                            .frame(width: 8, height: 8)
+                                            .padding(.top, 6)
+                                        VStack(alignment: .leading, spacing: 3) {
+                                            HStack(spacing: 6) {
+                                                Text(item.title)
+                                                    .font(.system(size: 15, weight: item.isUnread ? .bold : .semibold))
+                                                    .foregroundStyle(p.textPrimary)
+                                                Spacer()
+                                                Text(item.status.capitalized)
+                                                    .font(.system(size: 10.5, weight: .semibold))
+                                                    .foregroundStyle(item.isResolved ? p.success : (item.isUnread ? p.blueAccent : p.textMuted))
+                                                    .padding(.horizontal, 7)
+                                                    .padding(.vertical, 2)
+                                                    .background((item.isResolved ? p.success : (item.isUnread ? p.blueAccent : p.textMuted)).opacity(0.12))
+                                                    .clipShape(Capsule())
+                                            }
+                                            if !item.body.isEmpty {
+                                                Text(item.body)
+                                                    .font(.system(size: 13))
+                                                    .foregroundStyle(p.textSecondary)
+                                                    .lineLimit(3)
+                                            }
+                                        }
+                                    }
+
+                                    HStack(spacing: 8) {
+                                        if !item.isResolved {
+                                            Button {
+                                                RokBotHaptics.confirm()
+                                                busyItemId = item.id
+                                                Task {
+                                                    await session.setActivityInboxState(id: item.id, state: "resolved")
+                                                    busyItemId = nil
+                                                }
+                                            } label: {
+                                                Label(L10n.t("解决", "Resolve"), systemImage: "checkmark.circle")
+                                                    .font(.system(size: 12, weight: .semibold))
+                                            }
+                                            .buttonStyle(.bordered)
+                                            .controlSize(.small)
+                                            .disabled(busyItemId == item.id)
+                                        }
+
+                                        if item.canRerun, let autoId = item.automationId {
+                                            Button {
+                                                RokBotHaptics.tick()
+                                                busyItemId = item.id
+                                                Task {
+                                                    await session.rerunAutomationFromCard(automationId: autoId, agentId: item.agentId)
+                                                    busyItemId = nil
+                                                }
+                                            } label: {
+                                                Label(L10n.t("重新运行", "Rerun"), systemImage: "arrow.clockwise")
+                                                    .font(.system(size: 12, weight: .semibold))
+                                            }
+                                            .buttonStyle(.bordered)
+                                            .controlSize(.small)
+                                            .disabled(busyItemId == item.id)
+                                        }
+
+                                        if let aid = item.agentId, !aid.isEmpty {
+                                            Button {
+                                                RokBotHaptics.lightClick()
+                                                onOpenAgent(aid)
+                                            } label: {
+                                                Label(L10n.t("打开助手", "Open Bot"), systemImage: "arrow.up.right.square")
+                                                    .font(.system(size: 12, weight: .semibold))
+                                            }
+                                            .buttonStyle(.borderedProminent)
+                                            .controlSize(.small)
+                                        }
+                                    }
+                                    .padding(.leading, 16)
+                                }
+                                .padding(.vertical, 4)
+                            }
                         }
                     }
                 }
             }
-            .navigationTitle(L10n.t("通知中心", "Notifications"))
+            .navigationTitle(L10n.t("通知与动态", "Inbox"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(L10n.t("关闭", "Close")) { dismiss() }
                 }
+            }
+            .task {
+                await session.loadActivityInbox()
             }
             .confirmationDialog(
                 L10n.t("清空所有通知？", "Clear all notifications?"),

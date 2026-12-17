@@ -208,6 +208,9 @@ public final class AppSessionViewModel {
     public private(set) var pluginAccentHex: String?
     public private(set) var modelSummary: ModelSummaryResponse?
     public private(set) var modelSummaryRevision: Int = 0
+    public private(set) var activityInbox: [ActivityInboxItem] = []
+    public private(set) var activityInboxRevision: Int = 0
+    public private(set) var activeVoiceCallNudge: VoiceCallNudge?
 
     public var appearance: AppAppearance = .system
     public var language: AppLanguage = .system
@@ -474,6 +477,9 @@ public final class AppSessionViewModel {
         pluginAccentHex = nil
         modelSummary = nil
         modelSummaryRevision += 1
+        activityInbox = []
+        activityInboxRevision += 1
+        activeVoiceCallNudge = nil
 
         let deviceId = account.deviceId.isEmpty ? getOrCreateInstallId() : account.deviceId
         let user = PairUser(
@@ -580,6 +586,9 @@ public final class AppSessionViewModel {
         pluginAccentHex = nil
         modelSummary = nil
         modelSummaryRevision += 1
+        activityInbox = []
+        activityInboxRevision += 1
+        activeVoiceCallNudge = nil
         home.reset()
         notifications = []
         unreadNotificationIds = []
@@ -697,6 +706,7 @@ public final class AppSessionViewModel {
             await syncCurrentAccountToStore()
             await refreshPluginRuntime()
             await loadModelSummary()
+            await loadActivityInbox()
             scheduleSnapshotSave()
             await processOutboxQueue()
         } catch {
@@ -1046,6 +1056,9 @@ public final class AppSessionViewModel {
     // MARK: - App-Wide Voice Call Controls
 
     public func startVoiceCall(agentId: String) {
+        if activeVoiceCallNudge?.agentId == agentId {
+            activeVoiceCallNudge = nil
+        }
         if let hostId = hostProfile?.hostId, !hostId.isEmpty {
             voiceCall.configure(hostId: hostId)
         }
@@ -1232,7 +1245,7 @@ public final class AppSessionViewModel {
         await stopStreams()
 
         let lastMainId = await store.loadLastEventId(hostId: profile.hostId, stream: "main")
-        let channels = "agents,agent-upserted,agent-deleted,transcript,host-settings,box-disk-pressure,forever-box,automations,workflows,outline,todos,reasoning,task-progress,mcp-servers,mcp-auth,tray,model-config"
+        let channels = "agents,agent-upserted,agent-deleted,transcript,host-settings,box-disk-pressure,forever-box,automations,workflows,outline,todos,reasoning,task-progress,mcp-servers,mcp-auth,tray,model-config,voice-call-nudge,activity-inbox"
         let main = SSEStreamClient(
             baseURL: baseURL,
             token: token,
@@ -1363,8 +1376,101 @@ public final class AppSessionViewModel {
                 await self?.loadModelSummary()
             }
 
+        case "voice-call-nudge":
+            handleVoiceCallNudge(event.payload)
+
+        case "activity-inbox":
+            Task { [weak self] in
+                await self?.loadActivityInbox()
+            }
+
         default:
             activeExtrasListener?(event)
+        }
+    }
+
+    // MARK: - Voice Call Nudge & Activity Inbox (Track D2 / D3)
+
+    public var unreadActivityInboxCount: Int {
+        activityInbox.filter(\.isUnread).count
+    }
+
+    public func handleVoiceCallNudge(_ payload: JSONValue) {
+        guard let nudge = VoiceCallNudge(json: payload) else { return }
+        if voiceCall.isCallActive {
+            if voiceCallAgentId == nudge.agentId || voiceCall.activeAgentId == nudge.agentId {
+                return
+            }
+            if let callId = nudge.callId, !callId.isEmpty, voiceCall.activeCallId == callId {
+                return
+            }
+        }
+        activeVoiceCallNudge = nudge
+    }
+
+    public func dismissVoiceCallNudge() {
+        activeVoiceCallNudge = nil
+    }
+
+    public func joinVoiceCallFromNudge(_ nudge: VoiceCallNudge) {
+        activeVoiceCallNudge = nil
+        startVoiceCall(agentId: nudge.agentId)
+    }
+
+    public func loadActivityInbox(status: String? = nil, agentId: String? = nil, limit: Int = 50) async {
+        guard isPaired else { return }
+        if let items = try? await http.getActivityInbox(status: status, agentId: agentId, limit: limit) {
+            activityInbox = items
+            activityInboxRevision += 1
+        }
+    }
+
+    public func markAllActivityInboxRead() async {
+        do {
+            try await http.markAllActivityInboxRead()
+            let now = Date().timeIntervalSince1970 * 1000
+            activityInbox = activityInbox.map { item in
+                guard item.isUnread else { return item }
+                var copy = item
+                copy.status = "read"
+                copy.readAtMs = now
+                copy.updatedAtMs = now
+                return copy
+            }
+            activityInboxRevision += 1
+        } catch {
+            showToast(error.localizedDescription)
+        }
+    }
+
+    public func setActivityInboxState(id: String, state: String, resolution: String? = nil) async {
+        do {
+            let updated = try await http.setActivityInboxState(id: id, state: state, resolution: resolution)
+            let now = Date().timeIntervalSince1970 * 1000
+            if let idx = activityInbox.firstIndex(where: { $0.id == id }) {
+                if let updated {
+                    activityInbox[idx] = updated
+                } else {
+                    activityInbox[idx].status = state
+                    activityInbox[idx].updatedAtMs = now
+                    if state == "resolved" {
+                        activityInbox[idx].resolvedAtMs = now
+                    }
+                }
+            }
+            activityInboxRevision += 1
+        } catch {
+            showToast(error.localizedDescription)
+        }
+    }
+
+    public func rerunAutomationFromCard(automationId: String, agentId: String? = nil) async {
+        do {
+            _ = try await http.rerunAutomationFromCard(automationId: automationId, agentId: agentId)
+            showToast(L10n.t("已触发重新运行", "Rerun started"))
+            await loadActivityInbox()
+        } catch {
+            showToast(error.localizedDescription)
         }
     }
 

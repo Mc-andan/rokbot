@@ -94,6 +94,10 @@ const GROKBOT_SERVICE_RPC_MAP: Record<string, string> = {
   UpdateAgentAutomation: 'updateAgentAutomation',
   DeleteAgentAutomation: 'deleteAgentAutomation',
   RunAgentAutomationNow: 'runAgentAutomationNow',
+  RerunAutomationFromCard: 'runAgentAutomationNow',
+  ListGrokBotActivityInbox: 'getActivityInbox',
+  MarkAllGrokBotActivityInboxRead: 'markAllActivityInboxRead',
+  SetGrokBotActivityInboxState: 'setActivityInboxState',
   GetAgentWorkflows: 'getAgentWorkflows',
   CreateAgentWorkflow: 'createAgentWorkflow',
   GetVoiceCall: 'getVoiceCall',
@@ -150,7 +154,7 @@ export async function handleAiServerRoute(
 
   try {
     if (service === 'ActivityInboxService') {
-      if (method === 'ListActivityInbox') {
+      if (method === 'ListActivityInbox' || method === 'ListGrokBotActivityInbox') {
         sendJson(res, 200, await deps.rpc.dispatch('getActivityInbox', body, auth, req));
         return true;
       }
@@ -158,11 +162,55 @@ export async function handleAiServerRoute(
         sendJson(res, 200, await deps.rpc.dispatch('markActivityRead', body, auth, req));
         return true;
       }
+      if (method === 'MarkAllActivityInboxRead' || method === 'MarkAllGrokBotActivityInboxRead') {
+        sendJson(res, 200, await deps.rpc.dispatch('markAllActivityInboxRead', body, auth, req));
+        return true;
+      }
       if (method === 'ResolveActivityItem') {
         sendJson(res, 200, await deps.rpc.dispatch('resolveActivityItem', body, auth, req));
         return true;
       }
+      if (method === 'SetActivityInboxState' || method === 'SetGrokBotActivityInboxState') {
+        sendJson(res, 200, await deps.rpc.dispatch('setActivityInboxState', body, auth, req));
+        return true;
+      }
       throw notFound(`unknown ActivityInboxService method: ${method}`);
+    }
+
+    if (service === 'AutomationsService') {
+      if (method === 'RerunFromCard' || method === 'RunNow') {
+        const automationId =
+          typeof body.automationId === 'string' && body.automationId.trim()
+            ? body.automationId.trim()
+            : typeof body.id === 'string' && body.id.trim()
+              ? body.id.trim()
+              : '';
+        if (!automationId) {
+          throw badRequest(`${method}: automationId is required`);
+        }
+        const row = deps.db.db
+          .prepare('SELECT agent_id FROM automations WHERE id = ?')
+          .get(automationId) as { agent_id: string } | undefined;
+        if (!row) {
+          throw notFound(`automation not found: ${automationId}`);
+        }
+        deps.auth.assertAgentAccess(auth, row.agent_id);
+        await deps.rpc.dispatch(
+          'runAgentAutomationNow',
+          {
+            ...body,
+            id: row.agent_id,
+            agentId: row.agent_id,
+            automationId,
+            triggerLabel: method === 'RerunFromCard' ? 'rerun' : 'manual',
+          },
+          auth,
+          req,
+        );
+        sendJson(res, 200, { ok: true, id: automationId, automationId, agentId: row.agent_id, triggered: true });
+        return true;
+      }
+      throw notFound(`unknown AutomationsService method: ${method}`);
     }
 
     if (service === 'GrokBotService' || service === 'HostService') {
@@ -173,6 +221,23 @@ export async function handleAiServerRoute(
       const normalizedArgs: Record<string, unknown> = { ...body };
       if (!normalizedArgs.id && typeof normalizedArgs.agentId === 'string') {
         normalizedArgs.id = normalizedArgs.agentId;
+      }
+      if (method === 'RerunAutomationFromCard') {
+        const automationId =
+          typeof normalizedArgs.automationId === 'string' && normalizedArgs.automationId.trim()
+            ? normalizedArgs.automationId.trim()
+            : '';
+        if (!normalizedArgs.id && automationId) {
+          const row = deps.db.db
+            .prepare('SELECT agent_id FROM automations WHERE id = ?')
+            .get(automationId) as { agent_id: string } | undefined;
+          if (!row) throw notFound(`automation not found: ${automationId}`);
+          normalizedArgs.id = row.agent_id;
+          normalizedArgs.agentId = row.agent_id;
+        }
+        if (!normalizedArgs.triggerLabel) {
+          normalizedArgs.triggerLabel = 'rerun';
+        }
       }
       const result = await deps.rpc.dispatch(rpcName, normalizedArgs, auth, req);
       sendJson(res, 200, result === null ? { ok: true } : result);

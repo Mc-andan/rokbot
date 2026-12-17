@@ -115,6 +115,7 @@ import dev.rokbot.app.data.model.AgentSummary
 import dev.rokbot.app.data.model.AttachmentRef
 import dev.rokbot.app.data.model.SearchConversationHit
 import dev.rokbot.app.data.model.TranscriptEntry
+import dev.rokbot.app.data.model.VoiceCallNudgeEvent
 import dev.rokbot.app.data.remote.HostEventDecoder
 import dev.rokbot.app.data.repo.ChatRepository
 import dev.rokbot.app.data.repo.NormalizedChatItem
@@ -2619,9 +2620,17 @@ fun ChatScreen(
                 ) {
                     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
                     val isTopBarFloating = !isMultiSelect
+                    val activeVoiceNudge = homeState.voiceCallNudges[agentId]
+                    val showVoiceNudgeBanner = !isMultiSelect && shouldShowVoiceCallNudge(
+                        nudge = activeVoiceNudge,
+                        currentAgentId = agentId,
+                        isVoiceCallActiveForAgent = isVoiceCallActiveHere || localShowVoiceCall,
+                        activeCallId = voiceCallController?.activeCallId
+                    )
                     val floatingTopInset = (if (isTopBarFloating) statusBarTop + 58.dp else 0.dp) +
                         (if (isTopBarFloating && showFindBar) 56.dp else 0.dp) +
-                        (if (isTopBarFloating && ttsState != null) 42.dp else 0.dp)
+                        (if (isTopBarFloating && ttsState != null) 42.dp else 0.dp) +
+                        (if (isTopBarFloating && showVoiceNudgeBanner) 48.dp else 0.dp)
 
                     @Composable
                     fun TopHeaderContent() {
@@ -2704,6 +2713,33 @@ fun ChatScreen(
                                     stopTts()
                                 }
                             )
+                        }
+
+                        AnimatedVisibility(
+                            visible = showVoiceNudgeBanner && activeVoiceNudge != null,
+                            enter = expandVertically(
+                                expandFrom = Alignment.Top,
+                                animationSpec = RokBotMotion.dampedSpring()
+                            ) + fadeIn(tween(180)),
+                            exit = shrinkVertically(
+                                shrinkTowards = Alignment.Top,
+                                animationSpec = tween(160)
+                            ) + fadeOut(tween(150))
+                        ) {
+                            activeVoiceNudge?.let { nudge ->
+                                VoiceCallNudgePill(
+                                    label = nudge.label ?: trZh(isZh, "加入语音通话", "Join Voice Call"),
+                                    onJoin = {
+                                        RokBotHaptics.confirm(hostView)
+                                        repository.dismissVoiceCallNudge(agentId)
+                                        openVoiceCall()
+                                    },
+                                    onDismiss = {
+                                        RokBotHaptics.tick(hostView)
+                                        repository.dismissVoiceCallNudge(agentId)
+                                    }
+                                )
+                            }
                         }
                     }
 
@@ -6485,6 +6521,84 @@ private fun TranscriptItemBody(
         is NormalizedChatItem.SubagentRow -> SubagentRowView(item, allAgents = allAgents, gatewayUrl = gatewayUrl)
         is NormalizedChatItem.CompactionDivider -> CompactionDividerView()
         is NormalizedChatItem.TurnErrorChip -> TurnErrorChipView(item, onRetry = onRetryTurn)
+    }
+}
+
+internal fun shouldShowVoiceCallNudge(
+    nudge: VoiceCallNudgeEvent?,
+    currentAgentId: String,
+    isVoiceCallActiveForAgent: Boolean,
+    activeCallId: String? = null
+): Boolean {
+    if (nudge == null || isVoiceCallActiveForAgent) return false
+    if (nudge.agentId != currentAgentId) return false
+    if (!activeCallId.isNullOrBlank() && !nudge.callId.isNullOrBlank() && activeCallId == nudge.callId) {
+        return false
+    }
+    return true
+}
+
+@Composable
+private fun VoiceCallNudgePill(
+    label: String,
+    onJoin: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val colors = RokBotPalette
+    Box(modifier = Modifier.fillMaxWidth().padding(top = 6.dp), contentAlignment = Alignment.Center) {
+        Surface(
+            shape = RoundedCornerShape(22.dp),
+            color = colors.glassSurface,
+            border = BorderStroke(1.dp, colors.blueAccent.copy(alpha = 0.42f)),
+            shadowElevation = 0.dp,
+            tonalElevation = 0.dp,
+            modifier = Modifier.rokBotSoftShadow(shapeRadiusDp = 22.dp)
+        ) {
+            Row(
+                modifier = Modifier.padding(start = 12.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Call,
+                    contentDescription = null,
+                    tint = colors.blueAccent,
+                    modifier = Modifier.size(16.dp)
+                )
+                Text(
+                    text = label,
+                    color = colors.textPrimary,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Surface(
+                    onClick = onJoin,
+                    shape = RoundedCornerShape(RokBotRadius.pill),
+                    color = colors.blueAccent
+                ) {
+                    Text(
+                        text = tr("加入", "Join"),
+                        color = Color.White,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                    )
+                }
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.size(26.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = tr("关闭提示", "Dismiss nudge"),
+                        tint = colors.textMuted,
+                        modifier = Modifier.size(15.dp)
+                    )
+                }
+            }
+        }
     }
 }
 

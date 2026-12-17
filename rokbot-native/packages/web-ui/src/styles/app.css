@@ -734,6 +734,14 @@ body,
   animation: rok-pop-spring 240ms var(--rok-ease-spring, cubic-bezier(0.22, 1, 0.36, 1)) both;
 }
 
+.rok-popover-spring {
+  transform-origin: var(--rok-pop-origin, 50% 0%);
+  animation: rok-pop-spring var(--rok-dur-spring, 260ms) var(--rok-ease-spring, cubic-bezier(0.22, 1, 0.36, 1)) both;
+  transition:
+    transform var(--rok-dur-spring, 260ms) var(--rok-ease-spring, cubic-bezier(0.22, 1, 0.36, 1)),
+    opacity 180ms var(--rok-ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
+}
+
 @keyframes rok-pop-spring-out {
   from {
     opacity: 1;
@@ -968,6 +976,7 @@ body,
 @media (prefers-reduced-motion: reduce) {
   .rok-anchor-highlight,
   .rok-pop-spring,
+  .rok-popover-spring,
   .rok-pop-spring-exit,
   .rok-spring-sheet,
   .rok-spring-pop,

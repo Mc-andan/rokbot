@@ -60,8 +60,11 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
   const lang = useSessionStore((s) => s.lang);
   const connectionState = useSessionStore((s) => s.connectionState);
   const refreshHostContext = useSessionStore((s) => s.refreshHostContext);
+  const voiceCallNudge = useSessionStore((s) => s.voiceCallNudge);
+  const dismissVoiceCallNudge = useSessionStore((s) => s.dismissVoiceCallNudge);
   const agents = useRosterStore((s) => s.agents);
   const selectedAgentId = useRosterStore((s) => s.selectedAgentId);
+  const selectAgent = useRosterStore((s) => s.selectAgent);
   const loadAgents = useRosterStore((s) => s.loadAgents);
 
   const openChat = useChatStore((s) => s.openChat);
@@ -89,6 +92,7 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
   const setRightPanelTab = useUiStore((s) => s.setRightPanelTab);
   const setPendingJumpEntryId = useUiStore((s) => s.setPendingJumpEntryId);
   const voiceCallAgentId = useUiStore((s) => s.voiceCallAgentId);
+  const voiceCallPhase = useUiStore((s) => s.voiceCallPhase);
   const setVoiceCallAgentId = useUiStore((s) => s.setVoiceCallAgentId);
   const setVoiceCallMeta = useUiStore((s) => s.setVoiceCallMeta);
   const hostedInWorkspace = useContext(VoiceCallHostContext);
@@ -811,7 +815,7 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
             {menuOpen && (
               <div
                 data-testid="chat-more-menu"
-                className="rok-pop-glass rok-pop-spring absolute right-0 top-10 w-48 rounded-[16px] shadow-[var(--rok-shadow-popover)] py-1.5 z-40 text-[13.5px]"
+                className="rok-pop-glass rok-pop-spring rok-popover-spring absolute right-0 top-10 w-48 rounded-[16px] shadow-[var(--rok-shadow-popover)] py-1.5 z-40 text-[13.5px]"
                 style={{ '--rok-pop-origin': '100% 0%' } as React.CSSProperties}
                 onMouseLeave={() => setMenuOpen(false)}
               >
@@ -1029,6 +1033,65 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
           </div>
         </div>
       )}
+
+      {/* Join Voice Call nudge banner (deduplicated against active call) */}
+      {voiceCallNudge &&
+        !(voiceCallAgentId === voiceCallNudge.agentId && voiceCallPhase !== 'idle') && (
+          <div
+            data-testid="voice-call-nudge-banner"
+            className={`rok-spring-sheet rok-popover-spring ${
+              findOpen || showConnectionBanner || ttsStatus !== 'idle' ? 'mt-2' : 'mt-[56px]'
+            } mx-auto w-[calc(100%-32px)] sm:w-[calc(100%-48px)] max-w-[752px] px-3.5 py-2 rounded-[16px] bg-[var(--rok-bg-card)] border border-[var(--rok-blue-accent)]/35 shadow-[var(--rok-shadow-card)] flex items-center justify-between gap-2.5 text-[12.5px] shrink-0 z-10`}
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="w-7 h-7 rounded-full bg-[var(--rok-blue-accent)]/12 text-[var(--rok-blue-accent)] flex items-center justify-center shrink-0">
+                <Phone className="w-3.5 h-3.5" />
+              </span>
+              <div className="min-w-0">
+                <div className="font-semibold text-[var(--rok-text-primary)] truncate">
+                  {voiceCallNudge.label ||
+                    bi('邀请加入语音通话', 'Join Voice Call', lang)}
+                </div>
+                {voiceCallNudge.reason && (
+                  <div className="text-[11px] text-[var(--rok-text-muted)] truncate">
+                    {voiceCallNudge.reason}
+                  </div>
+                )}
+              </div>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                data-testid="voice-call-nudge-join"
+                onClick={() => {
+                  const targetId = voiceCallNudge.agentId;
+                  if (targetId && targetId !== agent.id) {
+                    selectAgent(targetId);
+                  }
+                  setVoiceCallAgentId(targetId);
+                  setVoiceCallMeta({ voiceCallMinimized: false });
+                  window.dispatchEvent(
+                    new CustomEvent('rokbot:voice-call-expand', { detail: { agentId: targetId } }),
+                  );
+                  dismissVoiceCallNudge();
+                }}
+                className="h-7 px-3 rounded-full bg-[var(--rok-blue-accent)] text-white text-[12px] font-semibold inline-flex items-center gap-1 cursor-pointer hover:opacity-95 transition"
+              >
+                <Phone className="w-3 h-3" />
+                <span>{bi('加入语音通话', 'Join Voice Call', lang)}</span>
+              </button>
+              <button
+                type="button"
+                data-testid="voice-call-nudge-dismiss"
+                onClick={() => dismissVoiceCallNudge()}
+                aria-label={bi('忽略', 'Dismiss', lang)}
+                className="w-7 h-7 rounded-full hover:bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-muted)] flex items-center justify-center cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
 
       {/* Floating Voice Call Card pinned at top-center while chat stays 100% visible & interactive */}
       {!hostedInWorkspace && <VoiceCallFeedbackSheet />}

@@ -1148,9 +1148,43 @@ data class ModelSummaryProfile(
     val providerName: String = "",
     val model: String = "",
     val authType: String = "api-key",
+    val accountLabel: String? = null,
+    val oauthStatus: String? = null,
+    val oauthExpiresAtMs: Long? = null,
     val efforts: List<String> = emptyList(),
     val contextWindowTokens: Int? = null,
     val summaryThresholdTokens: Int? = null
+)
+
+@Serializable
+data class ActivityInboxItem(
+    val id: String = "",
+    val userId: String = "",
+    val agentId: String? = null,
+    val kind: String = "",
+    val title: String = "",
+    val body: String = "",
+    val status: String = "unread",
+    val payload: JsonObject? = null,
+    val readAtMs: Long? = null,
+    val resolvedAtMs: Long? = null,
+    val createdAtMs: Long = 0L,
+    val updatedAtMs: Long = 0L
+)
+
+@Serializable
+data class ActivityInboxResponse(
+    val ok: Boolean = true,
+    val items: List<ActivityInboxItem> = emptyList(),
+    val unreadCount: Int = 0
+)
+
+data class VoiceCallNudgeEvent(
+    val agentId: String,
+    val callId: String? = null,
+    val reason: String? = null,
+    val label: String? = null,
+    val receivedAtMs: Long = System.currentTimeMillis()
 )
 
 @Serializable

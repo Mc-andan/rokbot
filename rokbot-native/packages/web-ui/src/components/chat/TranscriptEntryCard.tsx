@@ -317,6 +317,8 @@ const CanvasPreviewCard: React.FC<{ target: CanvasPreviewTarget }> = ({ target }
   );
   const resolvedUrl = target.url ? api.transport.assetUrl(target.url) : undefined;
 
+  const canFetchCanvasHtml = /^(?:[0-9a-f-]{36}|cnv-[A-Za-z0-9-]+)$/i.test(target.id);
+
   return (
     <>
       <button
@@ -328,13 +330,15 @@ const CanvasPreviewCard: React.FC<{ target: CanvasPreviewTarget }> = ({ target }
         <div className="relative aspect-[708/372] w-full overflow-hidden bg-[var(--rok-bg-surface-2)]">
           {srcDoc ? (
             <iframe
+              key={`canvas-srcdoc-${target.id}`}
               title={effectiveTitle}
               sandbox="allow-scripts"
               srcDoc={srcDoc}
               className="w-[200%] h-[200%] origin-top-left scale-50 border-0 pointer-events-none"
             />
-          ) : resolvedUrl ? (
+          ) : resolvedUrl && !canFetchCanvasHtml ? (
             <iframe
+              key={`canvas-url-${target.id}`}
               title={effectiveTitle}
               sandbox="allow-scripts"
               src={resolvedUrl}

@@ -39,6 +39,7 @@ import dev.rokbot.app.ui.theme.tr
 import dev.rokbot.design.tokens.BotAvatarStyle
 import dev.rokbot.design.tokens.RokBotRadius
 import dev.rokbot.design.tokens.RokBotSize
+import dev.rokbot.app.ui.components.RokBotBackSwipeContainer
 import dev.rokbot.nativeapp.AppContextHolder
 import dev.rokbot.nativeapp.ConnectionHistory
 import dev.rokbot.nativeapp.Storage
@@ -881,55 +882,70 @@ fun SettingsHomeScreen(
 
     if (showPluginMarketplace) {
         BackHandler(enabled = !isBackSwipePreview) { showPluginMarketplace = false }
-        Surface(
-            modifier = Modifier.fillMaxSize(),
-            color = colors.bgPaper
+        RokBotBackSwipeContainer(
+            enabled = !isBackSwipePreview,
+            onBack = { showPluginMarketplace = false }
         ) {
-            PluginMarketplaceScreen(
-                repository = repository,
-                onBack = { showPluginMarketplace = false },
-                onOpenConnectors = {
-                    showPluginMarketplace = false
-                    onOpenConnectors()
-                },
-                onOpenComputers = {
-                    showPluginMarketplace = false
-                    onOpenComputers()
-                }
-            )
+            Surface(
+                modifier = Modifier.fillMaxSize(),
+                color = colors.bgPaper
+            ) {
+                PluginMarketplaceScreen(
+                    repository = repository,
+                    onBack = { showPluginMarketplace = false },
+                    onOpenConnectors = {
+                        showPluginMarketplace = false
+                        onOpenConnectors()
+                    },
+                    onOpenComputers = {
+                        showPluginMarketplace = false
+                        onOpenComputers()
+                    }
+                )
+            }
         }
     }
 
     if (showModelSubpage) {
         BackHandler(enabled = !isBackSwipePreview) { showModelSubpage = false }
-        Surface(
-            modifier = Modifier.fillMaxSize(),
-            color = colors.bgPaper
+        RokBotBackSwipeContainer(
+            enabled = !isBackSwipePreview,
+            onBack = { showModelSubpage = false }
         ) {
-            ModelSettingsSubpage(
-                repository = repository,
-                onBack = { showModelSubpage = false }
-            )
+            Surface(
+                modifier = Modifier.fillMaxSize(),
+                color = colors.bgPaper
+            ) {
+                ModelSettingsSubpage(
+                    repository = repository,
+                    onBack = { showModelSubpage = false }
+                )
+            }
         }
     }
 
     if (showAddAccountLogin) {
         BackHandler(enabled = !isBackSwipePreview) { showAddAccountLogin = false }
-        Surface(
-            modifier = Modifier.fillMaxSize(),
-            color = colors.bgPaper
+        RokBotBackSwipeContainer(
+            enabled = !isBackSwipePreview,
+            onBack = { showAddAccountLogin = false }
         ) {
-            PairingScreen(
-                repository = repository,
-                isModal = true,
-                forceLoginForm = true,
-                onPairedSuccess = {
-                    showAddAccountLogin = false
-                    repository.onPairingStateChanged()
-                },
-                onBack = { showAddAccountLogin = false },
-                onOpenAbout = { NativeActivityLauncher.launchAbout(context) }
-            )
+            Surface(
+                modifier = Modifier.fillMaxSize(),
+                color = colors.bgPaper
+            ) {
+                PairingScreen(
+                    repository = repository,
+                    isModal = true,
+                    forceLoginForm = true,
+                    onPairedSuccess = {
+                        showAddAccountLogin = false
+                        repository.onPairingStateChanged()
+                    },
+                    onBack = { showAddAccountLogin = false },
+                    onOpenAbout = { NativeActivityLauncher.launchAbout(context) }
+                )
+            }
         }
     }
 }

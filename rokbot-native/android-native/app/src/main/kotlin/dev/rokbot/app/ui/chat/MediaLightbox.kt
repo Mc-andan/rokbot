@@ -396,7 +396,7 @@ fun MediaLightboxDialog(
             runCatching {
                 (dialogView.parent as? DialogWindowProvider)?.window?.let { w ->
                     w.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
-                    w.setDimAmount(1f)
+                    w.setDimAmount(0f)
                     WindowCompat.setDecorFitsSystemWindows(w, false)
                     val ctrl = WindowInsetsControllerCompat(w, dialogView)
                     ctrl.isAppearanceLightStatusBars = false
@@ -946,27 +946,6 @@ fun MediaLightboxDialog(
                                         .focusRequester(messageFocusRequester)
                                 )
                             }
-
-                            Surface(
-                                onClick = {
-                                    runCatching { messageFocusRequester.requestFocus() }
-                                    keyboardController?.show()
-                                },
-                                shape = CircleShape,
-                                color = Color.White.copy(alpha = 0.12f),
-                                modifier = Modifier.size(34.dp)
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.MicNone,
-                                        contentDescription = tr("输入", "Voice or type"),
-                                        tint = Color.White.copy(alpha = 0.9f),
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
-                            }
-
-                            Spacer(Modifier.width(6.dp))
 
                             val hasDraft = messageDraft.isNotBlank()
                             val showVoiceBtn = !hasDraft && effectiveVoice != null

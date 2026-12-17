@@ -1327,6 +1327,7 @@ fun HomeScreen(
                 TranscriptNormalizer.classifyGroup(target) == HomeGroupKey.UNREAD || target.hasUnread || target.unreadCount > 0
             },
             sections = state.hostSettings.sidebarSections,
+            mainAgentId = state.mainAgentId,
             onDismiss = { contextMenuRequest = null },
             onToggleUnread = { target ->
                 val wasUnread = TranscriptNormalizer.classifyGroup(target) == HomeGroupKey.UNREAD || target.hasUnread || target.unreadCount > 0

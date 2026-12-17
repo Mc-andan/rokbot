@@ -32,10 +32,11 @@ fun WeatherCard(
     val data = item.data
     val location = data.str("location") ?: item.title ?: "Weather"
     val condition = data.str("condition") ?: item.subtitle ?: ""
-    val temp = data.num("temp")
-    val unit = data.str("unit") ?: "C"
-    val high = data.num("high")
-    val low = data.num("low")
+    val tempObj = data.obj("temperature") ?: data.obj("temp")
+    val temp = data.num("temp") ?: data.num("temperature") ?: tempObj?.num("current") ?: tempObj?.num("value") ?: tempObj?.num("temp")
+    val unit = data.str("unit") ?: tempObj?.str("unit")?.replace("°", "") ?: "C"
+    val high = data.num("high") ?: tempObj?.num("high")
+    val low = data.num("low") ?: tempObj?.num("low")
     val feelsLike = data.num("feelsLike")
     val humidity = data.num("humidityPct")
     val wind = data.num("windKph")

@@ -903,6 +903,7 @@ fun VoiceCallSessionHost(
     controller: VoiceCallSessionController,
     repository: ChatRepository,
     isOnChatOrDetailRoute: Boolean,
+    showFloatingMinimizedPill: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val agent = controller.activeAgent ?: return
@@ -915,6 +916,7 @@ fun VoiceCallSessionHost(
                 repository = repository,
                 controller = controller,
                 isSheetVisible = controller.isSheetVisible,
+                showFloatingMinimizedPill = showFloatingMinimizedPill,
                 onMinimize = { controller.minimizeSheet() },
                 onExpand = { controller.expandSheet() },
                 onDismiss = { controller.clearSession() }
@@ -966,6 +968,7 @@ private fun VoiceCallSessionContent(
     repository: ChatRepository,
     controller: VoiceCallSessionController,
     isSheetVisible: Boolean,
+    showFloatingMinimizedPill: Boolean = false,
     onMinimize: () -> Unit,
     onExpand: () -> Unit,
     onDismiss: () -> Unit,
@@ -2072,7 +2075,7 @@ private fun VoiceCallSessionContent(
             hasUncommittedSpeech = hasUncommittedSpeech,
             statusSubtitle = statusSubtitleText,
             liveTurns = liveTurns,
-            streamingBotLine = if (activity == VoiceCallActivity.AGENT_SPEAKING) transcriptLine else "",
+            streamingBotLine = transcriptLine,
             liveInputText = liveInputText,
             canTransfer = allAgents.any { !it.isGroup && it.id != currentAgent.id },
             onOpenTransfer = { showTransferSheet = true },
@@ -2307,10 +2310,28 @@ private fun VoiceCallSessionContent(
                         colors = ButtonDefaults.buttonColors(containerColor = accentColor, contentColor = onAccentColor),
                         modifier = Modifier.weight(1.6f)
                     ) {
-                        Text(tr("提交反馈", "Submit feedback"), fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                Text(tr("提交反馈", "Submit feedback"), fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                     }
                 }
             }
+        }
+    }
+
+    if (!isSheetVisible && !showFeedbackSheet && showFloatingMinimizedPill) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            MinimizedCallTopBarButton(
+                elapsedSec = elapsedSec,
+                phase = phase,
+                isMuted = isMuted,
+                onClick = {
+                    haptics.tick()
+                    onExpand()
+                },
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .statusBarsPadding()
+                    .padding(top = 8.dp, end = 14.dp)
+            )
         }
     }
 }
@@ -2581,13 +2602,13 @@ private fun VoiceTranscriptListBox(
         }
     } else {
         // Inverted live transcript feed: newest turns sit at bottom and grow upward.
-        val reversedTurns = remember(turns.size, turns.lastOrNull()?.id) { turns.asReversed() }
+        val reversedTurns = turns.asReversed().toList()
         LazyColumn(
             state = listState,
             reverseLayout = true,
             contentPadding = PaddingValues(vertical = 14.dp),
             modifier = Modifier
-                .fillMaxWidth()
+                .fillMaxSize()
                 .heightIn(max = maxHeightDp.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
@@ -2885,7 +2906,10 @@ private fun VoiceCallExpandedPage(
         modifier = Modifier
             .fillMaxSize()
             .background(colors.bgPaper)
-            .pointerInput(Unit) { /* swallow taps so underlying Chat/Home does not receive background clicks */ }
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null
+            ) {}
     ) {
         // Restrained Sand ambient glow behind the centered Bot Orb
         Canvas(modifier = Modifier.fillMaxSize()) {
@@ -3235,6 +3259,7 @@ private fun VoiceCallExpandedPage(
 
             // Borderless Paper Live Transcript directly on colors.bgPaper with subtle top/bottom edge fades
             Box(
+                contentAlignment = Alignment.BottomCenter,
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()

@@ -250,7 +250,8 @@ data class LongPressTarget(
     val reactable: Boolean,
     val bubbleShape: RoundedCornerShape = RoundedCornerShape(20.dp),
     val isSameRunAsPrev: Boolean = false,
-    val isSameRunAsNext: Boolean = false
+    val isSameRunAsNext: Boolean = false,
+    val applyOuterShadow: Boolean = true
 )
 
 data class OverlayAction(
@@ -437,10 +438,15 @@ fun MessageLongPressOverlay(
         val marginPx = with(density) { 12.dp.roundToPx() }
 
         val veilProgress = (scrimAlpha / scrimTarget.coerceAtLeast(0.01f)).coerceIn(0f, 1f)
+        val paperVeilAlpha = if (SupportsBackdropBlur) {
+            if (colors.isDark) 0.24f else 0.18f
+        } else {
+            0.86f
+        }
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(colors.bgPaper.copy(alpha = 0.86f * veilProgress))
+                .background(colors.bgPaper.copy(alpha = paperVeilAlpha * veilProgress))
                 .background(scrimColor.copy(alpha = scrimAlpha))
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
@@ -488,12 +494,18 @@ fun MessageLongPressOverlay(
                                 scaleY = liftScale
                                 transformOrigin = TransformOrigin(if (target.isUser) 1f else 0f, 0.5f)
                             }
-                            .shadow(
-                                elevation = (12.dp * veilProgress).coerceAtLeast(0.dp),
-                                shape = target.bubbleShape,
-                                clip = false,
-                                ambientColor = Color.Black.copy(alpha = if (colors.isDark) 0.42f else 0.14f),
-                                spotColor = Color.Black.copy(alpha = if (colors.isDark) 0.52f else 0.18f)
+                            .then(
+                                if (target.applyOuterShadow) {
+                                    Modifier.shadow(
+                                        elevation = (12.dp * veilProgress).coerceAtLeast(0.dp),
+                                        shape = target.bubbleShape,
+                                        clip = false,
+                                        ambientColor = Color.Black.copy(alpha = if (colors.isDark) 0.42f else 0.14f),
+                                        spotColor = Color.Black.copy(alpha = if (colors.isDark) 0.52f else 0.18f)
+                                    )
+                                } else {
+                                    Modifier
+                                }
                             )
                     ) {
                         Box(
@@ -539,14 +551,16 @@ fun MessageLongPressOverlay(
                                         val down = awaitFirstDown(requireUnconsumed = false)
                                         var movedTooFar = false
                                         var triggered = false
-                                        val timerJob = scope.launch {
-                                            delay(320L)
-                                            if (!movedTooFar && !exiting) {
-                                                triggered = true
-                                                RokBotHaptics.confirm(view)
-                                                close(immediate = true) { onAction("select_text") }
+                                        val timerJob = if (actions.any { it.id == OverlayActions.SelectText.id }) {
+                                            scope.launch {
+                                                delay(320L)
+                                                if (!movedTooFar && !exiting) {
+                                                    triggered = true
+                                                    RokBotHaptics.confirm(view)
+                                                    close(immediate = true) { onAction("select_text") }
+                                                }
                                             }
-                                        }
+                                        } else null
                                         try {
                                             while (true) {
                                                 val event = awaitPointerEvent()
@@ -555,12 +569,12 @@ fun MessageLongPressOverlay(
                                                 val delta = ch.position - down.position
                                                 if (delta.x * delta.x + delta.y * delta.y > touchSlopSq) {
                                                     movedTooFar = true
-                                                    timerJob.cancel()
+                                                    timerJob?.cancel()
                                                 }
                                                 if (triggered) break
                                             }
                                         } finally {
-                                            timerJob.cancel()
+                                            timerJob?.cancel()
                                         }
                                     }
                                 }

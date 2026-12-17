@@ -193,7 +193,7 @@ public class ComputerViewerActivity extends Activity {
     private boolean mHasActiveHandoff = false;
     private String mHandoffRequestId = null;
     private final String mResizeMode = "scale";
-    private String mPointerMode = "direct";
+    private String mPointerMode = "trackpad";
     private boolean mLandscapeForced = false;
     private double mZoomScale = 1.0;
     private String mRemoteClipboard = "";
@@ -320,10 +320,10 @@ public class ComputerViewerActivity extends Activity {
     private String loadPointerModePref() {
         try {
             SharedPreferences sp = getSharedPreferences(PREFS_VNC, Context.MODE_PRIVATE);
-            String saved = sp.getString(KEY_POINTER_MODE, "direct");
-            return "trackpad".equals(saved) ? "trackpad" : "direct";
+            String saved = sp.getString(KEY_POINTER_MODE, "trackpad");
+            return "direct".equals(saved) ? "direct" : "trackpad";
         } catch (Throwable ignored) {
-            return "direct";
+            return "trackpad";
         }
     }
 

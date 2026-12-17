@@ -65,8 +65,8 @@ val ChatCriticallyDampedSpring: SpringSpec<Float> = spring(
 
 private val BackSwipeCommitSpring: SpringSpec<Float> = spring(
     dampingRatio = Spring.DampingRatioNoBouncy,
-    stiffness = 800f,
-    visibilityThreshold = 2f
+    stiffness = 1200f,
+    visibilityThreshold = 12f
 )
 
 /**
@@ -203,6 +203,17 @@ fun RokBotBackSwipeContainer(
     val view = LocalView.current
     val scope = rememberCoroutineScope()
     val lockState = remember { BackSwipeLockState() }
+    val parentLock = LocalBackSwipeLock.current
+    DisposableEffect(parentLock, enabled) {
+        if (enabled && parentLock != null) {
+            parentLock.overlayLockCount += 1
+            onDispose {
+                parentLock.overlayLockCount = (parentLock.overlayLockCount - 1).coerceAtLeast(0)
+            }
+        } else {
+            onDispose {}
+        }
+    }
     val tableDragLock = LocalTableHorizontalDragLock.current ?: remember { mutableStateOf(false) }
     val currentOnBack by rememberUpdatedState(onBack)
     val currentOnNonInteractiveBack by rememberUpdatedState(onNonInteractiveBack)

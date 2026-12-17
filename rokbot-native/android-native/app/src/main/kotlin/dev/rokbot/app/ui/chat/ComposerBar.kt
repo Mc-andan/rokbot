@@ -607,15 +607,44 @@ private fun ComposerWrapHysteresisBox(
     var restingHeightPx by remember { mutableIntStateOf(0) }
     var targetHeightPx by remember { mutableIntStateOf(0) }
     val animHeight = remember { Animatable(0f) }
-    var animJob by remember { mutableStateOf<Job?>(null) }
+    val heightUpdates = remember {
+        kotlinx.coroutines.channels.Channel<Int>(kotlinx.coroutines.channels.Channel.CONFLATED)
+    }
+
+    LaunchedEffect(Unit) {
+        var animJob: Job? = null
+        for (measuredH in heightUpdates) {
+            if (restingHeightPx == 0 || (resetKey && measuredH < restingHeightPx)) {
+                restingHeightPx = measuredH
+                targetHeightPx = measuredH
+                animJob?.cancel()
+                animHeight.snapTo(measuredH.toFloat())
+            } else {
+                val decision = evaluateComposerWrapHeight(
+                    measuredHeightPx = measuredH,
+                    currentHeightPx = targetHeightPx,
+                    restingHeightPx = restingHeightPx,
+                    lineHeightPx = lineHeightPx,
+                    minHysteresisPx = minHysteresisPx
+                )
+                if (decision.targetHeightPx != targetHeightPx) {
+                    targetHeightPx = decision.targetHeightPx
+                    animJob?.cancel()
+                    if (decision.snapImmediate) {
+                        animHeight.snapTo(decision.targetHeightPx.toFloat())
+                    } else {
+                        animJob = launch {
+                            animHeight.animateTo(decision.targetHeightPx.toFloat(), ComposerShrinkSpring)
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     LaunchedEffect(resetKey) {
         if (resetKey && restingHeightPx > 0 && targetHeightPx != restingHeightPx) {
-            targetHeightPx = restingHeightPx
-            animJob?.cancel()
-            animJob = scope.launch {
-                animHeight.animateTo(restingHeightPx.toFloat(), ComposerShrinkSpring)
-            }
+            heightUpdates.trySend(restingHeightPx)
         }
     }
 
@@ -625,31 +654,14 @@ private fun ComposerWrapHysteresisBox(
     ) { measurables, constraints ->
         val placeable = measurables.first().measure(constraints)
         val measuredH = placeable.height
-        if (restingHeightPx == 0 || (resetKey && measuredH < restingHeightPx)) {
-            restingHeightPx = measuredH
-            targetHeightPx = measuredH
-            scope.launch { animHeight.snapTo(measuredH.toFloat()) }
-        } else {
-            val decision = evaluateComposerWrapHeight(
-                measuredHeightPx = measuredH,
-                currentHeightPx = targetHeightPx,
-                restingHeightPx = restingHeightPx,
-                lineHeightPx = lineHeightPx,
-                minHysteresisPx = minHysteresisPx
-            )
-            if (decision.targetHeightPx != targetHeightPx) {
-                targetHeightPx = decision.targetHeightPx
-                animJob?.cancel()
-                if (decision.snapImmediate) {
-                    animJob = scope.launch { animHeight.snapTo(decision.targetHeightPx.toFloat()) }
-                } else {
-                    animJob = scope.launch {
-                        animHeight.animateTo(decision.targetHeightPx.toFloat(), ComposerShrinkSpring)
-                    }
-                }
-            }
+        heightUpdates.trySend(measuredH)
+        val curAnim = animHeight.value.toInt()
+        val layoutH = when {
+            restingHeightPx == 0 -> measuredH.coerceAtLeast(1)
+            measuredH > targetHeightPx -> measuredH.coerceAtLeast(1)
+            curAnim > 0 -> curAnim.coerceAtLeast(1)
+            else -> measuredH.coerceAtLeast(1)
         }
-        val layoutH = if (animHeight.value > 0f) animHeight.value.toInt().coerceAtLeast(1) else measuredH
         layout(placeable.width, layoutH) {
             placeable.placeRelative(0, (layoutH - measuredH).coerceAtLeast(0) / 2)
         }
@@ -1490,8 +1502,8 @@ fun ComposerBar(
                 tonalElevation = 0.dp,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .rokBotSoftShadow(shapeRadiusDp = 23.dp)
                     .graphicsLayer { alpha = if (showDictationOverlay) 0f else 1f }
+                    .then(if (showDictationOverlay) Modifier else Modifier.rokBotSoftShadow(shapeRadiusDp = 23.dp))
             ) {
                 Column(modifier = Modifier.fillMaxWidth()) {
                     AnimatedVisibility(
@@ -2061,7 +2073,9 @@ fun ComposerBar(
                 visible = showDictationOverlay,
                 enter = fadeIn(tween(150)),
                 exit = fadeOut(tween(150)),
-                modifier = Modifier.matchParentSize()
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
             ) {
                 DictationPillBar(
                     isRecording = isDictating,

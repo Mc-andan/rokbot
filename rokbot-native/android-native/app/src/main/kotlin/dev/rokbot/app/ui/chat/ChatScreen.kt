@@ -615,11 +615,7 @@ internal object ChatTranscriptLayoutRules {
     fun computeExtraBottomClearanceDp(
         hasFloatingOverlay: Boolean,
         isSendingOrReceiving: Boolean
-    ): Float = when {
-        isSendingOrReceiving -> 0f
-        hasFloatingOverlay -> 48f
-        else -> 16f
-    }
+    ): Float = 12f
 }
 
 private sealed interface ChatRowModel {
@@ -893,7 +889,7 @@ fun ChatScreen(
     val timeZone = homeState.hostSettings.userTimeZone.takeIf { homeState.hostSettings.userTimeZoneOverride }
     val isRunning = agent.isRunning || agent.isComposingMessage
     val taskCapsuleEnabled = remember(homeState.hostSettings) {
-        runCatching { Storage.getStringPref(context, "task_capsule_enabled", "1") != "0" }.getOrDefault(true)
+        runCatching { Storage.getStringPref(context, "task_capsule_enabled", "0") == "1" }.getOrDefault(false)
     }
 
     // Composer, Edit Mode & Draft state
@@ -2716,6 +2712,7 @@ fun ChatScreen(
                     val tableDragLock = LocalTableHorizontalDragLock.current
                     val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
                     var composerDockHeightPx by remember { mutableIntStateOf(0) }
+                    var floatingOverlayHeightPx by remember { mutableIntStateOf(0) }
                     val isSendingOrReceiving = effectiveIsRunning ||
                         hasStreamingEntry ||
                         chatState.normalizedItems.any { (it as? NormalizedChatItem.MessageBubble)?.localStatus == "sending" }
@@ -2724,14 +2721,15 @@ fun ChatScreen(
                     } else {
                         navBarBottom + 64.dp
                     }
-                    val extraBottomClearanceDp by animateDpAsState(
-                        targetValue = ChatTranscriptLayoutRules.computeExtraBottomClearanceDp(
-                            hasFloatingOverlay = composerFloatingOverlayState.hasVisibleOverlay,
-                            isSendingOrReceiving = isSendingOrReceiving
-                        ).dp,
-                        animationSpec = tween(160),
-                        label = "chat_extra_bottom_clearance"
-                    )
+                    val floatingOverlayHeightDp = if (composerFloatingOverlayState.hasVisibleOverlay && floatingOverlayHeightPx > 0) {
+                        with(density) { floatingOverlayHeightPx.toDp() }
+                    } else {
+                        0.dp
+                    }
+                    val extraBottomClearanceDp = ChatTranscriptLayoutRules.computeExtraBottomClearanceDp(
+                        hasFloatingOverlay = composerFloatingOverlayState.hasVisibleOverlay,
+                        isSendingOrReceiving = isSendingOrReceiving
+                    ).dp + floatingOverlayHeightDp
                     Box(
                         modifier = Modifier
                             .weight(1f)
@@ -3105,15 +3103,18 @@ fun ChatScreen(
                                                     },
                                                     canLongPress = overlayActionsFor(row.item).isNotEmpty() || isReactable(row.item),
                                                     onLongPress = { bounds ->
+                                                        val isMultiImagePileOnly = (row.item as? NormalizedChatItem.MessageBubble)?.let { b ->
+                                                            b.content.isBlank() && b.attachments.count { isImageAttachment(it) } > 1
+                                                        } == true
                                                         val targetShape = when (val chatItem = row.item) {
                                                             is NormalizedChatItem.MessageBubble -> {
                                                                 val isVoiceMemoOnly = !chatItem.isUser && chatItem.voiceMemo &&
                                                                     chatItem.attachments.none { isImageAttachment(it) }
-                                                                if (isVoiceMemoOnly) RoundedCornerShape(22.dp)
+                                                                if (isVoiceMemoOnly) RoundedCornerShape(26.dp)
                                                                 else computeBubbleShape(chatItem.isUser, row.isSameRunAsPrev, row.isSameRunAsNext)
                                                             }
                                                             is NormalizedChatItem.UserAttachmentTile -> {
-                                                                if (chatItem.voiceMemo) RoundedCornerShape(22.dp)
+                                                                if (chatItem.voiceMemo) RoundedCornerShape(26.dp)
                                                                 else RoundedCornerShape(18.dp)
                                                             }
                                                             else -> RoundedCornerShape(20.dp)
@@ -3127,7 +3128,8 @@ fun ChatScreen(
                                                             reactable = isReactable(row.item),
                                                             bubbleShape = targetShape,
                                                             isSameRunAsPrev = row.isSameRunAsPrev,
-                                                            isSameRunAsNext = row.isSameRunAsNext
+                                                            isSameRunAsNext = row.isSameRunAsNext,
+                                                            applyOuterShadow = !isMultiImagePileOnly
                                                         )
                                                     },
                                                     onSwipeQuote = {
@@ -3369,6 +3371,7 @@ fun ChatScreen(
                                         .fillMaxWidth()
                                         .padding(horizontal = 12.dp)
                                         .padding(bottom = 2.dp)
+                                        .onSizeChanged { floatingOverlayHeightPx = it.height }
                                 )
                                 Column(
                                     modifier = Modifier
@@ -5989,6 +5992,7 @@ private fun TranscriptEntryRowWrapper(
                                 val moveSlopPx = maxOf(viewConfiguration.touchSlop, with(density) { 10.dp.toPx() })
                                 val doubleTapSlopPx = with(density) { 40.dp.toPx() }
                                 awaitEachGesture {
+                                    var downConsumedByChild = false
                                     val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
                                     val downPos = down.position
                                     val downWinPos = coordsHolder.row?.takeIf { it.isAttached }?.localToWindow(downPos)
@@ -6005,7 +6009,7 @@ private fun TranscriptEntryRowWrapper(
                                             val swipeActiveBeforePress = swipeController != null &&
                                                 swipeController.activeMode != TranscriptSwipeMode.NONE
                                             val curAnchorBeforePress = latestListScrollAnchor()
-                                            if (movedOrCancelled || ChatTranscriptLayoutRules.shouldCancelLongPress(
+                                            if (movedOrCancelled || downConsumedByChild || ChatTranscriptLayoutRules.shouldCancelLongPress(
                                                     localDisplacementPx = hypot(lastLocalPos.x - downPos.x, lastLocalPos.y - downPos.y),
                                                     windowDisplacementPx = coordsHolder.row?.takeIf { it.isAttached }?.localToWindow(lastLocalPos)
                                                         ?.let { curW -> downWinPos?.let { (curW - it).getDistance() } ?: 0f } ?: 0f,
@@ -6013,7 +6017,7 @@ private fun TranscriptEntryRowWrapper(
                                                     isListScrolling = latestIsListScrolling(),
                                                     anchorBefore = downScrollAnchor,
                                                     anchorNow = curAnchorBeforePress,
-                                                    isPointerConsumed = false,
+                                                    isPointerConsumed = downConsumedByChild,
                                                     isSwipeActive = swipeActiveBeforePress
                                                 )
                                             ) {
@@ -6025,7 +6029,7 @@ private fun TranscriptEntryRowWrapper(
                                             val swipeActiveBeforeFire = swipeController != null &&
                                                 swipeController.activeMode != TranscriptSwipeMode.NONE
                                             val curAnchorBeforeFire = latestListScrollAnchor()
-                                            if (movedOrCancelled || ChatTranscriptLayoutRules.shouldCancelLongPress(
+                                            if (movedOrCancelled || downConsumedByChild || ChatTranscriptLayoutRules.shouldCancelLongPress(
                                                     localDisplacementPx = hypot(lastLocalPos.x - downPos.x, lastLocalPos.y - downPos.y),
                                                     windowDisplacementPx = coordsHolder.row?.takeIf { it.isAttached }?.localToWindow(lastLocalPos)
                                                         ?.let { curW -> downWinPos?.let { (curW - it).getDistance() } ?: 0f } ?: 0f,
@@ -6033,7 +6037,7 @@ private fun TranscriptEntryRowWrapper(
                                                     isListScrolling = latestIsListScrolling(),
                                                     anchorBefore = downScrollAnchor,
                                                     anchorNow = curAnchorBeforeFire,
-                                                    isPointerConsumed = false,
+                                                    isPointerConsumed = downConsumedByChild,
                                                     isSwipeActive = swipeActiveBeforeFire
                                                 )
                                             ) {
@@ -6070,7 +6074,7 @@ private fun TranscriptEntryRowWrapper(
                                     }
                                     try {
                                         while (true) {
-                                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                                            val event = awaitPointerEvent(PointerEventPass.Final)
                                             if (longPressFired) {
                                                 event.changes.forEach { it.consume() }
                                                 val ch = event.changes.firstOrNull { it.id == down.id }
@@ -6095,9 +6099,13 @@ private fun TranscriptEntryRowWrapper(
                                                 break
                                             }
                                             val ch = event.changes.firstOrNull { it.id == down.id }
+                                            if (ch?.isConsumed == true) {
+                                                downConsumedByChild = true
+                                            }
                                             if (ch == null || !ch.pressed) {
                                                 val upTime = ch?.uptimeMillis ?: downTime
-                                                if (!movedOrCancelled && (upTime - downTime) < MESSAGE_ACTIONS_LONG_PRESS_MS) {
+                                                val consumedUp = ch?.isConsumed == true || downConsumedByChild
+                                                if (!consumedUp && !movedOrCancelled && (upTime - downTime) < MESSAGE_ACTIONS_LONG_PRESS_MS) {
                                                     if (lastTapUpTimeMs > 0L &&
                                                         (upTime - lastTapUpTimeMs) < 260L &&
                                                         (downPos - lastTapUpPos).getDistance() <= doubleTapSlopPx
@@ -6108,6 +6116,8 @@ private fun TranscriptEntryRowWrapper(
                                                         lastTapUpTimeMs = upTime
                                                         lastTapUpPos = downPos
                                                     }
+                                                } else if (consumedUp) {
+                                                    lastTapUpTimeMs = 0L
                                                 }
                                                 break
                                             }

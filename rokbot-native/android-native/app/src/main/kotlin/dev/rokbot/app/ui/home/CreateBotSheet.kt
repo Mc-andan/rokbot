@@ -248,11 +248,11 @@ fun CreateBotSheet(
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
-                        .verticalScroll(bodyScrollState)
                         .padding(horizontal = 18.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    // Block 1: Fixed 168.dp Fluid Orb #1 scaled on GPU while slot height animates restSize -> 64.dp
+                    // Block 1 (pinned above scroll column so shrinking slotSize never oscillates scroll offset):
+                    // Fixed 168.dp Fluid Orb #1 scaled on GPU while slot height animates restSize -> 64.dp
                     Box(
                         modifier = Modifier
                             .padding(top = lerp(12.dp, 4.dp, collapseProgress), bottom = lerp(12.dp, 6.dp, collapseProgress))
@@ -278,6 +278,14 @@ fun CreateBotSheet(
                             )
                         }
                     }
+
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .verticalScroll(bodyScrollState),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
 
                     // Block 2: Centered 22.sp semibold NameField directly below avatar
                     Box(
@@ -418,6 +426,7 @@ fun CreateBotSheet(
                                 }
                             }
                         }
+                    }
                     }
                 }
             }

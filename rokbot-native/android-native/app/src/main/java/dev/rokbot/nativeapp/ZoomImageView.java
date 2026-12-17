@@ -20,6 +20,7 @@ import android.view.GestureDetector;
 import android.view.MotionEvent;
 import android.view.ScaleGestureDetector;
 import android.view.View;
+import android.view.ViewConfiguration;
 import android.view.ViewParent;
 import android.view.animation.DecelerateInterpolator;
 import android.widget.OverScroller;
@@ -136,10 +137,15 @@ public final class ZoomImageView extends View {
     private boolean flinging;
     private boolean lastReportedZoomed = false;
     private boolean pagingActive;
+    private final int touchSlop;
+    private float downX;
+    private float downY;
+    private boolean passToParentPager;
     private ValueAnimator zoomAnimator;
 
     public ZoomImageView(Context context) {
         super(context);
+        touchSlop = ViewConfiguration.get(context).getScaledTouchSlop();
         scroller = new OverScroller(context);
         scaleDetector = new ScaleGestureDetector(context, new ScaleGestureDetector.SimpleOnScaleGestureListener() {
             @Override public boolean onScaleBegin(ScaleGestureDetector d) {
@@ -175,6 +181,17 @@ public final class ZoomImageView extends View {
 
             @Override public boolean onScroll(MotionEvent e1, MotionEvent e2, float dx, float dy) {
                 if (scaleDetector.isInProgress() || scaling) return false;
+                if (scale <= initialScale * 1.02f) {
+                    return false;
+                }
+                if (Math.abs(dx) > Math.abs(dy)) {
+                    boolean canMoveHoriz = (dx < 0 && canPan(-1)) || (dx > 0 && canPan(1));
+                    if (!canMoveHoriz) {
+                        ViewParent p = getParent();
+                        if (p != null) p.requestDisallowInterceptTouchEvent(false);
+                        return false;
+                    }
+                }
                 transX -= dx;
                 transY -= dy;
                 clamp();
@@ -184,6 +201,9 @@ public final class ZoomImageView extends View {
 
             @Override public boolean onFling(MotionEvent e1, MotionEvent e2, float vx, float vy) {
                 if (scaleDetector.isInProgress() || scaling || e2.getPointerCount() > 1) return false;
+                if (scale <= initialScale * 1.02f) {
+                    return false;
+                }
                 if (Math.abs(vx) > 1.5f * Math.abs(vy) && Math.abs(vx) > 450f * getResources().getDisplayMetrics().density) {
                     if (vx < 0 && edgeAtDownRight && listener != null) { listener.onPage(1); return true; }
                     if (vx > 0 && edgeAtDownLeft && listener != null) { listener.onPage(-1); return true; }
@@ -482,9 +502,37 @@ public final class ZoomImageView extends View {
 
     @Override public boolean onTouchEvent(MotionEvent event) {
         if (event == null) return false;
-        if (event.getPointerCount() > 1) {
-            ViewParent p = getParent();
+        int action = event.getActionMasked();
+        ViewParent p = getParent();
+        if (action == MotionEvent.ACTION_DOWN) {
+            downX = event.getX();
+            downY = event.getY();
+            passToParentPager = false;
+            if (p != null) {
+                boolean canPanAny = scale > initialScale * 1.02f && (canPan(-1) || canPan(1));
+                p.requestDisallowInterceptTouchEvent(canPanAny);
+            }
+        } else if (action == MotionEvent.ACTION_POINTER_DOWN || event.getPointerCount() > 1) {
+            passToParentPager = false;
             if (p != null) p.requestDisallowInterceptTouchEvent(true);
+        } else if (action == MotionEvent.ACTION_MOVE && !scaling && !scaleDetector.isInProgress()) {
+            if (scale <= initialScale * 1.02f && event.getPointerCount() == 1) {
+                float dx = Math.abs(event.getX() - downX);
+                float dy = Math.abs(event.getY() - downY);
+                if (!passToParentPager && dx > touchSlop && dx > dy) {
+                    passToParentPager = true;
+                    if (p != null) p.requestDisallowInterceptTouchEvent(false);
+                }
+                if (passToParentPager) {
+                    return false;
+                }
+            } else if (scale > initialScale * 1.02f) {
+                float dx = event.getX() - downX;
+                boolean canHoriz = (dx > 0 && canPan(-1)) || (dx < 0 && canPan(1));
+                if (p != null) p.requestDisallowInterceptTouchEvent(canHoriz);
+            }
+        } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+            passToParentPager = false;
         }
         boolean handled = scaleDetector.onTouchEvent(event);
         handled |= gestureDetector.onTouchEvent(event);

@@ -612,14 +612,17 @@ private fun RokBotNavHost(
     val currentBackStackEntry by navController.currentBackStackEntryAsState()
     val currentRoutePattern = currentBackStackEntry?.destination?.route.orEmpty()
     val isOnChatOrDetailRoute = currentRoutePattern.startsWith("chat/") || currentRoutePattern.startsWith("detail/")
-    val quickOpenChatFromCompletingBack: (fromEntryId: String, tappedAgentId: String) -> Unit = { fromEntryId, tappedAgentId ->
+    val quickNavigateFromCompletingBack: (fromEntryId: String, route: String) -> Unit = { fromEntryId, route ->
         if (navController.currentBackStackEntry?.id == fromEntryId) {
             consumedInteractivePop = true
             navController.popBackStack()
         }
-        navController.navigate(buildChatNavRoute(tappedAgentId)) {
+        navController.navigate(route) {
             launchSingleTop = true
         }
+    }
+    val quickOpenChatFromCompletingBack: (fromEntryId: String, tappedAgentId: String) -> Unit = { fromEntryId, tappedAgentId ->
+        quickNavigateFromCompletingBack(fromEntryId, buildChatNavRoute(tappedAgentId))
     }
 
     Box(
@@ -733,7 +736,8 @@ private fun RokBotNavHost(
                         previousEntry = previousEntry,
                         repository = repository,
                         gatewayUrl = gatewayUrl,
-                        onQuickOpenChat = { tappedId -> quickOpenChatFromCompletingBack(entry.id, tappedId) }
+                        onQuickOpenChat = { tappedId -> quickOpenChatFromCompletingBack(entry.id, tappedId) },
+                        onQuickNavigateRoute = { route -> quickNavigateFromCompletingBack(entry.id, route) }
                     )
                 }
             ) {
@@ -790,7 +794,8 @@ private fun RokBotNavHost(
                         previousEntry = previousEntry,
                         repository = repository,
                         gatewayUrl = gatewayUrl,
-                        onQuickOpenChat = { tappedId -> quickOpenChatFromCompletingBack(entry.id, tappedId) }
+                        onQuickOpenChat = { tappedId -> quickOpenChatFromCompletingBack(entry.id, tappedId) },
+                        onQuickNavigateRoute = { route -> quickNavigateFromCompletingBack(entry.id, route) }
                     )
                 }
             ) {
@@ -867,7 +872,8 @@ private fun RokBotNavHost(
                         previousEntry = previousEntry,
                         repository = repository,
                         gatewayUrl = gatewayUrl,
-                        onQuickOpenChat = { tappedId -> quickOpenChatFromCompletingBack(entry.id, tappedId) }
+                        onQuickOpenChat = { tappedId -> quickOpenChatFromCompletingBack(entry.id, tappedId) },
+                        onQuickNavigateRoute = { route -> quickNavigateFromCompletingBack(entry.id, route) }
                     )
                 }
             ) {
@@ -1324,6 +1330,9 @@ private fun RokBotNavHost(
             controller = voiceCallController,
             repository = repository,
             isOnChatOrDetailRoute = isOnChatOrDetailRoute,
+            showFloatingMinimizedPill = currentRoutePattern.isNotBlank() &&
+                currentRoutePattern != "home" &&
+                !currentRoutePattern.startsWith("chat/"),
             modifier = Modifier.zIndex(50f)
         )
     }
@@ -1334,7 +1343,8 @@ private fun UnderlyingRoutePreview(
     previousEntry: NavBackStackEntry?,
     repository: ChatRepository,
     gatewayUrl: String?,
-    onQuickOpenChat: ((String) -> Unit)? = null
+    onQuickOpenChat: ((String) -> Unit)? = null,
+    onQuickNavigateRoute: ((String) -> Unit)? = null
 ) {
     val isBackCompleting = LocalBackSwipeCompleting.current
     val routePattern = previousEntry?.destination?.route.orEmpty()
@@ -1446,9 +1456,31 @@ private fun UnderlyingRoutePreview(
                         onQuickOpenChat?.invoke(tappedAgentId)
                     }
                 },
-                onOpenSettings = {},
-                onOpenConnectors = {},
-                onOpenPairing = {}
+                onOpenSettings = {
+                    if (isBackCompleting) {
+                        onQuickNavigateRoute?.invoke("settings?anchor=")
+                    }
+                },
+                onOpenConnectors = {
+                    if (isBackCompleting) {
+                        onQuickNavigateRoute?.invoke("connectors?agentId=")
+                    }
+                },
+                onOpenPairing = {
+                    if (isBackCompleting) {
+                        onQuickNavigateRoute?.invoke("pairing?host=&username=&password=")
+                    }
+                },
+                onOpenChatEntry = { tappedAgentId, entryId ->
+                    if (isBackCompleting) {
+                        onQuickNavigateRoute?.invoke(buildChatNavRoute(tappedAgentId, jumpEntryId = entryId))
+                    }
+                },
+                onOpenBotDetail = { tappedAgentId ->
+                    if (isBackCompleting) {
+                        onQuickNavigateRoute?.invoke("detail/${Uri.encode(tappedAgentId)}")
+                    }
+                }
             )
         }
     }

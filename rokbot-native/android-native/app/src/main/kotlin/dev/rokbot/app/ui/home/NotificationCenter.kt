@@ -4,6 +4,7 @@ import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
@@ -88,7 +89,7 @@ fun NotificationHistorySheet(
     }
 
     LaunchedEffect(Unit) {
-        repository.markAllNotificationsRead()
+        runCatching { repository.markNotificationsReadAll() }
         refresh(silent = false)
     }
 
@@ -534,26 +535,39 @@ fun NotificationBellButton(
             .semantics { contentDescription = description },
         contentAlignment = Alignment.Center
     ) {
-        Surface(
-            shape = CircleShape,
-            color = colors.glassSurface,
-            border = BorderStroke(1.dp, colors.glassStroke),
-            shadowElevation = 0.dp,
-            tonalElevation = 0.dp,
-            modifier = Modifier
-                .size(RokBotSize.circleButton)
-                .rokBotPressScale(pressedScale = 0.95f, interactionSource = bellInteraction)
-                .rokBotSoftShadow(isCircle = true)
-                .clip(CircleShape)
-                .combinedClickable(
-                    interactionSource = bellInteraction,
-                    indication = null,
-                    onClick = onClick,
-                    onLongClick = onLongClick
+        Box(modifier = Modifier.size(RokBotSize.circleButton)) {
+            Surface(
+                shape = CircleShape,
+                color = colors.glassSurface,
+                border = BorderStroke(1.dp, colors.glassStroke),
+                shadowElevation = 0.dp,
+                tonalElevation = 0.dp,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .rokBotPressScale(pressedScale = 0.95f, interactionSource = bellInteraction)
+                    .rokBotSoftShadow(isCircle = true)
+                    .clip(CircleShape)
+                    .combinedClickable(
+                        interactionSource = bellInteraction,
+                        indication = null,
+                        onClick = onClick,
+                        onLongClick = onLongClick
+                    )
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(imageVector = icon, contentDescription = null, tint = tint, modifier = Modifier.size(20.dp))
+                }
+            }
+            if (unreadCount > 0) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(top = 5.dp, end = 5.dp)
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(colors.blueAccent)
+                        .border(1.5.dp, colors.bgHeader, CircleShape)
                 )
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(imageVector = icon, contentDescription = null, tint = tint, modifier = Modifier.size(20.dp))
             }
         }
     }

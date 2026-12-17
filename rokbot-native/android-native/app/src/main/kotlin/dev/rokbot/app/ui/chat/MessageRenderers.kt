@@ -123,6 +123,7 @@ import dev.rokbot.app.ui.components.BotHues
 import dev.rokbot.app.ui.components.LocalAuthorTint
 import dev.rokbot.app.ui.components.LocalBotTint
 import dev.rokbot.app.ui.components.RokBotHaptics
+import dev.rokbot.app.ui.components.holdBackSwipeWhileDragging
 import dev.rokbot.app.ui.components.ShimmerBox
 import dev.rokbot.app.ui.components.SquircleShape
 import dev.rokbot.app.ui.components.SquircleSheetShape
@@ -1040,7 +1041,9 @@ fun CanvasPreviewCard(
                         }
                         AndroidView(
                             factory = { ctx ->
+                                val tagKey = "${ref.canvasId}:${colors.isDark}"
                                 WebView(ctx).apply {
+                                    tag = tagKey
                                     setBackgroundColor(android.graphics.Color.TRANSPARENT)
                                     settings.javaScriptEnabled = true
                                     settings.allowFileAccess = false
@@ -1067,6 +1070,10 @@ fun CanvasPreviewCard(
                                     wv.tag = tagKey
                                     wv.loadDataWithBaseURL("about:blank", safeHtml, "text/html", "UTF-8", null)
                                 }
+                            },
+                            onRelease = { wv ->
+                                wv.stopLoading()
+                                wv.destroy()
                             },
                             modifier = Modifier.fillMaxSize()
                         )
@@ -1647,9 +1654,13 @@ private fun ImageFanPile(
     val commitTravelPx = with(density) { 52.dp.toPx() }
     val layerOpacities = remember { floatArrayOf(1f, 0.93f, 0.87f) }
 
+    DisposableEffect(Unit) {
+        onDispose { tableDragLock?.value = false }
+    }
     Box(
         modifier = Modifier
             .size(width = 248.dp, height = 292.dp)
+            .holdBackSwipeWhileDragging()
             .pointerInput(imageRefs.size) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
@@ -1661,7 +1672,10 @@ private fun ImageFanPile(
                         while (true) {
                             val ev = awaitPointerEvent()
                             val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
-                            if (!ch.pressed) break
+                            if (!ch.pressed) {
+                                if (dragging) ch.consume()
+                                break
+                            }
                             val dx = ch.position.x - ch.previousPosition.x
                             val dy = ch.position.y - ch.previousPosition.y
                             if (!dragging) {

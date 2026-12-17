@@ -115,7 +115,9 @@ internal fun computeSandMenuOffset(
     val w = menuSize.width.toFloat().coerceAtLeast(1f)
     val h = menuSize.height.toFloat().coerceAtLeast(1f)
     val maxX = (containerSize.width - edgeMarginPx - w).coerceAtLeast(edgeMarginPx)
-    val preferredX = if (alignByAnchorHalfWidth) {
+    val wideAnchor = anchorLocal.width >= containerSize.width * 0.65f
+    val effectiveAlignByEdge = alignByAnchorHalfWidth && !wideAnchor
+    val preferredX = if (effectiveAlignByEdge) {
         if (anchorLocal.center.x <= containerSize.width / 2f) {
             anchorLocal.left
         } else {
@@ -285,8 +287,11 @@ private fun <T : Any> SandMenuOverlayShell(
         val avail = (containerSize.width - edgeMarginPx * 2f).toDp()
         if (containerSize.width > 0) avail.coerceIn(200.dp, 360.dp) else 268.dp
     }
+    val wideAnchor = containerSize.width > 0 && anchorLocal.width >= containerSize.width * 0.65f
     val alignEnd = containerSize.width > 0 && anchorLocal.center.x > containerSize.width / 2f
-    val pivotX = if (menuSize.width > 0) {
+    val pivotX = if (wideAnchor) {
+        0.5f
+    } else if (menuSize.width > 0) {
         val cornerX = if (alignEnd) anchorLocal.right else anchorLocal.left
         ((cornerX - offset.x) / menuSize.width.toFloat()).coerceIn(0f, 1f)
     } else if (alignEnd) {
@@ -355,6 +360,7 @@ internal fun AndroidSandMenuOverlay(
     isPinnedFor: (AgentSummary) -> Boolean,
     isUnreadFor: (AgentSummary) -> Boolean,
     sections: List<SidebarSection>,
+    mainAgentId: String? = null,
     fitsContent: Boolean = false,
     onDismiss: () -> Unit,
     onToggleUnread: (AgentSummary) -> Unit,
@@ -391,7 +397,7 @@ internal fun AndroidSandMenuOverlay(
         onDismiss = onDismiss
     ) { activeRequest, isExiting ->
         val agent = activeRequest.agent
-        val mainBot = remember(agent.id, agent.origin) { isMainBot(agent) }
+        val mainBot = remember(agent.id, agent.origin, mainAgentId) { isMainBot(agent, mainAgentId) }
         val isPinned = isPinnedFor(agent)
         val isUnread = isUnreadFor(agent)
         val currentSectionId = remember(agent.id, sections) {

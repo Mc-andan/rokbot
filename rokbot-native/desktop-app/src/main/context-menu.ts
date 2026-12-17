@@ -12,6 +12,9 @@ export interface ContextMenuBuilderOptions {
   agentId?: string | null;
   includePopout?: boolean;
   includeInspect?: boolean;
+  includeReload?: boolean;
+  includeSettings?: boolean;
+  includeSpotlight?: boolean;
 }
 
 export interface ContextMenuDescriptorItem {
@@ -56,6 +59,17 @@ export function buildContextMenuDescriptors(
   if (opts.includePopout && opts.agentId) {
     extraActions.push({ id: 'open-popout', label: 'Open Chat Popout', type: 'normal', enabled: true });
   }
+  if (!opts.isEditable) {
+    if (opts.includeSpotlight === true) {
+      extraActions.push({ id: 'toggle-spotlight', label: 'Toggle Spotlight', type: 'normal', enabled: true });
+    }
+    if (opts.includeSettings === true) {
+      extraActions.push({ id: 'open-settings', label: 'Settings…', type: 'normal', enabled: true });
+    }
+    if (opts.includeReload === true) {
+      extraActions.push({ id: 'reload', label: 'Reload', type: 'normal', enabled: true });
+    }
+  }
   if (opts.includeInspect !== false) {
     extraActions.push({ id: 'inspect', label: 'Inspect Element', type: 'normal', enabled: true });
   }
@@ -73,6 +87,9 @@ export function buildContextMenuDescriptors(
 export interface ContextMenuCallbacks {
   getActiveAgentId?: (contents: WebContents) => string | null;
   onOpenPopout?: (agentId: string) => void;
+  onReload?: (contents: WebContents) => void;
+  onOpenSettings?: () => void;
+  onToggleSpotlight?: () => void;
   allowInspect?: boolean;
 }
 
@@ -99,6 +116,9 @@ export function attachWebContentsContextMenu(
       agentId,
       includePopout: Boolean(agentId),
       includeInspect: callbacks.allowInspect ?? true,
+      includeReload: Boolean(callbacks.onReload),
+      includeSettings: Boolean(callbacks.onOpenSettings),
+      includeSpotlight: Boolean(callbacks.onToggleSpotlight),
     });
 
     if (descriptors.length === 0) return;
@@ -118,6 +138,24 @@ export function attachWebContentsContextMenu(
         return {
           label: d.label,
           click: () => callbacks.onOpenPopout?.(agentId),
+        };
+      }
+      if (d.id === 'toggle-spotlight') {
+        return {
+          label: d.label,
+          click: () => callbacks.onToggleSpotlight?.(),
+        };
+      }
+      if (d.id === 'open-settings') {
+        return {
+          label: d.label,
+          click: () => callbacks.onOpenSettings?.(),
+        };
+      }
+      if (d.id === 'reload') {
+        return {
+          label: d.label,
+          click: () => (callbacks.onReload ? callbacks.onReload(contents) : contents.reload()),
         };
       }
       if (d.id === 'inspect') {
@@ -177,6 +215,9 @@ export function showProgrammaticContextMenu(
         agentId,
         includePopout: Boolean(agentId),
         includeInspect: callbacks.allowInspect ?? true,
+        includeReload: Boolean(callbacks.onReload),
+        includeSettings: Boolean(callbacks.onOpenSettings),
+        includeSpotlight: Boolean(callbacks.onToggleSpotlight),
       });
       for (const d of descriptors) {
         if (d.type === 'separator') {
@@ -187,6 +228,31 @@ export function showProgrammaticContextMenu(
             click: () => {
               callbacks.onOpenPopout?.(agentId);
               finish('open-popout');
+            },
+          });
+        } else if (d.id === 'toggle-spotlight') {
+          template.push({
+            label: d.label,
+            click: () => {
+              callbacks.onToggleSpotlight?.();
+              finish('toggle-spotlight');
+            },
+          });
+        } else if (d.id === 'open-settings') {
+          template.push({
+            label: d.label,
+            click: () => {
+              callbacks.onOpenSettings?.();
+              finish('open-settings');
+            },
+          });
+        } else if (d.id === 'reload') {
+          template.push({
+            label: d.label,
+            click: () => {
+              if (callbacks.onReload) callbacks.onReload(contents);
+              else contents.reload();
+              finish('reload');
             },
           });
         } else if (d.id === 'inspect') {

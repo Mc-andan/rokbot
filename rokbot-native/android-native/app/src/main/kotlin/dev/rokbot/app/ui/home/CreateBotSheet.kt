@@ -3,6 +3,7 @@ package dev.rokbot.app.ui.home
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateDpAsState
@@ -13,6 +14,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -23,7 +25,10 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -47,6 +52,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.lerp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogWindowProvider
+import dev.rokbot.app.data.model.BotTemplateItem
 import dev.rokbot.app.data.repo.ChatRepository
 import dev.rokbot.app.ui.components.RokBotLivingAvatar
 import dev.rokbot.app.ui.components.buildCanonicalShapePath
@@ -99,6 +105,56 @@ internal fun computeCreateBotRestAvatarSizeDp(availableHeightDp: Float): Float {
     return (availableHeightDp - 400f).coerceIn(96f, 168f)
 }
 
+internal data class BotPersonaPreset(
+    val id: String,
+    val nameZh: String,
+    val nameEn: String,
+    val title: String,
+    val instructions: String,
+    val shape: String,
+    val colorId: String,
+    val isSavedTemplate: Boolean = false
+)
+
+internal val BuiltInBotPersonaPresets: List<BotPersonaPreset> = listOf(
+    BotPersonaPreset(
+        id = "general",
+        nameZh = "全能助手",
+        nameEn = "All-round Assistant",
+        title = "All-round Assistant",
+        instructions = "You are a concise, dependable personal assistant. Proactively clarify ambiguity only when needed, verify facts before claiming them, and deliver actionable results.",
+        shape = "blob",
+        colorId = "blue"
+    ),
+    BotPersonaPreset(
+        id = "code-review",
+        nameZh = "代码审查",
+        nameEn = "Code Reviewer",
+        title = "Code Reviewer",
+        instructions = "You are a principal software engineer specializing in code review, correctness, security edge cases, and clean architecture. Highlight real bugs before style nits.",
+        shape = "hex",
+        colorId = "cyan"
+    ),
+    BotPersonaPreset(
+        id = "writing",
+        nameZh = "写作润色",
+        nameEn = "Writing Polisher",
+        title = "Writing Polisher",
+        instructions = "You are a sharp editor and technical writer. Tighten prose for clarity, preserve the author's voice, and suggest concrete structural improvements.",
+        shape = "sparkle",
+        colorId = "violet"
+    ),
+    BotPersonaPreset(
+        id = "research",
+        nameZh = "调研分析",
+        nameEn = "Research Analyst",
+        title = "Research Analyst",
+        instructions = "You are a methodical research analyst. Break complex topics into verified claims, compare trade-offs with tables, and cite primary evidence.",
+        shape = "clover",
+        colorId = "green"
+    )
+)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CreateBotSheet(
@@ -115,10 +171,35 @@ fun CreateBotSheet(
     val haptics = rememberRokBotHaptics()
 
     var name by remember { mutableStateOf("") }
+    var botTitle by remember { mutableStateOf<String?>(null) }
+    var instructions by remember { mutableStateOf("") }
+    var selectedTemplateId by remember { mutableStateOf<String?>(null) }
+    var instructionsExpanded by remember { mutableStateOf(false) }
+    var savedTemplates by remember { mutableStateOf<List<BotTemplateItem>>(emptyList()) }
     var shape by remember { mutableStateOf("blob") }
     val defaultBlueIndex = remember { CreateBotSwatches.indexOfFirst { it.id == "blue" }.coerceAtLeast(0) }
     var colorIndex by remember { mutableIntStateOf(defaultBlueIndex) }
     var creating by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        savedTemplates = runCatching { repository.api.listBotTemplates() }.getOrDefault(emptyList())
+    }
+
+    val personaOptions = remember(savedTemplates) {
+        val fromSaved = savedTemplates.map { tpl ->
+            BotPersonaPreset(
+                id = tpl.id,
+                nameZh = tpl.name,
+                nameEn = tpl.name,
+                title = tpl.title.ifBlank { tpl.name },
+                instructions = tpl.instructions,
+                shape = tpl.avatarShape?.takeIf { it.isNotBlank() } ?: "blob",
+                colorId = tpl.avatarColor?.takeIf { it.isNotBlank() } ?: "blue",
+                isSavedTemplate = true
+            )
+        }
+        BuiltInBotPersonaPresets + fromSaved
+    }
 
     val sheetState = rememberModalBottomSheetState(
         skipPartiallyExpanded = true,
@@ -138,11 +219,13 @@ fun CreateBotSheet(
             runCatching {
                 repository.createBot(
                     name = name.trim(),
-                    title = null,
+                    title = botTitle?.takeIf { it.isNotBlank() },
                     description = null,
                     avatarShape = shape,
                     avatarColor = activeSwatch.id,
-                    avatarStyle = BotAvatarStyle.orb.id
+                    avatarStyle = BotAvatarStyle.orb.id,
+                    instructions = instructions.trim().takeIf { it.isNotEmpty() },
+                    templateId = selectedTemplateId
                 )
             }.onSuccess { created ->
                 haptics.confirm()
@@ -324,6 +407,117 @@ fun CreateBotSheet(
                                 onDone = { if (canSubmit) submit() else focusManager.clearFocus() }
                             ),
                             modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+
+                    Spacer(Modifier.height(10.dp))
+
+                    // Block 2b: Persona Templates pill row + collapsible instructions
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        personaOptions.forEach { preset ->
+                            val selected = selectedTemplateId == preset.id
+                            val label = if (isZh) preset.nameZh else preset.nameEn
+                            Surface(
+                                onClick = {
+                                    if (!creating) {
+                                        haptics.tick()
+                                        if (selected) {
+                                            selectedTemplateId = null
+                                            botTitle = null
+                                        } else {
+                                            selectedTemplateId = preset.id
+                                            if (name.isBlank()) name = label.take(48)
+                                            botTitle = preset.title
+                                            instructions = preset.instructions
+                                            shape = preset.shape
+                                            val idx = CreateBotSwatches.indexOfFirst { it.id == preset.colorId }
+                                            if (idx >= 0) colorIndex = idx
+                                        }
+                                    }
+                                },
+                                shape = RoundedCornerShape(RokBotRadius.pill),
+                                color = if (selected) activeColor.copy(alpha = if (colors.isDark) 0.24f else 0.14f) else colors.bgCard,
+                                border = BorderStroke(
+                                    RokBotSize.border,
+                                    if (selected) activeColor.copy(alpha = 0.55f) else colors.border
+                                ),
+                                modifier = Modifier.height(32.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.AutoAwesome,
+                                        contentDescription = null,
+                                        tint = if (selected) activeColor else colors.textMuted,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                    Text(
+                                        text = label,
+                                        color = if (selected) colors.textPrimary else colors.textSecondary,
+                                        fontSize = 12.5.sp,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    Spacer(Modifier.height(8.dp))
+                    Surface(
+                        onClick = {
+                            haptics.tick()
+                            instructionsExpanded = !instructionsExpanded
+                        },
+                        shape = RoundedCornerShape(RokBotRadius.pill),
+                        color = colors.bgSurface2.copy(alpha = 0.7f),
+                        modifier = Modifier.align(Alignment.CenterHorizontally)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = if (instructions.isNotBlank()) {
+                                    tr("人设与指令（已填）", "Role & Instructions (set)")
+                                } else {
+                                    tr("人设与指令（可选）", "Role & Instructions (optional)")
+                                },
+                                color = colors.textSecondary,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Icon(
+                                imageVector = if (instructionsExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                contentDescription = null,
+                                tint = colors.textMuted,
+                                modifier = Modifier.size(15.dp)
+                            )
+                        }
+                    }
+                    AnimatedVisibility(visible = instructionsExpanded) {
+                        OutlinedTextField(
+                            value = instructions,
+                            onValueChange = { if (!creating && it.length <= 2000) instructions = it },
+                            enabled = !creating,
+                            label = { Text(tr("系统指令 / 人设", "System Instructions / Persona"), fontSize = 12.sp) },
+                            placeholder = { Text(tr("描述 Bot 的角色定位、回复风格或专注领域…", "Describe role, tone, or specialty…"), fontSize = 12.5.sp) },
+                            minLines = 2,
+                            maxLines = 4,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 8.dp)
                         )
                     }
 

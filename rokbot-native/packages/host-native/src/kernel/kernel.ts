@@ -324,6 +324,35 @@ export class AgentKernel {
           }
         },
         runSubagentFn: (params) => this.runSubagent(params),
+        onSkillReview: (agentId, reviewId) => {
+          const ag = this.db.getAgentRecord(agentId);
+          const sr = this.db.db
+            .prepare('SELECT skill_name, reason, description, skill_id FROM skill_reviews WHERE id = ?')
+            .get(reviewId) as
+            | { skill_name?: string; reason?: string; description?: string; skill_id?: string | null }
+            | undefined;
+          this.bus.publish(
+            'skills-review',
+            { agentId, reviewId, status: 'pending' },
+            { ownerUserId: ag?.ownerUserId, agentId },
+          );
+          if (ag?.ownerUserId) {
+            const skillName = sr?.skill_name ? String(sr.skill_name) : 'Skill';
+            const actItem = this.db.createActivityItem({
+              userId: ag.ownerUserId,
+              agentId,
+              kind: 'skills-review',
+              title: `Skill review pending: ${skillName}`,
+              body: String(sr?.reason || sr?.description || 'Skill proposal awaiting review'),
+              payload: { reviewId, skillId: sr?.skill_id ?? null },
+            });
+            this.bus.publish(
+              'activity-inbox',
+              { action: 'created', itemId: actItem.id, agentId },
+              { ownerUserId: ag.ownerUserId, agentId },
+            );
+          }
+        },
       },
     );
     this.db.onTaskCompleted = (agentId, task) => {
@@ -332,12 +361,7 @@ export class AgentKernel {
   }
 
   setScheduler(scheduler: AutomationScheduler): void {
-    this.tools.setHooks({
-      scheduler,
-      onSkillReview: (agentId, reviewId) => {
-        this.bus.publish('skills-review', { agentId, reviewId, status: 'pending' }, { agentId });
-      },
-    });
+    this.tools.setHooks({ scheduler });
   }
 
   isDemoLlmMode(): boolean {

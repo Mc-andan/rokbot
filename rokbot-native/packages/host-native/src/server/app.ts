@@ -565,10 +565,36 @@ export class HostServer {
       }
 
       if (pathname === '/connect/attachment' && method === 'POST') {
-        this.auth.authenticateDeviceRequest(req);
+        const auth = this.auth.authenticateDeviceRequest(req);
         const body = (await readJson(req, 32 * 1024)) as Record<string, unknown>;
         const fileUrl = typeof body.url === 'string' ? body.url : '';
-        sendJson(res, 200, this.attachments.readImageDataUrl(fileUrl, true));
+        const explicitAgentId =
+          typeof body.agentId === 'string' && body.agentId.trim() ? body.agentId.trim() : undefined;
+        const cleaned = fileUrl.startsWith('file://') ? fileUrl.slice(7) : fileUrl;
+        const absCleaned = path.isAbsolute(cleaned)
+          ? path.resolve(cleaned)
+          : path.resolve(this.db.agentsDir, cleaned);
+        const realAgentsDir = fs.existsSync(this.db.agentsDir)
+          ? fs.realpathSync(this.db.agentsDir)
+          : path.resolve(this.db.agentsDir);
+        const relLogical = path.relative(this.db.agentsDir, absCleaned);
+        const relReal = path.relative(realAgentsDir, absCleaned);
+        const pickedRel =
+          relLogical && !relLogical.startsWith('..') && !path.isAbsolute(relLogical)
+            ? relLogical
+            : relReal && !relReal.startsWith('..') && !path.isAbsolute(relReal)
+              ? relReal
+              : '';
+        const inferredAgentId = explicitAgentId ?? (pickedRel ? pickedRel.split(path.sep)[0] : undefined);
+        if (!inferredAgentId) {
+          throw forbidden('connect/attachment: cannot infer target agent');
+        }
+        this.auth.assertAgentAccess(auth, inferredAgentId);
+        const targetPath =
+          !explicitAgentId && !path.isAbsolute(cleaned) && !fileUrl.startsWith('file://')
+            ? absCleaned
+            : fileUrl;
+        sendJson(res, 200, this.attachments.readImageDataUrl(targetPath, true, inferredAgentId));
         return;
       }
 

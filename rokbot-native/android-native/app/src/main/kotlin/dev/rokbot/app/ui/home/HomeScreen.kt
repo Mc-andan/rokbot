@@ -65,6 +65,7 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -75,6 +76,7 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -82,6 +84,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -426,6 +429,13 @@ fun HomeScreen(
         filterAgentsByUnreadMode(state.agents, state.unreadFilter)
     }
     val isFiltered = state.unreadFilter != "all"
+    val showUnreadFilterBar = isFiltered || unreadCount > 0
+    var openSwipeAgentId by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(listState.isScrollInProgress) {
+        if (listState.isScrollInProgress && openSwipeAgentId != null) {
+            openSwipeAgentId = null
+        }
+    }
     val hasBanners = state.isOffline || state.isStaleSnapshot || state.needsModel || state.diskPressure != null
 
     val isStatusGroupedMode = state.listArrangement == "lastMessage"
@@ -453,7 +463,7 @@ fun HomeScreen(
     // Mirror displayed LazyColumn row indices -> HomeGroupKey? for accurate UnreadJumpOverlay
     val rowGroupKeys = remember(
         hasBanners,
-        isFiltered,
+        showUnreadFilterBar,
         isStatusGroupedMode,
         hasExplicitBotGroups,
         pinnedAgents,
@@ -465,7 +475,7 @@ fun HomeScreen(
     ) {
         buildList<HomeGroupKey?> {
             if (hasBanners) add(null)
-            if (isFiltered) add(null)
+            if (showUnreadFilterBar) add(null)
             if (pinnedAgents.isNotEmpty()) {
                 add(null) // PinnedStrip (shown in both default and 4-status modes)
             }
@@ -694,6 +704,10 @@ fun HomeScreen(
                                         rbHaptics.tick()
                                         repository.setUnreadFilter(next)
                                     },
+                                    onMarkAllRead = {
+                                        rbHaptics.confirm()
+                                        scope.launch { repository.markAllAgentsRead() }
+                                    },
                                     onOpenNotifications = {
                                         rbHaptics.tick()
                                         showNotificationsSheet = true
@@ -810,7 +824,7 @@ fun HomeScreen(
                                         }
                                     }
 
-                                    if (isFiltered) {
+                                    if (showUnreadFilterBar) {
                                         item(key = "unread_filter_bar") {
                                             UnreadFilterBar(
                                                 activeFilter = state.unreadFilter,
@@ -820,6 +834,10 @@ fun HomeScreen(
                                                 onSelectFilter = { next ->
                                                     rbHaptics.tick()
                                                     repository.setUnreadFilter(next)
+                                                },
+                                                onMarkAllRead = {
+                                                    rbHaptics.confirm()
+                                                    scope.launch { repository.markAllAgentsRead() }
                                                 },
                                                 onOpenNotifications = {
                                                     rbHaptics.tick()
@@ -872,7 +890,16 @@ fun HomeScreen(
                                                     title = if (isZh) labels.first else labels.second,
                                                     count = itemsList.size,
                                                     collapsed = collapsed,
-                                                    onToggle = { repository.toggleSectionCollapsed(groupKey, collapsed) }
+                                                    onToggle = { repository.toggleSectionCollapsed(groupKey, collapsed) },
+                                                    trailingActionLabel = if (groupKey == HomeGroupKey.UNREAD && unreadCount > 0) {
+                                                        if (isZh) "全部已读" else "Mark all read"
+                                                    } else null,
+                                                    onTrailingAction = if (groupKey == HomeGroupKey.UNREAD && unreadCount > 0) {
+                                                        {
+                                                            rbHaptics.confirm()
+                                                            scope.launch { repository.markAllAgentsRead() }
+                                                        }
+                                                    } else null
                                                 )
                                             }
 
@@ -895,8 +922,10 @@ fun HomeScreen(
                                                         outboxCount = outboxCount,
                                                         isOffline = state.isOffline,
                                                         timeZone = state.hostSettings.userTimeZone.takeIf { state.hostSettings.userTimeZoneOverride },
-                                                        isSwipeOpen = false,
-                                                        onSwipeOpenChange = {},
+                                                        isSwipeOpen = openSwipeAgentId == agent.id,
+                                                        onSwipeOpenChange = { open ->
+                                                            openSwipeAgentId = if (open) agent.id else if (openSwipeAgentId == agent.id) null else openSwipeAgentId
+                                                        },
                                                         onClick = { onOpenChat(agent.id) },
                                                         onLongPressWithBounds = { bounds ->
                                                             if (state.hapticsEnabled) {
@@ -1022,8 +1051,10 @@ fun HomeScreen(
                                                             outboxCount = outboxCount,
                                                             isOffline = state.isOffline,
                                                             timeZone = state.hostSettings.userTimeZone.takeIf { state.hostSettings.userTimeZoneOverride },
-                                                            isSwipeOpen = false,
-                                                            onSwipeOpenChange = {},
+                                                            isSwipeOpen = openSwipeAgentId == agent.id,
+                                                            onSwipeOpenChange = { open ->
+                                                                openSwipeAgentId = if (open) agent.id else if (openSwipeAgentId == agent.id) null else openSwipeAgentId
+                                                            },
                                                             onClick = { onOpenChat(agent.id) },
                                                             onLongPressWithBounds = { bounds ->
                                                                 if (state.hapticsEnabled) {
@@ -1086,8 +1117,10 @@ fun HomeScreen(
                                                 outboxCount = outboxCount,
                                                 isOffline = state.isOffline,
                                                 timeZone = state.hostSettings.userTimeZone.takeIf { state.hostSettings.userTimeZoneOverride },
-                                                isSwipeOpen = false,
-                                                onSwipeOpenChange = {},
+                                                isSwipeOpen = openSwipeAgentId == agent.id,
+                                                onSwipeOpenChange = { open ->
+                                                    openSwipeAgentId = if (open) agent.id else if (openSwipeAgentId == agent.id) null else openSwipeAgentId
+                                                },
                                                 onClick = { onOpenChat(agent.id) },
                                                 onLongPressWithBounds = { bounds ->
                                                     if (state.hapticsEnabled) {
@@ -2036,6 +2069,7 @@ private fun UnreadFilterBar(
     attentionCount: Int,
     unreadNotificationCount: Int = 0,
     onSelectFilter: (String) -> Unit,
+    onMarkAllRead: (() -> Unit)? = null,
     onOpenNotifications: () -> Unit = {}
 ) {
     val colors = RokBotPalette
@@ -2076,6 +2110,35 @@ private fun UnreadFilterBar(
                         color = if (isSelected) colors.accentText else colors.textSecondary,
                         fontSize = 13.sp,
                         fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+        if (unreadCount > 0 && onMarkAllRead != null) {
+            Surface(
+                onClick = onMarkAllRead,
+                shape = RoundedCornerShape(RokBotRadius.pill),
+                color = HOME_SWIPE_READ_BLUE.copy(alpha = if (colors.isDark) 0.22f else 0.12f),
+                border = BorderStroke(RokBotSize.border, HOME_SWIPE_READ_BLUE.copy(alpha = 0.35f)),
+                modifier = Modifier.height(30.dp)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.DoneAll,
+                        contentDescription = null,
+                        tint = HOME_SWIPE_READ_BLUE,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Text(
+                        text = tr("全部已读", "Mark all read"),
+                        color = HOME_SWIPE_READ_BLUE,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold,
                         maxLines = 1
                     )
                 }
@@ -2317,6 +2380,8 @@ private fun SectionGroupHeader(
     collapsed: Boolean,
     onToggle: () -> Unit,
     alwaysShowCount: Boolean = false,
+    trailingActionLabel: String? = null,
+    onTrailingAction: (() -> Unit)? = null,
     onRenameSection: (() -> Unit)? = null,
     onEditSectionBots: (() -> Unit)? = null,
     onMoveUp: (() -> Unit)? = null,
@@ -2391,6 +2456,28 @@ private fun SectionGroupHeader(
                         .size(16.dp)
                         .rotate(rotation)
                 )
+            }
+            if (!trailingActionLabel.isNullOrBlank() && onTrailingAction != null) {
+                Surface(
+                    onClick = onTrailingAction,
+                    shape = RoundedCornerShape(RokBotRadius.pill),
+                    color = HOME_SWIPE_READ_BLUE.copy(alpha = if (colors.isDark) 0.22f else 0.11f),
+                    border = BorderStroke(RokBotSize.border, HOME_SWIPE_READ_BLUE.copy(alpha = 0.35f)),
+                    modifier = Modifier.height(26.dp)
+                ) {
+                    Box(
+                        modifier = Modifier.padding(horizontal = 10.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = trailingActionLabel,
+                            color = HOME_SWIPE_READ_BLUE,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1
+                        )
+                    }
+                }
             }
             if (hasMenu) {
                 Spacer(Modifier.width(4.dp))
@@ -2800,13 +2887,13 @@ private fun HomeAgentRow(
     outboxCount: Int,
     isOffline: Boolean,
     timeZone: String?,
-    @Suppress("UNUSED_PARAMETER") isSwipeOpen: Boolean,
-    @Suppress("UNUSED_PARAMETER") onSwipeOpenChange: (Boolean) -> Unit,
+    isSwipeOpen: Boolean,
+    onSwipeOpenChange: (Boolean) -> Unit,
     onClick: () -> Unit,
     onLongPressWithBounds: (Rect) -> Unit,
-    @Suppress("UNUSED_PARAMETER") onToggleRead: () -> Unit,
-    @Suppress("UNUSED_PARAMETER") onTogglePin: () -> Unit,
-    @Suppress("UNUSED_PARAMETER") onHide: () -> Unit,
+    onToggleRead: () -> Unit,
+    onTogglePin: () -> Unit,
+    onHide: () -> Unit,
     @Suppress("UNUSED_PARAMETER") onDelete: () -> Unit,
     onPrewarm: () -> Unit = {},
     modifier: Modifier = Modifier
@@ -2815,31 +2902,292 @@ private fun HomeAgentRow(
     val isZh = LocalIsChinese.current
     val rowHeightDp = 80.dp
     val reducedMotion = LocalReducedMotion.current
+    val density = LocalDensity.current
+    val hostView = LocalView.current
+    val scope = rememberCoroutineScope()
     val anchorBounds = remember(agent.id) { object { var value: Rect = Rect.Zero } }
     val rowInteraction = remember(agent.id) { MutableInteractionSource() }
     val isUnread = groupKey == HomeGroupKey.UNREAD || agent.hasUnread || agent.unreadCount > 0
 
-    // Foreground row content: 80.dp height, 48.dp avatar, 10.dp unread red dot, marginH=12, padStart=8, padEnd=10, gap=14
-    Row(
+    val leadingSnapPx = with(density) { 80.dp.toPx() }
+    val trailingSnapPx = with(density) { 148.dp.toPx() }
+    val fullSwipeThresholdPx = with(density) { 176.dp.toPx() }
+    val disarmHysteresisPx = with(density) { 14.dp.toPx() }
+    val offsetX = remember(agent.id) { Animatable(0f) }
+    var leadingArmed by remember(agent.id) { mutableStateOf(false) }
+
+    LaunchedEffect(isSwipeOpen) {
+        if (!isSwipeOpen && kotlin.math.abs(offsetX.value) > 0.5f) {
+            if (reducedMotion) offsetX.snapTo(0f) else offsetX.animateTo(0f, HomeSwipeSpring)
+            leadingArmed = false
+        }
+    }
+
+    // Spring-damped AgentSwipeRow: leading Read/Unread (#0A84FF) + trailing Pin & Hide (#E5484D)
+    Box(
         modifier = modifier
             .fillMaxWidth()
             .height(rowHeightDp)
-            .onGloballyPositioned { anchorBounds.value = it.boundsInWindow() }
-            .rokBotPressScale(pressedScale = 0.985f, interactionSource = rowInteraction)
-            .background(colors.bgPaper)
-            .combinedClickable(
-                interactionSource = rowInteraction,
-                indication = null,
-                onClick = {
-                    onPrewarm()
-                    onClick()
-                },
-                onLongClick = { onLongPressWithBounds(anchorBounds.value) }
-            )
-            .padding(horizontal = 12.dp)
-            .padding(start = 8.dp, end = 10.dp),
-        verticalAlignment = Alignment.CenterVertically
+            .clip(RectangleShape)
+            .pointerInput(agent.id, reducedMotion) {
+                val touchSlop = viewConfiguration.touchSlop
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val startOffset = offsetX.value
+                    var totalDx = 0f
+                    var totalDy = 0f
+                    var horizontalLocked = false
+                    var yieldedToVertical = false
+                    val velocityTracker = VelocityTracker()
+                    velocityTracker.addPosition(down.uptimeMillis, down.position)
+
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                        if (!change.pressed) break
+                        val delta = change.positionChange()
+                        totalDx += delta.x
+                        totalDy += delta.y
+                        velocityTracker.addPosition(change.uptimeMillis, change.position)
+
+                        if (!horizontalLocked && !yieldedToVertical) {
+                            val absX = kotlin.math.abs(totalDx)
+                            val absY = kotlin.math.abs(totalDy)
+                            if (absY > touchSlop && absY > absX * 0.9f) {
+                                yieldedToVertical = true
+                                break
+                            }
+                            if (absX > touchSlop && absX > absY * 1.1f) {
+                                horizontalLocked = true
+                                onSwipeOpenChange(true)
+                            }
+                        }
+                        if (horizontalLocked) {
+                            change.consume()
+                            val target = (startOffset + totalDx).coerceIn(
+                                -trailingSnapPx * 1.12f,
+                                fullSwipeThresholdPx * 1.12f
+                            )
+                            val wasArmed = leadingArmed
+                            val nowArmed = if (wasArmed) {
+                                target >= (fullSwipeThresholdPx - disarmHysteresisPx)
+                            } else {
+                                target >= fullSwipeThresholdPx
+                            }
+                            if (nowArmed != wasArmed) {
+                                leadingArmed = nowArmed
+                                RokBotHaptics.tick(hostView)
+                            }
+                            scope.launch { offsetX.snapTo(target) }
+                        }
+                    }
+
+                    if (horizontalLocked) {
+                        val vx = velocityTracker.calculateVelocity().x
+                        val cur = offsetX.value
+                        if (cur > 0f) {
+                            when (resolveLeadingSwipeOutcome(
+                                dragPx = cur,
+                                velocityXPxPerSec = vx,
+                                leadingArmed = leadingArmed,
+                                snapThresholdPx = leadingSnapPx,
+                                fullSwipeThresholdPx = fullSwipeThresholdPx,
+                                disarmHysteresisPx = disarmHysteresisPx
+                            )) {
+                                LeadingSwipeOutcome.FULL_COMMIT -> {
+                                    RokBotHaptics.confirm(hostView)
+                                    leadingArmed = false
+                                    onToggleRead()
+                                    onSwipeOpenChange(false)
+                                    scope.launch {
+                                        if (reducedMotion) offsetX.snapTo(0f) else offsetX.animateTo(0f, HomeSwipeSpring)
+                                    }
+                                }
+                                LeadingSwipeOutcome.SNAP_OPEN -> {
+                                    leadingArmed = false
+                                    onSwipeOpenChange(true)
+                                    scope.launch {
+                                        if (reducedMotion) offsetX.snapTo(leadingSnapPx) else offsetX.animateTo(leadingSnapPx, HomeSwipeSpring)
+                                    }
+                                }
+                                LeadingSwipeOutcome.CLOSE -> {
+                                    leadingArmed = false
+                                    onSwipeOpenChange(false)
+                                    scope.launch {
+                                        if (reducedMotion) offsetX.snapTo(0f) else offsetX.animateTo(0f, HomeSwipeSpring)
+                                    }
+                                }
+                            }
+                        } else {
+                            leadingArmed = false
+                            val openTrailing = cur <= -trailingSnapPx * 0.45f || vx <= -550f
+                            onSwipeOpenChange(openTrailing)
+                            val target = if (openTrailing) -trailingSnapPx else 0f
+                            scope.launch {
+                                if (reducedMotion) offsetX.snapTo(target) else offsetX.animateTo(target, HomeSwipeSpring)
+                            }
+                        }
+                    }
+                }
+            }
     ) {
+        val currentOffset = offsetX.value
+        if (currentOffset > 0.5f) {
+            val leadingProgress = (currentOffset / leadingSnapPx).coerceIn(0f, 1f)
+            val iconScale = interpolateSwipeIconScale(leadingProgress)
+            Box(
+                modifier = Modifier
+                    .fillMaxHeight()
+                    .width(with(density) { currentOffset.toDp() }.coerceAtLeast(0.dp))
+                    .align(Alignment.CenterStart)
+                    .background(HOME_SWIPE_READ_BLUE)
+                    .clickable {
+                        RokBotHaptics.confirm(hostView)
+                        onToggleRead()
+                        onSwipeOpenChange(false)
+                        scope.launch {
+                            if (reducedMotion) offsetX.snapTo(0f) else offsetX.animateTo(0f, HomeSwipeSpring)
+                        }
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier.graphicsLayer { scaleX = iconScale; scaleY = iconScale }
+                ) {
+                    Icon(
+                        imageVector = if (isUnread) Icons.Rounded.MarkChatRead else Icons.Rounded.MarkChatUnread,
+                        contentDescription = if (isUnread) tr("标为已读", "Mark read") else tr("标为未读", "Mark unread"),
+                        tint = Color.White,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = if (isUnread) tr("已读", "Read") else tr("未读", "Unread"),
+                        color = Color.White,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+        if (currentOffset < -0.5f) {
+            val revealedPx = -currentOffset
+            val trailingProgress = (revealedPx / trailingSnapPx).coerceIn(0f, 1f)
+            val iconScale = interpolateSwipeIconScale(trailingProgress)
+            Row(
+                modifier = Modifier
+                    .fillMaxHeight()
+                    .width(with(density) { revealedPx.toDp() }.coerceAtLeast(0.dp))
+                    .align(Alignment.CenterEnd)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .background(colors.bgSurface2)
+                        .clickable {
+                            RokBotHaptics.tick(hostView)
+                            onTogglePin()
+                            onSwipeOpenChange(false)
+                            scope.launch {
+                                if (reducedMotion) offsetX.snapTo(0f) else offsetX.animateTo(0f, HomeSwipeSpring)
+                            }
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier.graphicsLayer { scaleX = iconScale; scaleY = iconScale }
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.PushPin,
+                            contentDescription = if (isPinned) tr("取消置顶", "Unpin") else tr("置顶", "Pin"),
+                            tint = colors.textPrimary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = if (isPinned) tr("取消", "Unpin") else tr("置顶", "Pin"),
+                            color = colors.textPrimary,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1
+                        )
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .background(HOME_SWIPE_HIDE_RED)
+                        .clickable {
+                            RokBotHaptics.tick(hostView)
+                            onHide()
+                            onSwipeOpenChange(false)
+                            scope.launch {
+                                if (reducedMotion) offsetX.snapTo(0f) else offsetX.animateTo(0f, HomeSwipeSpring)
+                            }
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier.graphicsLayer { scaleX = iconScale; scaleY = iconScale }
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.VisibilityOff,
+                            contentDescription = tr("隐藏", "Hide"),
+                            tint = Color.White,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = tr("隐藏", "Hide"),
+                            color = Color.White,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+        }
+
+        // Foreground row content: 80.dp height, 48.dp avatar, 10.dp unread red dot, marginH=12, padStart=8, padEnd=10, gap=14
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(rowHeightDp)
+                .offset { IntOffset(currentOffset.roundToInt(), 0) }
+                .onGloballyPositioned { anchorBounds.value = it.boundsInWindow() }
+                .rokBotPressScale(pressedScale = 0.985f, interactionSource = rowInteraction)
+                .background(colors.bgPaper)
+                .combinedClickable(
+                    interactionSource = rowInteraction,
+                    indication = null,
+                    onClick = {
+                        if (kotlin.math.abs(offsetX.value) > 4f) {
+                            onSwipeOpenChange(false)
+                            scope.launch {
+                                if (reducedMotion) offsetX.snapTo(0f) else offsetX.animateTo(0f, HomeSwipeSpring)
+                            }
+                        } else {
+                            onPrewarm()
+                            onClick()
+                        }
+                    },
+                    onLongClick = {
+                        if (kotlin.math.abs(offsetX.value) <= 4f) {
+                            onLongPressWithBounds(anchorBounds.value)
+                        }
+                    }
+                )
+                .padding(horizontal = 12.dp)
+                .padding(start = 8.dp, end = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
             Box {
                 AgentAvatar(
                     agent = agent,
@@ -2960,6 +3308,7 @@ private fun HomeAgentRow(
                 }
             }
         }
+    }
 }
 
 private fun buildAgentPreview(

@@ -54,6 +54,9 @@ import dev.rokbot.app.ui.theme.tr
 import dev.rokbot.design.tokens.RokBotMotion
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -87,6 +90,63 @@ private fun resamplePeaks(source: List<Float>, targetCount: Int): List<Float> {
  * Estimates spoken duration immediately from transcript text so voice memos never display `0:00`
  * before audio finishes loading or for text-only voice memos.
  */
+data class VoiceMemoPlaybackSnapshot(
+    val activeKey: String? = null,
+    val isPlaying: Boolean = false,
+    val positionMs: Long = 0L,
+    val durationMs: Long = 0L
+)
+
+object VoiceMemoPlaybackRegistry {
+    private val lock = Any()
+    private val seekHandlers = mutableMapOf<String, (Long) -> Unit>()
+    private val _snapshot = MutableStateFlow(VoiceMemoPlaybackSnapshot())
+    val snapshot: StateFlow<VoiceMemoPlaybackSnapshot> = _snapshot.asStateFlow()
+
+    fun register(key: String, seekHandler: (Long) -> Unit) {
+        synchronized(lock) { seekHandlers[key] = seekHandler }
+    }
+
+    fun unregister(key: String, seekHandler: (Long) -> Unit) {
+        synchronized(lock) {
+            if (seekHandlers[key] === seekHandler) {
+                seekHandlers.remove(key)
+                if (_snapshot.value.activeKey == key) {
+                    _snapshot.value = VoiceMemoPlaybackSnapshot()
+                }
+            }
+        }
+    }
+
+    fun updateState(key: String, isPlaying: Boolean, positionMs: Long, durationMs: Long) {
+        synchronized(lock) {
+            val cur = _snapshot.value
+            if (!isPlaying && cur.activeKey != null && cur.activeKey != key && cur.isPlaying) {
+                return
+            }
+            _snapshot.value = VoiceMemoPlaybackSnapshot(
+                activeKey = key,
+                isPlaying = isPlaying,
+                positionMs = positionMs.coerceAtLeast(0L),
+                durationMs = durationMs.coerceAtLeast(0L)
+            )
+        }
+    }
+
+    fun seekTo(key: String, positionMs: Long): Boolean {
+        val handler = synchronized(lock) { seekHandlers[key] } ?: return false
+        val safePos = positionMs.coerceAtLeast(0L)
+        handler(safePos)
+        synchronized(lock) {
+            val cur = _snapshot.value
+            if (cur.activeKey == key) {
+                _snapshot.value = cur.copy(positionMs = safePos)
+            }
+        }
+        return true
+    }
+}
+
 fun estimateSpokenDurationMs(text: String?): Long {
     val clean = text?.trim().orEmpty()
     if (clean.isEmpty()) return 0L
@@ -188,6 +248,9 @@ fun AudioWaveformBubble(
     var playerInstance by remember { mutableStateOf<ExoPlayer?>(null) }
     var isScrubbing by remember { mutableStateOf(false) }
     var scrubFraction by remember { mutableFloatStateOf(0f) }
+    val memoKey = remember(agentId, ref) {
+        "$agentId:${ref.resolvedPath ?: ref.resolvedName}"
+    }
     val latestOnOpenTranscript by rememberUpdatedState(onOpenTranscript)
 
     suspend fun loadOrSynthesizeAudio() {
@@ -261,7 +324,21 @@ fun AudioWaveformBubble(
             }
             player.addListener(listener)
             playerInstance = player
+            val seekHandler: (Long) -> Unit = { targetMs ->
+                val dur = player.duration.takeIf { it > 0L } ?: durationMs
+                val clamped = if (dur > 0L) targetMs.coerceIn(0L, dur) else targetMs.coerceAtLeast(0L)
+                player.seekTo(clamped)
+                positionMs = clamped
+            }
+            VoiceMemoPlaybackRegistry.register(memoKey, seekHandler)
+            VoiceMemoPlaybackRegistry.updateState(
+                memoKey,
+                player.isPlaying,
+                player.currentPosition,
+                player.duration.takeIf { it > 0L } ?: durationMs
+            )
             onDispose {
+                VoiceMemoPlaybackRegistry.unregister(memoKey, seekHandler)
                 player.removeListener(listener)
                 player.release()
                 playerInstance = null
@@ -269,13 +346,14 @@ fun AudioWaveformBubble(
         }
     }
 
-    LaunchedEffect(playerInstance, isPlaying) {
+    LaunchedEffect(playerInstance, isPlaying, memoKey) {
         val player = playerInstance ?: return@LaunchedEffect
         while (true) {
             if (player.duration > 0) durationMs = player.duration
             if (!isScrubbing) {
                 positionMs = player.currentPosition.coerceAtLeast(0L)
             }
+            VoiceMemoPlaybackRegistry.updateState(memoKey, player.isPlaying, positionMs, durationMs)
             if (!isPlaying) break
             delay(80L)
         }

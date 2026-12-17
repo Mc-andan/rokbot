@@ -1369,6 +1369,8 @@ private fun CodeBlockCard(
     val context = LocalContext.current
     val haptics = rememberRokBotHaptics()
     var copied by remember { mutableStateOf(false) }
+    var wordWrap by remember { mutableStateOf(true) }
+    var showLineNumbers by remember { mutableStateOf(false) }
 
     LaunchedEffect(copied) {
         if (copied) {
@@ -1378,11 +1380,18 @@ private fun CodeBlockCard(
     }
 
     val baseStyle = SandChatType.codeBlock(colors.textSecondary)
-    val highlighted = remember(code, lang, findQuery, isActiveFindEntry, activeOccurrenceIndex, colors.isDark, colors.textSecondary) {
+    val highlighted = remember(code, lang, findQuery, isActiveFindEntry, activeOccurrenceIndex, colors.isDark, colors.textSecondary, showLineNumbers) {
         val syntaxHighlighted = CodeHighlighter.highlight(code, lang, isDark = colors.isDark)
-        if (findQuery.isNotEmpty()) {
+        val baseAnnotated = if (findQuery.isNotEmpty()) {
             applyFindHighlights(syntaxHighlighted, findQuery, isActiveFindEntry, activeOccurrenceIndex)
-        } else syntaxHighlighted
+        } else {
+            syntaxHighlighted
+        }
+        if (showLineNumbers) {
+            prependCodeLineNumbers(baseAnnotated, colors.textMuted)
+        } else {
+            baseAnnotated
+        }
     }
 
     val normLang = remember(lang) { lang.trim().lowercase() }
@@ -1390,28 +1399,64 @@ private fun CodeBlockCard(
         (normLang == "html" || normLang == "htm" || normLang == "svg") && code.isNotBlank()
     }
     var showPreviewDialog by remember { mutableStateOf(false) }
+    val hScrollState = rememberScrollState()
 
-    Box(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(8.dp))
             .background(sand.quaternaryFill)
     ) {
-        Text(
-            text = highlighted,
-            style = baseStyle,
-            softWrap = true,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 12.dp, end = if (supportsPreview) 110.dp else 42.dp, top = 8.dp, bottom = 8.dp)
-        )
+        // Compact Code Header bar with language label, Wrap, # (line numbers), optional Preview, and Copy
         Row(
             modifier = Modifier
-                .align(Alignment.TopEnd)
-                .padding(top = 4.dp, end = 4.dp),
+                .fillMaxWidth()
+                .padding(start = 12.dp, end = 6.dp, top = 5.dp, bottom = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
+            Text(
+                text = normLang.ifBlank { "code" },
+                color = colors.textMuted,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                modifier = Modifier.weight(1f)
+            )
+            Surface(
+                onClick = {
+                    haptics.tick()
+                    showLineNumbers = !showLineNumbers
+                },
+                shape = RoundedCornerShape(RokBotRadius.pill),
+                color = if (showLineNumbers) colors.blueAccent.copy(alpha = 0.16f) else Color.Transparent,
+                border = BorderStroke(0.6.dp, if (showLineNumbers) colors.blueAccent.copy(alpha = 0.45f) else sand.strokeSoft)
+            ) {
+                Text(
+                    text = "#",
+                    color = if (showLineNumbers) colors.blueAccent else colors.textSecondary,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                )
+            }
+            Surface(
+                onClick = {
+                    haptics.tick()
+                    wordWrap = !wordWrap
+                },
+                shape = RoundedCornerShape(RokBotRadius.pill),
+                color = if (!wordWrap) colors.blueAccent.copy(alpha = 0.16f) else Color.Transparent,
+                border = BorderStroke(0.6.dp, if (!wordWrap) colors.blueAccent.copy(alpha = 0.45f) else sand.strokeSoft)
+            ) {
+                Text(
+                    text = tr("换行", "Wrap"),
+                    color = if (!wordWrap) colors.blueAccent else colors.textSecondary,
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                )
+            }
             if (supportsPreview) {
                 Surface(
                     onClick = {
@@ -1425,15 +1470,15 @@ private fun CodeBlockCard(
                     Text(
                         text = tr("预览", "Preview"),
                         color = colors.blueAccent,
-                        fontSize = 11.sp,
+                        fontSize = 10.5.sp,
                         fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
                     )
                 }
             }
             Box(
                 modifier = Modifier
-                    .size(30.dp)
+                    .size(28.dp)
                     .clip(RoundedCornerShape(8.dp))
                     .clickable {
                         haptics.tick()
@@ -1448,10 +1493,24 @@ private fun CodeBlockCard(
                         imageVector = if (isCopied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
                         contentDescription = "Copy code",
                         tint = if (isCopied) colors.success else colors.textSecondary,
-                        modifier = Modifier.size(16.dp)
+                        modifier = Modifier.size(15.dp)
                     )
                 }
             }
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(if (wordWrap) Modifier else Modifier.horizontalScroll(hScrollState))
+        ) {
+            Text(
+                text = highlighted,
+                style = baseStyle,
+                softWrap = wordWrap,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 10.dp)
+            )
         }
     }
 
@@ -1461,6 +1520,39 @@ private fun CodeBlockCard(
             isSvg = normLang == "svg",
             onDismiss = { showPreviewDialog = false }
         )
+    }
+}
+
+internal fun formatCodeWithLineNumbers(code: String): String {
+    val lines = code.split('\n')
+    val width = lines.size.toString().length.coerceAtLeast(2)
+    return lines.mapIndexed { idx, line ->
+        "${(idx + 1).toString().padStart(width)} | $line"
+    }.joinToString("\n")
+}
+
+private fun prependCodeLineNumbers(
+    highlighted: androidx.compose.ui.text.AnnotatedString,
+    gutterColor: Color
+): androidx.compose.ui.text.AnnotatedString {
+    val raw = highlighted.text
+    val lineStarts = buildList {
+        add(0)
+        raw.forEachIndexed { idx, ch ->
+            if (ch == '\n') add(idx + 1)
+        }
+    }
+    val totalLines = lineStarts.size
+    val width = totalLines.toString().length.coerceAtLeast(2)
+    return androidx.compose.ui.text.buildAnnotatedString {
+        lineStarts.forEachIndexed { lineIdx, start ->
+            val end = if (lineIdx + 1 < lineStarts.size) lineStarts[lineIdx + 1] else raw.length
+            val prefix = "${(lineIdx + 1).toString().padStart(width)}  "
+            pushStyle(androidx.compose.ui.text.SpanStyle(color = gutterColor))
+            append(prefix)
+            pop()
+            append(highlighted.subSequence(start, end))
+        }
     }
 }
 

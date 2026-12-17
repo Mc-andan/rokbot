@@ -125,13 +125,38 @@ class HostApiService(
         description: String? = null,
         avatarShape: String? = null,
         avatarColor: String? = null,
-        avatarStyle: String? = null
+        avatarStyle: String? = null,
+        instructions: String? = null
     ): CreateAgentResponse = rpc(
         "createAgent",
         buildJsonObject {
             put("name", name)
             if (!title.isNullOrBlank()) put("title", title)
             if (!description.isNullOrBlank()) put("description", description)
+            if (!avatarShape.isNullOrBlank()) put("avatarShape", avatarShape)
+            if (!avatarColor.isNullOrBlank()) put("avatarColor", avatarColor)
+            if (!avatarStyle.isNullOrBlank()) put("avatarStyle", avatarStyle)
+            if (!instructions.isNullOrBlank()) put("instructions", instructions)
+        }
+    )
+
+    suspend fun createAgentFromTemplate(
+        templateId: String,
+        name: String? = null,
+        title: String? = null,
+        description: String? = null,
+        instructions: String? = null,
+        avatarShape: String? = null,
+        avatarColor: String? = null,
+        avatarStyle: String? = null
+    ): CreateAgentResponse = rpc(
+        "createAgentFromTemplate",
+        buildJsonObject {
+            put("templateId", templateId)
+            if (!name.isNullOrBlank()) put("name", name)
+            if (!title.isNullOrBlank()) put("title", title)
+            if (!description.isNullOrBlank()) put("description", description)
+            if (!instructions.isNullOrBlank()) put("instructions", instructions)
             if (!avatarShape.isNullOrBlank()) put("avatarShape", avatarShape)
             if (!avatarColor.isNullOrBlank()) put("avatarColor", avatarColor)
             if (!avatarStyle.isNullOrBlank()) put("avatarStyle", avatarStyle)
@@ -258,6 +283,18 @@ class HostApiService(
 
     suspend fun markAgentViewed(id: String) {
         rpcUnit("markAgentViewed", buildJsonObject { put("id", id) })
+    }
+
+    suspend fun markAllAgentsRead() {
+        try {
+            postJsonRaw("/local/agents/read-all", JsonObject(emptyMap()))
+        } catch (e: HostHttpException) {
+            if (e.statusCode == 404 || e.statusCode == 501) {
+                rpcUnit("markAllAgentsRead", JsonObject(emptyMap()))
+            } else {
+                throw e
+            }
+        }
     }
 
     suspend fun searchAgents(

@@ -9,6 +9,693 @@ struct RichCardRouter: View {
     var body: some View {
         if let weather = WeatherCardData.extract(from: text, raw: raw) {
             WeatherCardView(data: weather, palette: palette)
+        } else if let event = CalendarEventCardData.extract(from: text, raw: raw) {
+            CalendarEventCardView(data: event, palette: palette)
+        } else if let draft = DraftMessageCardData.extract(from: text, raw: raw) {
+            DraftMessageCardView(data: draft, palette: palette)
+        } else if let quote = StockQuoteCardData.extract(from: text, raw: raw) {
+            StockQuoteCardView(data: quote, palette: palette)
+        } else if let portfolio = PortfolioCardData.extract(from: text, raw: raw) {
+            PortfolioCardView(data: portfolio, palette: palette)
+        } else if let commerce = ReceiptCommerceCardData.extract(from: text, raw: raw) {
+            ReceiptCommerceCardView(data: commerce, palette: palette)
+        } else if let travel = TravelPlaceCardData.extract(from: text, raw: raw) {
+            TravelPlaceCardView(data: travel, palette: palette)
+        } else if let post = XPostCardData.extract(from: text, raw: raw) {
+            XPostCardView(data: post, palette: palette)
+        } else if let mcp = McpAppCardData.extract(from: text, raw: raw) {
+            McpAppCardView(data: mcp, palette: palette)
+        }
+    }
+}
+
+private struct RichCardShell<Content: View>: View {
+    let palette: RokBotPalette
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            content
+        }
+        .padding(14)
+        .frame(maxWidth: 332, alignment: .leading)
+        .background(palette.bgCard)
+        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .stroke(palette.border, lineWidth: 0.75)
+        )
+        .shadow(color: palette.shadowAmbient, radius: 6, y: 2)
+    }
+}
+
+struct CalendarEventCardView: View {
+    let data: CalendarEventCardData
+    let palette: RokBotPalette
+    @Environment(\.openURL) private var openURL
+
+    var body: some View {
+        RichCardShell(palette: palette) {
+            HStack(alignment: .top, spacing: 10) {
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(palette.blueAccent.opacity(0.14))
+                    .frame(width: 34, height: 34)
+                    .overlay(
+                        Image(systemName: "calendar")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(palette.blueAccent)
+                    )
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(data.title)
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(palette.textPrimary)
+                    if !data.startAt.isEmpty {
+                        let timeLine = data.endAt.map { "\(data.startAt) – \($0)" } ?? data.startAt
+                        Text(timeLine)
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(palette.textSecondary)
+                    }
+                }
+                Spacer(minLength: 4)
+                if let status = data.status, !status.isEmpty {
+                    Text(status)
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(palette.blueAccent)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(palette.blueAccent.opacity(0.12))
+                        .clipShape(Capsule())
+                }
+            }
+
+            if let location = data.location, !location.isEmpty {
+                HStack(spacing: 6) {
+                    Image(systemName: "mappin.and.ellipse")
+                        .font(.system(size: 12))
+                        .foregroundStyle(palette.textMuted)
+                    Text(location)
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(palette.textSecondary)
+                }
+            }
+
+            if !data.attendees.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(data.attendees, id: \.self) { attendee in
+                            Text(attendee)
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(palette.textPrimary)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(palette.bgSurface2)
+                                .clipShape(Capsule())
+                        }
+                    }
+                }
+            }
+
+            if let notes = data.notes, !notes.isEmpty {
+                Text(notes)
+                    .font(.system(size: 12))
+                    .foregroundStyle(palette.textSecondary)
+                    .lineLimit(3)
+            }
+
+            HStack(spacing: 8) {
+                Button {
+                    RokBotHaptics.tick()
+                    UIPasteboard.general.string = [data.title, data.startAt, data.location].compactMap { $0 }.joined(separator: " · ")
+                } label: {
+                    Label(L10n.t("复制日程", "Copy event"), systemImage: "doc.on.doc")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(palette.textSecondary)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 5)
+                        .background(palette.bgSurface2)
+                        .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
+
+                if let urlStr = data.url, let url = URL(string: urlStr) {
+                    Button {
+                        RokBotHaptics.tick()
+                        openURL(url)
+                    } label: {
+                        Label(L10n.t("打开", "Open"), systemImage: "arrow.up.right")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(palette.blueAccent)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 5)
+                            .background(palette.blueAccent.opacity(0.12))
+                            .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+    }
+}
+
+struct DraftMessageCardView: View {
+    let data: DraftMessageCardData
+    let palette: RokBotPalette
+    @State private var copied = false
+
+    var body: some View {
+        RichCardShell(palette: palette) {
+            HStack(spacing: 8) {
+                Image(systemName: "envelope.open.fill")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(palette.blueAccent)
+                Text(data.channel)
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(palette.blueAccent)
+                if !data.recipient.isEmpty {
+                    Text("→ \(data.recipient)")
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(palette.textPrimary)
+                        .lineLimit(1)
+                }
+                Spacer()
+                if let status = data.status, !status.isEmpty {
+                    Text(status)
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(palette.textMuted)
+                }
+            }
+
+            if let subject = data.subject, !subject.isEmpty {
+                Text(subject)
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(palette.textPrimary)
+            }
+
+            if !data.body.isEmpty {
+                Text(data.body)
+                    .font(.system(size: 13))
+                    .foregroundStyle(palette.textSecondary)
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(palette.bgSurface2)
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            }
+
+            HStack {
+                Spacer()
+                Button {
+                    RokBotHaptics.tick()
+                    UIPasteboard.general.string = data.body
+                    copied = true
+                    Task {
+                        try? await Task.sleep(nanoseconds: 1_500_000_000)
+                        await MainActor.run { copied = false }
+                    }
+                } label: {
+                    Label(copied ? L10n.t("已复制草稿", "Copied") : L10n.t("复制草稿", "Copy draft"), systemImage: copied ? "checkmark" : "doc.on.doc")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(copied ? palette.success : palette.blueAccent)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background((copied ? palette.success : palette.blueAccent).opacity(0.12))
+                        .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+}
+
+struct StockQuoteCardView: View {
+    let data: StockQuoteCardData
+    let palette: RokBotPalette
+
+    var body: some View {
+        let trendColor: Color = {
+            guard let pos = data.isPositive else { return palette.textSecondary }
+            return pos ? palette.success : palette.danger
+        }()
+
+        RichCardShell(palette: palette) {
+            HStack(alignment: .top) {
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Text(data.symbol)
+                            .font(.system(size: 16, weight: .bold, design: .rounded))
+                            .foregroundStyle(palette.textPrimary)
+                        if let status = data.marketStatus, !status.isEmpty {
+                            Text(status)
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(palette.textMuted)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(palette.bgSurface2)
+                                .clipShape(Capsule())
+                        }
+                    }
+                    if !data.companyName.isEmpty {
+                        Text(data.companyName)
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(palette.textSecondary)
+                    }
+                }
+                Spacer()
+                VStack(alignment: .trailing, spacing: 3) {
+                    Text("\(data.currency)\(data.price)")
+                        .font(.system(size: 20, weight: .bold).monospacedDigit())
+                        .foregroundStyle(palette.textPrimary)
+                    if data.change != nil || data.changePercent != nil {
+                        let chgText = [data.change, data.changePercent.map { "(\($0))" }].compactMap { $0 }.joined(separator: " ")
+                        Text(chgText)
+                            .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
+                            .foregroundStyle(trendColor)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(trendColor.opacity(0.12))
+                            .clipShape(Capsule())
+                    }
+                }
+            }
+
+            if data.high != nil || data.low != nil || data.volume != nil {
+                RokBotDivider()
+                HStack(spacing: 12) {
+                    if let high = data.high {
+                        metricPair(label: "H", value: high)
+                    }
+                    if let low = data.low {
+                        metricPair(label: "L", value: low)
+                    }
+                    if let vol = data.volume {
+                        metricPair(label: "Vol", value: vol)
+                    }
+                    Spacer()
+                }
+            }
+        }
+    }
+
+    private func metricPair(label: String, value: String) -> some View {
+        HStack(spacing: 4) {
+            Text(label)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(palette.textMuted)
+            Text(value)
+                .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+                .foregroundStyle(palette.textSecondary)
+        }
+    }
+}
+
+struct PortfolioCardView: View {
+    let data: PortfolioCardData
+    let palette: RokBotPalette
+
+    var body: some View {
+        RichCardShell(palette: palette) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(data.title)
+                    .font(.system(size: 14.5, weight: .semibold))
+                    .foregroundStyle(palette.textPrimary)
+                Spacer()
+                if let total = data.totalValue {
+                    Text(total)
+                        .font(.system(size: 16, weight: .bold).monospacedDigit())
+                        .foregroundStyle(palette.textPrimary)
+                }
+            }
+            if let dayChange = data.dayChange {
+                let color = (data.isPositive ?? true) ? palette.success : palette.danger
+                Text(dayChange)
+                    .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(color)
+            }
+            if !data.items.isEmpty {
+                RokBotDivider()
+                VStack(spacing: 7) {
+                    ForEach(data.items.prefix(6)) { item in
+                        HStack(spacing: 8) {
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(item.symbol)
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundStyle(palette.textPrimary)
+                                if !item.name.isEmpty {
+                                    Text(item.name)
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(palette.textMuted)
+                                        .lineLimit(1)
+                                }
+                            }
+                            Spacer()
+                            VStack(alignment: .trailing, spacing: 1) {
+                                Text(item.value)
+                                    .font(.system(size: 13, weight: .medium).monospacedDigit())
+                                    .foregroundStyle(palette.textPrimary)
+                                if let pct = item.changePercent {
+                                    let c = (item.isPositive ?? true) ? palette.success : palette.danger
+                                    Text(pct)
+                                        .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                                        .foregroundStyle(c)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+struct ReceiptCommerceCardView: View {
+    let data: ReceiptCommerceCardData
+    let palette: RokBotPalette
+
+    var body: some View {
+        RichCardShell(palette: palette) {
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: iconName)
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(palette.blueAccent)
+                    .frame(width: 30, height: 30)
+                    .background(palette.blueAccent.opacity(0.12))
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(data.title)
+                        .font(.system(size: 14.5, weight: .semibold))
+                        .foregroundStyle(palette.textPrimary)
+                    if !data.merchant.isEmpty {
+                        Text(data.merchant)
+                            .font(.system(size: 12))
+                            .foregroundStyle(palette.textSecondary)
+                    }
+                }
+                Spacer()
+                if let status = data.status, !status.isEmpty {
+                    Text(status)
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(palette.blueAccent)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(palette.blueAccent.opacity(0.12))
+                        .clipShape(Capsule())
+                }
+            }
+
+            if !data.items.isEmpty {
+                RokBotDivider()
+                VStack(spacing: 5) {
+                    ForEach(data.items.prefix(5)) { item in
+                        HStack {
+                            Text([item.name, item.quantity].compactMap { $0 }.joined(separator: " "))
+                                .font(.system(size: 12.5))
+                                .foregroundStyle(palette.textPrimary)
+                                .lineLimit(1)
+                            Spacer()
+                            if let price = item.price {
+                                Text(price)
+                                    .font(.system(size: 12.5, design: .monospaced))
+                                    .foregroundStyle(palette.textSecondary)
+                            }
+                        }
+                    }
+                }
+            }
+
+            if data.total != nil || data.orderNumber != nil || data.dateLabel != nil || data.trackingNumber != nil || data.venue != nil {
+                RokBotDivider()
+                VStack(alignment: .leading, spacing: 3) {
+                    if let venue = data.venue {
+                        Text(venue).font(.system(size: 12)).foregroundStyle(palette.textSecondary)
+                    }
+                    if let date = data.dateLabel {
+                        Text(date).font(.system(size: 12)).foregroundStyle(palette.textSecondary)
+                    }
+                    HStack {
+                        if let code = data.trackingNumber ?? data.orderNumber {
+                            Text("#\(code)")
+                                .font(.system(size: 11.5, design: .monospaced))
+                                .foregroundStyle(palette.textMuted)
+                        }
+                        Spacer()
+                        if let total = data.total {
+                            Text(total)
+                                .font(.system(size: 14, weight: .bold).monospacedDigit())
+                                .foregroundStyle(palette.textPrimary)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private var iconName: String {
+        switch data.cardType {
+        case "shipment": return "shippingbox.fill"
+        case "event-ticket": return "ticket.fill"
+        case "reservation": return "fork.knife"
+        default: return "receipt.fill"
+        }
+    }
+}
+
+struct TravelPlaceCardView: View {
+    let data: TravelPlaceCardData
+    let palette: RokBotPalette
+    @Environment(\.openURL) private var openURL
+
+    var body: some View {
+        RichCardShell(palette: palette) {
+            HStack(spacing: 8) {
+                Image(systemName: headerIcon)
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(palette.blueAccent)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(data.title)
+                        .font(.system(size: 14.5, weight: .semibold))
+                        .foregroundStyle(palette.textPrimary)
+                    if let sub = data.subtitle, !sub.isEmpty {
+                        Text(sub)
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(palette.textSecondary)
+                    }
+                }
+                Spacer()
+            }
+
+            RokBotDivider()
+
+            VStack(spacing: 8) {
+                ForEach(data.items.prefix(4)) { item in
+                    HStack(alignment: .top, spacing: 8) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(item.name)
+                                .font(.system(size: 13.5, weight: .semibold))
+                                .foregroundStyle(palette.textPrimary)
+                            if let sub = item.subtitle, !sub.isEmpty {
+                                Text(sub)
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(palette.textSecondary)
+                                    .lineLimit(1)
+                            }
+                            if let detail = item.detail, !detail.isEmpty {
+                                Text(detail)
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(palette.textMuted)
+                            }
+                        }
+                        Spacer(minLength: 4)
+                        VStack(alignment: .trailing, spacing: 2) {
+                            if let price = item.price {
+                                Text(price)
+                                    .font(.system(size: 12.5, weight: .bold).monospacedDigit())
+                                    .foregroundStyle(palette.textPrimary)
+                            }
+                            if let rating = item.rating {
+                                Text("★ \(rating)")
+                                    .font(.system(size: 11, weight: .medium))
+                                    .foregroundStyle(Color.orange)
+                            }
+                            if let urlStr = item.url, let url = URL(string: urlStr) {
+                                Button {
+                                    RokBotHaptics.tick()
+                                    openURL(url)
+                                } label: {
+                                    Image(systemName: "arrow.up.right.circle.fill")
+                                        .font(.system(size: 15))
+                                        .foregroundStyle(palette.blueAccent)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                    .padding(8)
+                    .background(palette.bgSurface2)
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+            }
+        }
+    }
+
+    private var headerIcon: String {
+        switch data.cardType {
+        case "flights": return "airplane"
+        case "hotels": return "bed.double.fill"
+        case "rental-cars": return "car.fill"
+        default: return "map.fill"
+        }
+    }
+}
+
+struct XPostCardView: View {
+    let data: XPostCardData
+    let palette: RokBotPalette
+    @Environment(\.openURL) private var openURL
+
+    var body: some View {
+        RichCardShell(palette: palette) {
+            HStack(spacing: 8) {
+                Circle()
+                    .fill(palette.bgSurface2)
+                    .frame(width: 32, height: 32)
+                    .overlay(
+                        Text(String(data.authorName.prefix(1)).uppercased())
+                            .font(.system(size: 13, weight: .bold))
+                            .foregroundStyle(palette.textPrimary)
+                    )
+                VStack(alignment: .leading, spacing: 1) {
+                    HStack(spacing: 4) {
+                        Text(data.authorName)
+                            .font(.system(size: 13.5, weight: .bold))
+                            .foregroundStyle(palette.textPrimary)
+                        if data.verified {
+                            Image(systemName: "checkmark.seal.fill")
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(palette.blueAccent)
+                        }
+                    }
+                    if !data.handle.isEmpty {
+                        Text(data.handle)
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(palette.textMuted)
+                    }
+                }
+                Spacer()
+                if let urlStr = data.url, let url = URL(string: urlStr) {
+                    Button {
+                        RokBotHaptics.tick()
+                        openURL(url)
+                    } label: {
+                        Image(systemName: "arrow.up.right")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(palette.textSecondary)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            if !data.content.isEmpty {
+                Text(data.content)
+                    .font(.system(size: 13.5))
+                    .foregroundStyle(palette.textPrimary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if data.timestamp != nil || data.replies != nil || data.reposts != nil || data.likes != nil {
+                HStack(spacing: 12) {
+                    if let replies = data.replies {
+                        Label(replies, systemImage: "bubble.right")
+                    }
+                    if let reposts = data.reposts {
+                        Label(reposts, systemImage: "arrow.2.squarepath")
+                    }
+                    if let likes = data.likes {
+                        Label(likes, systemImage: "heart")
+                    }
+                    Spacer()
+                    if let ts = data.timestamp {
+                        Text(ts)
+                    }
+                }
+                .font(.system(size: 11))
+                .foregroundStyle(palette.textMuted)
+            }
+        }
+    }
+}
+
+struct McpAppCardView: View {
+    let data: McpAppCardData
+    let palette: RokBotPalette
+    @Environment(\.openURL) private var openURL
+
+    var body: some View {
+        RichCardShell(palette: palette) {
+            HStack(spacing: 8) {
+                Image(systemName: "puzzlepiece.extension.fill")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(palette.blueAccent)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(data.title)
+                        .font(.system(size: 14.5, weight: .semibold))
+                        .foregroundStyle(palette.textPrimary)
+                    Text(data.serverName ?? data.appName)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(palette.textMuted)
+                }
+                Spacer()
+                if let status = data.status, !status.isEmpty {
+                    Text(status)
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(palette.success)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(palette.success.opacity(0.12))
+                        .clipShape(Capsule())
+                }
+            }
+
+            if !data.summary.isEmpty {
+                Text(data.summary)
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(palette.textSecondary)
+            }
+
+            if !data.fields.isEmpty {
+                RokBotDivider()
+                VStack(spacing: 4) {
+                    ForEach(data.fields.prefix(5), id: \.key) { pair in
+                        HStack {
+                            Text(pair.key.capitalized)
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(palette.textMuted)
+                            Spacer()
+                            Text(pair.value)
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(palette.textPrimary)
+                                .lineLimit(1)
+                        }
+                    }
+                }
+            }
+
+            if let urlStr = data.url, let url = URL(string: urlStr) {
+                HStack {
+                    Spacer()
+                    Button {
+                        RokBotHaptics.tick()
+                        openURL(url)
+                    } label: {
+                        Label(L10n.t("打开应用", "Open App"), systemImage: "arrow.up.right")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(palette.blueAccent)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(palette.blueAccent.opacity(0.12))
+                            .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
         }
     }
 }

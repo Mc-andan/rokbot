@@ -1219,9 +1219,32 @@ class ChatRepository(
         description: String?,
         avatarShape: String? = null,
         avatarColor: String? = null,
-        avatarStyle: String? = null
+        avatarStyle: String? = null,
+        instructions: String? = null,
+        templateId: String? = null
     ): AgentSummary {
-        val res = api.createAgent(name, title, description, avatarShape, avatarColor, avatarStyle)
+        val res = if (!templateId.isNullOrBlank()) {
+            try {
+                api.createAgentFromTemplate(
+                    templateId = templateId,
+                    name = name,
+                    title = title,
+                    description = description,
+                    instructions = instructions,
+                    avatarShape = avatarShape,
+                    avatarColor = avatarColor,
+                    avatarStyle = avatarStyle
+                )
+            } catch (e: HostHttpException) {
+                if (e.statusCode == 404 || e.statusCode == 501) {
+                    api.createAgent(name, title, description, avatarShape, avatarColor, avatarStyle, instructions)
+                } else {
+                    throw e
+                }
+            }
+        } else {
+            api.createAgent(name, title, description, avatarShape, avatarColor, avatarStyle, instructions)
+        }
         val created = res.agent.let { a ->
             a.copy(
                 avatarShape = if (a.avatarShape.isBlank() || a.avatarShape == "circle") avatarShape ?: a.avatarShape else a.avatarShape,
@@ -1235,6 +1258,23 @@ class ChatRepository(
         }
         scheduleHomeSnapshotSave()
         return created
+    }
+
+    suspend fun markAllAgentsRead() {
+        val now = System.currentTimeMillis()
+        explicitlyUnreadAgents.clear()
+        _homeState.value.agents.forEach { ag ->
+            localReadWatermarks[ag.id] = maxOf(localReadWatermarks[ag.id] ?: 0L, ag.sortTimestamp, now)
+        }
+        _homeState.update { st ->
+            st.copy(
+                agents = st.agents.map { ag ->
+                    if (ag.hasUnread || ag.unreadCount > 0) ag.copy(hasUnread = false, unreadCount = 0) else ag
+                }
+            )
+        }
+        scheduleHomeSnapshotSave()
+        runCatching { api.markAllAgentsRead() }
     }
 
     suspend fun createGroup(name: String?, memberAgentIds: List<String>): AgentSummary {

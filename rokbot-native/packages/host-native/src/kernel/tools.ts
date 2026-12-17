@@ -1824,7 +1824,24 @@ export class ToolRunner {
     }
 
     if (toolName === 'render_card') {
-      const cardType = String(args.cardType ?? 'mcp-app').trim() || 'mcp-app';
+      const RENDER_CARD_ALIASES: Record<string, string> = {
+        stock: 'finance-quote',
+        stock_quote: 'finance-quote',
+        portfolio: 'finance-holdings',
+        holdings: 'finance-holdings',
+        travel: 'places',
+        place: 'places',
+        flight: 'flights',
+        hotel: 'hotels',
+        rental_car: 'rental-cars',
+        'rental-car': 'rental-cars',
+        x_post: 'x-post',
+        calendar: 'calendar-event',
+        draft_message: 'draft-message',
+        mcp_app: 'mcp-app',
+      };
+      const rawCardType = String(args.cardType ?? 'mcp-app').trim() || 'mcp-app';
+      const cardType = RENDER_CARD_ALIASES[rawCardType.toLowerCase()] ?? rawCardType;
       const data =
         args.data && typeof args.data === 'object' && !Array.isArray(args.data)
           ? (args.data as Record<string, unknown>)

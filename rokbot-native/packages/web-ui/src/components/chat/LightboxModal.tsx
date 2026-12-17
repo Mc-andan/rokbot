@@ -7,6 +7,7 @@ import {
   Copy,
   Download,
   FolderDown,
+  Forward,
   Loader2,
   RotateCcw,
   Send,
@@ -61,8 +62,17 @@ function decodeDataUrlBytes(dataUrl: string): Uint8Array {
   return out;
 }
 
+function uint8ToBase64(bytes: Uint8Array): string {
+  let binary = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(binary);
+}
+
 export async function downloadImagesAsZip(
-  images: Array<{ src: string; name: string; path?: string }>,
+  images: Array<{ src: string; name: string; path?: string; agentId?: string }>,
   zipFilename = 'rokbot-images.zip',
 ): Promise<void> {
   const entries: Record<string, Uint8Array> = {};
@@ -71,7 +81,7 @@ export async function downloadImagesAsZip(
     let src = img.src;
     if (!src.startsWith('data:') && img.path) {
       try {
-        const res = await api.readAttachmentImage(img.path);
+        const res = await api.readAttachmentImage(img.path, img.agentId);
         src = res.dataUrl;
       } catch {
         // fallback to fetching url
@@ -187,7 +197,15 @@ export const LightboxModal: React.FC = () => {
   const [chromeVisible, setChromeVisible] = useState(true);
   const [quickPrompt, setQuickPrompt] = useState('');
   const [sendingQuick, setSendingQuick] = useState(false);
+  const [forwardOpen, setForwardOpen] = useState(false);
+  const [forwardCaption, setForwardCaption] = useState('');
+  const [forwarding, setForwarding] = useState(false);
   const [resolvedMap, setResolvedMap] = useState<Record<string, string>>({});
+  const agents = useRosterStore((s) => s.agents);
+  const forwardTargets = useMemo(
+    () => agents.filter((a) => !a.isHiddenFromSidebar && !a.isGroup),
+    [agents],
+  );
 
   const viewportRef = useRef<HTMLDivElement>(null);
   const mediaRef = useRef<HTMLImageElement>(null);
@@ -232,6 +250,8 @@ export const LightboxModal: React.FC = () => {
     setIndex(lightbox?.index ?? 0);
     setChromeVisible(true);
     setQuickPrompt('');
+    setForwardOpen(false);
+    setForwardCaption('');
     setCopiedImg(false);
     setNaturalSize(null);
     setSlideEnterOffsetX(0);
@@ -240,6 +260,7 @@ export const LightboxModal: React.FC = () => {
 
   useEffect(() => {
     setCopiedImg(false);
+    setForwardOpen(false);
     setNaturalSize(null);
     resetTransform(false);
   }, [index, resetTransform]);
@@ -415,8 +436,10 @@ export const LightboxModal: React.FC = () => {
       const key = `${item.id}:${item.path}`;
       if (requestedKeysRef.current.has(key)) continue;
       requestedKeysRef.current.add(key);
-      void api
-        .readAttachmentImage(item.path)
+      void (item.agentId
+        ? api.readAttachmentImage(item.path, item.agentId)
+        : api.readAttachmentImage(item.path)
+      )
         .then((res) => {
           if (!cancelled && res?.dataUrl) {
             setResolvedMap((prev) => (prev[key] ? prev : { ...prev, [key]: res.dataUrl }));
@@ -483,7 +506,9 @@ export const LightboxModal: React.FC = () => {
       let src = currentResolvedSrc;
       if (!isVideo && !src.startsWith('data:') && current.path) {
         try {
-          const res = await api.readAttachmentImage(current.path);
+          const res = current.agentId
+            ? await api.readAttachmentImage(current.path, current.agentId)
+            : await api.readAttachmentImage(current.path);
           src = res.dataUrl;
         } catch {
           // fallback to fetch src
@@ -500,6 +525,53 @@ export const LightboxModal: React.FC = () => {
       }
     } catch {
       pushToast(bi('下载失败', 'Download failed', lang), 'danger');
+    }
+  };
+
+  const handleForwardToBot = async (targetBotId: string, targetBotName: string) => {
+    if (forwarding || isVideo) return;
+    setForwarding(true);
+    try {
+      let src = currentResolvedSrc;
+      if (!src.startsWith('data:') && current.path) {
+        const res = await api.readAttachmentImage(
+          current.path,
+          current.agentId || selectedAgentId || undefined,
+        );
+        src = res.dataUrl;
+      }
+      let bytes: Uint8Array;
+      if (src.startsWith('data:')) {
+        bytes = decodeDataUrlBytes(src);
+      } else if (src) {
+        const resp = await fetch(src, { credentials: 'include' });
+        bytes = new Uint8Array(await resp.arrayBuffer());
+      } else {
+        throw new Error(bi('无法读取图片数据', 'Unable to read image bytes', lang));
+      }
+      const filename = current.name || 'image.png';
+      const uploaded = await api.uploadAttachment({
+        agentId: targetBotId,
+        filename,
+        bytesBase64: uint8ToBase64(bytes),
+      });
+      await api.sendPrompt({
+        agentId: targetBotId,
+        clientNonce: generateNonce(),
+        prompt: forwardCaption.trim() || bi('转发的图片', 'Forwarded image', lang),
+        attachmentPaths: [uploaded.path],
+        attachmentNames: [filename],
+      });
+      setForwardOpen(false);
+      setForwardCaption('');
+      pushToast(bi(`已转发给 ${targetBotName}`, `Forwarded to ${targetBotName}`, lang), 'success');
+    } catch (err) {
+      pushToast(
+        err instanceof Error ? err.message : bi('转发失败', 'Forward failed', lang),
+        'danger',
+      );
+    } finally {
+      setForwarding(false);
     }
   };
 
@@ -770,6 +842,59 @@ export const LightboxModal: React.FC = () => {
                 >
                   <ZoomIn className="w-3.5 h-3.5" />
                 </button>
+              </div>
+            )}
+
+            {!isVideo && (
+              <div className="relative">
+                <button
+                  type="button"
+                  data-testid="lightbox-forward-btn"
+                  disabled={forwarding || forwardTargets.length === 0}
+                  onClick={() => setForwardOpen((v) => !v)}
+                  aria-label={bi('转发给 Bot', 'Forward to Bot', lang)}
+                  title={bi('转发给 Bot', 'Forward to Bot', lang)}
+                  className={iconBtnCls}
+                >
+                  {forwarding ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Forward className="w-3.5 h-3.5" />
+                  )}
+                </button>
+                {forwardOpen && (
+                  <div
+                    data-testid="lightbox-forward-popover"
+                    className="rok-pop-glass rok-popover-spring absolute right-0 top-10 w-60 rounded-[16px] p-2 z-30 shadow-[var(--rok-shadow-popover)] border border-[var(--rok-border-subtle)] bg-[var(--rok-bg-card)] text-[var(--rok-text-primary)] space-y-2"
+                  >
+                    <div className="px-1.5 text-[11px] font-semibold uppercase tracking-wider text-[var(--rok-text-muted)]">
+                      {bi('转发给 Bot', 'Forward to Bot', lang)}
+                    </div>
+                    <input
+                      type="text"
+                      data-testid="lightbox-forward-caption"
+                      value={forwardCaption}
+                      onChange={(e) => setForwardCaption(e.target.value)}
+                      placeholder={bi('附言（可选）', 'Caption (optional)', lang)}
+                      className="w-full h-7 px-2.5 rounded-[10px] bg-[var(--rok-bg-surface-2)] text-[12px] outline-none"
+                    />
+                    <div className="max-h-44 overflow-y-auto space-y-0.5">
+                      {forwardTargets.map((bot) => (
+                        <button
+                          key={bot.id}
+                          type="button"
+                          data-testid={`lightbox-forward-target-${bot.id}`}
+                          disabled={forwarding}
+                          onClick={() => void handleForwardToBot(bot.id, bot.name)}
+                          className="w-full px-2.5 py-1.5 rounded-[10px] text-left text-[12.5px] font-medium hover:bg-[var(--rok-bg-surface-2)] flex items-center justify-between gap-2 cursor-pointer"
+                        >
+                          <span className="truncate">{bot.name}</span>
+                          <Send className="w-3 h-3 text-[var(--rok-text-muted)] shrink-0" />
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
             )}
 

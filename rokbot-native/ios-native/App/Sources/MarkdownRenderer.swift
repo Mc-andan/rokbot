@@ -1157,53 +1157,140 @@ private struct MinimalCodeBlockCard: View {
     var activeFindOccurrence: Int = 0
 
     @State private var copied = false
+    @State private var showLineNumbers = false
+    @State private var wordWrap = true
+
+    private var codeLines: [String] {
+        code.components(separatedBy: "\n")
+    }
 
     var body: some View {
-        ZStack(alignment: .topTrailing) {
-            let highlighted = highlightWithCleanroomTokenizer(code: code, lang: lang, palette: palette)
-            let finalAttr = findQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                ? highlighted
-                : RokBotFindHighlightHelper.apply(
-                    to: highlighted,
-                    query: findQuery,
-                    isActiveEntry: isActiveFindEntry,
-                    activeOccurrence: activeFindOccurrence
-                )
+        let highlighted = highlightWithCleanroomTokenizer(code: code, lang: lang, palette: palette)
+        let finalAttr = findQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? highlighted
+            : RokBotFindHighlightHelper.apply(
+                to: highlighted,
+                query: findQuery,
+                isActiveEntry: isActiveFindEntry,
+                activeOccurrence: activeFindOccurrence
+            )
 
+        VStack(alignment: .leading, spacing: 0) {
+            // Compact utility bar: language label + # (line numbers) + Wrap + Copy
+            HStack(spacing: 6) {
+                if !lang.isEmpty {
+                    Text(lang.lowercased())
+                        .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(palette.textMuted)
+                }
+                Spacer(minLength: 0)
+
+                Button {
+                    RokBotHaptics.tick()
+                    withAnimation(.spring(response: 0.22, dampingFraction: 0.8)) {
+                        showLineNumbers.toggle()
+                    }
+                } label: {
+                    Text("#")
+                        .font(.system(size: 11, weight: .bold, design: .monospaced))
+                        .foregroundStyle(showLineNumbers ? palette.blueAccent : palette.textMuted)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 3)
+                        .background(showLineNumbers ? palette.blueAccent.opacity(0.14) : Color.clear)
+                        .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(L10n.t("切换行号", "Toggle line numbers"))
+
+                Button {
+                    RokBotHaptics.tick()
+                    withAnimation(.spring(response: 0.22, dampingFraction: 0.8)) {
+                        wordWrap.toggle()
+                    }
+                } label: {
+                    Text("Wrap")
+                        .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(wordWrap ? palette.blueAccent : palette.textMuted)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 3)
+                        .background(wordWrap ? palette.blueAccent.opacity(0.14) : Color.clear)
+                        .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(L10n.t("切换自动换行", "Toggle word wrap"))
+
+                Button {
+                    RokBotHaptics.tick()
+                    UIPasteboard.general.string = code
+                    withAnimation(.spring(response: 0.24, dampingFraction: 0.72)) {
+                        copied = true
+                    }
+                    Task {
+                        try? await Task.sleep(nanoseconds: 1_600_000_000)
+                        withAnimation(.easeOut(duration: 0.2)) {
+                            copied = false
+                        }
+                    }
+                } label: {
+                    Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(copied ? palette.success : palette.textSecondary)
+                        .contentTransition(.symbolEffect(.replace))
+                        .frame(width: 28, height: 26)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(copied ? L10n.t("已复制", "Copied") : L10n.t("复制代码", "Copy code"))
+            }
+            .padding(.horizontal, 10)
+            .padding(.top, 5)
+            .padding(.bottom, 2)
+
+            Group {
+                if wordWrap {
+                    codeContentView(finalAttr: finalAttr)
+                } else {
+                    ScrollView(.horizontal, showsIndicators: true) {
+                        codeContentView(finalAttr: finalAttr)
+                            .fixedSize(horizontal: true, vertical: true)
+                    }
+                }
+            }
+            .padding(.bottom, 8)
+            .padding(.top, 2)
+            .padding(.horizontal, 12)
+        }
+        .background(palette.bgCodeBlock)
+        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+    }
+
+    @ViewBuilder
+    private func codeContentView(finalAttr: AttributedString) -> some View {
+        if showLineNumbers {
+            HStack(alignment: .top, spacing: 10) {
+                VStack(alignment: .trailing, spacing: 0) {
+                    ForEach(Array(codeLines.enumerated()), id: \.offset) { idx, _ in
+                        Text("\(idx + 1)")
+                            .font(.system(size: 14, design: .monospaced))
+                            .lineSpacing(3)
+                            .foregroundStyle(palette.textMuted.opacity(0.65))
+                    }
+                }
+                .fixedSize(horizontal: true, vertical: false)
+
+                Text(finalAttr)
+                    .font(.system(size: 14, design: .monospaced))
+                    .lineSpacing(3)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .fixedSize(horizontal: !wordWrap, vertical: true)
+            }
+        } else {
             Text(finalAttr)
                 .font(.system(size: 14, design: .monospaced))
                 .lineSpacing(3)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.vertical, 8)
-                .padding(.leading, 12)
-                .padding(.trailing, 42)
-
-            Button {
-                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                UIPasteboard.general.string = code
-                withAnimation(.spring(response: 0.24, dampingFraction: 0.72)) {
-                    copied = true
-                }
-                Task {
-                    try? await Task.sleep(nanoseconds: 1_600_000_000)
-                    withAnimation(.easeOut(duration: 0.2)) {
-                        copied = false
-                    }
-                }
-            } label: {
-                Image(systemName: copied ? "checkmark" : "doc.on.doc")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(copied ? palette.success : palette.textSecondary)
-                    .contentTransition(.symbolEffect(.replace))
-                    .frame(width: 34, height: 34)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(copied ? L10n.t("已复制", "Copied") : L10n.t("复制代码", "Copy code"))
+                .fixedSize(horizontal: !wordWrap, vertical: true)
         }
-        .background(palette.bgCodeBlock)
-        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
 }
 

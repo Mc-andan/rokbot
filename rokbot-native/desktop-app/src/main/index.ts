@@ -1021,6 +1021,16 @@ async function main(): Promise<void> {
       onOpenPopout: (agentId) => {
         void openPopoutWindow(agentId).catch(() => undefined);
       },
+      onReload: (wc) => {
+        if (!wc.isDestroyed()) wc.reload();
+      },
+      onOpenSettings: () => {
+        showAndFocusMainWindow();
+        emitMenuCommand('settings');
+      },
+      onToggleSpotlight: () => {
+        void toggleSpotlight().catch(() => undefined);
+      },
       allowInspect: !app.isPackaged || process.env.ROKBOT_ENABLE_INSPECT === '1',
     });
   });

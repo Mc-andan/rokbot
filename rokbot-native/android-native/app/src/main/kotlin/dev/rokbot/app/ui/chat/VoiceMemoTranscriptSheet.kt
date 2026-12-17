@@ -3,6 +3,8 @@ package dev.rokbot.app.ui.chat
 import android.net.Uri
 import android.util.Base64
 import android.widget.Toast
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -17,6 +19,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
@@ -31,6 +34,7 @@ import dev.rokbot.app.ui.theme.LocalIsChinese
 import dev.rokbot.app.ui.theme.RokBotPalette
 import dev.rokbot.app.ui.theme.tr
 import dev.rokbot.design.tokens.RokBotRadius
+import dev.rokbot.design.tokens.RokBotSize
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -58,6 +62,74 @@ object VoiceMemoTranscriptCache {
     fun put(key: String, text: String) {
         if (text.isNotBlank()) synchronized(lock) { map[key] = text }
     }
+}
+
+internal data class KaraokeSegment(
+    val text: String,
+    val startFraction: Float,
+    val endFraction: Float
+) {
+    val midpointFraction: Float get() = (startFraction + endFraction) * 0.5f
+}
+
+private fun isCjkChar(ch: Char): Boolean {
+    val code = ch.code
+    return (code in 0x4E00..0x9FFF) ||
+        (code in 0x3400..0x4DBF) ||
+        (code in 0x3040..0x30FF) ||
+        (code in 0xAC00..0xD7AF)
+}
+
+internal fun segmentTranscriptForKaraoke(text: String): List<KaraokeSegment> {
+    val trimmed = text.trim()
+    if (trimmed.isEmpty()) return emptyList()
+    val tokens = mutableListOf<String>()
+    val asciiBuf = StringBuilder()
+    fun flushAscii() {
+        if (asciiBuf.isNotEmpty()) {
+            tokens.add(asciiBuf.toString())
+            asciiBuf.setLength(0)
+        }
+    }
+    for (ch in trimmed) {
+        if (ch.isWhitespace()) {
+            flushAscii()
+        } else if (isCjkChar(ch)) {
+            flushAscii()
+            tokens.add(ch.toString())
+        } else {
+            asciiBuf.append(ch)
+        }
+    }
+    flushAscii()
+    if (tokens.isEmpty()) return emptyList()
+    val totalWeight = tokens.sumOf { it.length.coerceAtLeast(1) }.toFloat()
+    var cursor = 0f
+    return tokens.map { token ->
+        val w = token.length.coerceAtLeast(1).toFloat() / totalWeight
+        val start = cursor
+        val end = (cursor + w).coerceAtMost(1f)
+        cursor = end
+        KaraokeSegment(text = token, startFraction = start, endFraction = end)
+    }
+}
+
+internal fun resolveActiveKaraokeIndex(
+    segments: List<KaraokeSegment>,
+    progressFraction: Float
+): Int {
+    if (segments.isEmpty()) return -1
+    if (!progressFraction.isFinite()) return 0
+    val p = progressFraction.coerceIn(0f, 1f)
+    val idx = segments.indexOfFirst { p <= it.endFraction }
+    return if (idx >= 0) idx else segments.lastIndex
+}
+
+private fun formatKaraokeTime(ms: Long): String {
+    val totalSec = (ms.coerceAtLeast(0L) / 1000L).toInt()
+    val m = totalSec / 60
+    val s = totalSec % 60
+    return "$m:${s.toString().padStart(2, '0')}"
 }
 
 internal fun resolveInitialVoiceMemoTranscriptState(
@@ -228,6 +300,47 @@ fun VoiceMemoTranscriptSheet(
                     }
                 }
                 is VoiceMemoTranscriptState.Ready -> {
+                    val playbackSnap by VoiceMemoPlaybackRegistry.snapshot.collectAsState()
+                    val isSyncedActive = playbackSnap.activeKey == cacheKey && playbackSnap.durationMs > 0L
+                    val effectiveDurationMs = if (isSyncedActive) playbackSnap.durationMs else (target.durationMs ?: 0L)
+                    val progressFraction = if (isSyncedActive && effectiveDurationMs > 0L) {
+                        (playbackSnap.positionMs.toFloat() / effectiveDurationMs.toFloat()).coerceIn(0f, 1f)
+                    } else 0f
+                    val karaokeSegments = remember(st.text) { segmentTranscriptForKaraoke(st.text) }
+                    val activeSegmentIdx = remember(karaokeSegments, progressFraction, isSyncedActive) {
+                        if (isSyncedActive) resolveActiveKaraokeIndex(karaokeSegments, progressFraction) else -1
+                    }
+
+                    if (isSyncedActive) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(RokBotRadius.pill),
+                                color = colors.blueAccent.copy(alpha = 0.14f)
+                            ) {
+                                Text(
+                                    text = if (playbackSnap.isPlaying) tr("实时高亮中 · 点击词句跳转", "Live sync · Tap word to seek")
+                                    else tr("已暂停 · 点击词句跳转", "Paused · Tap word to seek"),
+                                    color = colors.blueAccent,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                )
+                            }
+                            Spacer(Modifier.weight(1f))
+                            Text(
+                                text = "${formatKaraokeTime(playbackSnap.positionMs)} / ${formatKaraokeTime(effectiveDurationMs)}",
+                                color = colors.textMuted,
+                                fontSize = 11.5.sp
+                            )
+                        }
+                    }
+
                     val blocks = remember(st.text) { RokBotMarkdownParser.parseBlocks(st.text) }
                     Column(
                         modifier = Modifier
@@ -236,12 +349,53 @@ fun VoiceMemoTranscriptSheet(
                             .verticalScroll(rememberScrollState())
                             .padding(top = 4.dp, bottom = 12.dp)
                     ) {
-                        SelectionContainer {
-                            RokBotMarkdownBlocks(
-                                blocks = blocks,
-                                textColor = colors.textPrimary,
-                                isStreaming = false
-                            )
+                        if (isSyncedActive && karaokeSegments.isNotEmpty()) {
+                            @OptIn(ExperimentalLayoutApi::class)
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                karaokeSegments.forEachIndexed { idx, seg ->
+                                    val isCurrent = idx == activeSegmentIdx
+                                    val isSpoken = idx < activeSegmentIdx
+                                    Surface(
+                                        shape = RoundedCornerShape(6.dp),
+                                        color = when {
+                                            isCurrent -> colors.blueAccent.copy(alpha = 0.22f)
+                                            else -> androidx.compose.ui.graphics.Color.Transparent
+                                        },
+                                        border = if (isCurrent) BorderStroke(RokBotSize.border, colors.blueAccent.copy(alpha = 0.45f)) else null,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .clickable {
+                                                RokBotHaptics.tick(view)
+                                                val targetMs = (seg.midpointFraction * effectiveDurationMs).toLong()
+                                                VoiceMemoPlaybackRegistry.seekTo(cacheKey, targetMs)
+                                            }
+                                    ) {
+                                        Text(
+                                            text = seg.text,
+                                            color = when {
+                                                isCurrent -> colors.blueAccent
+                                                isSpoken -> colors.textPrimary
+                                                else -> colors.textSecondary
+                                            },
+                                            fontSize = 15.5.sp,
+                                            fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
+                                            modifier = Modifier.padding(horizontal = 3.dp, vertical = 1.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        } else {
+                            SelectionContainer {
+                                RokBotMarkdownBlocks(
+                                    blocks = blocks,
+                                    textColor = colors.textPrimary,
+                                    isStreaming = false
+                                )
+                            }
                         }
                     }
                     Spacer(Modifier.height(8.dp))

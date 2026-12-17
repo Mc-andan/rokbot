@@ -1221,12 +1221,70 @@ enum VoiceMemoTranscriptState: Equatable {
     case gone
 }
 
+@MainActor
+@Observable
+final class VoiceMemoLivePlaybackState {
+    var currentTime: Double = 0
+    var duration: Double = 0
+    var isPlaying: Bool = false
+    var seekHandler: ((Double) -> Void)?
+    var togglePlayHandler: (() -> Void)?
+
+    var progress: Double {
+        guard duration > 0 else { return 0 }
+        return min(1.0, max(0.0, currentTime / duration))
+    }
+}
+
+private struct KaraokeFlowLayout: Layout {
+    var horizontalSpacing: CGFloat = 4
+    var verticalSpacing: CGFloat = 6
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let maxWidth = proposal.width ?? .infinity
+        var x: CGFloat = 0
+        var y: CGFloat = 0
+        var rowHeight: CGFloat = 0
+
+        for subview in subviews {
+            let size = subview.sizeThatFits(.unspecified)
+            if x > 0 && x + size.width > maxWidth {
+                x = 0
+                y += rowHeight + verticalSpacing
+                rowHeight = 0
+            }
+            x += size.width + horizontalSpacing
+            rowHeight = max(rowHeight, size.height)
+        }
+        return CGSize(width: maxWidth.isFinite ? maxWidth : x, height: y + rowHeight)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var x = bounds.minX
+        var y = bounds.minY
+        var rowHeight: CGFloat = 0
+
+        for subview in subviews {
+            let size = subview.sizeThatFits(.unspecified)
+            if x > bounds.minX && x + size.width > bounds.maxX {
+                x = bounds.minX
+                y += rowHeight + verticalSpacing
+                rowHeight = 0
+            }
+            subview.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(size))
+            x += size.width + horizontalSpacing
+            rowHeight = max(rowHeight, size.height)
+        }
+    }
+}
+
 struct VoiceMemoTranscriptSheet: View {
     let att: AttachmentRef?
     let agentId: String
     let http: RokBotHTTPClient
     var initialTranscript: String? = nil
     var durationSeconds: Double? = nil
+    var playback: VoiceMemoLivePlaybackState? = nil
     var onTranscriptResolved: ((String) -> Void)? = nil
 
     @Environment(\.dismiss) private var dismiss
@@ -1266,18 +1324,87 @@ struct VoiceMemoTranscriptSheet: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
 
                 case .ready(let text):
+                    let segments = KaraokeTranscriptSegmenter.segment(text)
+                    let activeIndex = KaraokeTranscriptSegmenter.activeSegmentIndex(
+                        in: segments,
+                        progress: playback?.progress ?? 0
+                    )
                     VStack(spacing: 0) {
+                        if let playback {
+                            HStack(spacing: 12) {
+                                Button {
+                                    RokBotHaptics.tick()
+                                    playback.togglePlayHandler?()
+                                } label: {
+                                    Image(systemName: playback.isPlaying ? "pause.circle.fill" : "play.circle.fill")
+                                        .font(.system(size: 28))
+                                        .foregroundStyle(p.accent)
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel(playback.isPlaying ? L10n.t("暂停", "Pause") : L10n.t("播放", "Play"))
+
+                                VStack(alignment: .leading, spacing: 4) {
+                                    ProgressView(value: playback.progress)
+                                        .tint(p.accent)
+                                    HStack {
+                                        Text(Self.formatClock(playback.currentTime))
+                                        Spacer()
+                                        Text(Self.formatClock(max(playback.duration, durationSeconds ?? 0)))
+                                    }
+                                    .font(.system(size: 11, design: .monospaced))
+                                    .foregroundStyle(p.textMuted)
+                                }
+                            }
+                            .padding(.horizontal, 18)
+                            .padding(.vertical, 10)
+                            .background(p.bgSurface2.opacity(0.65))
+
+                            Divider()
+                                .overlay(p.borderSubtle)
+                        }
+
                         ScrollView {
-                            MarkdownRenderer(
-                                text: text,
-                                textColor: p.textPrimary,
-                                accentColor: p.accent,
-                                surfaceColor: p.bgCard,
-                                borderColor: p.border
-                            )
-                            .textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(18)
+                            if !segments.isEmpty {
+                                KaraokeFlowLayout(horizontalSpacing: 3, verticalSpacing: 6) {
+                                    ForEach(segments) { seg in
+                                        let isActive = activeIndex == seg.id
+                                        let isSpoken = activeIndex.map { seg.id < $0 } ?? false
+                                        Button {
+                                            RokBotHaptics.tick()
+                                            playback?.seekHandler?(seg.startRatio)
+                                        } label: {
+                                            Text(seg.text)
+                                                .font(.system(size: 17, weight: isActive ? .semibold : .regular))
+                                                .foregroundStyle(
+                                                    isActive
+                                                        ? p.accentText
+                                                        : (isSpoken ? p.textPrimary : (playback != nil ? p.textSecondary : p.textPrimary))
+                                                )
+                                                .padding(.horizontal, isActive ? 5 : 1)
+                                                .padding(.vertical, 2)
+                                                .background(
+                                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                                        .fill(isActive ? p.accent : Color.clear)
+                                                )
+                                        }
+                                        .buttonStyle(.plain)
+                                        .disabled(playback?.seekHandler == nil)
+                                    }
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(18)
+                            } else {
+                                MarkdownRenderer(
+                                    text: text,
+                                    textColor: p.textPrimary,
+                                    accentColor: p.accent,
+                                    surfaceColor: p.bgCard,
+                                    borderColor: p.border
+                                )
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(18)
+                            }
                         }
                         Divider()
                             .overlay(p.borderSubtle)
@@ -1374,6 +1501,11 @@ struct VoiceMemoTranscriptSheet: View {
                 await loadTranscript()
             }
         }
+    }
+
+    private static func formatClock(_ seconds: Double) -> String {
+        let total = max(0, Int(seconds.rounded()))
+        return String(format: "%d:%02d", total / 60, total % 60)
     }
 
     private var transcriptNavigationTitle: String {
@@ -1481,6 +1613,7 @@ struct VoiceMemoPellet: View {
     @State private var showTranscriptSheet = false
     @State private var cachedTranscript: String? = nil
     @State private var tempSynthURL: URL? = nil
+    @State private var livePlayback = VoiceMemoLivePlaybackState()
 
     private var resolvedPresetTranscript: String? {
         if let cached = cachedTranscript?.trimmingCharacters(in: .whitespacesAndNewlines), !cached.isEmpty {
@@ -1677,12 +1810,31 @@ struct VoiceMemoPellet: View {
                 http: http,
                 initialTranscript: resolvedPresetTranscript,
                 durationSeconds: duration,
+                playback: livePlayback,
                 onTranscriptResolved: { text in
                     cachedTranscript = text
                 }
             )
             .presentationDetents([.medium, .large])
             .presentationCornerRadius(RokBotRadius.sheet)
+        }
+        .onAppear {
+            livePlayback.duration = duration
+            livePlayback.seekHandler = { fraction in
+                Task { await seek(fraction: fraction) }
+            }
+            livePlayback.togglePlayHandler = {
+                Task { await togglePlayback() }
+            }
+        }
+        .onChange(of: currentTime) { _, newTime in
+            livePlayback.currentTime = newTime
+        }
+        .onChange(of: duration) { _, newDur in
+            livePlayback.duration = newDur
+        }
+        .onChange(of: isPlaying) { _, playing in
+            livePlayback.isPlaying = playing
         }
         .task(id: att?.path ?? att?.id ?? fallbackTranscript ?? "") {
             if duration <= 0, let ms = att?.durationMs, ms > 0 {

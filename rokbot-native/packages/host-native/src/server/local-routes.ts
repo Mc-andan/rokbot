@@ -2865,7 +2865,13 @@ export async function handleLocalRoute(
     return true;
   }
 
-  /* ---------------------- Agents PATCH, Model, Memory, Tool Permissions, Voice Nudge & Proactive ---------------------- */
+  /* ---------------------- Agents Bulk Read & PATCH, Model, Memory, Tool Permissions, Voice Nudge & Proactive ---------------------- */
+  if (pathname === '/local/agents/read-all' && method === 'POST') {
+    const resRpc = (await deps.rpc.dispatch('markAllAgentsRead', {}, auth, req)) as { ok: true; cleared: number };
+    sendJson(res, 200, resRpc);
+    return true;
+  }
+
   const agentSubMatch = /^\/local\/agents\/([^/]+)(\/model|\/memory|\/tool-permissions|\/voice-nudge|\/proactive(?:\/test)?)?$/.exec(pathname);
   if (agentSubMatch) {
     const agentId = decodeURIComponent(agentSubMatch[1]!);

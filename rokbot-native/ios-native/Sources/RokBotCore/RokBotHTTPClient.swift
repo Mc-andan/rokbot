@@ -160,6 +160,7 @@ public actor RokBotHTTPClient {
     }
 
     public func createAgent(name: String, title: String? = nil, description: String? = nil,
+                            instructions: String? = nil,
                             avatarShape: String? = nil, avatarColor: String? = nil,
                             avatarStyle: String? = nil) async throws -> AgentSummary {
         var payload: [String: JSONValue] = ["name": .string(name)]
@@ -168,11 +169,53 @@ public actor RokBotHTTPClient {
         if let avatarStyle, !avatarStyle.isEmpty { payload["avatarStyle"] = .string(avatarStyle) }
         if let title, !title.isEmpty { payload["title"] = .string(title) }
         if let description, !description.isEmpty { payload["description"] = .string(description) }
+        if let instructions, !instructions.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            payload["instructions"] = .string(instructions)
+        }
         let json = try await rpc("createAgent", args: .object(payload))
         guard let agent = AgentSummary(json: json["agent"] ?? json) else {
             throw RokBotError.invalidResponse("Missing agent in createAgent response")
         }
         return agent
+    }
+
+    public func listBotTemplates() async throws -> [BotPersonaTemplate] {
+        let json = try await getJSON("/local/templates")
+        let arr = json["templates"]?.array ?? json.array ?? []
+        return arr.compactMap(BotPersonaTemplate.init(json:))
+    }
+
+    public func createAgentFromTemplate(
+        templateId: String,
+        name: String? = nil,
+        title: String? = nil,
+        instructions: String? = nil,
+        avatarShape: String? = nil,
+        avatarColor: String? = nil,
+        avatarStyle: String? = nil
+    ) async throws -> AgentSummary {
+        var payload: [String: JSONValue] = ["templateId": .string(templateId)]
+        if let name, !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            payload["name"] = .string(name)
+        }
+        if let title, !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            payload["title"] = .string(title)
+        }
+        if let instructions, !instructions.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            payload["instructions"] = .string(instructions)
+        }
+        if let avatarShape, !avatarShape.isEmpty { payload["avatarShape"] = .string(avatarShape) }
+        if let avatarColor, !avatarColor.isEmpty { payload["avatarColor"] = .string(avatarColor) }
+        if let avatarStyle, !avatarStyle.isEmpty { payload["avatarStyle"] = .string(avatarStyle) }
+        let json = try await rpc("createAgentFromTemplate", args: .object(payload))
+        guard let agent = AgentSummary(json: json["agent"] ?? json) else {
+            throw RokBotError.invalidResponse("Missing agent in createAgentFromTemplate response")
+        }
+        return agent
+    }
+
+    public func markAllAgentsRead() async throws {
+        _ = try await sendJSON("POST", path: "/local/agents/read-all", body: .object([:]))
     }
 
     public func createGroup(name: String?, memberAgentIds: [String]) async throws -> AgentSummary {

@@ -256,6 +256,7 @@ interface RosterState {
   }) => Promise<AgentSummary>;
   createGroup: (body: { name?: string; memberAgentIds: string[] }) => Promise<AgentSummary>;
   deleteAgents: (ids: string[]) => Promise<void>;
+  markAllAgentsRead: () => Promise<void>;
 }
 
 let snapshotTimer: ReturnType<typeof setTimeout> | null = null;
@@ -494,6 +495,25 @@ export const useRosterStore = create<RosterState>((set, get) => ({
     await api.deleteAgents(ids);
     for (const id of ids) {
       get().removeAgent(id);
+    }
+  },
+
+  markAllAgentsRead: async () => {
+    const prev = get().agents;
+    const now = Date.now();
+    set({
+      agents: prev.map((a) =>
+        a.hasUnread || (a.unreadCount ?? 0) > 0
+          ? { ...a, hasUnread: false, unreadCount: 0, lastViewedAt: now }
+          : a,
+      ),
+    });
+    useSessionStore.getState().clearUnreadNotifications();
+    try {
+      await api.markAllAgentsRead();
+    } catch (err) {
+      set({ agents: prev });
+      throw err;
     }
   },
 }));

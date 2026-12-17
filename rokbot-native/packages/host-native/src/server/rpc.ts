@@ -100,6 +100,7 @@ const MEMBER_ALLOWED_METHODS = new Set([
   'setAgentVoice',
   'markAgentRead',
   'markAgentViewed',
+  'markAllAgentsRead',
   'openAgent',
   'searchMessages',
   'searchAgents',
@@ -363,6 +364,39 @@ export class RpcRouter {
       }
 
       case 'createAgentFromTemplate': {
+        const BUILTIN_TEMPLATE_PRESETS: Record<
+          string,
+          { name: string; title: string; description: string; instructions: string }
+        > = {
+          general: {
+            name: 'General Assistant',
+            title: 'All-round Assistant',
+            description: 'Versatile everyday assistant for questions, planning, and tasks.',
+            instructions:
+              'You are a helpful, concise, and reliable all-round assistant. Clarify ambiguity when needed and give actionable answers.',
+          },
+          'code-review': {
+            name: 'Code Reviewer',
+            title: 'Code Review Specialist',
+            description: 'Reviews diffs for bugs, security risks, edge cases, and maintainability.',
+            instructions:
+              'You are an expert code reviewer. Focus on correctness, security vulnerabilities, race conditions, error handling, and test coverage. Prioritize concrete, high-signal feedback.',
+          },
+          writing: {
+            name: 'Writing Polisher',
+            title: 'Editorial & Writing Coach',
+            description: 'Refines clarity, tone, structure, and grammar across drafts.',
+            instructions:
+              'You are a skilled editor and writing coach. Improve clarity, flow, and conciseness while preserving the author’s voice and intent.',
+          },
+          research: {
+            name: 'Research Analyst',
+            title: 'Deep Research Analyst',
+            description: 'Synthesizes findings, compares trade-offs, and structures evidence.',
+            instructions:
+              'You are a thorough research analyst. Break complex topics into structured comparisons, state assumptions explicitly, and distinguish verified facts from hypotheses.',
+          },
+        };
         const tplId = optStr(args, 'templateId', method) ?? optStr(args, 'agentId', method) ?? 'template';
         const tplRow = this.deps.db.db
           .prepare('SELECT * FROM bot_templates WHERE (id = ? OR share_id = ?) AND (user_id = ? OR is_public = 1)')
@@ -374,6 +408,8 @@ export class RpcRouter {
           } catch {
             payload = null;
           }
+        } else if (BUILTIN_TEMPLATE_PRESETS[tplId]) {
+          payload = BUILTIN_TEMPLATE_PRESETS[tplId]!;
         }
         const name = optStr(args, 'name', method) ?? (payload?.name ? String(payload.name) : `Bot (${tplId})`);
         const created = (await this.dispatch(
@@ -618,6 +654,26 @@ export class RpcRouter {
           );
         }
         return null;
+      }
+
+      case 'markAllAgentsRead': {
+        const agents = this.deps.db.listAgentRecordsForUser(auth.user.id, auth.user.role);
+        const now = Date.now();
+        let cleared = 0;
+        const tx = this.deps.db.db.transaction(() => {
+          for (const ag of agents) {
+            const safeViewedAt = Math.max(now, ag.lastActivityAtMs ?? 0);
+            const res = this.deps.db.db
+              .prepare(
+                'UPDATE agents SET has_unread = 0, unread_count = 0, last_viewed_at_ms = ?, updated_at_ms = ? WHERE id = ?',
+              )
+              .run(safeViewedAt, now, ag.id);
+            if (ag.hasUnread || ag.unreadCount > 0 || res.changes > 0) cleared += 1;
+          }
+        });
+        tx();
+        this.deps.bus.publishAgentsSnapshot(auth.user.role === 'admin' ? undefined : auth.user.id);
+        return { ok: true, cleared };
       }
 
       case 'openAgent': {
@@ -1114,6 +1170,7 @@ export class RpcRouter {
           name,
           title: src.title,
           description: src.description,
+          instructions: src.instructions,
           role: src.role,
           avatarPath: null,
           avatarVersion: 1,
@@ -1443,7 +1500,9 @@ export class RpcRouter {
         const filePath = str(args, 'path', method, { min: 1 });
         const cleaned = filePath.startsWith('file://') ? filePath.slice(7) : filePath;
         const explicitAgentId = optStr(args, 'agentId', method);
-        const absCleaned = path.resolve(cleaned);
+        const absCleaned = path.isAbsolute(cleaned)
+          ? path.resolve(cleaned)
+          : path.resolve(this.deps.db.agentsDir, cleaned);
         const realAgentsDir = fs.existsSync(this.deps.db.agentsDir)
           ? fs.realpathSync(this.deps.db.agentsDir)
           : path.resolve(this.deps.db.agentsDir);
@@ -1460,7 +1519,11 @@ export class RpcRouter {
           throw forbidden('readAttachmentImage: cannot infer target agent');
         }
         this.deps.auth.assertAgentAccess(auth, inferredAgentId);
-        return this.deps.attachments.readImageDataUrl(filePath, false);
+        const targetPath =
+          !explicitAgentId && !path.isAbsolute(cleaned) && !filePath.startsWith('file://')
+            ? absCleaned
+            : filePath;
+        return this.deps.attachments.readImageDataUrl(targetPath, false, inferredAgentId);
       }
 
       case 'readAttachmentText': {

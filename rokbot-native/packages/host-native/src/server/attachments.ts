@@ -302,11 +302,24 @@ export class AttachmentService {
     if (normalizedInput.split('/').includes('..')) {
       throw forbidden('path traversal forbidden');
     }
+    if (expectedAgentId !== undefined) {
+      if (
+        !expectedAgentId ||
+        expectedAgentId === '.' ||
+        expectedAgentId === '..' ||
+        expectedAgentId.includes('/') ||
+        expectedAgentId.includes('\\') ||
+        expectedAgentId.includes('..') ||
+        /[\x00-\x1f\x7f]/.test(expectedAgentId)
+      ) {
+        throw forbidden('invalid agentId');
+      }
+    }
     const baseRoot = expectedAgentId
       ? path.resolve(this.db.agentsDir, expectedAgentId)
       : path.resolve(this.db.agentsDir);
     const realBase = fs.existsSync(baseRoot) ? fs.realpathSync(baseRoot) : baseRoot;
-    const resolved = path.resolve(rawPath);
+    const resolved = path.isAbsolute(rawPath) ? path.resolve(rawPath) : path.resolve(baseRoot, rawPath);
     const inLogicalBase = resolved.startsWith(baseRoot + path.sep) || resolved === baseRoot;
     const inRealBase = resolved.startsWith(realBase + path.sep) || resolved === realBase;
     if (!inLogicalBase && !inRealBase) {
@@ -479,14 +492,14 @@ export class AttachmentService {
     return readImageDimensions(buf);
   }
 
-  readImageDataUrl(rawPath: string, enforceImageMime = false): {
+  readImageDataUrl(rawPath: string, enforceImageMime = false, expectedAgentId?: string): {
     dataUrl: string;
     width?: number;
     height?: number;
     scale: number;
   } {
     const cleaned = rawPath.startsWith('file://') ? rawPath.slice(7) : rawPath;
-    const resolved = this.resolveSafeAgentPath(cleaned);
+    const resolved = this.resolveSafeAgentPath(cleaned, expectedAgentId);
     if (!fs.existsSync(resolved)) throw notFound('image not found');
     const ext = path.extname(resolved).toLowerCase().replace(/^\./, '');
     const mime = IMAGE_MIME[ext];

@@ -391,6 +391,19 @@ public final class HomeViewModel {
         }
     }
 
+    public func markAllAgentsRead() async throws {
+        try await http.markAllAgentsRead()
+        let now = Date().timeIntervalSince1970 * 1000
+        for idx in agents.indices {
+            if agents[idx].hasUnread || agents[idx].unreadCount > 0 {
+                agents[idx].hasUnread = false
+                agents[idx].unreadCount = 0
+                agents[idx].lastViewedAt = now
+            }
+        }
+        rebuildGroups()
+    }
+
     public func toggleNotifications(_ agent: AgentSummary) async throws {
         let next = !agent.notifyOnUpdatesEnabled
         try await http.setAgentNotifyOnUpdates(id: agent.id, enabled: next)
@@ -416,11 +429,45 @@ public final class HomeViewModel {
     }
 
     public func createBot(name: String, title: String?, description: String?,
+                          instructions: String? = nil,
                           avatarShape: String? = nil, avatarColor: String? = nil,
                           avatarStyle: String? = nil) async throws -> AgentSummary {
         let created = try await http.createAgent(
             name: name, title: title, description: description,
+            instructions: instructions,
             avatarShape: avatarShape, avatarColor: avatarColor, avatarStyle: avatarStyle
+        )
+        upsertAgent(created)
+        return created
+    }
+
+    public func loadBotTemplates() async -> [BotPersonaTemplate] {
+        var merged = BotPersonaTemplate.builtInPresets
+        if let remote = try? await http.listBotTemplates() {
+            for item in remote where !merged.contains(where: { $0.id == item.id }) {
+                merged.append(item)
+            }
+        }
+        return merged
+    }
+
+    public func createBotFromTemplate(
+        templateId: String,
+        name: String?,
+        title: String? = nil,
+        instructions: String? = nil,
+        avatarShape: String? = nil,
+        avatarColor: String? = nil,
+        avatarStyle: String? = nil
+    ) async throws -> AgentSummary {
+        let created = try await http.createAgentFromTemplate(
+            templateId: templateId,
+            name: name,
+            title: title,
+            instructions: instructions,
+            avatarShape: avatarShape,
+            avatarColor: avatarColor,
+            avatarStyle: avatarStyle
         )
         upsertAgent(created)
         return created

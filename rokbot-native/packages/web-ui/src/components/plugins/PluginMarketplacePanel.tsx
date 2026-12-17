@@ -66,6 +66,7 @@ export const PluginMarketplacePanel: React.FC = () => {
   const [oauthAccounts, setOauthAccounts] = useState<ConnectorAccount[]>([]);
   const [configOpenId, setConfigOpenId] = useState<string | null>(null);
   const [configDraft, setConfigDraft] = useState<Record<string, unknown>>({});
+  const [configErrors, setConfigErrors] = useState<Record<string, string>>({});
   const [busyId, setBusyId] = useState<string | null>(null);
   const [busyAction, setBusyAction] = useState<'install' | 'connect' | 'disconnect' | 'uninstall' | 'toggle' | 'config' | null>(null);
   const [uninstallTarget, setUninstallTarget] = useState<{ id: string; title: string } | null>(null);
@@ -301,7 +302,48 @@ export const PluginMarketplacePanel: React.FC = () => {
     }
   };
 
+  const validatePluginConfig = (
+    schema: NonNullable<MarketplacePluginItem['configSchema']>,
+    draft: Record<string, unknown>,
+  ): Record<string, string> => {
+    const errors: Record<string, string> = {};
+    for (const field of schema) {
+      const fExt = field as typeof field & { required?: boolean };
+      const rawVal = draft[field.key] ?? field.defaultValue ?? '';
+      const strVal = typeof rawVal === 'string' ? rawVal.trim() : String(rawVal ?? '').trim();
+      if (fExt.required && !strVal) {
+        errors[field.key] = bi('此项为必填', 'This field is required', lang);
+        continue;
+      }
+      const keyLower = field.key.toLowerCase();
+      if (
+        field.type === 'string' &&
+        strVal &&
+        (keyLower.includes('url') || keyLower.includes('endpoint'))
+      ) {
+        try {
+          const parsed = new URL(strVal);
+          if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+            errors[field.key] = bi('请输入有效的 HTTP/HTTPS 地址', 'Enter a valid http:// or https:// URL', lang);
+          }
+        } catch {
+          errors[field.key] = bi('请输入有效的 HTTP/HTTPS 地址', 'Enter a valid http:// or https:// URL', lang);
+        }
+      }
+    }
+    return errors;
+  };
+
   const handleSaveConfig = async (pluginId: string) => {
+    const targetPlugin = marketItems.find((m) => m.id === pluginId);
+    const schema = targetPlugin?.configSchema ?? [];
+    const errors = validatePluginConfig(schema, configDraft);
+    if (Object.keys(errors).length > 0) {
+      setConfigErrors(errors);
+      pushDedupedToast(bi('请先修正配置项错误', 'Please fix validation errors', lang), 'warning');
+      return;
+    }
+    setConfigErrors({});
     if (inFlightRef.current.has(pluginId)) return;
     inFlightRef.current.add(pluginId);
     setBusyId(pluginId);
@@ -869,8 +911,10 @@ export const PluginMarketplacePanel: React.FC = () => {
                             onClick={() => {
                               if (isConfigOpen) {
                                 setConfigOpenId(null);
+                                setConfigErrors({});
                               } else {
                                 setConfigDraft({ ...currentConfig });
+                                setConfigErrors({});
                                 setConfigOpenId(item.id);
                               }
                             }}
@@ -911,8 +955,11 @@ export const PluginMarketplacePanel: React.FC = () => {
                     data-testid={`plugin-config-panel-${item.id}`}
                     className="pt-2.5 border-t border-[var(--rok-border-subtle)] space-y-2.5"
                   >
-                    {schema.map((field) => (
-                      <div key={field.key} className="flex items-center justify-between gap-3 text-xs">
+                    {schema.map((field) => {
+                      const errMsg = configErrors[field.key];
+                      return (
+                      <div key={field.key} className="space-y-1">
+                      <div className="flex items-center justify-between gap-3 text-xs">
                         <span className="font-medium text-[var(--rok-text-secondary)]">
                           {labelOf(field.label, lang)}
                         </span>
@@ -927,9 +974,15 @@ export const PluginMarketplacePanel: React.FC = () => {
                         ) : field.type === 'select' ? (
                           <select
                             value={String(configDraft[field.key] ?? field.defaultValue ?? '')}
-                            onChange={(e) =>
-                              setConfigDraft((prev) => ({ ...prev, [field.key]: e.target.value }))
-                            }
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              setConfigDraft((prev) => ({ ...prev, [field.key]: val }));
+                              setConfigErrors((prev) => {
+                                const next = { ...prev };
+                                delete next[field.key];
+                                return next;
+                              });
+                            }}
                             className="h-8 px-2.5 rounded-lg bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] text-xs outline-none"
                           >
                             {(field.options ?? []).map((opt) => (
@@ -941,32 +994,78 @@ export const PluginMarketplacePanel: React.FC = () => {
                         ) : (
                           <input
                             type="text"
+                            data-testid={`plugin-config-input-${item.id}-${field.key}`}
                             value={String(configDraft[field.key] ?? field.defaultValue ?? '')}
-                            onChange={(e) =>
-                              setConfigDraft((prev) => ({ ...prev, [field.key]: e.target.value }))
-                            }
-                            className="w-44 h-8 px-2.5 rounded-lg bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] text-xs outline-none"
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              setConfigDraft((prev) => ({ ...prev, [field.key]: val }));
+                              setConfigErrors((prev) => {
+                                const next = { ...prev };
+                                delete next[field.key];
+                                return next;
+                              });
+                            }}
+                            className={`w-44 h-8 px-2.5 rounded-lg bg-[var(--rok-bg-card)] border text-xs outline-none ${
+                              errMsg
+                                ? 'border-[var(--rok-danger)]'
+                                : 'border-[var(--rok-border-subtle)]'
+                            }`}
                           />
                         )}
                       </div>
-                    ))}
-                    <div className="flex justify-end gap-2">
+                      {errMsg && (
+                        <div
+                          data-testid={`plugin-config-error-${item.id}-${field.key}`}
+                          className="text-[11px] text-[var(--rok-danger)] text-right"
+                        >
+                          {errMsg}
+                        </div>
+                      )}
+                      </div>
+                      );
+                    })}
+                    <div className="flex items-center justify-between gap-2">
                       <button
                         type="button"
-                        onClick={() => setConfigOpenId(null)}
-                        className="h-7 px-3 rounded-full bg-[var(--rok-bg-card)] text-xs cursor-pointer"
+                        data-testid={`plugin-config-reset-${item.id}`}
+                        onClick={() => {
+                          const defaults: Record<string, unknown> = {};
+                          for (const field of schema) {
+                            defaults[field.key] =
+                              field.defaultValue !== undefined
+                                ? field.defaultValue
+                                : field.type === 'boolean'
+                                  ? false
+                                  : '';
+                          }
+                          setConfigDraft(defaults);
+                          setConfigErrors({});
+                        }}
+                        className="h-7 px-3 rounded-full bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-secondary)] text-xs cursor-pointer hover:text-[var(--rok-text-primary)]"
                       >
-                        {bi('取消', 'Cancel', lang)}
+                        {bi('恢复默认', 'Reset defaults', lang)}
                       </button>
-                      <button
-                        type="button"
-                        data-testid={`plugin-config-save-${item.id}`}
-                        disabled={busyId === item.id}
-                        onClick={() => void handleSaveConfig(item.id)}
-                        className="h-7 px-3.5 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-xs font-semibold cursor-pointer"
-                      >
-                        {bi('保存并生效', 'Apply', lang)}
-                      </button>
+                      <div className="flex justify-end gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setConfigOpenId(null);
+                            setConfigErrors({});
+                          }}
+                          className="h-7 px-3 rounded-full bg-[var(--rok-bg-card)] text-xs cursor-pointer"
+                        >
+                          {bi('取消', 'Cancel', lang)}
+                        </button>
+                        <button
+                          type="button"
+                          data-testid={`plugin-config-save-${item.id}`}
+                          disabled={busyId === item.id}
+                          onClick={() => void handleSaveConfig(item.id)}
+                          className="h-7 px-3.5 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-xs font-semibold cursor-pointer"
+                        >
+                          {bi('保存并生效', 'Apply', lang)}
+                        </button>
+                      </div>
                     </div>
                   </div>
                 )}

@@ -680,6 +680,22 @@ export class RokBotApi {
     return this.transport.rpc('markAgentRead', { id });
   }
 
+  async markAllAgentsRead(): Promise<{ ok?: boolean; cleared?: number }> {
+    const r = await this.transport.request<{ ok?: boolean; cleared?: number }>({
+      method: 'POST',
+      path: '/local/agents/read-all',
+      body: {},
+    });
+    return r.data ?? { ok: true };
+  }
+
+  createAgentFromTemplate(body: {
+    templateId: string;
+    name?: string;
+  }): Promise<{ agent: AgentSummary }> {
+    return this.transport.rpc('createAgentFromTemplate', body);
+  }
+
   markAgentViewed(id: string): Promise<null> {
     return this.transport.rpc('markAgentViewed', { id });
   }
@@ -948,8 +964,11 @@ export class RokBotApi {
     return this.transport.rpc('uploadAttachment', body, { timeoutMs: 60_000 });
   }
 
-  readAttachmentImage(path: string): Promise<{ dataUrl: string }> {
-    return this.transport.rpc('readAttachmentImage', { path });
+  readAttachmentImage(path: string, agentId?: string): Promise<{ dataUrl: string }> {
+    return this.transport.rpc('readAttachmentImage', {
+      path,
+      ...(agentId ? { agentId } : {}),
+    });
   }
 
   readAttachmentChunk(

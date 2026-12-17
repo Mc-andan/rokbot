@@ -1246,8 +1246,19 @@ public class ComputerViewerActivity extends Activity {
                 mKeyboardBtn.setVisibility(View.GONE);
             } else {
                 mWatchTakeControlBtn.setVisibility(View.GONE);
-                // Keep Trackpad toggle, Recenter & Reset Zoom cleanly in [⋯] overflow menu (matching upstream DesktopActionBar)
-                mPointerModeBtn.setVisibility(View.GONE);
+                // Surface Trackpad / Direct toggle chip directly on the control bar synced with mPointerMode
+                mPointerModeBtn.setVisibility(View.VISIBLE);
+                boolean isTrackpad = "trackpad".equals(mPointerMode);
+                mPointerModeBtn.setText(isTrackpad
+                        ? Localize.t(this, "触控板", "Trackpad")
+                        : Localize.t(this, "直触", "Direct"));
+                mPointerModeBtn.setTextColor(isTrackpad ? COLOR_PILL_ACTIVE_TEXT : COLOR_TEXT_PRIMARY);
+                mPointerModeBtn.setBackground(roundRect(
+                        isTrackpad ? COLOR_PILL_ACTIVE_FILL : COLOR_PILL_FILL,
+                        dp(19),
+                        isTrackpad ? COLOR_PILL_ACTIVE_FILL : COLOR_PILL_STROKE,
+                        Math.max(1, dp(0.75f))
+                ));
                 mCopyBtn.setVisibility(View.GONE);
                 mPasteBtn.setVisibility(View.GONE);
                 mClipboardBtn.setVisibility(View.VISIBLE);

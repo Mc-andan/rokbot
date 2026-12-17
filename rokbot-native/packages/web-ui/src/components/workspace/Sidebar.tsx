@@ -7,9 +7,11 @@ import {
   BellOff,
   Bot,
   Check,
+  CheckCheck,
   CheckSquare,
   ChevronDown,
   ChevronRight,
+  Copy,
   ExternalLink,
   Eye,
   EyeOff,
@@ -190,6 +192,8 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
   const listArrangement = useRosterStore((s) => s.listArrangement);
   const setListArrangement = useRosterStore((s) => s.setListArrangement);
   const toggleListArrangement = useRosterStore((s) => s.toggleListArrangement);
+  const markAllAgentsRead = useRosterStore((s) => s.markAllAgentsRead);
+  const upsertAgent = useRosterStore((s) => s.upsertAgent);
   const selectAgent = useRosterStore((s) => s.selectAgent);
   const toggleSection = useRosterStore((s) => s.toggleSection);
   const toggleCustomSection = useRosterStore((s) => s.toggleCustomSection);
@@ -267,6 +271,12 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
   const mainAgentId = hostSettings.mainAgentId ?? null;
   const hiddenAgents = useMemo(() => agents.filter((a) => a.isHiddenFromSidebar), [agents]);
   const visibleAgents = useMemo(() => agents.filter((a) => !a.isHiddenFromSidebar), [agents]);
+  const unreadBotCount = useMemo(
+    () =>
+      agents.filter((a) => !a.isHiddenFromSidebar && (a.hasUnread || (a.unreadCount ?? 0) > 0))
+        .length,
+    [agents],
+  );
   const [framelessMacState, setFramelessMacState] = useState<boolean>(() => isMacDesktopFrameless());
   useEffect(() => {
     const bridge = getDesktopBridge();
@@ -1069,6 +1079,27 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
         </div>
 
         <div className="flex items-center gap-0.5">
+        {unreadBotCount > 0 && (
+          <button
+            type="button"
+            data-testid="sidebar-mark-all-read"
+            onClick={() =>
+              void markAllAgentsRead()
+                .then(() =>
+                  pushToast(bi('已全部标为已读', 'Marked all read', lang), 'success'),
+                )
+                .catch((err) =>
+                  pushToast(err instanceof Error ? err.message : 'Failed', 'danger'),
+                )
+            }
+            aria-label={bi('全部已读', 'Mark all read', lang)}
+            title={bi('全部已读', 'Mark all read', lang)}
+            className="rok-titlebar-no-drag h-7 px-2 rounded-full bg-[var(--rok-blue-accent)]/12 hover:bg-[var(--rok-blue-accent)]/20 text-[var(--rok-blue-accent)] flex items-center gap-1 text-[11px] font-semibold transition cursor-pointer"
+          >
+            <CheckCheck className="w-3.5 h-3.5 shrink-0" />
+            <span className="hidden sm:inline">{bi('全部已读', 'Mark all read', lang)}</span>
+          </button>
+        )}
         <button
           type="button"
           data-testid="sidebar-notifications-btn"
@@ -2159,6 +2190,36 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
                   : bi('设为主要 Bot', 'Set as Main Bot', lang)}
               </span>
             </button>
+            {!menuAgent.agent.isGroup && (
+              <button
+                type="button"
+                data-testid="sidebar-menu-duplicate"
+                onClick={() => {
+                  const target = menuAgent.agent;
+                  void api
+                    .duplicateAgent(target.id)
+                    .then(async (res) => {
+                      if (res?.agent) {
+                        upsertAgent(res.agent);
+                        selectAgent(res.agent.id);
+                      }
+                      await loadAgents();
+                      pushToast(
+                        bi(`已复制 ${target.name}`, `Duplicated ${target.name}`, lang),
+                        'success',
+                      );
+                    })
+                    .catch((err) =>
+                      pushToast(err instanceof Error ? err.message : 'Duplicate failed', 'danger'),
+                    );
+                  closeContextMenu();
+                }}
+                className="w-full px-3.5 py-2 flex items-center gap-2.5 hover:bg-[var(--rok-bg-surface-2)] text-left"
+              >
+                <Copy className="w-4 h-4" />
+                <span>{bi('复制 Bot', 'Duplicate Bot', lang)}</span>
+              </button>
+            )}
             <button
               type="button"
               data-testid="sidebar-menu-popout"

@@ -285,8 +285,13 @@ export function createSkillReviewProposal(
     );
   const row = deps.db.db.prepare('SELECT * FROM skill_reviews WHERE id = ?').get(id) as Record<string, unknown>;
   const review = mapSkillReviewRow(row);
-  deps.bus.publish('skills-review', { agentId: params.agentId, reviewId: id, status: 'pending' }, { agentId: params.agentId });
-  const ownerUserId = deps.db.getAgentRecord(params.agentId)?.ownerUserId;
+  const ag = deps.db.getAgentRecord(params.agentId);
+  const ownerUserId = ag?.ownerUserId;
+  deps.bus.publish(
+    'skills-review',
+    { agentId: params.agentId, reviewId: id, status: 'pending' },
+    { ownerUserId, agentId: params.agentId },
+  );
   if (ownerUserId) {
     const actItem = deps.db.createActivityItem({
       userId: ownerUserId,
@@ -352,7 +357,23 @@ export function applySkillReviewDecision(
     .prepare('UPDATE skill_reviews SET status = ?, skill_id = COALESCE(?, skill_id), resolved_at_ms = ? WHERE id = ?')
     .run(decision, skillId, now, reviewId);
   const updated = deps.db.db.prepare('SELECT * FROM skill_reviews WHERE id = ?').get(reviewId) as Record<string, unknown>;
-  deps.bus.publish('skills-review', { agentId, reviewId, status: decision, skillId }, { agentId });
+  const ag = deps.db.getAgentRecord(agentId);
+  const ownerUserId = ag?.ownerUserId ?? userId;
+  deps.bus.publish('skills-review', { agentId, reviewId, status: decision, skillId }, { ownerUserId, agentId });
+  if (ownerUserId) {
+    const inboxItems = deps.db.listActivityInbox(ownerUserId, { agentId, limit: 200 });
+    for (const item of inboxItems) {
+      if (item.status !== 'resolved' && item.payload?.reviewId === reviewId) {
+        if (deps.db.resolveActivityItem(ownerUserId, item.id, decision)) {
+          deps.bus.publish(
+            'activity-inbox',
+            { action: 'updated', itemId: item.id, agentId },
+            { ownerUserId, agentId },
+          );
+        }
+      }
+    }
+  }
   return mapSkillReviewRow(updated);
 }
 

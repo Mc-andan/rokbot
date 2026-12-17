@@ -59,18 +59,23 @@ struct HomeView: View {
             VStack(spacing: 0) {
                 topBar(home: home, palette: p)
 
-                // Unread / Needs attention filter bar (shown only when filtered or urgent attention alerts exist)
-                if !visibleAgents.isEmpty && (home.unreadFilter != .all || attentionBadgeCount > 0) {
+                // Unread / Needs attention filter bar (visible whenever unread/attention alerts exist or filter is active)
+                if !visibleAgents.isEmpty && (home.unreadFilter != .all || unreadBadgeCount > 0 || attentionBadgeCount > 0) {
                     UnreadFilterBar(
                         activeFilter: home.unreadFilter,
                         unreadCount: unreadBadgeCount,
-                        attentionCount: attentionBadgeCount
-                    ) { next in
-                        RokBotHaptics.tick()
-                        withAnimation(.easeInOut(duration: RokBotMotion.durFast)) {
-                            home.setUnreadFilter(next)
+                        attentionCount: attentionBadgeCount,
+                        onSelect: { next in
+                            RokBotHaptics.tick()
+                            withAnimation(.easeInOut(duration: RokBotMotion.durFast)) {
+                                home.setUnreadFilter(next)
+                            }
+                        },
+                        onMarkAllRead: {
+                            RokBotHaptics.confirm()
+                            Task { try? await home.markAllAgentsRead() }
                         }
-                    }
+                    )
                 }
 
                 // Status Banners (UX_SPEC §3.5)
@@ -1020,6 +1025,7 @@ private struct UnreadFilterBar: View {
     let unreadCount: Int
     let attentionCount: Int
     let onSelect: (HomeUnreadFilter) -> Void
+    var onMarkAllRead: (() -> Void)? = nil
 
     @Environment(\.colorScheme) private var scheme
 
@@ -1054,6 +1060,23 @@ private struct UnreadFilterBar: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
+                }
+
+                if unreadCount > 0, let onMarkAllRead {
+                    Button(action: onMarkAllRead) {
+                        HStack(spacing: 4) {
+                            Image(systemName: "checkmark.circle")
+                                .font(.system(size: 12, weight: .semibold))
+                            Text(L10n.t("全部已读", "Mark all read"))
+                                .font(.system(size: 12.5, weight: .semibold))
+                        }
+                        .foregroundStyle(p.blueAccent)
+                        .padding(.horizontal, 11)
+                        .frame(height: 30)
+                        .background(p.blueAccent.opacity(0.12))
+                        .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
                 }
             }
             .padding(.horizontal, 16)
@@ -2773,6 +2796,10 @@ private struct CreateBotSheet: View {
     @State private var name = ""
     @State private var shape: BotAvatarShapeKind = .blob
     @State private var colorId = "blue"
+    @State private var instructions = ""
+    @State private var selectedTemplate: BotPersonaTemplate?
+    @State private var templates: [BotPersonaTemplate] = BotPersonaTemplate.builtInPresets
+    @State private var showInstructionsField = false
     @State private var keyboardProgress: CGFloat = 0
     @State private var error: String?
     @State private var isCreating = false
@@ -2859,6 +2886,91 @@ private struct CreateBotSheet: View {
                             .fill(nameFocused ? p.textPrimary : p.border)
                             .frame(width: 220, height: nameFocused ? 1.5 : 1.0)
                             .animation(.easeInOut(duration: 0.18), value: nameFocused)
+                    }
+
+                    // Block 2.5: Persona Template chips + optional instructions field
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack {
+                            Text(L10n.t("角色模板", "Persona Templates"))
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(p.textMuted)
+                            Spacer()
+                            Button {
+                                RokBotHaptics.tick()
+                                withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) {
+                                    showInstructionsField.toggle()
+                                }
+                            } label: {
+                                Text(showInstructionsField
+                                     ? L10n.t("收起指令", "Hide instructions")
+                                     : L10n.t("自定义指令", "Instructions"))
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                    .foregroundStyle(p.blueAccent)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        .padding(.horizontal, 2)
+
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                ForEach(templates) { tpl in
+                                    let isSelected = selectedTemplate?.id == tpl.id
+                                    Button {
+                                        RokBotHaptics.tick()
+                                        withAnimation(.spring(response: 0.26, dampingFraction: 0.82)) {
+                                            if isSelected {
+                                                selectedTemplate = nil
+                                            } else {
+                                                selectedTemplate = tpl
+                                                if trimmedName.isEmpty {
+                                                    name = tpl.name
+                                                }
+                                                instructions = tpl.instructions
+                                                showInstructionsField = true
+                                            }
+                                        }
+                                    } label: {
+                                        HStack(spacing: 5) {
+                                            if !tpl.isBuiltIn {
+                                                Image(systemName: "bookmark.fill")
+                                                    .font(.system(size: 10))
+                                            }
+                                            Text(tpl.name)
+                                                .font(.system(size: 12.5, weight: isSelected ? .semibold : .medium))
+                                        }
+                                        .foregroundStyle(isSelected ? p.accentText : p.textPrimary)
+                                        .padding(.horizontal, 12)
+                                        .frame(height: 32)
+                                        .background(isSelected ? p.accent : p.bgSurface2)
+                                        .clipShape(Capsule())
+                                        .overlay(
+                                            Capsule().stroke(isSelected ? Color.clear : p.borderSubtle, lineWidth: 0.75)
+                                        )
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                            .padding(.vertical, 2)
+                        }
+
+                        if showInstructionsField {
+                            TextField(
+                                L10n.t("系统指令 / 角色设定（可选）", "System instructions (optional)"),
+                                text: $instructions,
+                                axis: .vertical
+                            )
+                            .lineLimit(2...4)
+                            .font(.system(size: 13.5))
+                            .foregroundStyle(p.textPrimary)
+                            .padding(10)
+                            .background(p.bgCard)
+                            .clipShape(RoundedRectangle(cornerRadius: RokBotRadius.input, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: RokBotRadius.input, style: .continuous)
+                                    .stroke(p.borderSubtle, lineWidth: 0.8)
+                            )
+                            .transition(.opacity.combined(with: .move(edge: .top)))
+                        }
                     }
 
                     // Block 3: CharacterPicker (13 shapes 5/row + 2x6 spectrum GROK_BOT_COLORS)
@@ -2993,6 +3105,9 @@ private struct CreateBotSheet: View {
                 keyboardProgress = 0
             }
         }
+        .task {
+            templates = await home.loadBotTemplates()
+        }
     }
 
     private func create() async {
@@ -3000,15 +3115,30 @@ private struct CreateBotSheet: View {
         isCreating = true
         error = nil
         defer { isCreating = false }
+        let trimmedInst = instructions.trimmingCharacters(in: .whitespacesAndNewlines)
         do {
-            let bot = try await home.createBot(
-                name: trimmedName,
-                title: nil,
-                description: nil,
-                avatarShape: shape.rawValue,
-                avatarColor: colorId,
-                avatarStyle: BotAvatarStyle.orb.rawValue
-            )
+            let bot: AgentSummary
+            if let tpl = selectedTemplate, !tpl.isBuiltIn {
+                bot = try await home.createBotFromTemplate(
+                    templateId: tpl.id,
+                    name: trimmedName,
+                    title: tpl.title.isEmpty ? nil : tpl.title,
+                    instructions: trimmedInst.isEmpty ? nil : trimmedInst,
+                    avatarShape: shape.rawValue,
+                    avatarColor: colorId,
+                    avatarStyle: BotAvatarStyle.orb.rawValue
+                )
+            } else {
+                bot = try await home.createBot(
+                    name: trimmedName,
+                    title: selectedTemplate?.title.isEmpty == false ? selectedTemplate?.title : nil,
+                    description: nil,
+                    instructions: trimmedInst.isEmpty ? nil : trimmedInst,
+                    avatarShape: shape.rawValue,
+                    avatarColor: colorId,
+                    avatarStyle: BotAvatarStyle.orb.rawValue
+                )
+            }
             RokBotHaptics.confirm()
             onCreated(bot)
         } catch {

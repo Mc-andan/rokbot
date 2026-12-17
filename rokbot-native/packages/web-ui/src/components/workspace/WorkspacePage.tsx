@@ -182,18 +182,10 @@ export const WorkspacePage: React.FC = () => {
     };
   }, [hydrateFromCache, loadAgents, refreshHostContext]);
 
-  // Desktop bridge deep links, menu commands, and window focus
+  // Desktop menu commands and window focus (deep links are handled at App root)
   useEffect(() => {
     const bridge = getDesktopBridge();
     if (!bridge) return;
-
-    const unsubDeep = bridge.navigation.onDeepLink((link) => {
-      if (link.kind === 'agent') {
-        selectAgent(link.agentId);
-      } else if (link.kind === 'settings') {
-        openSettings(mapDeepLinkAnchor(link.anchor));
-      }
-    });
 
     const unsubMenu = bridge.navigation.onMenuCommand((cmd) => {
       if (cmd === 'new-bot') setNewBotOpen(true);
@@ -241,7 +233,6 @@ export const WorkspacePage: React.FC = () => {
     });
 
     return () => {
-      unsubDeep();
       unsubMenu();
       unsubSwipe?.();
       unsubAppCmd?.();

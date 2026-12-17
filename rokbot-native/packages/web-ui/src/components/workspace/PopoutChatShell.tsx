@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Minimize2, X } from 'lucide-react';
 import { bi } from '@/lib/i18n';
 import { useRosterStore } from '@/stores/roster-store';
@@ -30,6 +30,25 @@ export const PopoutChatShell: React.FC<{ agentId: string }> = ({ agentId }) => {
 
   const bridge = getDesktopBridge();
   const framelessMac = isMacDesktopFrameless();
+  const [isFullscreen, setIsFullscreen] = useState<boolean>(() =>
+    Boolean(bridge?.bootSnapshot?.windowState?.isFullscreen),
+  );
+
+  useEffect(() => {
+    const b = getDesktopBridge();
+    if (!b?.window) return;
+    let active = true;
+    void b.window.getState?.().then((st) => {
+      if (active) setIsFullscreen(Boolean(st.isFullscreen));
+    }).catch(() => {});
+    const unsub = b.window.onWindowStateChanged?.((st) => {
+      setIsFullscreen(Boolean(st.isFullscreen));
+    });
+    return () => {
+      active = false;
+      unsub?.();
+    };
+  }, []);
 
   return (
     <VoiceCallHostContext.Provider value={true}>
@@ -39,7 +58,7 @@ export const PopoutChatShell: React.FC<{ agentId: string }> = ({ agentId }) => {
       >
         <div
           className={`h-11 px-3 border-b border-[var(--rok-border-subtle)] rok-tier-chrome flex items-center justify-between text-[12px] shrink-0 ${
-            framelessMac ? 'rok-titlebar-drag rok-desktop-frameless-pad' : 'rok-titlebar-drag'
+            framelessMac && !isFullscreen ? 'rok-titlebar-drag rok-desktop-frameless-pad' : 'rok-titlebar-drag'
           }`}
         >
           <span className="font-semibold truncate">

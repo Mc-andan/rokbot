@@ -82,7 +82,8 @@ export function attachWebContentsContextMenu(
 ): void {
   contents.on('context-menu', (_event, params) => {
     const url = contents.getURL();
-    if (url.startsWith('rokbot-canvas://')) {
+    const frameUrl = typeof params.frameURL === 'string' ? params.frameURL : '';
+    if (url.startsWith('rokbot-canvas://') || frameUrl.startsWith('rokbot-canvas://')) {
       return;
     }
 
@@ -201,9 +202,17 @@ export function showProgrammaticContextMenu(
         } else {
           template.push({
             label: d.label,
-            role: d.role,
             enabled: d.enabled,
-            click: () => finish(d.id ?? null),
+            click: () => {
+              if (d.role === 'copy') contents.copy();
+              else if (d.role === 'cut') contents.cut();
+              else if (d.role === 'paste') contents.paste();
+              else if (d.role === 'selectAll') contents.selectAll();
+              else if (d.role === 'undo') contents.undo();
+              else if (d.role === 'redo') contents.redo();
+              else if (d.role === 'delete') contents.delete();
+              finish(d.id ?? null);
+            },
           });
         }
       }

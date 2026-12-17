@@ -102,9 +102,11 @@ export class CredentialStore {
       }
     } catch (err) {
       const code = (err as NodeJS.ErrnoException)?.code;
-      if (code !== 'ENOENT') {
+      if (code !== 'ENOENT' && !(err instanceof SyntaxError)) {
         throw err;
       }
+      this.records = [];
+      this.activeId = null;
     }
     this.loaded = true;
   }
@@ -122,7 +124,8 @@ export class CredentialStore {
       activeId: this.activeId,
       accounts: this.records,
     };
-    const tmp = `${this.filePath}.tmp-${process.pid}-${Date.now()}`;
+    const rand = Math.random().toString(36).slice(2, 8);
+    const tmp = `${this.filePath}.tmp-${process.pid}-${Date.now()}-${rand}`;
     await fs.writeFile(tmp, JSON.stringify(data, null, 2), { encoding: 'utf8', mode: 0o600 });
     await fs.rename(tmp, this.filePath);
   }

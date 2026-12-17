@@ -108,27 +108,44 @@ export function isSensitivePath(candidate: string, options?: { homeDir?: string;
   return false;
 }
 
-function extractPathLikeTokens(command: string, args: readonly string[]): string[] {
-  const tokens: string[] = [];
-  const rawPieces = [command, ...args].flatMap((item) => item.split(/\s+/)).filter(Boolean);
+function splitShellAware(input: string): string[] {
+  return input
+    .split(/[\s|&;<>()]+/)
+    .map((s) => s.replace(/^['"]|['"]$/g, '').replace(/[;,)]+$/, ''))
+    .filter(Boolean);
+}
 
-  for (const piece of rawPieces) {
-    const cleaned = piece.replace(/^['"]|['"]$/g, '');
+function resolveTokenEnv(cleaned: string, homeDir: string): string {
+  if (cleaned.startsWith('~/') || cleaned.startsWith('~\\')) {
+    return path.join(homeDir, cleaned.slice(2));
+  }
+  if (cleaned.startsWith('$HOME/')) {
+    return path.join(homeDir, cleaned.slice('$HOME/'.length));
+  }
+  if (cleaned.startsWith('${HOME}/')) {
+    return path.join(homeDir, cleaned.slice('${HOME}/'.length));
+  }
+  return cleaned;
+}
+
+function extractPathLikeTokens(command: string, args: readonly string[], cwd: string, homeDir: string): string[] {
+  const tokens: string[] = [];
+  const rawPieces = [command, ...args].flatMap((item) => splitShellAware(item));
+
+  for (const cleaned of rawPieces) {
+    const expanded = resolveTokenEnv(cleaned, homeDir);
     if (
-      cleaned.startsWith('/') ||
-      cleaned.startsWith('~/') ||
-      cleaned.startsWith('~\\') ||
-      /^[A-Za-z]:[\\/]/.test(cleaned) ||
-      cleaned.includes('/.ssh') ||
-      cleaned.includes('/.aws') ||
-      cleaned.includes('/.gnupg') ||
-      SENSITIVE_BASENAMES.has(path.basename(cleaned))
+      expanded.startsWith('/') ||
+      /^[A-Za-z]:[\\/]/.test(expanded) ||
+      expanded.includes('/.ssh') ||
+      expanded.includes('/.aws') ||
+      expanded.includes('/.gnupg') ||
+      expanded.includes('.ssh/') ||
+      expanded.includes('.aws/') ||
+      expanded.includes('.gnupg/') ||
+      SENSITIVE_BASENAMES.has(path.basename(expanded))
     ) {
-      if (cleaned.startsWith('~/') || cleaned.startsWith('~\\')) {
-        tokens.push(path.join(os.homedir(), cleaned.slice(2)));
-      } else {
-        tokens.push(cleaned);
-      }
+      tokens.push(path.isAbsolute(expanded) || /^[A-Za-z]:[\\/]/.test(expanded) ? expanded : path.resolve(cwd, expanded));
     }
   }
   return tokens;
@@ -147,8 +164,9 @@ export async function executeLocalCommand(
     throw new Error('Command must be non-empty');
   }
 
+  const homeDir = options?.homeDir ?? os.homedir();
   const args = Array.isArray(req.args) ? req.args : [];
-  const cwd = req.cwd ? path.resolve(req.cwd) : process.cwd();
+  const cwd = req.cwd ? path.resolve(req.cwd) : homeDir;
 
   if (isSensitivePath(cwd, options)) {
     throw new SensitivePathError(`Working directory is protected: ${cwd}`);
@@ -163,7 +181,7 @@ export async function executeLocalCommand(
     if (err instanceof SensitivePathError) throw err;
   }
 
-  for (const tok of extractPathLikeTokens(cmd, args)) {
+  for (const tok of extractPathLikeTokens(cmd, args, cwd, homeDir)) {
     if (isSensitivePath(tok, options)) {
       throw new SensitivePathError(`Access to sensitive path is blocked: ${tok}`);
     }
@@ -181,10 +199,12 @@ export async function executeLocalCommand(
   const timeoutMs = Math.min(Math.max(req.timeoutMs ?? 30_000, 100), 300_000);
   const maxBytes = Math.min(Math.max(req.maxOutputBytes ?? 512 * 1024, 1024), 4 * 1024 * 1024);
 
+  const useDetachedGroup = process.platform !== 'win32';
   return new Promise((resolve, reject) => {
     const child = spawn(cmd, args, {
       cwd,
       shell: args.length === 0 && /[\s|&;<>()$`]/.test(cmd),
+      detached: useDetachedGroup,
       env: { ...process.env, ...(req.env ?? {}) },
       windowsHide: true,
     });
@@ -216,8 +236,23 @@ export async function executeLocalCommand(
 
     const timer = setTimeout(() => {
       timedOut = true;
-      child.kill('SIGTERM');
-      setTimeout(() => child.kill('SIGKILL'), 1500).unref();
+      const killTree = (sig: NodeJS.Signals) => {
+        if (useDetachedGroup && typeof child.pid === 'number' && child.pid > 0) {
+          try {
+            process.kill(-child.pid, sig);
+            return;
+          } catch {
+            // fall through to direct child.kill
+          }
+        }
+        try {
+          child.kill(sig);
+        } catch {
+          // ignore
+        }
+      };
+      killTree('SIGTERM');
+      setTimeout(() => killTree('SIGKILL'), 1500).unref();
     }, timeoutMs);
 
     child.on('error', (err) => {

@@ -386,7 +386,7 @@ export interface RokBotDesktopBridge {
   };
 
   notify: {
-    show(n: { title: string; body?: string; agentId?: string; sound?: SoundName | null; silent?: boolean }): Promise<void>;
+    show(n: { title: string; body?: string; agentId?: string; messageId?: string; sound?: SoundName | null; silent?: boolean }): Promise<void>;
     playSound(name: SoundName): Promise<void>;
     setBadge(count: number): Promise<void>;
     getPreferences?(): Promise<DesktopNotificationPreferences>;

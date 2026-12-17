@@ -111,15 +111,8 @@ export function startRealtimeSync(): Unsub {
 
       const bridge = getDesktopBridge();
       if (bridge?.notify?.show) {
-        void Promise.resolve(
-          bridge.notify.show({
-            title: notif.title || 'RokBot',
-            body: notif.body,
-            ...(notifAgentId ? { agentId: notifAgentId } : {}),
-            sound: playSound ? session.soundId : null,
-            silent: !playSound,
-          }),
-        ).catch(() => undefined);
+        // Main-process NotificationDecider already handles incoming Host SSE notifications
+        // natively in Electron; avoid duplicate OS banners + overlapping sounds here.
       } else {
         if (playSound) {
           void playNotificationSound(session.soundId);

@@ -61,11 +61,18 @@ async function run() {
   await fs.rm(destWebDist, { recursive: true, force: true });
   try {
     const st = await fs.stat(webUiDist);
-    if (st.isDirectory()) {
-      await copyDir(webUiDist, destWebDist);
-      console.log('Copied @rokbot/web-ui dist -> desktop-app/web-dist');
+    if (!st.isDirectory()) {
+      throw new Error(`${webUiDist} is not a directory`);
     }
-  } catch {
+    await copyDir(webUiDist, destWebDist);
+    console.log('Copied @rokbot/web-ui dist -> desktop-app/web-dist');
+  } catch (err) {
+    if (isRelease) {
+      throw new Error(
+        `Missing @rokbot/web-ui dist at ${webUiDist}. Build @rokbot/web-ui before running desktop release build.`,
+        { cause: err },
+      );
+    }
     await copyDir(path.join(root, 'stub-web'), destWebDist);
     console.log('Using stub-web -> desktop-app/web-dist (packages/web-ui/dist not built yet)');
   }

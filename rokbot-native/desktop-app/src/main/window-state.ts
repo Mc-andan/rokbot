@@ -46,7 +46,7 @@ export function getTitleBarOverlayOptions(isDark: boolean): {
 
 export function buildFramelessChromeOptions(platform: DesktopPlatform, isDark: boolean): {
   backgroundColor: string;
-  titleBarStyle: 'hiddenInset' | 'hidden';
+  titleBarStyle: 'hiddenInset' | 'hidden' | 'default';
   trafficLightPosition?: { x: number; y: number };
   titleBarOverlay?: { color: string; symbolColor: string; height: number };
 } {
@@ -58,10 +58,16 @@ export function buildFramelessChromeOptions(platform: DesktopPlatform, isDark: b
       trafficLightPosition: { x: 16, y: 15 },
     };
   }
+  if (platform === 'win32') {
+    return {
+      backgroundColor,
+      titleBarStyle: 'hidden',
+      titleBarOverlay: getTitleBarOverlayOptions(isDark),
+    };
+  }
   return {
     backgroundColor,
-    titleBarStyle: 'hidden',
-    titleBarOverlay: getTitleBarOverlayOptions(isDark),
+    titleBarStyle: 'default',
   };
 }
 
@@ -90,7 +96,7 @@ export function buildPopoutWindowOptions(
   minHeight: number;
   show: boolean;
   backgroundColor: string;
-  titleBarStyle: 'hiddenInset' | 'hidden';
+  titleBarStyle: 'hiddenInset' | 'hidden' | 'default';
   trafficLightPosition?: { x: number; y: number };
   titleBarOverlay?: { color: string; symbolColor: string; height: number };
 } {

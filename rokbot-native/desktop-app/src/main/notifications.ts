@@ -8,7 +8,7 @@ import type {
   HostEvent,
   SoundName,
 } from '../shared/desktop-bridge.js';
-import { resolveSoundAssetPath, VALID_SOUND_NAMES } from './sound-assets.js';
+import { resolveSoundAssetPath, resolveUnpackedSoundAssetPath, VALID_SOUND_NAMES } from './sound-assets.js';
 
 export const DEFAULT_NOTIFICATION_PREFS: DesktopNotificationPreferences = {
   enabled: true,
@@ -364,8 +364,18 @@ export class NotificationDecider {
         const name = typeof ag.name === 'string' && ag.name.trim() ? ag.name.trim() : id;
         const isRunning = Boolean(ag.isRunning);
         const awaitingInput = Boolean(ag.awaitingUserResponse || ag.pendingAction);
-        const lastActivityAtMs = typeof ag.lastActivityAtMs === 'number' ? ag.lastActivityAtMs : 0;
-        const lastViewedAtMs = typeof ag.lastViewedAtMs === 'number' ? ag.lastViewedAtMs : 0;
+        const lastActivityAtMs =
+          typeof ag.lastActivityAt === 'number'
+            ? ag.lastActivityAt
+            : typeof ag.lastActivityAtMs === 'number'
+              ? ag.lastActivityAtMs
+              : 0;
+        const lastViewedAtMs =
+          typeof ag.lastViewedAt === 'number'
+            ? ag.lastViewedAt
+            : typeof ag.lastViewedAtMs === 'number'
+              ? ag.lastViewedAtMs
+              : 0;
         const hasUnread = Boolean(ag.hasUnread) || Number(ag.unreadCount ?? 0) > 0;
         const isHiddenFromSidebar = Boolean(ag.isHiddenFromSidebar);
         const notificationsEnabled = ag.notificationsEnabled !== false;
@@ -443,7 +453,11 @@ export async function playSoundNative(
       : 'linux',
   spawnImpl: SpawnLike = spawn,
 ): Promise<boolean> {
-  const wavPath = resolveSoundAssetPath(soundsDir, soundName);
+  const wavPath = resolveUnpackedSoundAssetPath(soundsDir, soundName);
+  const asarMarker = `${path.sep}app.asar${path.sep}`;
+  if (wavPath.includes(asarMarker) && !wavPath.includes(`${path.sep}app.asar.unpacked${path.sep}`)) {
+    return false;
+  }
   try {
     await fs.access(wavPath);
   } catch {
@@ -458,18 +472,28 @@ export async function playSoundNative(
           windowsHide: true,
         });
         let settled = false;
-        child.once('error', () => {
+        let quickExitTimer: ReturnType<typeof setTimeout> | null = null;
+        const finish = (ok: boolean) => {
+          if (settled) return;
+          settled = true;
+          if (quickExitTimer) clearTimeout(quickExitTimer);
+          resolve(ok);
+        };
+        child.once('error', () => finish(false));
+        child.once('exit', (code) => {
           if (!settled) {
-            settled = true;
-            resolve(false);
+            finish(code === 0);
           }
         });
         child.once('spawn', () => {
-          child.unref();
-          if (!settled) {
-            settled = true;
-            resolve(true);
+          try {
+            child.unref();
+          } catch {
+            // ignore
           }
+          // Wait briefly in case the OS player immediately exits non-zero (e.g. corrupt/locked file)
+          quickExitTimer = setTimeout(() => finish(true), 25);
+          quickExitTimer.unref?.();
         });
       } catch {
         resolve(false);

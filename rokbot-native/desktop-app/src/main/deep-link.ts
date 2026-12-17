@@ -18,7 +18,7 @@ const LEGACY_ANCHOR_ALIASES: Record<string, string> = {
   'cua-driver': 'plugins',
 };
 
-const VALID_AGENT_ID = /^[A-Za-z0-9_-]{1,128}$/;
+const VALID_AGENT_ID = /^[A-Za-z0-9._-]{1,256}$/;
 
 function parseQuery(url: URL): Record<string, string> {
   const out: Record<string, string> = {};
@@ -100,10 +100,15 @@ export function parseDeepLink(raw: string): DesktopDeepLink | null {
   }
 
   const host = parsed.hostname.toLowerCase();
-  const segments = parsed.pathname
-    .split('/')
-    .map((s) => decodeURIComponent(s))
-    .filter(Boolean);
+  let segments: string[];
+  try {
+    segments = parsed.pathname
+      .split('/')
+      .map((s) => decodeURIComponent(s))
+      .filter(Boolean);
+  } catch {
+    return null;
+  }
 
   if (scheme === 'rokbot-local:') {
     if (host === 'agent' && segments.length >= 1) {

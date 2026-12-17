@@ -19,6 +19,7 @@ import {
   type WindowStateSnapshot,
 } from '../shared/desktop-bridge.js';
 import { IPC } from '../shared/ipc-channels.js';
+import { unwrapIpcEnvelope } from '../shared/ipc-envelope.js';
 
 type StreamKind = 'events' | 'notifications';
 
@@ -203,7 +204,8 @@ const bridge: RokBotDesktopBridge = {
     list: () => ipcRenderer.invoke(IPC.ACCOUNTS_LIST),
     active: () => ipcRenderer.invoke(IPC.ACCOUNTS_ACTIVE),
     pair: async (req) => {
-      const account = (await ipcRenderer.invoke(IPC.ACCOUNTS_PAIR, req)) as DesktopAccount;
+      const raw = await ipcRenderer.invoke(IPC.ACCOUNTS_PAIR, req);
+      const account = unwrapIpcEnvelope<DesktopAccount>(raw);
       cachedActiveAccountId = account.id;
       return account;
     },
@@ -220,7 +222,10 @@ const bridge: RokBotDesktopBridge = {
     request: (req) => ipcRenderer.invoke(IPC.HOST_REQUEST, req),
     abort: (requestId) => ipcRenderer.invoke(IPC.HOST_ABORT, requestId),
     runNetworkDiagnostics: () => ipcRenderer.invoke(IPC.HOST_NETWORK_DIAGNOSTICS),
-    rpc: (method, args) => ipcRenderer.invoke(IPC.HOST_RPC, method, args),
+    rpc: async <T = unknown>(method: string, args?: unknown): Promise<T> => {
+      const raw = await ipcRenderer.invoke(IPC.HOST_RPC, method, args);
+      return unwrapIpcEnvelope<T>(raw);
+    },
     events: (stream, cb, opts) => {
       const set = streamListeners[stream];
       set.add(cb);

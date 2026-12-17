@@ -78,12 +78,8 @@ describe('Wave 2 — Frameless Desktop Chrome, Multi-Display Bounds, Popout & Sp
     expect(TITLE_BAR_OVERLAY_HEIGHT).toBe(51);
 
     const linuxOpts = buildFramelessChromeOptions('linux', true);
-    expect(linuxOpts.titleBarStyle).toBe('hidden');
-    expect(linuxOpts.titleBarOverlay).toEqual({
-      color: '#141414',
-      symbolColor: '#F5F5F7',
-      height: 51,
-    });
+    expect(linuxOpts.titleBarStyle).toBe('default');
+    expect(linuxOpts.titleBarOverlay).toBeUndefined();
   });
 
   it('clamps multi-display bounds so windows never spawn offscreen or above display workArea', () => {

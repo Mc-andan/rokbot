@@ -17,6 +17,19 @@ export function resolveSoundAssetPath(soundsDir: string, name: SoundName): strin
   return path.join(soundsDir, `${name}.wav`);
 }
 
+/**
+ * Rewrites Electron ASAR paths (`.../app.asar/assets/...`) to `.../app.asar.unpacked/assets/...`
+ * so external OS players (`afplay`, `powershell`, `paplay`, `aplay`) can open them cleanly.
+ */
+export function resolveUnpackedSoundAssetPath(soundsDir: string, name: SoundName): string {
+  const p = resolveSoundAssetPath(soundsDir, name);
+  const asarMarker = `${path.sep}app.asar${path.sep}`;
+  if (p.includes(asarMarker) && !p.includes(`${path.sep}app.asar.unpacked${path.sep}`)) {
+    return p.replace(asarMarker, `${path.sep}app.asar.unpacked${path.sep}`);
+  }
+  return p;
+}
+
 export async function readSoundBase64(soundsDir: string, name: SoundName): Promise<string> {
   const filePath = resolveSoundAssetPath(soundsDir, name);
   const buf = await fs.readFile(filePath);

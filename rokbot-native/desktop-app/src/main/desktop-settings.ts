@@ -31,10 +31,17 @@ export function readRuntimePreferencesSync(filePath: string): DesktopRuntimePref
   }
 }
 
+export type DesktopThemeSource = 'system' | 'light' | 'dark';
+
+function parseThemeSource(raw: unknown): DesktopThemeSource | undefined {
+  return raw === 'system' || raw === 'light' || raw === 'dark' ? raw : undefined;
+}
+
 export class DesktopRuntimeSettingsStore {
   private readonly filePath: string;
   private prefs: DesktopRuntimePreferences;
   private openAtLogin = false;
+  private themeSource: DesktopThemeSource | undefined;
   private initialHardwareAccel: boolean;
 
   constructor(filePath: string) {
@@ -42,10 +49,12 @@ export class DesktopRuntimeSettingsStore {
     this.prefs = readRuntimePreferencesSync(filePath);
     try {
       const raw = fsSync.readFileSync(filePath, 'utf8');
-      const parsed = JSON.parse(raw) as { openAtLogin?: unknown };
+      const parsed = JSON.parse(raw) as { openAtLogin?: unknown; themeSource?: unknown };
       this.openAtLogin = typeof parsed.openAtLogin === 'boolean' ? parsed.openAtLogin : false;
+      this.themeSource = parseThemeSource(parsed.themeSource);
     } catch {
       this.openAtLogin = false;
+      this.themeSource = undefined;
     }
     this.initialHardwareAccel = this.prefs.hardwareAccelerationEnabled;
   }
@@ -79,6 +88,16 @@ export class DesktopRuntimeSettingsStore {
     return this.get();
   }
 
+  getThemeSource(): DesktopThemeSource | undefined {
+    return this.themeSource;
+  }
+
+  async setThemeSource(source: DesktopThemeSource): Promise<DesktopThemeSource> {
+    this.themeSource = parseThemeSource(source) ?? 'system';
+    await this.persist();
+    return this.themeSource;
+  }
+
   private async persist(): Promise<void> {
     await fs.mkdir(path.dirname(this.filePath), { recursive: true, mode: 0o700 });
     const tmp = `${this.filePath}.tmp-${process.pid}-${Date.now()}`;
@@ -89,6 +108,7 @@ export class DesktopRuntimeSettingsStore {
           spellCheckEnabled: this.prefs.spellCheckEnabled,
           hardwareAccelerationEnabled: this.prefs.hardwareAccelerationEnabled,
           openAtLogin: this.openAtLogin,
+          ...(this.themeSource ? { themeSource: this.themeSource } : {}),
         },
         null,
         2,

@@ -836,8 +836,9 @@ export function createElectronPlatformAdapter(deps: ElectronCuaDeps): CuaPlatfor
               : [];
           await runExecFile('screencapture', ['-x', ...rectArg, '-t', format === 'jpeg' ? 'jpg' : 'png', tmpFile]);
         } else if (deps.platform === 'win32') {
-          const ps = `Add-Type -AssemblyName System.Windows.Forms,System.Drawing; $b = [System.Windows.Forms.SystemInformation]::VirtualScreen; $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height; $g = [System.Drawing.Graphics]::FromImage($bmp); $g.CopyFromScreen($b.Left, $b.Top, 0, 0, $bmp.Size); $bmp.Save('${tmpFile.replace(/'/g, "''")}', [System.Drawing.Imaging.ImageFormat]::Png)`;
-          await runExecFile('powershell', ['-NoProfile', '-Command', ps]);
+          const fmtEnum = format === 'jpeg' ? 'Jpeg' : 'Png';
+          const ps = `Add-Type -AssemblyName System.Windows.Forms,System.Drawing; $b = [System.Windows.Forms.SystemInformation]::VirtualScreen; $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height; $g = [System.Drawing.Graphics]::FromImage($bmp); $g.CopyFromScreen($b.Left, $b.Top, 0, 0, $bmp.Size); $bmp.Save('${tmpFile.replace(/'/g, "''")}', [System.Drawing.Imaging.ImageFormat]::${fmtEnum})`;
+          await runExecFile('powershell', ['-NoProfile', '-EncodedCommand', Buffer.from(ps, 'utf16le').toString('base64')]);
         } else {
           try {
             await runExecFile('grim', [tmpFile]);
@@ -982,6 +983,17 @@ export function createElectronPlatformAdapter(deps: ElectronCuaDeps): CuaPlatfor
         await runExecFile('wmctrl', ['-i', '-a', windowId]);
         return true;
       }
+      if (deps.platform === 'win32') {
+        const needle = (title || appName || '').replace(/'/g, "''");
+        if (!needle) return false;
+        const ps = [
+          `Add-Type -MemberDefinition '[DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd); [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);' -Name Win32Focus -Namespace RokBot;`,
+          `$p = Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and ($_.ProcessName -like "*${needle}*" -or $_.MainWindowTitle -like "*${needle}*") } | Select-Object -First 1;`,
+          `if ($p) { [RokBot.Win32Focus]::ShowWindow($p.MainWindowHandle, 9) | Out-Null; [RokBot.Win32Focus]::SetForegroundWindow($p.MainWindowHandle) | Out-Null; 'OK' } else { 'MISS' }`,
+        ].join(' ');
+        await runExecFile('powershell', ['-NoProfile', '-EncodedCommand', Buffer.from(ps, 'utf16le').toString('base64')]);
+        return true;
+      }
       return Boolean(windowId || appName || title);
     },
     launchApp: async ({ appName, path: appPath, args = [] }) => {
@@ -991,9 +1003,13 @@ export function createElectronPlatformAdapter(deps: ElectronCuaDeps): CuaPlatfor
         return { launched: true, appName: target };
       }
       if (deps.platform === 'win32') {
-        const target = appPath || appName || '';
-        await runExecFile('powershell', ['-NoProfile', '-Command', `Start-Process -FilePath ${JSON.stringify(target)}`]);
-        return { launched: true, appName: target };
+        const target = (appPath || appName || '').replace(/'/g, "''");
+        const argList = args.map((a) => `'${String(a).replace(/'/g, "''")}'`).join(', ');
+        const ps = argList
+          ? `Start-Process -FilePath '${target}' -ArgumentList @(${argList})`
+          : `Start-Process -FilePath '${target}'`;
+        await runExecFile('powershell', ['-NoProfile', '-EncodedCommand', Buffer.from(ps, 'utf16le').toString('base64')]);
+        return { launched: true, appName: appPath || appName || '' };
       }
       const target = appPath || appName || '';
       await runExecFile(target, args);

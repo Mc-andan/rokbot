@@ -312,6 +312,25 @@ export const LoginPage: React.FC = () => {
   ] as const;
 
   const framelessMac = isMacDesktopFrameless();
+  const [isFullscreen, setIsFullscreen] = useState<boolean>(() =>
+    Boolean(getDesktopBridge()?.bootSnapshot?.windowState?.isFullscreen),
+  );
+
+  useEffect(() => {
+    const b = getDesktopBridge();
+    if (!b?.window) return;
+    let active = true;
+    void b.window.getState?.().then((st) => {
+      if (active) setIsFullscreen(Boolean(st.isFullscreen));
+    }).catch(() => {});
+    const unsub = b.window.onWindowStateChanged?.((st) => {
+      setIsFullscreen(Boolean(st.isFullscreen));
+    });
+    return () => {
+      active = false;
+      unsub?.();
+    };
+  }, []);
 
   return (
     <div
@@ -401,12 +420,14 @@ export const LoginPage: React.FC = () => {
       {/* Top utility bar */}
       <div
         className={`${framelessMac ? 'rok-titlebar-drag ' : ''}${
+          framelessMac && !isFullscreen ? 'pl-[78px] ' : ''
+        }${
           stage === 'welcome'
             ? 'relative z-20 w-full max-w-[960px] flex items-center justify-between gap-2'
             : 'relative z-20 w-full max-w-[480px] flex items-center justify-between gap-2 mb-5'
         }`}
       >
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 rok-titlebar-no-drag">
           {authenticated && activeAccount ? (
             <button
               type="button"
@@ -438,7 +459,7 @@ export const LoginPage: React.FC = () => {
             </span>
           )}
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 rok-titlebar-no-drag">
           <button
             type="button"
             data-testid="login-lang-btn"

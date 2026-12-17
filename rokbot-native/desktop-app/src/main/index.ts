@@ -31,6 +31,7 @@ import type {
   WindowStateSnapshot,
 } from '../shared/desktop-bridge.js';
 import { IPC } from '../shared/ipc-channels.js';
+import { serializeRpcFailure } from '../shared/ipc-envelope.js';
 import { handleCanvasProtocolRequest, mimeTypeForPath } from './canvas-protocol.js';
 import { probeCodexCli } from './codex-bridge.js';
 import { attachWebContentsContextMenu, showProgrammaticContextMenu } from './context-menu.js';
@@ -262,13 +263,18 @@ async function main(): Promise<void> {
   });
 
   app.on('second-instance', (_event, argv) => {
-    showAndFocusMainWindow();
     const raw = findDeepLinkInArgv(argv);
-    if (raw) {
-      const parsed = parseDeepLink(raw);
-      if (parsed && mainWindow && !mainWindow.isDestroyed()) {
+    const parsed = raw ? parseDeepLink(raw) : null;
+    if (parsed) {
+      if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isLoading()) {
+        showAndFocusMainWindow();
         mainWindow.webContents.send(IPC.NAV_DEEP_LINK, parsed);
+      } else {
+        if (mainWindow && !mainWindow.isDestroyed()) showAndFocusMainWindow();
+        pendingDeepLink = parsed;
       }
+    } else {
+      showAndFocusMainWindow();
     }
   });
 
@@ -307,6 +313,8 @@ async function main(): Promise<void> {
     stateDir: path.join(userDataDir, 'tailcat'),
   });
 
+  const activeNotifications = new Set<Notification>();
+
   const dispatchNativeNotification = async (decision: NotificationDecision): Promise<void> => {
     if (Notification.isSupported()) {
       const icon = nativeImage.createFromPath(resolveIconAsset(assetsDir, 'rokbot-icon-128.png'));
@@ -317,7 +325,14 @@ async function main(): Promise<void> {
         urgency: decision.urgency,
         icon: icon.isEmpty() ? undefined : icon,
       });
+      activeNotifications.add(notif);
+      const releaseNotif = () => {
+        activeNotifications.delete(notif);
+      };
+      notif.on('close', releaseNotif);
+      notif.on('failed', releaseNotif);
       notif.on('click', () => {
+        releaseNotif();
         showAndFocusMainWindow();
         if (decision.agentId && mainWindow && !mainWindow.isDestroyed()) {
           mainWindow.webContents.send(IPC.NAV_DEEP_LINK, {
@@ -340,6 +355,7 @@ async function main(): Promise<void> {
   };
 
   let cuaDriverRef: CuaDriver | null = null;
+  let cuaRelayRef: CuaHostRelay | null = null;
   let updaterRef: UpdaterController | null = null;
 
   const syncTrayStatus = () => {
@@ -386,6 +402,32 @@ async function main(): Promise<void> {
     },
     onEvent: (stream, event) => {
       broadcastToAllRenderers(IPC.HOST_STREAM_EVENT, { stream, event });
+      if (stream === 'events' && event.channel === 'host-settings' && event.payload && typeof event.payload === 'object') {
+        const payload = event.payload as { localToolPermission?: unknown; fields?: unknown };
+        const applyPermissionMode = (mode: unknown) => {
+          if (mode === 'ask' || mode === 'always' || mode === 'never') {
+            void localPermissions
+              .setPermission(mode)
+              .then(async () => {
+                if (mode === 'never') {
+                  cuaRelayRef?.stop();
+                } else if (await credentialStore.getActiveAccount()) {
+                  void cuaRelayRef?.registerNow().catch(() => undefined);
+                  cuaRelayRef?.start();
+                }
+              })
+              .catch(() => undefined);
+          }
+        };
+        if (payload.localToolPermission !== undefined) {
+          applyPermissionMode(payload.localToolPermission);
+        } else if ('fields' in payload) {
+          void hostBridge
+            .rpc<{ localToolPermission?: unknown }>('getHostSettings', {})
+            .then((s) => applyPermissionMode(s?.localToolPermission))
+            .catch(() => undefined);
+        }
+      }
       if (!isHeadlessSmoke) {
         const decisions = notificationDecider.evaluateHostEvent(stream, event);
         for (const decision of decisions) {
@@ -528,6 +570,7 @@ async function main(): Promise<void> {
     machineId: clientDeviceId,
     permissionStore: localPermissions,
   });
+  cuaRelayRef = cuaRelay;
 
   const webDistDir = await resolveWebDistDir();
 
@@ -629,10 +672,27 @@ async function main(): Promise<void> {
   );
 
   const preloadPath = path.join(__dirname, '..', 'preload', 'index.cjs');
-  const windowIcon = nativeImage.createFromPath(resolveIconAsset(assetsDir, 'rokbot-icon-256.png'));
+  const windowIcon = nativeImage.createFromPath(
+    resolveIconAsset(assetsDir, process.platform === 'darwin' ? 'rokbot-icon-mac-256.png' : 'rokbot-icon-256.png'),
+  );
   if (process.platform === 'darwin' && !windowIcon.isEmpty()) {
     app.dock?.setIcon(windowIcon);
   }
+
+  const isAllowedMainAppNavigation = (rawUrl: string): boolean => {
+    if (rawUrl.startsWith('rokbot-app://') || rawUrl.startsWith('rokbot-canvas://')) {
+      return true;
+    }
+    const devUrl = process.env.ROKBOT_WEB_URL?.trim();
+    if (devUrl && isAllowedExternalUrl(devUrl)) {
+      try {
+        return new URL(rawUrl).origin === new URL(devUrl).origin;
+      } catch {
+        return false;
+      }
+    }
+    return false;
+  };
 
   const attachWindowNavigationAndState = (win: BrowserWindow) => {
     win.on('maximize', () => pushWindowState(win));
@@ -642,28 +702,93 @@ async function main(): Promise<void> {
     win.on('focus', () => pushWindowState(win));
     win.on('blur', () => pushWindowState(win));
 
-    // macOS 3-finger horizontal trackpad swipe navigation
+    // macOS 3-finger horizontal trackpad swipe navigation (renderer-owned)
     win.on('swipe', (_event, direction) => {
       if (win.isDestroyed()) return;
       const dir = direction as DesktopSwipeDirection;
       win.webContents.send(IPC.NAV_SWIPE, dir);
-      if (dir === 'left') {
-        navigateWebContentsHistory(win.webContents, 'back');
-      } else if (dir === 'right') {
-        navigateWebContentsHistory(win.webContents, 'forward');
-      }
     });
 
-    // Windows/Linux mouse back/forward buttons
+    // Windows/Linux mouse back/forward buttons (renderer-owned)
     win.on('app-command', (_event, cmd) => {
       if (win.isDestroyed()) return;
       if (cmd === 'browser-backward' || cmd === 'browser-forward') {
         win.webContents.send(IPC.NAV_APP_COMMAND, cmd as DesktopAppCommand);
-        navigateWebContentsHistory(win.webContents, cmd === 'browser-backward' ? 'back' : 'forward');
       }
     });
 
-    win.webContents.setWindowOpenHandler(({ url }) => {
+    win.webContents.on('will-navigate', (event, url) => {
+      if (isAllowedMainAppNavigation(url)) return;
+      event.preventDefault();
+      if (isAllowedExternalUrl(url)) {
+        void shell.openExternal(url);
+      }
+    });
+
+    win.webContents.on('will-frame-navigate', (details) => {
+      if (details.isMainFrame) {
+        if (!isAllowedMainAppNavigation(details.url)) {
+          details.preventDefault();
+          if (isAllowedExternalUrl(details.url)) {
+            void shell.openExternal(details.url);
+          }
+        }
+        return;
+      }
+      const allowedSubframe =
+        details.url === 'about:blank' ||
+        details.url.startsWith('rokbot-canvas://') ||
+        details.url.startsWith('rokbot-app://') ||
+        details.url.startsWith('rokbot-host://') ||
+        isAllowedExternalUrl(details.url);
+      if (!allowedSubframe) {
+        details.preventDefault();
+      }
+    });
+
+    win.webContents.setWindowOpenHandler(({ url, frameName }) => {
+      try {
+        const parsed = new URL(url);
+        const canvasMatch = /^\/canvas\/app\/([^/?#]+)/i.exec(parsed.pathname);
+        if (canvasMatch?.[1]) {
+          const canvasWin = new BrowserWindow({
+            width: 960,
+            height: 720,
+            title: `RokBot Canvas — ${decodeURIComponent(canvasMatch[1])}`,
+            icon: windowIcon.isEmpty() ? undefined : windowIcon,
+            backgroundColor: getSurfaceBackgroundColor(nativeTheme.shouldUseDarkColors),
+            webPreferences: {
+              contextIsolation: true,
+              nodeIntegration: false,
+              sandbox: true,
+            },
+          });
+          void canvasWin.loadURL(`rokbot-canvas://app/${encodeURIComponent(canvasMatch[1])}/frame`);
+          return { action: 'deny' };
+        }
+      } catch {
+        // ignore URL parse errors and fall through
+      }
+      if (url.startsWith('rokbot-host://')) {
+        win.webContents.downloadURL(url);
+        return { action: 'deny' };
+      }
+      if (frameName === 'rokbot-oauth' && isAllowedExternalUrl(url)) {
+        return {
+          action: 'allow',
+          overrideBrowserWindowOptions: {
+            width: 560,
+            height: 720,
+            autoHideMenuBar: true,
+            webPreferences: {
+              nodeIntegration: false,
+              contextIsolation: true,
+              sandbox: true,
+              partition: 'ephemeral-oauth',
+            },
+          },
+        };
+      }
       if (isAllowedExternalUrl(url)) {
         void shell.openExternal(url);
       }
@@ -919,14 +1044,18 @@ async function main(): Promise<void> {
     IPC.ACCOUNTS_PAIR,
     IPC_ARG_SCHEMAS[IPC.ACCOUNTS_PAIR],
     async (_event, req) => {
-      const account = await hostBridge.pair(req);
-      notificationDecider.resetAccountState();
-      broadcastToAllRenderers(IPC.ACCOUNTS_CHANGED, account);
-      if ((await localPermissions.getPermission()) !== 'never') {
-        void cuaRelay.registerNow().catch(() => undefined);
-        cuaRelay.start();
+      try {
+        const account = await hostBridge.pair(req);
+        notificationDecider.resetAccountState();
+        broadcastToAllRenderers(IPC.ACCOUNTS_CHANGED, account);
+        if ((await localPermissions.getPermission()) !== 'never') {
+          void cuaRelay.registerNow().catch(() => undefined);
+          cuaRelay.start();
+        }
+        return { ok: true, value: account };
+      } catch (err) {
+        return serializeRpcFailure(err);
       }
-      return account;
     },
   );
 
@@ -966,9 +1095,14 @@ async function main(): Promise<void> {
   secureIpc.handleValidated(IPC.HOST_ABORT, IPC_ARG_SCHEMAS[IPC.HOST_ABORT], (_event, requestId) =>
     hostBridge.abortRequest(requestId),
   );
-  secureIpc.handleValidatedTuple(IPC.HOST_RPC, IPC_ARG_SCHEMAS[IPC.HOST_RPC], (_event, method, args) =>
-    hostBridge.rpc(method, args),
-  );
+  secureIpc.handleValidatedTuple(IPC.HOST_RPC, IPC_ARG_SCHEMAS[IPC.HOST_RPC], async (_event, method, args) => {
+    try {
+      const value = await hostBridge.rpc(method, args);
+      return { ok: true, value };
+    } catch (err) {
+      return serializeRpcFailure(err);
+    }
+  });
   secureIpc.handleValidated(
     IPC.HOST_RESOLVE_VNC_URL,
     IPC_ARG_SCHEMAS[IPC.HOST_RESOLVE_VNC_URL],
@@ -976,18 +1110,48 @@ async function main(): Promise<void> {
   );
   secureIpc.handle(IPC.HOST_NETWORK_DIAGNOSTICS, () => hostBridge.runNetworkDiagnostics());
 
+  const streamSubscribers = new Map<'events' | 'notifications', Set<number>>([
+    ['events', new Set()],
+    ['notifications', new Set()],
+  ]);
+  const streamCleanupAttached = new Map<'events' | 'notifications', Set<number>>([
+    ['events', new Set()],
+    ['notifications', new Set()],
+  ]);
+  const releaseStreamSubscriber = (stream: 'events' | 'notifications', senderId: number) => {
+    const subs = streamSubscribers.get(stream);
+    if (!subs) return;
+    subs.delete(senderId);
+    if (subs.size === 0) {
+      hostBridge.stopStream(stream);
+    }
+  };
+
   secureIpc.handleValidated(
     IPC.HOST_STREAM_SUBSCRIBE,
     IPC_ARG_SCHEMAS[IPC.HOST_STREAM_SUBSCRIBE],
-    (_event, args) => {
+    (event, args) => {
+      const senderId = event.sender.id;
+      const subs = streamSubscribers.get(args.stream);
+      const attached = streamCleanupAttached.get(args.stream);
+      if (subs && attached) {
+        subs.add(senderId);
+        if (!attached.has(senderId)) {
+          attached.add(senderId);
+          event.sender.once('destroyed', () => {
+            attached.delete(senderId);
+            releaseStreamSubscriber(args.stream, senderId);
+          });
+        }
+      }
       hostBridge.ensureStream(args.stream, args.channels);
     },
   );
   secureIpc.handleValidated(
     IPC.HOST_STREAM_UNSUBSCRIBE,
     IPC_ARG_SCHEMAS[IPC.HOST_STREAM_UNSUBSCRIBE],
-    (_event, args) => {
-      hostBridge.stopStream(args.stream);
+    (event, args) => {
+      releaseStreamSubscriber(args.stream, event.sender.id);
     },
   );
 
@@ -995,6 +1159,7 @@ async function main(): Promise<void> {
     const decision = notificationDecider.decide({
       kind: 'notification',
       agentId: n.agentId,
+      messageId: n.messageId,
       title: n.title,
       body: n.body,
       soundOverride: n.sound,
@@ -1089,6 +1254,7 @@ async function main(): Promise<void> {
     IPC_ARG_SCHEMAS[IPC.WINDOW_SET_THEME_SOURCE],
     (_event, source) => {
       nativeTheme.themeSource = source;
+      void runtimeSettingsStore.setThemeSource(source).catch(() => undefined);
       applyTitleBarOverlayTone(nativeTheme.shouldUseDarkColors ? 'dark' : 'light');
     },
   );
@@ -1231,6 +1397,10 @@ async function main(): Promise<void> {
   await tailcat.start();
 
   // Multi-display bounds clamping via screen.getAllDisplays() on restore.
+  const savedThemeSource = runtimeSettingsStore.getThemeSource();
+  if (savedThemeSource) {
+    nativeTheme.themeSource = savedThemeSource;
+  }
   const displays = screen.getAllDisplays().map((d) => d.workArea);
   const bounds = await windowStateStore.load(displays);
   const chromeOpts = buildFramelessChromeOptions(desktopPlatform(), nativeTheme.shouldUseDarkColors);
@@ -1381,7 +1551,9 @@ async function main(): Promise<void> {
 
   if (!isHeadlessSmoke) {
     trayController = createTrayController({
-      iconPath: resolveIconAsset(assetsDir, process.platform === 'darwin' ? 'rokbot-icon-32.png' : 'rokbot-icon-64.png'),
+      iconPath: resolveIconAsset(assetsDir, process.platform === 'darwin' ? 'trayTemplate.png' : 'rokbot-icon-64.png'),
+      attentionIconPath: process.platform === 'darwin' ? resolveIconAsset(assetsDir, 'trayAttentionTemplate.png') : undefined,
+      updatingIconPath: process.platform === 'darwin' ? resolveIconAsset(assetsDir, 'trayUpdatingTemplate.png') : undefined,
       onShowWindow: showAndFocusMainWindow,
       onToggleSpotlight: () => {
         void toggleSpotlight().catch(() => undefined);
@@ -1447,13 +1619,47 @@ async function main(): Promise<void> {
     if (!isHeadlessSmoke) {
       mainWindow?.show();
     }
-    if (isHeadlessSmoke) {
-      setTimeout(() => {
-        isQuitting = true;
-        app.quit();
-      }, 300);
-    }
   });
+
+  if (isHeadlessSmoke) {
+    mainWindow.webContents.once('did-fail-load', (_e, code, desc) => {
+      console.error(`[headless-smoke] did-fail-load (${code}): ${desc}`);
+      process.exitCode = 1;
+      isQuitting = true;
+      app.quit();
+    });
+    mainWindow.webContents.once('did-finish-load', () => {
+      setTimeout(() => {
+        void (async () => {
+          try {
+            if (!mainWindow || mainWindow.isDestroyed()) {
+              throw new Error('MainWindow destroyed before smoke check');
+            }
+            const res = (await mainWindow.webContents.executeJavaScript(`(() => {
+              const bridgeOk = Boolean(window.rokbot && window.rokbot.version === 1);
+              const rootEl = document.getElementById('root');
+              const rootChildren = rootEl ? rootEl.childElementCount : 0;
+              const isStub = Boolean(document.getElementById('app') && document.body?.textContent?.includes('RokBot Desktop Shell'));
+              return { bridgeOk, rootChildren, isStub, url: window.location.href };
+            })()`)) as { bridgeOk: boolean; rootChildren: number; isStub: boolean; url: string };
+            if (!res.bridgeOk) {
+              throw new Error(`window.rokbot bridge missing or invalid: ${JSON.stringify(res)}`);
+            }
+            if (res.isStub || res.rootChildren === 0) {
+              throw new Error(`Renderer DOM check failed (expected mounted #root): ${JSON.stringify(res)}`);
+            }
+            console.log(`[headless-smoke] Verified bridge v1 + mounted #root (${res.rootChildren} nodes) at ${res.url}`);
+          } catch (err) {
+            console.error('[headless-smoke] Verification failed:', err);
+            process.exitCode = 1;
+          } finally {
+            isQuitting = true;
+            app.quit();
+          }
+        })();
+      }, 450);
+    });
+  }
 
   await mainWindow.loadURL(resolveBaseAppUrl());
 

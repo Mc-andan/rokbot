@@ -118,11 +118,13 @@ export const AutoReviewSettingsPanel: React.FC = () => {
           <span className="text-sm font-medium">{bi('本地工具权限', 'Local tool permission', lang)}</span>
           <select
             value={hostSettings.localToolPermission ?? 'ask'}
-            onChange={(e) =>
+            onChange={(e) => {
+              const mode = e.target.value as LocalToolPermission;
+              void getDesktopBridge()?.exec?.setLocalToolPermission?.(mode).catch(() => undefined);
               void updateHostSettings({
-                localToolPermission: e.target.value as LocalToolPermission,
-              })
-            }
+                localToolPermission: mode,
+              });
+            }}
             className="h-8 px-2.5 rounded-lg bg-[var(--rok-bg-surface-2)] text-xs"
           >
             <option value="ask">{bi('每次询问', 'Ask', lang)}</option>
@@ -789,13 +791,15 @@ export const ComputersSettingsPanel: React.FC = () => {
             <select
               data-testid="computers-local-tool-perm-select"
               value={hostSettings.localToolPermission ?? 'ask'}
-              onChange={(e) =>
+              onChange={(e) => {
+                const mode = e.target.value as LocalToolPermission;
+                void getDesktopBridge()?.exec?.setLocalToolPermission?.(mode).catch(() => undefined);
                 void updateHostSettings({
-                  localToolPermission: e.target.value as LocalToolPermission,
+                  localToolPermission: mode,
                 })
                   .then(() => pushToast(bi('本地工具权限已更新', 'Local tool permission updated', lang), 'success'))
-                  .catch(() => undefined)
-              }
+                  .catch(() => undefined);
+              }}
               className="h-8 px-3 rounded-full border border-[var(--rok-border)] bg-[var(--rok-bg-card)] text-[12.5px] font-medium outline-none shrink-0 cursor-pointer"
             >
               <option value="ask">{bi('每次询问', 'Ask', lang)}</option>

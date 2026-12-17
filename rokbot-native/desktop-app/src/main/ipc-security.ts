@@ -146,6 +146,7 @@ export const IPC_ARG_SCHEMAS = {
     title: z.string().min(1).max(500),
     body: z.string().max(4000).optional(),
     agentId: z.string().max(256).optional(),
+    messageId: z.string().max(256).optional(),
     sound: soundNameSchema.nullable().optional(),
     silent: z.boolean().optional(),
   }),

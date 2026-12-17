@@ -2,6 +2,8 @@ appId: dev.rokbot.app
 productName: RokBot
 copyright: Copyright © 2026 RokBot Contributors
 asar: true
+asarUnpack:
+  - assets/sounds/**
 
 directories:
   output: release
@@ -24,7 +26,14 @@ protocols:
 
 mac:
   category: public.app-category.productivity
-  icon: assets/logo/rokbot-icon-1024.png
+  icon: assets/logo/rokbot-icon-mac-1024.png
+  entitlements: build/entitlements.mac.plist
+  entitlementsInherit: build/entitlements.mac.plist
+  extendInfo:
+    NSMicrophoneUsageDescription: RokBot uses the microphone for live voice calls and voice input.
+    NSCameraUsageDescription: RokBot uses the camera when attaching photos or video.
+    NSAppleEventsUsageDescription: RokBot uses Apple Events to automate macOS desktop apps you approve.
+    NSScreenCaptureUsageDescription: RokBot uses screen capture for remote support and desktop automation you approve.
   target:
     - target: dmg
       arch:
@@ -51,7 +60,7 @@ nsis:
 
 linux:
   category: Utility
-  icon: assets/logo
+  icon: assets/logo/rokbot-icon-512.png
   desktop:
     entry:
       Name: RokBot

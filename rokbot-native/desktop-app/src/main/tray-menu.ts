@@ -135,6 +135,9 @@ function loadTrayImage(iconPath: string | undefined): Electron.NativeImage {
   }
   if (process.platform === 'darwin') {
     img = img.resize({ width: 18, height: 18 });
+    if (iconPath.includes('Template')) {
+      img.setTemplateImage(true);
+    }
   }
   return img;
 }

@@ -2,7 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import type { HostBridge } from './host-bridge.js';
 
-const SAFE_SEGMENT = /^[A-Za-z0-9_-]{1,128}$/;
+const SAFE_SEGMENT = /^[A-Za-z0-9._-]{1,128}$/;
 
 export interface ResolvedCanvasTarget {
   agentId: string;
@@ -28,7 +28,8 @@ export function parseCanvasUrl(rawUrl: string): ResolvedCanvasTarget | null {
   }
   if (parsed.protocol !== 'rokbot-canvas:') return null;
 
-  const agentId = parsed.hostname;
+  const rawHostMatch = /^rokbot-canvas:\/\/([^/?#]+)/i.exec(rawUrl);
+  const agentId = rawHostMatch?.[1] || parsed.hostname;
   if (!SAFE_SEGMENT.test(agentId)) return null;
 
   const rawParts = parsed.pathname.split('/').filter(Boolean);
@@ -101,7 +102,11 @@ export async function handleCanvasProtocolRequest(
       responseType: 'json',
     });
     if (resp.status >= 200 && resp.status < 300 && resp.body && typeof resp.body === 'object') {
-      const canvasObj = (resp.body as { canvas?: Record<string, unknown> }).canvas;
+      const bodyObj = resp.body as Record<string, unknown>;
+      const canvasObj =
+        bodyObj.canvas && typeof bodyObj.canvas === 'object'
+          ? (bodyObj.canvas as Record<string, unknown>)
+          : bodyObj;
       const html = typeof canvasObj?.html === 'string' ? canvasObj.html : null;
       if (html && target.assetPath === 'index.html') {
         return new Response(html, {
@@ -113,11 +118,27 @@ export async function handleCanvasProtocolRequest(
           },
         });
       }
-      const appUrl = typeof canvasObj?.appUrl === 'string' ? canvasObj.appUrl : null;
-      if (appUrl) {
+      const rawAppUrl = typeof canvasObj?.appUrl === 'string' ? canvasObj.appUrl : null;
+      if (rawAppUrl) {
+        let baseRelPath = rawAppUrl;
+        if (/^https?:\/\//i.test(rawAppUrl)) {
+          try {
+            const parsedApp = new URL(rawAppUrl);
+            baseRelPath = parsedApp.pathname;
+          } catch {
+            baseRelPath = rawAppUrl;
+          }
+        }
+        const trimmedBase = baseRelPath.replace(/\/+$/, '');
+        const reqPath =
+          target.assetPath === 'index.html' && /\.(?:html?|htm)$/i.test(trimmedBase)
+            ? trimmedBase
+            : target.assetPath === 'index.html'
+              ? `${trimmedBase}/frame`
+              : `${trimmedBase}/${target.assetPath}`;
         const assetResp = await options.hostBridge.request({
           method: 'GET',
-          path: `${appUrl.replace(/\/+$/, '')}/${target.assetPath}`,
+          path: reqPath.startsWith('/') ? reqPath : `/${reqPath}`,
           responseType: 'base64',
         });
         if (assetResp.status >= 200 && assetResp.status < 300 && typeof assetResp.body === 'string') {

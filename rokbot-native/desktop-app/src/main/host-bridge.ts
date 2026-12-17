@@ -118,6 +118,7 @@ class ManagedSseStream {
   constructor(opts: {
     stream: 'events' | 'notifications';
     extraHeaders?: Record<string, string>;
+    getHeaders?: () => Record<string, string>;
     getTarget: () => Promise<{ url: string; token: string; accountId: string } | null>;
     fetchImpl: typeof fetch;
     sleepFn: (ms: number, signal: AbortSignal) => Promise<void>;
@@ -127,12 +128,19 @@ class ManagedSseStream {
   }) {
     this.stream = opts.stream;
     this.extraHeaders = opts.extraHeaders ?? {};
+    this.getHeaders = opts.getHeaders ?? (() => ({}));
     this.getTarget = opts.getTarget;
     this.fetchImpl = opts.fetchImpl;
     this.sleepFn = opts.sleepFn;
     this.onEvent = opts.onEvent;
     this.onState = opts.onState;
     this.onUnauthorized = opts.onUnauthorized;
+  }
+
+  private readonly getHeaders: () => Record<string, string>;
+
+  isRunning(): boolean {
+    return this.running;
   }
 
   start(): void {
@@ -143,7 +151,10 @@ class ManagedSseStream {
   }
 
   restart(): void {
-    if (!this.running) return;
+    if (!this.running) {
+      this.start();
+      return;
+    }
     this.attemptController?.abort();
   }
 
@@ -158,7 +169,8 @@ class ManagedSseStream {
 
   private async loop(outerSignal: AbortSignal): Promise<void> {
     let attempt = 0;
-    while (!outerSignal.aborted) {
+    try {
+      while (!outerSignal.aborted) {
       const target = await this.getTarget();
       if (!target) {
         this.onState({ stream: this.stream, state: 'closed' });
@@ -191,6 +203,7 @@ class ManagedSseStream {
           Authorization: `Bearer ${target.token}`,
           'x-sand-slim-avatars': '1',
           ...this.extraHeaders,
+          ...this.getHeaders(),
         };
         if (this.lastEventId) {
           headers['Last-Event-ID'] = this.lastEventId;
@@ -309,6 +322,9 @@ class ManagedSseStream {
       this.onState({ stream: this.stream, state: 'connecting', retryInMs: delayMs });
       await this.sleepFn(delayMs, outerSignal);
     }
+    } finally {
+      this.running = false;
+    }
   }
 }
 
@@ -347,7 +363,12 @@ export class HostBridge {
   }
 
   setForeground(focused: boolean): void {
-    this.foreground = focused;
+    const next = Boolean(focused);
+    const changed = this.foreground !== next;
+    this.foreground = next;
+    if (changed) {
+      this.streams.get('notifications')?.restart();
+    }
   }
 
   async pair(req: DesktopPairRequest): Promise<DesktopAccount> {
@@ -444,8 +465,16 @@ export class HostBridge {
       throw buildRpcError(401, { error: 'Not paired with a RokBot Host' }, 'Not paired with a RokBot Host');
     }
 
-    const relPath = req.path.startsWith('/') ? req.path : `/${req.path}`;
-    const targetUrl = new URL(relPath, creds.account.gatewayUrl).toString();
+    const rawRel = req.path.startsWith('/') ? req.path : `/${req.path}`;
+    if (rawRel.startsWith('//') || rawRel.includes('\\') || /^\/[a-zA-Z][a-zA-Z0-9+.-]*:/i.test(rawRel)) {
+      throw buildRpcError(400, { error: 'Invalid host request path' }, 'Invalid host request path');
+    }
+    const baseOrigin = new URL(creds.account.gatewayUrl).origin;
+    const resolved = new URL(rawRel, creds.account.gatewayUrl);
+    if (resolved.origin !== baseOrigin) {
+      throw buildRpcError(403, { error: 'Cross-origin host request blocked' }, 'Cross-origin host request blocked');
+    }
+    const targetUrl = resolved.toString();
     const headers: Record<string, string> = {
       Authorization: `Bearer ${creds.token}`,
       'x-rokbot-client': `rokbot-desktop/${this.clientVersion}`,
@@ -749,7 +778,10 @@ export class HostBridge {
     if (!existing) {
       existing = new ManagedSseStream({
         stream,
-        extraHeaders: stream === 'notifications' && this.foreground ? { 'x-rokbot-foreground': '1' } : undefined,
+        getHeaders: (): Record<string, string> =>
+          stream === 'notifications'
+            ? { 'x-rokbot-foreground': this.foreground ? '1' : '0' }
+            : {},
         getTarget: async () => {
           const creds = await this.store.getCredentials();
           if (!creds) return null;
@@ -773,6 +805,8 @@ export class HostBridge {
         onUnauthorized: (accountId) => this.onAuthInvalid?.(accountId),
       });
       this.streams.set(stream, existing);
+      existing.start();
+    } else if (!existing.isRunning()) {
       existing.start();
     } else if (stream === 'events' && Array.isArray(channels) && channels.length > 0) {
       existing.restart();
@@ -813,8 +847,19 @@ export class HostBridge {
     const creds = await this.store.getCredentials(accountId);
     if (!creds) return null;
     const upstreamPath = `${parsed.pathname}${parsed.search}`;
+    if (
+      upstreamPath.startsWith('//') ||
+      upstreamPath.includes('\\') ||
+      /^\/[a-zA-Z][a-zA-Z0-9+.-]*:/i.test(upstreamPath)
+    ) {
+      return null;
+    }
+    const resolved = new URL(upstreamPath || '/', creds.account.gatewayUrl);
+    if (resolved.origin !== new URL(creds.account.gatewayUrl).origin) {
+      return null;
+    }
     return {
-      targetUrl: new URL(upstreamPath || '/', creds.account.gatewayUrl).toString(),
+      targetUrl: resolved.toString(),
       token: creds.token,
     };
   }

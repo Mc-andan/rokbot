@@ -2,7 +2,6 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { ModelRoutingConfig } from '@rokbot/protocol';
-import { isVoiceCallsEnabled } from '../server/external-services.js';
 import type { AgentRecord, HostDatabase } from '../storage/db.js';
 import { HttpError } from '../util/http.js';
 
@@ -253,7 +252,7 @@ export function buildBasePromptForRole(role: PromptRole): string {
     '- Use clean Markdown: `[label](url)` links, inline `$x$` or block `$$...$$` math, fenced code blocks with language tags, and `mermaid` diagrams when helpful.',
     '',
     '## 3. Core capabilities overview',
-    '- You have access to the Cloud Computer (`box_*`), files/documents (`doc_extract_text`), memory (`RecallMemory`, `UpdateMemory`), task tracking (`ListTrackedTasks`, `CreateTrackedTasks`, `UpdateTrackedTask`), Canvas/Notes (`canvas_create`, `notes_save`), Search (`search_transcripts`), Subagents (`Task`, `spawn_subagent`), Skills (`load_skill`), Routines (`list_routines`), and connected MCP apps.',
+    '- You have access to the Cloud Computer (`box_*`), files/documents (`doc_extract_text`), memory (`RecallMemory`, `UpdateMemory`), task tracking (`ListTrackedTasks`, `CreateTrackedTasks`, `UpdateTrackedTasks`), Canvas/Notes (`canvas_create`, `canvas_read`, `notes_save`), Search (`search_transcripts`), Subagents (`Task`, `spawn_subagent`), Skills (`load_skill`), Routines (`ListRoutines`), and connected MCP apps.',
     '',
     '## 4. Tool discipline & minimal calls',
     '- Prefer purposeful, batched read-only inspection first; avoid redundant identical calls in a loop.',
@@ -286,7 +285,7 @@ export function buildBasePromptForRole(role: PromptRole): string {
     '- Only skill titles & summaries appear in the catalog below; invoke `load_skill` whenever a task matches a skill so you load its full steps on demand.',
     '',
     '## 12. Task tracking & routines',
-    '- Track multi-step user commitments using `CreateTrackedTasks` / `UpdateTrackedTask`, and inspect scheduled jobs via `list_routines`.',
+    '- Track multi-step user commitments using `CreateTrackedTasks` / `UpdateTrackedTasks`, and inspect scheduled jobs via `ListRoutines`.',
     '',
     '## 13. Privacy & Vault secrets',
     '- Secrets are AES-256-GCM encrypted in the Host Vault (`vault_list_secrets`, `vault_get_secret_meta`); never print secret plaintext or API keys in replies.',
@@ -610,8 +609,7 @@ export class PromptAssembler {
       sections.push({ tier: 'cohort', key: 'task_progress', content: taskProgressDirective() });
     }
 
-    const voiceEnabled = Boolean(params.voiceCallMode) || isVoiceCallsEnabled(this.db.dataDir);
-    if (role === 'parent' && voiceEnabled) {
+    if (role === 'parent' && Boolean(params.voiceCallMode)) {
       sections.push({ tier: 'cohort', key: 'voice_call', content: VOICE_CALL_DIRECTIVE });
     }
 

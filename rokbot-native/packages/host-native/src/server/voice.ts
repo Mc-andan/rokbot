@@ -9,7 +9,7 @@ import type { FetchLike } from '../kernel/providers/types.js';
 import type { HostDatabase } from '../storage/db.js';
 import { HttpError, resolveAllowedCorsOrigin } from '../util/http.js';
 import { newToken, sha256Hex, uuid } from '../util/ids.js';
-import { synthesizeSpeechFromConfig, transcribeAudio } from './external-services.js';
+import { readSpeechConfig, readVoiceConfig, synthesizeSpeechFromConfig, transcribeAudio } from './external-services.js';
 
 const VOICE_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const VOICE_CACHE_MAX_BYTES = 100 * 1024 * 1024;
@@ -226,6 +226,22 @@ function resolveTtsVoiceId(voice: string | undefined, text: string): string {
   return LEGACY_VOICE_ALIAS[trimmed] ?? trimmed;
 }
 
+export function stripId3v2Header(buf: Buffer): Buffer {
+  if (buf.length >= 10 && buf[0] === 0x49 && buf[1] === 0x44 && buf[2] === 0x33) {
+    const tagSize =
+      ((buf[6]! & 0x7f) << 21) |
+      ((buf[7]! & 0x7f) << 14) |
+      ((buf[8]! & 0x7f) << 7) |
+      (buf[9]! & 0x7f);
+    const hasFooter = (buf[5]! & 0x10) !== 0;
+    const total = 10 + tagSize + (hasFooter ? 10 : 0);
+    if (total > 0 && total < buf.length) {
+      return buf.subarray(total);
+    }
+  }
+  return buf;
+}
+
 export function isValidMp3Buffer(buf: Buffer): boolean {
   if (buf.length < 4) return false;
   // ID3v2 header
@@ -284,11 +300,12 @@ export async function synthesizeSpeechAudio(opts: {
     if (opts.signal?.aborted) {
       return { buffer: Buffer.alloc(0), contentType: 'audio/wav', isFallback: true };
     }
+    const fetchFn: FetchLike = opts.fetchImpl ?? (globalThis.fetch as unknown as FetchLike);
     const apiKey = process.env.ROKBOT_TTS_API_KEY?.trim();
     const timeoutSig = AbortSignal.timeout(12000);
     const signal = opts.signal ? AbortSignal.any([timeoutSig, opts.signal]) : timeoutSig;
     try {
-      const resp = await fetch(ttsUrl, {
+      const resp = await fetchFn(ttsUrl, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -597,11 +614,15 @@ export class VoiceGateway {
       .listAgentRecordsForUser(params.userId, 'member')
       .filter((a) => !a.isGroup && a.id !== params.agentId)
       .map((a) => ({ agentId: a.id, name: a.name, role: a.role || 'assistant' }));
+    const voiceFileCfg = readVoiceConfig(this.db.dataDir);
+    const modelName =
+      voiceFileCfg?.tts?.model?.trim() ||
+      (this.kernel?.isDemoLlmMode() ? 'rokbot-voice-demo-1' : 'gpt-4o-realtime-preview');
     return {
       callId,
       clientSecret,
       websocketUrl: `${wsOrigin}/local/voice/realtime`,
-      model: 'rokbot-voice-demo-1',
+      model: modelName,
       voice,
       transferTargets,
       handoffGreeting: `Hello, this is ${agent?.name ?? 'your assistant'} ready to continue our call.`,
@@ -692,9 +713,18 @@ export class VoiceGateway {
   }
 
   getStatus() {
+    const voiceCfg = readVoiceConfig(this.db.dataDir);
+    const speechCfg = readSpeechConfig(this.db.dataDir);
+    const hasRealEndpoint = Boolean(
+      (voiceCfg?.enabled && voiceCfg?.tts?.endpoint?.trim()) ||
+        resolveTtsEndpointUrl() ||
+        (speechCfg?.enabled !== false && speechCfg?.endpoint?.trim()),
+    );
+    const enabled = voiceCfg ? voiceCfg.enabled !== false : true;
+    const configured = hasRealEndpoint || Boolean(this.kernel?.isDemoLlmMode());
     return {
-      enabled: true,
-      configured: true,
+      enabled,
+      configured,
       activeSessions: this.activeCallsByDevice.size,
     };
   }
@@ -1313,7 +1343,7 @@ export class VoiceGateway {
   private onConnected(ws: WebSocket, session: PendingVoiceSession, deviceKey: string, _proto: string): void {
     const callId = session.callId || `vcall-${uuid().slice(0, 12)}`;
     const startedAt = Date.now();
-    const activeCall: ActiveAgentCall = { callId, userId: session.userId, startedAt, ws, voice: session.voice };
+    const activeCall: ActiveAgentCall = { callId, agentId: session.agentId, userId: session.userId, startedAt, ws, voice: session.voice };
     this.activeCallsByDevice.set(deviceKey, { callId, agentId: session.agentId, startedAt, ws });
     this.activeCallsByAgent.set(session.agentId, activeCall);
 
@@ -1600,7 +1630,7 @@ export class VoiceGateway {
           turns: callTurns,
         });
         session.agentId = toAgentId;
-        sendEvent('voice.transferred', transferred);
+        void transferred;
       } else if (type === 'session.close') {
         ws.close(1000, 'session closed');
       }
@@ -1620,7 +1650,7 @@ export class VoiceGateway {
 
       const endedAtMs = Date.now();
       const durationMs = Math.max(0, endedAtMs - startedAt);
-      if (callTurns.length > 0 || durationMs > 0) {
+      if (callTurns.length > 0) {
         try {
           if (this.db.getAgentRecord(session.agentId)) {
             this.recordVoiceCall({
@@ -1800,8 +1830,10 @@ export class VoiceGateway {
         });
         if (respState.cancelled || respState.abortController.signal.aborted || synth.buffer.length === 0) return;
 
-        if (!synth.isFallback && synth.contentType.includes('mpeg')) {
-          mp3CacheChunks.push(synth.buffer);
+        if (!synth.isFallback && !isValidWavBuffer(synth.buffer)) {
+          if (synth.contentType.includes('mpeg')) {
+            mp3CacheChunks.push(synth.buffer);
+          }
           sendEvent('response.audio.mp3', {
             response_id: respId,
             item_id: outItemId,
@@ -1810,7 +1842,7 @@ export class VoiceGateway {
             audio: synth.buffer.toString('base64'),
             mimeType: synth.contentType,
           });
-        } else {
+        } else if (!synth.isFallback || !this.kernel || this.kernel.isDemoLlmMode()) {
           const botPcm = isValidWavBuffer(synth.buffer)
             ? synth.buffer.subarray(44)
             : synthesizeDemoWav(speakable, activeCall.voice).pcm;
@@ -1824,6 +1856,11 @@ export class VoiceGateway {
               delta: botPcm.subarray(off, Math.min(botPcm.length, off + chunkBytes)).toString('base64'),
             });
           }
+        } else {
+          sendEvent('error', {
+            code: 'tts_unavailable',
+            message: 'Text-to-speech synthesis failed or TTS provider is unavailable',
+          });
         }
       });
     };
@@ -1884,11 +1921,14 @@ export class VoiceGateway {
     };
 
     if (mp3CacheChunks.length > 0 && pcmCacheChunks.length === 0) {
+      const normalizedMp3 = Buffer.concat(
+        mp3CacheChunks.map((chunk, idx) => (idx === 0 ? chunk : stripId3v2Header(chunk))),
+      );
       botTurnRecord.hasCachedAudio = this.cacheTurnAudio(
         session.agentId,
         'assistant',
         replyText,
-        Buffer.concat(mp3CacheChunks),
+        normalizedMp3,
         'audio/mpeg',
       );
     } else if (pcmCacheChunks.length > 0) {

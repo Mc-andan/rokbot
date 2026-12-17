@@ -210,6 +210,48 @@ export function serveRangeFile(
   stream.pipe(res);
 }
 
+export function readImageDimensions(buf: Buffer): { width: number; height: number } | null {
+  // PNG: 8-byte sig + IHDR width/height at offsets 16, 20
+  if (buf.length >= 24 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) {
+    return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
+  }
+  // GIF: GIF87a / GIF89a width/height at offsets 6, 8 (LE)
+  if (buf.length >= 10 && buf.toString('ascii', 0, 3) === 'GIF') {
+    return { width: buf.readUInt16LE(6), height: buf.readUInt16LE(8) };
+  }
+  // WebP RIFF/VP8X/VP8
+  if (buf.length >= 30 && buf.toString('ascii', 0, 4) === 'RIFF' && buf.toString('ascii', 8, 12) === 'WEBP') {
+    const chunk = buf.toString('ascii', 12, 16);
+    if (chunk === 'VP8X' && buf.length >= 30) {
+      const w = 1 + (buf[24]! | (buf[25]! << 8) | (buf[26]! << 16));
+      const h = 1 + (buf[27]! | (buf[28]! << 8) | (buf[29]! << 16));
+      return { width: w, height: h };
+    }
+    if (chunk === 'VP8 ' && buf.length >= 30) {
+      return { width: buf.readUInt16LE(26) & 0x3fff, height: buf.readUInt16LE(28) & 0x3fff };
+    }
+  }
+  // JPEG SOF0..SOF3
+  if (buf.length >= 4 && buf[0] === 0xff && buf[1] === 0xd8) {
+    let i = 2;
+    while (i + 9 < buf.length) {
+      if (buf[i] !== 0xff) {
+        i += 1;
+        continue;
+      }
+      const marker = buf[i + 1]!;
+      if (marker >= 0xc0 && marker <= 0xc3) {
+        return { width: buf.readUInt16BE(i + 7), height: buf.readUInt16BE(i + 5) };
+      }
+      if (marker === 0xd9 || marker === 0xda) break;
+      const segLen = buf.readUInt16BE(i + 2);
+      if (segLen < 2) break;
+      i += 2 + segLen;
+    }
+  }
+  return null;
+}
+
 export function maxSizeForFilename(name: string): number {
   const ext = path.extname(name).toLowerCase().replace(/^\./, '');
   return VIDEO_EXTS.has(ext) ? MAX_VIDEO_BYTES : MAX_DEFAULT_BYTES;
@@ -434,45 +476,7 @@ export class AttachmentService {
   }
 
   private readImageDimensions(buf: Buffer): { width: number; height: number } | null {
-    // PNG: 8-byte sig + IHDR width/height at offsets 16, 20
-    if (buf.length >= 24 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) {
-      return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
-    }
-    // GIF: GIF87a / GIF89a width/height at offsets 6, 8 (LE)
-    if (buf.length >= 10 && buf.toString('ascii', 0, 3) === 'GIF') {
-      return { width: buf.readUInt16LE(6), height: buf.readUInt16LE(8) };
-    }
-    // WebP RIFF/VP8X/VP8L/VP8
-    if (buf.length >= 30 && buf.toString('ascii', 0, 4) === 'RIFF' && buf.toString('ascii', 8, 12) === 'WEBP') {
-      const chunk = buf.toString('ascii', 12, 16);
-      if (chunk === 'VP8X' && buf.length >= 30) {
-        const w = 1 + (buf[24]! | (buf[25]! << 8) | (buf[26]! << 16));
-        const h = 1 + (buf[27]! | (buf[28]! << 8) | (buf[29]! << 16));
-        return { width: w, height: h };
-      }
-      if (chunk === 'VP8 ' && buf.length >= 30) {
-        return { width: buf.readUInt16LE(26) & 0x3fff, height: buf.readUInt16LE(28) & 0x3fff };
-      }
-    }
-    // JPEG SOF0..SOF3
-    if (buf.length >= 4 && buf[0] === 0xff && buf[1] === 0xd8) {
-      let i = 2;
-      while (i + 9 < buf.length) {
-        if (buf[i] !== 0xff) {
-          i += 1;
-          continue;
-        }
-        const marker = buf[i + 1]!;
-        if (marker >= 0xc0 && marker <= 0xc3) {
-          return { width: buf.readUInt16BE(i + 7), height: buf.readUInt16BE(i + 5) };
-        }
-        if (marker === 0xd9 || marker === 0xda) break;
-        const segLen = buf.readUInt16BE(i + 2);
-        if (segLen < 2) break;
-        i += 2 + segLen;
-      }
-    }
-    return null;
+    return readImageDimensions(buf);
   }
 
   readImageDataUrl(rawPath: string, enforceImageMime = false): {

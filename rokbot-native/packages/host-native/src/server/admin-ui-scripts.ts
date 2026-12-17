@@ -2185,6 +2185,33 @@ export const ADMIN_SCRIPTS = `
       };
     }
 
+    function pruneRemovedProfilesFromRoutes(cfg) {
+      var valid = {};
+      for (var i = 0; i < (cfg.profiles || []).length; i++) valid[cfg.profiles[i].id] = true;
+      var firstValid = cfg.profiles && cfg.profiles[0] ? cfg.profiles[0].id : '';
+      if (cfg.defaultRoute) {
+        if (!valid[cfg.defaultRoute.profileId] && firstValid) cfg.defaultRoute.profileId = firstValid;
+        cfg.defaultRoute.fallbacks = (cfg.defaultRoute.fallbacks || []).filter(function (f) { return f && valid[f.profileId]; });
+      }
+      if (cfg.botRoutes) {
+        var nextBots = {};
+        Object.keys(cfg.botRoutes).forEach(function (bid) {
+          var br = cfg.botRoutes[bid];
+          if (!br) return;
+          if (!valid[br.profileId]) return;
+          br.fallbacks = (br.fallbacks || []).filter(function (f) { return f && valid[f.profileId]; });
+          nextBots[bid] = br;
+        });
+        cfg.botRoutes = nextBots;
+      }
+      if (cfg.scenarioRoutes) {
+        Object.keys(cfg.scenarioRoutes).forEach(function (sk) {
+          var sr = cfg.scenarioRoutes[sk];
+          if (!sr || !valid[sr.profileId]) delete cfg.scenarioRoutes[sk];
+        });
+      }
+    }
+
     var delProvs = document.querySelectorAll('[data-del-provider]');
     for (var dp = 0; dp < delProvs.length; dp++) {
       delProvs[dp].onclick = async function () {
@@ -2193,7 +2220,7 @@ export const ADMIN_SCRIPTS = `
         cfg.providers = cfg.providers.filter(function (p) { return p.id !== pid; });
         cfg.profiles = cfg.profiles.filter(function (pr) { return pr.providerId !== pid; });
         if (cfg.profiles.length === 0) return toast(t('至少保留一个模型档案', 'Keep at least one profile'), 'danger');
-        if (!cfg.profiles.some(function (pr) { return pr.id === cfg.defaultRoute.profileId; })) cfg.defaultRoute.profileId = cfg.profiles[0].id;
+        pruneRemovedProfilesFromRoutes(cfg);
         await saveCfg(cfg);
       };
     }
@@ -2250,8 +2277,10 @@ export const ADMIN_SCRIPTS = `
       delProfs[dlp].onclick = async function () {
         var prId = this.getAttribute('data-del-profile');
         var cfg = JSON.parse(JSON.stringify(state.modelResp.config));
-        cfg.profiles = cfg.profiles.filter(function (pr) { return pr.id !== prId; });
-        if (cfg.defaultRoute && cfg.defaultRoute.profileId === prId && cfg.profiles[0]) cfg.defaultRoute.profileId = cfg.profiles[0].id;
+        var nextProfiles = cfg.profiles.filter(function (pr) { return pr.id !== prId; });
+        if (nextProfiles.length === 0) return toast(t('至少保留一个模型档案', 'Keep at least one profile'), 'danger');
+        cfg.profiles = nextProfiles;
+        pruneRemovedProfilesFromRoutes(cfg);
         await saveCfg(cfg);
       };
     }

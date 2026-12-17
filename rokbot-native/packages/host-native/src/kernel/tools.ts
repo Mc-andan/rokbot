@@ -7,7 +7,8 @@ import { getPluginEngine } from '../plugins/engine.js';
 import { generateMediaImage, runWebFetch, runWebSearch } from '../server/external-services.js';
 import type { HostDatabase } from '../storage/db.js';
 import { getDecryptedEnvForAgent } from '../server/r24-routes.js';
-import { mimeForFilename } from '../server/attachments.js';
+import { mimeForFilename, readImageDimensions } from '../server/attachments.js';
+import { compileCanvasTsx } from '../server/canvas-compiler.js';
 import { extractDocumentText } from '../util/doc-extract.js';
 import { sha256Hex, uuid } from '../util/ids.js';
 import { scrubSecrets } from '../util/vault-crypto.js';
@@ -618,20 +619,21 @@ export const KERNEL_TOOL_SPECS: ToolSpec[] = [
   },
   {
     name: 'canvas_create',
-    description: 'Create an interactive HTML or React TSX Canvas artifact and return its appUrl.',
+    description: 'Create an interactive HTML or React TSX Canvas artifact and return its appUrl and canvasUrl.',
     parameters: {
       type: 'object',
       properties: {
         title: { type: 'string' },
         html: { type: 'string' },
         sourceTsx: { type: 'string' },
+        visibility: { type: 'string', enum: ['private', 'public'] },
       },
       required: ['title'],
     },
   },
   {
     name: 'canvas_update',
-    description: 'Update an existing Canvas artifact title, HTML, or TSX source.',
+    description: 'Update an existing Canvas artifact title, HTML, TSX source, or visibility.',
     parameters: {
       type: 'object',
       properties: {
@@ -639,9 +641,26 @@ export const KERNEL_TOOL_SPECS: ToolSpec[] = [
         title: { type: 'string' },
         html: { type: 'string' },
         sourceTsx: { type: 'string' },
+        visibility: { type: 'string', enum: ['private', 'public'] },
       },
       required: ['canvasId'],
     },
+  },
+  {
+    name: 'canvas_read',
+    description: 'Read an existing Canvas artifact (title, html, sourceTsx, version, visibility) for the current bot.',
+    parameters: {
+      type: 'object',
+      properties: {
+        canvasId: { type: 'string' },
+      },
+      required: ['canvasId'],
+    },
+  },
+  {
+    name: 'canvas_list',
+    description: 'List Canvas artifacts created by the current bot.',
+    parameters: { type: 'object', properties: {} },
   },
   {
     name: 'notes_list',
@@ -708,11 +727,6 @@ export const KERNEL_TOOL_SPECS: ToolSpec[] = [
       },
       required: ['parentAgentId', 'summary'],
     },
-  },
-  {
-    name: 'list_routines',
-    description: 'List configured automations/routines and recent run statuses for the bot.',
-    parameters: { type: 'object', properties: {} },
   },
   {
     name: 'group_broadcast_note',
@@ -1411,6 +1425,15 @@ export class ToolRunner {
         if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
           return { output: { error: 'open_url requires an http:// or https:// URL' }, isError: true };
         }
+        let targetDisplay = ':1';
+        try {
+          const info = await client.screenInfo();
+          if (typeof info?.display === 'string' && info.display.trim()) {
+            targetDisplay = info.display.trim();
+          }
+        } catch {
+          // keep fallback ':1' if screenInfo fails
+        }
         const res = await client.exec({
           cmd: [
             'sh',
@@ -1419,7 +1442,7 @@ export class ToolRunner {
             '_',
             parsed.toString(),
           ],
-          env: { DISPLAY: ':1' },
+          env: { DISPLAY: targetDisplay },
         });
         return { output: { ok: res.exitCode === 0, url: parsed.toString(), exec: res }, isError: res.exitCode !== 0 };
       }
@@ -1516,7 +1539,7 @@ export class ToolRunner {
       return { output: { ok: true, snapshot } };
     }
 
-    if (toolName === 'UpdateTrackedTasks') {
+    if (toolName === 'UpdateTrackedTasks' || toolName === 'UpdateTrackedTask') {
       const rawUpdates = Array.isArray(args.updates)
         ? (args.updates as Array<Record<string, unknown>>)
         : args.id || args.key
@@ -1542,11 +1565,11 @@ export class ToolRunner {
       return { output: { ok: true, snapshot } };
     }
 
-    if (toolName === 'ListRoutines') {
+    if (toolName === 'ListRoutines' || toolName === 'list_routines') {
       if (this.hooks.scheduler) {
-        return { output: { routines: this.hooks.scheduler.listForAgent(agentId) } };
+        return { output: { routines: this.hooks.scheduler.listForAgent(convId) } };
       }
-      const rows = this.db.db.prepare('SELECT * FROM automations WHERE agent_id = ?').all(agentId);
+      const rows = this.db.db.prepare('SELECT * FROM automations WHERE agent_id = ?').all(convId);
       return { output: { routines: rows } };
     }
 
@@ -1672,12 +1695,23 @@ export class ToolRunner {
         return { output: { error: 'path traversal forbidden' }, isError: true };
       }
       const resolved = path.resolve(hostPathRaw);
-      const allowedRoots = [path.resolve(this.db.agentsDir), path.resolve(this.db.userMemoryDir)];
-      if (!allowedRoots.some((root) => resolved.startsWith(root + path.sep) || resolved === root)) {
-        return { output: { error: 'hostPath outside allowed agent/memory directories' }, isError: true };
-      }
-      if (!fs.existsSync(resolved) || !fs.statSync(resolved).isFile()) {
+      const agentRoot = path.resolve(this.db.agentsDir, convId);
+      const userMemRoot = path.resolve(this.db.userMemoryDir, userId);
+      const allowedRoots = [
+        fs.existsSync(agentRoot) ? fs.realpathSync(agentRoot) : agentRoot,
+        fs.existsSync(userMemRoot) ? fs.realpathSync(userMemRoot) : userMemRoot,
+        path.resolve(this.db.userMemoryDir),
+      ];
+      if (!fs.existsSync(resolved)) {
         return { output: { error: 'host file not found' }, isError: true };
+      }
+      const lst = fs.lstatSync(resolved);
+      if (lst.isSymbolicLink() || !lst.isFile()) {
+        return { output: { error: 'hostPath must be a regular file inside this agent or user memory directory' }, isError: true };
+      }
+      const realResolved = fs.realpathSync(resolved);
+      if (!allowedRoots.some((root) => realResolved.startsWith(root + path.sep) || realResolved === root)) {
+        return { output: { error: 'hostPath outside allowed agent/memory directories' }, isError: true };
       }
       const client = await this.ensureBoxClient(convId);
       if (!client) {
@@ -1921,23 +1955,75 @@ export class ToolRunner {
       };
     }
 
-    if (toolName === 'canvas_create' || toolName === 'canvas_update') {
+    if (toolName === 'canvas_create' || toolName === 'canvas_update' || toolName === 'canvas_read' || toolName === 'canvas_list') {
       const now = Date.now();
+      if (toolName === 'canvas_list') {
+        const rows = this.db.db
+          .prepare('SELECT id, title, version, visibility, updated_at_ms FROM canvases WHERE agent_id = ? ORDER BY updated_at_ms DESC LIMIT 50')
+          .all(convId) as Array<Record<string, unknown>>;
+        return {
+          output: {
+            canvases: rows.map((r) => ({
+              id: String(r.id),
+              title: String(r.title ?? 'Canvas'),
+              version: Number(r.version ?? 1),
+              visibility: String(r.visibility ?? 'private'),
+              updatedAtMs: Number(r.updated_at_ms ?? 0),
+              appUrl: `/canvas/app/${String(r.id)}`,
+              canvasUrl: `grokbot://app/v1/canvas/${String(r.id)}`,
+            })),
+          },
+        };
+      }
+      if (toolName === 'canvas_read') {
+        const canvasId = String(args.canvasId ?? '').trim();
+        const row = this.db.db.prepare('SELECT * FROM canvases WHERE id = ? AND agent_id = ?').get(canvasId, convId) as Record<string, unknown> | undefined;
+        if (!row) return { output: { error: `canvas not found: ${canvasId}` }, isError: true };
+        return {
+          output: {
+            id: String(row.id),
+            title: String(row.title ?? 'Canvas'),
+            html: String(row.html ?? ''),
+            sourceTsx: typeof row.source_tsx === 'string' ? row.source_tsx : null,
+            version: Number(row.version ?? 1),
+            visibility: String(row.visibility ?? 'private'),
+            appUrl: `/canvas/app/${String(row.id)}`,
+            canvasUrl: `grokbot://app/v1/canvas/${String(row.id)}`,
+          },
+        };
+      }
       if (toolName === 'canvas_create') {
         const id = uuid();
         const title = String(args.title ?? 'Interactive Canvas').trim() || 'Interactive Canvas';
-        const html = typeof args.html === 'string' ? args.html : typeof args.sourceTsx === 'string' ? `<pre>${String(args.sourceTsx)}</pre>` : '';
+        const visibility = args.visibility === 'public' ? 'public' : 'private';
+        const sourceTsx = typeof args.sourceTsx === 'string' && args.sourceTsx.trim() ? args.sourceTsx : null;
+        let html = typeof args.html === 'string' ? args.html : '';
+        if (sourceTsx) {
+          try {
+            const compiled = await compileCanvasTsx(sourceTsx, title);
+            html = compiled.html;
+          } catch (err) {
+            return {
+              output: { error: `TSX compile error: ${err instanceof Error ? err.message : String(err)}` },
+              isError: true,
+            };
+          }
+        }
+        if (!html.trim()) {
+          return { output: { error: 'canvas_create requires non-empty html or sourceTsx' }, isError: true };
+        }
         this.db.db
           .prepare(
             `INSERT INTO canvases (id, agent_id, user_id, title, html, source_tsx, version, visibility, created_at_ms, updated_at_ms)
-             VALUES (?, ?, ?, ?, ?, ?, 1, 'private', ?, ?)`,
+             VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`,
           )
-          .run(id, convId, userId, title, html, typeof args.sourceTsx === 'string' ? args.sourceTsx : null, now, now);
+          .run(id, convId, userId, title, html, sourceTsx, visibility, now, now);
         return {
           output: {
             ok: true,
             id,
             title,
+            visibility,
             appUrl: `/canvas/app/${id}`,
             canvasUrl: `grokbot://app/v1/canvas/${id}`,
           },
@@ -1946,16 +2032,31 @@ export class ToolRunner {
       const canvasId = String(args.canvasId ?? '').trim();
       const row = this.db.db.prepare('SELECT * FROM canvases WHERE id = ? AND agent_id = ?').get(canvasId, convId) as Record<string, unknown> | undefined;
       if (!row) return { output: { error: `canvas not found: ${canvasId}` }, isError: true };
-      const title = typeof args.title === 'string' ? args.title : String(row.title);
-      const html = typeof args.html === 'string' ? args.html : String(row.html);
+      const title = typeof args.title === 'string' && args.title.trim() ? args.title.trim() : String(row.title);
+      const visibility = args.visibility === 'public' || args.visibility === 'private' ? args.visibility : String(row.visibility ?? 'private');
+      const hasNewTsx = typeof args.sourceTsx === 'string' && args.sourceTsx.trim().length > 0;
+      const nextSourceTsx = hasNewTsx ? String(args.sourceTsx) : (typeof row.source_tsx === 'string' ? row.source_tsx : null);
+      let html = typeof args.html === 'string' ? args.html : String(row.html ?? '');
+      if (hasNewTsx) {
+        try {
+          const compiled = await compileCanvasTsx(nextSourceTsx!, title);
+          html = compiled.html;
+        } catch (err) {
+          return {
+            output: { error: `TSX compile error: ${err instanceof Error ? err.message : String(err)}` },
+            isError: true,
+          };
+        }
+      }
       this.db.db
-        .prepare('UPDATE canvases SET title = ?, html = ?, version = COALESCE(version, 1) + 1, updated_at_ms = ? WHERE id = ?')
-        .run(title, html, now, canvasId);
+        .prepare('UPDATE canvases SET title = ?, html = ?, source_tsx = ?, visibility = ?, version = COALESCE(version, 1) + 1, updated_at_ms = ? WHERE id = ?')
+        .run(title, html, nextSourceTsx, visibility, now, canvasId);
       return {
         output: {
           ok: true,
           id: canvasId,
           title,
+          visibility,
           appUrl: `/canvas/app/${canvasId}`,
           canvasUrl: `grokbot://app/v1/canvas/${canvasId}`,
         },
@@ -2126,14 +2227,25 @@ export class ToolRunner {
       let fileBuf: Buffer | null = null;
 
       try {
-        const agentsRoot = path.resolve(this.db.agentsDir);
+        const agentStorageRoot = path.resolve(this.db.agentsDir, convId);
+        const realAgentStorageRoot = fs.existsSync(agentStorageRoot) ? fs.realpathSync(agentStorageRoot) : agentStorageRoot;
         const resolvedLocal = path.resolve(rawPath);
-        if (resolvedLocal.startsWith(agentsRoot + path.sep) && fs.existsSync(resolvedLocal)) {
+        if (resolvedLocal.startsWith(agentStorageRoot + path.sep) && fs.existsSync(resolvedLocal)) {
+          const lst = fs.lstatSync(resolvedLocal);
+          if (lst.isSymbolicLink() || !lst.isFile()) {
+            return { output: { error: 'symlinks and non-regular files are forbidden in send_file' }, isError: true };
+          }
+          const realLocal = fs.realpathSync(resolvedLocal);
+          if (!realLocal.startsWith(realAgentStorageRoot + path.sep)) {
+            return { output: { error: 'resolved path escapes current agent storage' }, isError: true };
+          }
           const stat = fs.statSync(resolvedLocal);
           if (stat.size > maxBytes) {
             return { output: { error: `file too large (${stat.size} bytes > 25MB)` }, isError: true };
           }
           fileBuf = fs.readFileSync(resolvedLocal);
+        } else if (resolvedLocal.startsWith(path.resolve(this.db.agentsDir) + path.sep)) {
+          return { output: { error: 'access denied to other agent storage' }, isError: true };
         } else {
           const client = await this.ensureBoxClient(convId);
           if (!client) {
@@ -2162,18 +2274,9 @@ export class ToolRunner {
 
         const mime = mimeForFilename(safeName);
         if (mime.startsWith('image/')) {
-          let width = 0;
-          let height = 0;
-          if (
-            fileBuf.length >= 24 &&
-            fileBuf[0] === 0x89 &&
-            fileBuf[1] === 0x50 &&
-            fileBuf[2] === 0x4e &&
-            fileBuf[3] === 0x47
-          ) {
-            width = fileBuf.readUInt32BE(16);
-            height = fileBuf.readUInt32BE(20);
-          }
+          const dims = readImageDimensions(fileBuf);
+          const width = dims?.width ?? 0;
+          const height = dims?.height ?? 0;
           const att = this.saveImageAttachment(convId, userId, safeName, fileBuf, mime, width, height, caption);
           return {
             output: {
@@ -2367,7 +2470,8 @@ export class ToolRunner {
           `Desktop CUA ${action} capture`,
         );
         const { screenshotBase64: _omit, ...rest } = result;
-        const shareToChat = args.shareToChat !== false;
+        const isExplicitShot = action === 'screenshot' || action === 'cua_screenshot';
+        const shareToChat = isExplicitShot ? args.shareToChat !== false : args.shareToChat === true;
         return {
           output: { ...rest, attachmentPath: att.path, sharedToChat: shareToChat },
           isError: !result.ok,

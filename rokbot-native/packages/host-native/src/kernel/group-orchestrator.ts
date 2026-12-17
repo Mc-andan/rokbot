@@ -4,6 +4,38 @@ import type { AgentRecord, HostDatabase } from '../storage/db.js';
  * Multi-Bot Group Chat Orchestrator with `@mention` routing and anti-loop guard.
  */
 
+function escapeRegex(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function findMentionedMembers(text: string, members: AgentRecord[]): AgentRecord[] {
+  const hits: Array<{ member: AgentRecord; index: number }> = [];
+  const lowerMembers = [...members].sort(
+    (a, b) => Math.max(b.name.length, b.id.length) - Math.max(a.name.length, a.id.length),
+  );
+  const occupiedRanges: Array<[number, number]> = [];
+  for (const m of lowerMembers) {
+    const tokens = [m.name.trim(), m.id.trim()].filter((v, idx, arr) => v.length > 0 && arr.indexOf(v) === idx);
+    let bestIdx = -1;
+    for (const tok of tokens) {
+      const re = new RegExp(`(^|[\\s([{\"'：:，,。!?！？])@${escapeRegex(tok)}(?=$|[\\s)\\]}\"'：:，,。!?！？])`, 'i');
+      const match = re.exec(text);
+      if (match) {
+        const atPos = match.index + match[1]!.length;
+        const endPos = atPos + 1 + tok.length;
+        const overlaps = occupiedRanges.some(([s, e]) => atPos < e && endPos > s);
+        if (!overlaps) {
+          occupiedRanges.push([atPos, endPos]);
+          if (bestIdx === -1 || atPos < bestIdx) bestIdx = atPos;
+        }
+      }
+    }
+    if (bestIdx >= 0) hits.push({ member: m, index: bestIdx });
+  }
+  hits.sort((a, b) => a.index - b.index);
+  return hits.map((h) => h.member);
+}
+
 export class GroupOrchestrator {
   readonly maxHops: number;
 
@@ -21,10 +53,7 @@ export class GroupOrchestrator {
       .filter((m): m is AgentRecord => m !== null && !m.isGroup);
     if (members.length === 0) return [];
 
-    const lower = promptText.toLowerCase();
-    const mentioned = members.filter(
-      (m) => lower.includes(`@${m.name.toLowerCase()}`) || lower.includes(`@${m.id.toLowerCase()}`),
-    );
+    const mentioned = findMentionedMembers(promptText, members);
     if (mentioned.length > 0) return mentioned;
     return members.slice(0, Math.min(3, members.length));
   }
@@ -40,13 +69,8 @@ export class GroupOrchestrator {
     const memberIds = this.db.getGroupMemberIds(group.id);
     const members = memberIds
       .map((id) => this.db.getAgentRecord(id))
-      .filter((m): m is AgentRecord => m !== null && !m.isGroup && m.id !== fromSpeakerId);
+      .filter((m): m is AgentRecord => m !== null && !m.isGroup && m.id !== fromSpeakerId && !alreadySpokenIds.has(m.id));
 
-    const lower = replyText.toLowerCase();
-    return members.filter(
-      (m) =>
-        !alreadySpokenIds.has(m.id) &&
-        (lower.includes(`@${m.name.toLowerCase()}`) || lower.includes(`@${m.id.toLowerCase()}`)),
-    );
+    return findMentionedMembers(replyText, members);
   }
 }

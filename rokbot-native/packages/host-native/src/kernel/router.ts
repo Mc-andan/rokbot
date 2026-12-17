@@ -216,10 +216,23 @@ export class ModelRouter {
       defaultRoute: validateRoute(defaultRoute),
       botRoutes,
       scenarioRoutes,
+      ...(raw.adaptiveRouting !== undefined
+        ? { adaptiveRouting: raw.adaptiveRouting as ModelRoutingConfig['adaptiveRouting'] }
+        : existing.adaptiveRouting !== undefined
+          ? { adaptiveRouting: existing.adaptiveRouting }
+          : {}),
     };
     this.db.saveModelConfig(nextConfig, 'ok', null);
     this.providerCooldownUntil.clear();
     this.pinnedCandidate.clear();
+    return this.getPublicResponse(true);
+  }
+
+  reloadFromDb(): ReturnType<ModelRouter['getPublicResponse']> {
+    this.providerCooldownUntil.clear();
+    this.pinnedCandidate.clear();
+    const { config } = this.db.getModelConfigRow();
+    this.db.saveModelConfig(config, 'ok', null);
     return this.getPublicResponse(true);
   }
 
@@ -382,10 +395,13 @@ export class ModelRouter {
             continue attemptLoop;
           }
 
-          if (/quota|billing|insufficient_quota|credit balance/i.test(errMsg)) {
+          const isQuotaErr = /quota|billing|insufficient_quota|credit balance/i.test(errMsg);
+          if (isQuotaErr) {
             this.providerCooldownUntil.set(cand.providerId, Date.now() + 5 * 60_000);
           } else if (status === 429 || (status !== null && status >= 500)) {
             this.providerCooldownUntil.set(cand.providerId, Date.now() + 15_000);
+          } else if (status === 401 || status === 402 || status === 403) {
+            this.providerCooldownUntil.set(cand.providerId, Date.now() + 60_000);
           }
 
           this.recordLog({
@@ -400,7 +416,14 @@ export class ModelRouter {
             error: errMsg,
           });
           const retryable = err instanceof ProviderError ? err.retryable : false;
-          if (!emittedAny && retryable && i + 1 < candidates.length && !req.signal?.aborted) {
+          const canFallback =
+            retryable ||
+            isQuotaErr ||
+            status === 401 ||
+            status === 402 ||
+            status === 403 ||
+            status === 404;
+          if (!emittedAny && canFallback && i + 1 < candidates.length && !req.signal?.aborted) {
             const backoffMs = Math.min(250, 30 * 2 ** i);
             await new Promise((r) => setTimeout(r, backoffMs));
             break attemptLoop;
@@ -464,7 +487,7 @@ export class ModelRouter {
     const providerId = savedProvider?.id || opts.providerId || 'inline-test';
     if (!opts.profileId && opts.baseUrl) pid = 'inline-profile';
 
-    const useDemo = this.isDemoForced() || baseUrl === 'demo://local' || apiFormat === 'demo';
+    const useDemo = baseUrl === 'demo://local' || apiFormat === 'demo';
     const provider = useDemo
       ? new DemoLlmProvider(providerId, 0)
       : createProvider(

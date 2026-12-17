@@ -165,7 +165,7 @@ export type AutomationSummaryRecord = {
   nextRunAt?: number;
   nextRunAtMs: number | null;
   lastStatus: 'ok' | 'error' | 'running' | null;
-  webhook?: { id: string };
+  webhook?: { id: string; url?: string; hasSecret?: boolean };
 };
 
 export interface AutomationWebhookCredentialResult {
@@ -432,11 +432,11 @@ export class AutomationScheduler {
   ) {
     const now = Date.now();
     const id = uuid();
-    const webhookId = uuid();
-    const secret = randomBytes(32).toString('hex');
     const rawKind = input.triggerType ?? input.schedule?.kind;
     const triggerType: AutomationTriggerType =
       rawKind === 'webhook' || rawKind === 'event' || rawKind === 'manual' ? rawKind : 'cron';
+    const webhookId = triggerType === 'webhook' ? uuid() : null;
+    const secret = triggerType === 'webhook' ? randomBytes(32).toString('hex') : '';
     const cron = triggerType === 'cron' ? String(input.cron ?? input.schedule?.cron ?? '').trim() : '';
     const timeZone = input.timeZone ?? input.schedule?.timeZone ?? null;
     if (triggerType === 'cron' && (!cron || !isValidCron(cron))) {
@@ -446,12 +446,14 @@ export class AutomationScheduler {
     const nextRunAtMs = triggerType === 'cron' && enabled ? computeNextCronRunMs(cron, now, timeZone) : null;
 
     const tx = this.db.db.transaction(() => {
-      this.db.db
-        .prepare(
-          `INSERT INTO webhooks (id, agent_id, automation_id, name, direction, target_url, secret, enabled, created_at_ms)
-           VALUES (?, ?, ?, ?, 'inbound', '', ?, 1, ?)`,
-        )
-        .run(webhookId, agentId, id, `${input.name} webhook`, secret, now);
+      if (webhookId) {
+        this.db.db
+          .prepare(
+            `INSERT INTO webhooks (id, agent_id, automation_id, name, direction, target_url, secret, enabled, created_at_ms)
+             VALUES (?, ?, ?, ?, 'inbound', '', ?, 1, ?)`,
+          )
+          .run(webhookId, agentId, id, `${input.name} webhook`, secret, now);
+      }
       this.db.db
         .prepare(
           `INSERT INTO automations (
@@ -752,7 +754,9 @@ export class AutomationScheduler {
         ? { nextRunAt: Number(r.next_run_at_ms), nextRunAtMs: Number(r.next_run_at_ms) }
         : { nextRunAtMs: null }),
       lastStatus,
-      webhook: r.webhook_id ? { id: String(r.webhook_id) } : undefined,
+      webhook: r.webhook_id
+        ? { id: String(r.webhook_id), url: `/webhooks/trigger/${String(r.webhook_id)}`, hasSecret: true }
+        : undefined,
     };
   }
 }

@@ -1119,12 +1119,37 @@ export class HostServer {
       if (pathname === '/notifications/read-all' && method === 'POST') {
         const readAtMs = Date.now();
         this.db.setJsonScope(`notifications-read:${auth.user.id}`, { readAtMs });
+        this.db.setJsonScope(`notifications-read-ids:${auth.user.id}`, []);
+        this.bus.publish(
+          'notifications-read',
+          { userId: auth.user.id, readAtMs, all: true },
+          { ownerUserId: auth.user.id },
+        );
         sendJson(res, 200, { ok: true, readAtMs });
+        return;
+      }
+
+      const singleNotifReadMatch = /^\/notifications\/([^/]+)\/read$/.exec(pathname);
+      if (singleNotifReadMatch && method === 'POST') {
+        const notifId = decodeURIComponent(singleNotifReadMatch[1]!);
+        const existing = this.db.getJsonScope<string[]>(`notifications-read-ids:${auth.user.id}`, []);
+        const nextSet = new Set(Array.isArray(existing) ? existing : []);
+        nextSet.add(notifId);
+        const nextList = [...nextSet].slice(-500);
+        this.db.setJsonScope(`notifications-read-ids:${auth.user.id}`, nextList);
+        this.bus.publish(
+          'notifications-read',
+          { userId: auth.user.id, notificationId: notifId },
+          { ownerUserId: auth.user.id },
+        );
+        sendJson(res, 200, { ok: true, id: notifId });
         return;
       }
 
       if (pathname === '/notifications' && method === 'GET') {
         const readAtMs = this.db.getJsonScope<{ readAtMs?: number }>(`notifications-read:${auth.user.id}`, {}).readAtMs ?? 0;
+        const readIdsRaw = this.db.getJsonScope<string[]>(`notifications-read-ids:${auth.user.id}`, []);
+        const readIdSet = new Set(Array.isArray(readIdsRaw) ? readIdsRaw : []);
         const rows = this.db.db
           .prepare(
             'SELECT id, type, agent_id, title, body, created_at_iso, deep_link, created_at_ms FROM notifications WHERE user_id = ? ORDER BY created_at_ms DESC LIMIT 100',
@@ -1141,7 +1166,7 @@ export class HostServer {
             body: String(r.body),
             createdAt: String(r.created_at_iso),
             deepLink: String(r.deep_link),
-            read: Number(r.created_at_ms) <= readAtMs,
+            read: Number(r.created_at_ms) <= readAtMs || readIdSet.has(String(r.id)),
           })),
         );
         return;

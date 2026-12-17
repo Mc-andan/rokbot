@@ -30,6 +30,7 @@ import { RateLimiter } from '../util/rate-limit.js';
 
 const adminRateLimiter = new RateLimiter();
 import { newToken, uuid } from '../util/ids.js';
+import { clearExternalServiceConfigCache } from './external-services.js';
 import { HOST_VERSION } from './rpc.js';
 
 export interface AdminDeps {
@@ -482,6 +483,12 @@ export async function handleAdminApi(
     return true;
   }
 
+  if (sub === '/model/reload' && method === 'POST') {
+    await readJson(req, 16 * 1024).catch(() => ({}));
+    sendJson(res, 200, deps.router.reloadFromDb());
+    return true;
+  }
+
   if (sub === '/model/routing-log' && method === 'GET') {
     sendJson(res, 200, { ok: true, entries: deps.router.getRoutingLog() });
     return true;
@@ -515,6 +522,7 @@ export async function handleAdminApi(
   if (sub === '/models/quick-connect' && method === 'POST') {
     const body = (await readJson(req, 64 * 1024)) as QuickConnectBody;
     const result = quickConnectPreset(deps.db, body);
+    deps.router.reloadFromDb();
     sendJson(res, 200, result);
     return true;
   }
@@ -868,8 +876,50 @@ export async function handleAdminApi(
     }
     const patch = (await readJson(req, 128 * 1024)) as Record<string, unknown>;
     const payload = patch.config && typeof patch.config === 'object' ? (patch.config as Record<string, unknown>) : patch;
-    const next = { ...cur, ...payload, updatedAtMs: Date.now() };
+    const next: Record<string, unknown> = { ...cur, ...payload, updatedAtMs: Date.now() };
     deps.db.setJsonScope('media_config', next);
+
+    // Sync Admin Media Config changes to voice.json / speech.json so external-services.ts picks them up live.
+    const dataDir = deps.db.dataDir;
+    const syncJsonFile = (filename: string, mutator: (obj: Record<string, unknown>) => void) => {
+      try {
+        const fp = path.join(dataDir, filename);
+        const existing = fs.existsSync(fp) ? (JSON.parse(fs.readFileSync(fp, 'utf8')) as Record<string, unknown>) : {};
+        mutator(existing);
+        fs.writeFileSync(fp, JSON.stringify(existing, null, 2), 'utf8');
+      } catch {
+        // non-fatal if read-only or malformed
+      }
+    };
+    const sttCfg = next.stt && typeof next.stt === 'object' ? (next.stt as Record<string, unknown>) : null;
+    if (sttCfg && (typeof sttCfg.endpoint === 'string' || typeof sttCfg.model === 'string')) {
+      syncJsonFile('speech.json', (obj) => {
+        if (typeof sttCfg.provider === 'string') obj.provider = sttCfg.provider;
+        if (typeof sttCfg.model === 'string') obj.model = sttCfg.model;
+        if (typeof sttCfg.language === 'string') obj.language = sttCfg.language;
+        if (typeof sttCfg.endpoint === 'string' && sttCfg.endpoint.trim()) obj.endpoint = sttCfg.endpoint.trim();
+        if (typeof sttCfg.apiKey === 'string' && sttCfg.apiKey.trim()) obj.apiKey = sttCfg.apiKey.trim();
+      });
+    }
+    const ttsCfg = next.tts && typeof next.tts === 'object' ? (next.tts as Record<string, unknown>) : null;
+    const rtCfg = next.realtimeVoice && typeof next.realtimeVoice === 'object' ? (next.realtimeVoice as Record<string, unknown>) : null;
+    if (ttsCfg || rtCfg) {
+      syncJsonFile('voice.json', (obj) => {
+        if (rtCfg && typeof rtCfg.enabled === 'boolean') obj.enabled = rtCfg.enabled;
+        const ttsObj = obj.tts && typeof obj.tts === 'object' ? (obj.tts as Record<string, unknown>) : {};
+        if (ttsCfg) {
+          if (typeof ttsCfg.provider === 'string') ttsObj.provider = ttsCfg.provider;
+          if (typeof ttsCfg.model === 'string') ttsObj.model = ttsCfg.model;
+          if (typeof ttsCfg.voice === 'string') ttsObj.voice = ttsCfg.voice;
+          if (typeof ttsCfg.speed === 'number') ttsObj.speed = ttsCfg.speed;
+          if (typeof ttsCfg.endpoint === 'string' && ttsCfg.endpoint.trim()) ttsObj.endpoint = ttsCfg.endpoint.trim();
+          if (typeof ttsCfg.apiKey === 'string' && ttsCfg.apiKey.trim()) ttsObj.apiKey = ttsCfg.apiKey.trim();
+        }
+        obj.tts = ttsObj;
+      });
+    }
+    clearExternalServiceConfigCache();
+
     sendJson(res, 200, { ok: true, config: next });
     return true;
   }

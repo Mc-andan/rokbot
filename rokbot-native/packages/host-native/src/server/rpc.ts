@@ -513,8 +513,8 @@ export class RpcRouter {
       case 'setAgentUnread': {
         const id = str(args, 'id', method, { min: 1 });
         const rec = this.deps.auth.assertAgentAccess(auth, id);
-        const unread = optBool(args, 'unread', method);
-        if (unread === undefined) throw badRequest(`${method}: args.unread: must be boolean`);
+        const unread = optBool(args, 'isUnread', method) ?? optBool(args, 'unread', method);
+        if (unread === undefined) throw badRequest(`${method}: args.isUnread: must be boolean`);
         const tailNewestTs = this.deps.db.getTranscriptTail(id, undefined, 24).entries.reduce(
           (max, e) => Math.max(max, typeof e.timestampMs === 'number' ? e.timestampMs : 0),
           0,
@@ -590,15 +590,37 @@ export class RpcRouter {
           0,
         );
         const safeViewedAt = Math.max(Date.now(), rec.lastActivityAtMs ?? 0, tailNewestTs);
-        this.deps.db.updateAgentFields(id, { lastViewedAtMs: safeViewedAt });
+        const updated = this.deps.db.updateAgentFields(id, {
+          lastViewedAtMs: safeViewedAt,
+          hasUnread: false,
+          unreadCount: 0,
+        });
+        if (updated) {
+          this.deps.bus.publish(
+            'agent-upserted',
+            { activeAgentId: id, agent: this.deps.db.toAgentSummary(updated, slim) },
+            { ownerUserId: updated.ownerUserId, agentId: id },
+          );
+        }
         return null;
       }
 
       case 'openAgent': {
         const id = str(args, 'id', method, { min: 1 });
-        this.deps.auth.assertAgentAccess(auth, id);
+        const rec = this.deps.auth.assertAgentAccess(auth, id);
         this.deps.db.setActiveAgent(id);
-        this.deps.db.updateAgentFields(id, { lastViewedAtMs: Date.now(), hasUnread: false, unreadCount: 0 });
+        const updated = this.deps.db.updateAgentFields(id, {
+          lastViewedAtMs: Math.max(Date.now(), rec.lastActivityAtMs ?? 0),
+          hasUnread: false,
+          unreadCount: 0,
+        });
+        if (updated) {
+          this.deps.bus.publish(
+            'agent-upserted',
+            { activeAgentId: id, agent: this.deps.db.toAgentSummary(updated, slim) },
+            { ownerUserId: updated.ownerUserId, agentId: id },
+          );
+        }
         return null;
       }
 
@@ -770,12 +792,23 @@ export class RpcRouter {
       case 'getAgentTranscriptPage':
       case 'openAgentTail': {
         const id = str(args, 'id', method, { min: 1 });
-        this.deps.auth.assertAgentAccess(auth, id);
+        const rec = this.deps.auth.assertAgentAccess(auth, id);
         const beforeSeq = optNum(args, 'beforeSeq', method);
         const limit = optNum(args, 'limit', method) ?? 500;
         if (method === 'openAgentTail') {
           this.deps.db.setActiveAgent(id);
-          this.deps.db.updateAgentFields(id, { lastViewedAtMs: Date.now() });
+          const updated = this.deps.db.updateAgentFields(id, {
+            lastViewedAtMs: Math.max(Date.now(), rec.lastActivityAtMs ?? 0),
+            hasUnread: false,
+            unreadCount: 0,
+          });
+          if (updated) {
+            this.deps.bus.publish(
+              'agent-upserted',
+              { activeAgentId: id, agent: this.deps.db.toAgentSummary(updated, slim) },
+              { ownerUserId: updated.ownerUserId, agentId: id },
+            );
+          }
         }
         return this.deps.db.getTranscriptTail(id, beforeSeq, limit);
       }
@@ -798,8 +831,20 @@ export class RpcRouter {
         const reqLimit = optNum(args, 'limit', method);
         const limit = reqLimit ? Math.min(cap, reqLimit) : cap;
         if (method === 'openAgentWindowed') {
+          const rec = this.deps.db.getAgentRecord(id);
           this.deps.db.setActiveAgent(id);
-          this.deps.db.updateAgentFields(id, { lastViewedAtMs: Date.now(), hasUnread: false, unreadCount: 0 });
+          const updated = this.deps.db.updateAgentFields(id, {
+            lastViewedAtMs: Math.max(Date.now(), rec?.lastActivityAtMs ?? 0),
+            hasUnread: false,
+            unreadCount: 0,
+          });
+          if (updated) {
+            this.deps.bus.publish(
+              'agent-upserted',
+              { activeAgentId: id, agent: this.deps.db.toAgentSummary(updated, slim) },
+              { ownerUserId: updated.ownerUserId, agentId: id },
+            );
+          }
         }
         const res = this.deps.db.getTranscriptTail(id, beforeSeq, limit);
         const threadCounts: Record<string, number> = {};
@@ -1295,7 +1340,21 @@ export class RpcRouter {
         this.deps.auth.assertAgentAccess(auth, agentId);
         const targetKind = method === 'getPendingForms' ? 'user-form' : 'widget';
         const tail = this.deps.db.getTranscriptTail(agentId, undefined, 200).entries;
-        const pending = tail.filter((e) => e.kind === targetKind && (e as { status?: string }).status === 'pending');
+        const pending = tail.filter((e) => {
+          if (e.kind !== 'send-message') return false;
+          const sm = e as {
+            message?: { type?: string };
+            formResolution?: unknown;
+            respondedValue?: unknown;
+            widgetDismissed?: boolean;
+          };
+          return (
+            sm.message?.type === targetKind &&
+            sm.formResolution == null &&
+            sm.respondedValue == null &&
+            !sm.widgetDismissed
+          );
+        });
         return { ok: true, items: pending };
       }
 
@@ -1570,6 +1629,17 @@ export class RpcRouter {
       case 'listBoxWindows': {
         const id = optStr(args, 'agentId', method) ?? str(args, 'id', method, { min: 1 });
         this.deps.auth.assertAgentAccess(auth, id);
+        const client = this.deps.boxManager.getClientForAgent(id);
+        if (client) {
+          try {
+            const winRes = await client.listWindows();
+            if (Array.isArray(winRes.windows)) {
+              return { ok: true, agentId: id, windows: winRes.windows };
+            }
+          } catch {
+            // fall through to status summary
+          }
+        }
         const st = await this.deps.boxManager.getStatus(id);
         return { ok: true, agentId: id, windows: st.windows };
       }
@@ -1578,7 +1648,17 @@ export class RpcRouter {
         const id = optStr(args, 'agentId', method) ?? str(args, 'id', method, { min: 1 });
         this.deps.auth.assertAgentAccess(auth, id);
         const windowId = optStr(args, 'windowId', method) ?? String(optNum(args, 'windowIndex', method) ?? 1);
-        return { ok: true, agentId: id, focusedWindowId: windowId };
+        const client = this.deps.boxManager.getClientForAgent(id);
+        let focused = false;
+        if (client) {
+          try {
+            const res = await client.focusWindow(windowId);
+            focused = res.ok !== false;
+          } catch {
+            focused = false;
+          }
+        }
+        return { ok: true, agentId: id, focusedWindowId: windowId, focused };
       }
 
       case 'resizeBoxViewport': {
@@ -1586,7 +1666,22 @@ export class RpcRouter {
         this.deps.auth.assertAgentAccess(auth, id);
         const width = Math.max(320, Math.min(3840, optNum(args, 'width', method) ?? 1280));
         const height = Math.max(240, Math.min(2160, optNum(args, 'height', method) ?? 800));
-        return { ok: true, agentId: id, width, height };
+        const client = this.deps.boxManager.getClientForAgent(id);
+        let applied = false;
+        if (client) {
+          try {
+            const info = await client.screenInfo();
+            const disp = typeof info?.display === 'string' && info.display.trim() ? info.display.trim() : ':1';
+            const execRes = await client.exec({
+              cmd: ['sh', '-c', `xrandr --fb ${width}x${height} >/dev/null 2>&1 || true`],
+              env: { DISPLAY: disp },
+            });
+            applied = execRes.exitCode === 0;
+          } catch {
+            applied = false;
+          }
+        }
+        return { ok: true, agentId: id, width, height, applied };
       }
 
       case 'resetForeverBox': {
@@ -1643,8 +1738,14 @@ export class RpcRouter {
           triggerType,
           cron,
           timeZone,
+          ...(auto.scheduleMeta && typeof auto.scheduleMeta === 'object' && !Array.isArray(auto.scheduleMeta)
+            ? { scheduleMeta: auto.scheduleMeta as Record<string, unknown> }
+            : {}),
           triggerPresentation: optStr(auto, 'triggerPresentation', scope),
           triggerDescription: optStr(auto, 'triggerDescription', scope),
+          ...(auto.eventTrigger && typeof auto.eventTrigger === 'object' && !Array.isArray(auto.eventTrigger)
+            ? { eventTrigger: auto.eventTrigger as Record<string, unknown> }
+            : {}),
           deliveryTarget: optStr(auto, 'deliveryTarget', scope),
           prompt,
           enabled,
@@ -1683,8 +1784,14 @@ export class RpcRouter {
           triggerType,
           cron,
           timeZone,
+          ...(auto.scheduleMeta && typeof auto.scheduleMeta === 'object' && !Array.isArray(auto.scheduleMeta)
+            ? { scheduleMeta: auto.scheduleMeta as Record<string, unknown> }
+            : {}),
           triggerPresentation: optStr(auto, 'triggerPresentation', scope),
           triggerDescription: optStr(auto, 'triggerDescription', scope),
+          ...(auto.eventTrigger && typeof auto.eventTrigger === 'object' && !Array.isArray(auto.eventTrigger)
+            ? { eventTrigger: auto.eventTrigger as Record<string, unknown> }
+            : {}),
           deliveryTarget: optStr(auto, 'deliveryTarget', scope),
           prompt: optStr(auto, 'prompt', scope),
           enabled: optBool(auto, 'enabled', scope),
@@ -2272,13 +2379,7 @@ export class RpcRouter {
           (typeof payload.hint === 'string' && payload.hint.trim()) ||
           (typeof payload.prompt === 'string' && payload.prompt.trim()) ||
           'Proactive check-in';
-        this.deps.kernel.sendPrompt({
-          agentId,
-          userId: auth.user.id,
-          clientNonce: uuid(),
-          prompt: resolvedPrompt,
-          recordHabit: false,
-        });
+        void this.deps.kernel.runHiddenTurn(agentId, auth.user.id, resolvedPrompt, { role: 'parent' });
         return { ok: true, triggered: true };
       }
       default:

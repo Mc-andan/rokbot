@@ -2102,7 +2102,14 @@ export async function handleLocalRoute(
       }
     }
 
-    sendJson(res, 200, { text: 'Transcribed audio sample.', duration: 1.2, language: lang });
+    if (deps.kernel?.isDemoLlmMode() || process.env.ROKBOT_ALLOW_DEMO_STT === '1') {
+      sendJson(res, 200, { text: 'Transcribed audio sample.', duration: 1.2, language: lang });
+      return true;
+    }
+    sendJson(res, 503, {
+      ok: false,
+      error: 'Speech transcription failed or STT provider is not configured',
+    });
     return true;
   }
 

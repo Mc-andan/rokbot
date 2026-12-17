@@ -8,7 +8,7 @@ import { mimeForFilename } from '../server/attachments.js';
 import type { AgentRecord, HostDatabase } from '../storage/db.js';
 import { isRichDocumentExtension } from '../util/doc-extract.js';
 import { HttpError } from '../util/http.js';
-import { sha256Hex, uuid } from '../util/ids.js';
+import { uuid } from '../util/ids.js';
 import { classifyAutoReviewAction } from './auto-review.js';
 import { AutoCompactionController } from './compaction.js';
 import { pruneToolMessagesForWindow } from './context-pruning.js';
@@ -19,7 +19,7 @@ import { PromptAssembler, type PromptRole } from './prompt-assembler.js';
 import type { ChatMessage, FetchLike, ThinkingBlock, ToolCall, Usage } from './providers/types.js';
 import type { ModelRouter } from './router.js';
 import { signWebhookHmac, type AutomationScheduler } from './scheduler.js';
-import { APPROVAL_CARD_TTL_MS, ToolRunner, type ToolExecutionResult } from './tools.js';
+import { APPROVAL_CARD_TTL_MS, buildActionSignature, ToolRunner, type ToolExecutionResult } from './tools.js';
 import { recoverInterruptedRuns } from './turn-continuity.js';
 
 export const WEBHOOK_EVENT_NAMES = [
@@ -263,6 +263,8 @@ export class AgentKernel {
   private readonly activeAborts = new Map<string, AbortController>();
   private readonly compactTimestamps = new Map<string, number[]>();
   private readonly pendingWebhooks = new Set<Promise<void>>();
+  private readonly boxAttachmentMap = new Map<string, Map<string, string>>();
+  private readonly boxHostDataAccessible = new Map<string, boolean>();
   readonly tools: ToolRunner;
   readonly prompts: PromptAssembler;
   readonly compactor: AutoCompactionController;
@@ -429,7 +431,7 @@ export class AgentKernel {
 
     const shouldDispatch = params.dispatchTurn !== false;
     if (shouldDispatch) {
-      this.runFollowUpTurn(target.id, target.ownerUserId, text);
+      this.runFollowUpTurn(target.id, target.ownerUserId, text, { preserveUnread: true });
     }
 
     return {
@@ -621,12 +623,11 @@ export class AgentKernel {
     agentId: string,
     userId: string,
     promptText: string,
-    opts: { regeneratedFromEntryId?: string } = {},
+    opts: { regeneratedFromEntryId?: string; preserveUnread?: boolean } = {},
   ): void {
     const updated = this.db.updateAgentFields(agentId, {
       isRunning: true,
-      hasUnread: false,
-      unreadCount: 0,
+      ...(opts.preserveUnread ? {} : { hasUnread: false, unreadCount: 0 }),
       awaitingUserResponse: null,
     });
     if (updated) {
@@ -759,13 +760,14 @@ export class AgentKernel {
         status = 'interrupted';
       } else {
         status = 'error';
-        errorMsg = err instanceof Error ? err.message : String(err);
+        const rawErr = err instanceof Error ? err.message : String(err);
+        errorMsg = rawErr.replace(/^Error:\s*/i, '').trim() || 'Request failed';
         const errEntry = this.db.appendTranscriptEntry(agentId, {
           kind: 'send-message',
           id: `err-${uuid().slice(0, 12)}`,
           streaming: false,
           requestId,
-          message: { type: 'text', content: `Error: ${errorMsg}` },
+          message: { type: 'text', content: errorMsg.startsWith('Turn error:') ? errorMsg : `Turn error: ${errorMsg}` },
           timestampMs: Date.now(),
         });
         this.bus.publish(
@@ -805,7 +807,10 @@ export class AgentKernel {
     );
 
     const latest = this.db.getAgentRecord(agentId);
-    const shouldUnread = latest ? latest.lastViewedAtMs < endMs : false;
+    const activeForegroundView = Boolean(
+      latest && latest.isActive && this.bus.hasForegroundClient(latest.ownerUserId),
+    );
+    const shouldUnread = latest ? latest.lastViewedAtMs < endMs && !activeForegroundView : false;
     const finalRec = this.db.updateAgentFields(agentId, {
       isRunning: false,
       isComposingMessage: false,
@@ -834,7 +839,25 @@ export class AgentKernel {
         });
       }
 
-      if (finalRec.notifyOnUpdatesEnabled && status === 'completed' && summary.lastMessagePreview) {
+      const hostNotifSettings = this.db.getHostSettings(finalRec.ownerUserId) as {
+        notifications?: { isEnabled?: boolean };
+      };
+      const globalNotifsEnabled = hostNotifSettings?.notifications?.isEnabled !== false;
+      const userNotifPrefs = this.db.getJsonScope<{ frequency?: string }>(
+        `notif_settings:${finalRec.ownerUserId}`,
+        {},
+      );
+      const replyFreq = userNotifPrefs.frequency ?? 'every-reply';
+      const replyPreview = summary.lastMessagePreview ?? '';
+      const allowReplyNotif =
+        globalNotifsEnabled &&
+        finalRec.notifyOnUpdatesEnabled &&
+        replyFreq !== 'action-needed' &&
+        !activeForegroundView &&
+        status === 'completed' &&
+        replyPreview.length > 0;
+
+      if (allowReplyNotif) {
         const notifId = uuid();
         const createdAt = new Date(endMs).toISOString();
         const deepLink = `rokbot-local://agent/${agentId}`;
@@ -843,14 +866,14 @@ export class AgentKernel {
             `INSERT INTO notifications (id, user_id, agent_id, type, title, body, deep_link, created_at_iso, created_at_ms)
              VALUES (?, ?, ?, 'reply', ?, ?, ?, ?, ?)`,
           )
-          .run(notifId, finalRec.ownerUserId, agentId, finalRec.name, summary.lastMessagePreview, deepLink, createdAt, endMs);
+          .run(notifId, finalRec.ownerUserId, agentId, finalRec.name, replyPreview, deepLink, createdAt, endMs);
 
         this.bus.publishNotification(finalRec.ownerUserId, {
           id: notifId,
           type: 'reply',
           agentId,
           title: finalRec.name,
-          body: summary.lastMessagePreview,
+          body: replyPreview,
           createdAt,
           deepLink,
         });
@@ -1001,6 +1024,8 @@ export class AgentKernel {
         }
       }
 
+      const promptPath = this.boxAttachmentMap.get(conversationAgentId)?.get(resolvedAbsPath) ?? resolvedAbsPath;
+
       const ext = path.extname(resolvedName || resolvedAbsPath).toLowerCase();
       const isSupportedImage =
         MULTIMODAL_IMAGE_MIMES.has(resolvedMime) &&
@@ -1016,7 +1041,7 @@ export class AgentKernel {
             if (mimeType === 'image/jpg') mimeType = 'image/jpeg';
             if (MULTIMODAL_IMAGE_MIMES.has(mimeType)) {
               images.push({ mimeType, base64: match[2]! });
-              notes.push(`[Attached image: "${resolvedName}" (${mimeType}, path: "${resolvedAbsPath}")]`);
+              notes.push(`[Attached image: "${resolvedName}" (${mimeType}, path: "${promptPath}")]`);
               continue;
             }
           }
@@ -1041,7 +1066,7 @@ export class AgentKernel {
           );
           if (text.trim().length > 0 || !isOfficeDoc) {
             const displayMime = resolvedMime === 'application/octet-stream' ? 'text/plain' : resolvedMime;
-            const header = `[Attached file: "${resolvedName}" (${displayMime}, ${resolvedSize} bytes, path: "${resolvedAbsPath}")]`;
+            const header = `[Attached file: "${resolvedName}" (${displayMime}, ${resolvedSize} bytes, path: "${promptPath}")]`;
             const body = `\`\`\`\n${text}\n\`\`\``;
             notes.push(truncated ? `${header}\n${body}\n[truncated at 32 KiB]` : `${header}\n${body}`);
             continue;
@@ -1053,7 +1078,7 @@ export class AgentKernel {
 
       const streamUrl = `/local/attachments/stream?agentId=${encodeURIComponent(conversationAgentId)}&path=${encodeURIComponent(resolvedAbsPath)}`;
       notes.push(
-        `[Attached media/file: name="${resolvedName}", mime="${resolvedMime}", sizeBytes=${resolvedSize}, workspacePath="${resolvedAbsPath}", streamUrl="${streamUrl}"]`,
+        `[Attached media/file: name="${resolvedName}", mime="${resolvedMime}", sizeBytes=${resolvedSize}, workspacePath="${promptPath}", streamUrl="${streamUrl}"]`,
       );
     }
 
@@ -1078,9 +1103,22 @@ export class AgentKernel {
     conversationAgentId: string,
     tail: TolerantTranscriptEntry[],
   ): Promise<Array<{ name: string; hostPath: string; boxPath: string }>> {
-    if (process.env.ROKBOT_HOST_MEMORY_MOUNTS === '1') return [];
     const client = this.boxManager.getClientForAgent(conversationAgentId);
     if (!client) return [];
+
+    if (process.env.ROKBOT_HOST_MEMORY_MOUNTS === '1') {
+      let hostDataMounted = this.boxHostDataAccessible.get(conversationAgentId);
+      if (hostDataMounted === undefined) {
+        try {
+          const st = await client.statFile(path.join(this.db.agentsDir, conversationAgentId, 'attachments'));
+          hostDataMounted = st.exists !== false;
+        } catch {
+          hostDataMounted = false;
+        }
+        this.boxHostDataAccessible.set(conversationAgentId, hostDataMounted);
+      }
+      if (hostDataMounted) return [];
+    }
 
     const refs: RawAttachmentRef[] = [];
     for (let i = tail.length - 1; i >= 0; i--) {
@@ -1093,14 +1131,16 @@ export class AgentKernel {
         const m = e as { role?: string } & Record<string, unknown>;
         if (m.role === 'user') {
           refs.push(...this.extractInlineMessageAttachments(m));
-          if (refs.length > 0) break;
         }
-        if (m.role === 'assistant') break;
-      } else if (e.kind === 'send-message') {
-        break;
       }
     }
     if (refs.length === 0) return [];
+
+    let map = this.boxAttachmentMap.get(conversationAgentId);
+    if (!map) {
+      map = new Map<string, string>();
+      this.boxAttachmentMap.set(conversationAgentId, map);
+    }
 
     const synced: Array<{ name: string; hostPath: string; boxPath: string }> = [];
     const seen = new Set<string>();
@@ -1125,6 +1165,7 @@ export class AgentKernel {
           mkdirs: true,
           final: true,
         });
+        map.set(meta.absPath, boxPath);
         synced.push({ name: displayName, hostPath: meta.absPath, boxPath });
       } catch {
         // non-fatal if boxd is offline or attachment missing
@@ -1453,12 +1494,17 @@ export class AgentKernel {
       });
 
       let sawUsage = false;
-      for await (const { event, candidate } of this.router.streamWithFallback(speaker.id, {
-        messages: pruned.messages,
-        tools: this.tools.getToolsForAgent(speaker.id),
-        signal,
-        metadata: { agentId: convId, botId: speaker.id, botName: speaker.name, isGroup },
-      })) {
+      const scenario = turnOpts?.role === 'automation' ? ('automation' as const) : undefined;
+      for await (const { event, candidate } of this.router.streamWithFallback(
+        speaker.id,
+        {
+          messages: pruned.messages,
+          tools: this.tools.getToolsForAgent(speaker.id),
+          signal,
+          metadata: { agentId: convId, botId: speaker.id, botName: speaker.name, isGroup },
+        },
+        scenario,
+      )) {
         lastCandidateInfo = candidate;
 
         if (event.type === 'reasoning-signature') {
@@ -1746,7 +1792,11 @@ export class AgentKernel {
         }
 
         let review = this.tools.checkAutoReview(speaker.id, userId, tc.name, tc.arguments, requestId);
-        if (!review.required && !review.blocked && tc.name === 'box_exec') {
+        if (
+          !review.required &&
+          !review.blocked &&
+          (tc.name === 'box_exec' || tc.name === 'await_shell' || tc.name === 'box_write_file' || tc.name === 'box_gui_action')
+        ) {
           const llmReview = await classifyAutoReviewAction({
             db: this.db,
             connectors: this.connectors,
@@ -1763,7 +1813,7 @@ export class AgentKernel {
               required: llmReview.decision === 'ask',
               blocked: false,
               approvalType: 'auto-review-approval',
-              actionSignature: sha256Hex(Buffer.from(`${tc.name}:${JSON.stringify(tc.arguments)}`)),
+              actionSignature: buildActionSignature(tc.name, tc.arguments),
               reason: llmReview.reason,
             };
           }
@@ -1908,11 +1958,16 @@ export class AgentKernel {
 
         await this.publishToolArtifacts(convId, conversation.ownerUserId, requestId, execRes, author);
 
+        const rawToolOut = typeof execRes.output === 'string' ? execRes.output : JSON.stringify(execRes.output);
+        const cappedLiveToolOut =
+          Buffer.byteLength(rawToolOut, 'utf8') > 32_768
+            ? `${rawToolOut.slice(0, 24_000)}\n...[truncated at 32 KB]...\n${rawToolOut.slice(-4_000)}`
+            : rawToolOut;
         messages.push({
           role: 'tool',
           toolCallId: tc.id,
           name: tc.name,
-          content: typeof execRes.output === 'string' ? execRes.output : JSON.stringify(execRes.output),
+          content: cappedLiveToolOut,
           isError: execRes.isError,
         });
       }
@@ -2344,11 +2399,15 @@ export class AgentKernel {
       for (let step = 0; step < maxSteps; step++) {
         let textAccum = '';
         const toolCalls: ToolCall[] = [];
-        for await (const { event } of this.router.streamWithFallback(speaker.id, {
-          messages,
-          tools,
-          metadata: { agentId: conv.id, botId: speaker.id, botName: speaker.name, subagentType: params.subagentType },
-        })) {
+        for await (const { event } of this.router.streamWithFallback(
+          speaker.id,
+          {
+            messages,
+            tools,
+            metadata: { agentId: conv.id, botId: speaker.id, botName: speaker.name, subagentType: params.subagentType },
+          },
+          'subagent',
+        )) {
           if (event.type === 'text') textAccum += event.delta;
           else if (event.type === 'tool-call') toolCalls.push(event.call);
         }
@@ -2472,6 +2531,17 @@ export class AgentKernel {
         if (stepCalls.length === 0 || signal?.aborted) break;
         messages.push({ role: 'assistant', content: stepText, toolCalls: stepCalls });
         for (const tc of stepCalls) {
+          const review = this.tools.checkAutoReview(agentId, userId, tc.name, tc.arguments);
+          if (review.blocked || review.required) {
+            messages.push({
+              role: 'tool',
+              toolCallId: tc.id,
+              name: tc.name,
+              content: review.reason ?? 'Tool requires interactive approval and cannot run silently during a voice call.',
+              isError: true,
+            });
+            continue;
+          }
           const res = await this.tools.execute(agentId, userId, tc.name, tc.arguments, {
             conversationAgentId: agentId,
           });

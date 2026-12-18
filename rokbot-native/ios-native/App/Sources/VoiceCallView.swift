@@ -1735,7 +1735,9 @@ struct VoiceCallReceiptCard: View {
     @Environment(\.botTint) private var botTint
 
     private var previewLine: String {
-        if let s = receipt.summary?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty {
+        if let s = receipt.summary?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !s.isEmpty,
+           !s.lowercased().hasPrefix("voice call (") {
             return s
         }
         return receipt.turns.first(where: { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })?.text ?? ""

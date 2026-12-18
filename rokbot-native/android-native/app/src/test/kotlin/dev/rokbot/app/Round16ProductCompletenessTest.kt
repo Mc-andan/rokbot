@@ -11,6 +11,7 @@ import dev.rokbot.app.data.remote.HostEventDecoder
 import dev.rokbot.app.ui.detail.buildAbsoluteWebhookUrl
 import dev.rokbot.app.ui.plugins.PluginWidget
 import dev.rokbot.app.ui.plugins.parsePluginWidget
+import dev.rokbot.app.ui.settings.parseUsageReportJson
 import dev.rokbot.app.ui.theme.PluginThemeTokenBridge
 import dev.rokbot.app.ui.theme.applyPluginThemeTokens
 import dev.rokbot.app.ui.theme.parseHexColorOrNull
@@ -325,5 +326,63 @@ class Round16ProductCompletenessTest {
         } finally {
             server.shutdown()
         }
+    }
+
+    @Test
+    fun `usage parser supports host v2 totals dimensions and bucket model arrays`() {
+        val payload = json.parseToJsonElement(
+            """
+            {
+              "ok": true,
+              "version": 2,
+              "scope": "self",
+              "totals": {
+                "total": 1560870,
+                "input": 1400000,
+                "output": 160870,
+                "requests": 42,
+                "cost": 1.25
+              },
+              "previousTotals": {
+                "total": 780435,
+                "requests": 21,
+                "cost": 0.60
+              },
+              "dimensions": {
+                "model": [
+                  {"key": "deepseek-chat", "label": "deepseek-chat", "total": 1200000, "requests": 30, "cost": 0.90}
+                ],
+                "kind": [
+                  {"key": "chat", "label": "chat", "total": 1560870, "requests": 42, "cost": 1.25}
+                ],
+                "agent": [
+                  {"key": "main", "label": "RokBot", "total": 1560870, "requests": 42, "cost": 1.25}
+                ]
+              },
+              "buckets": [
+                {
+                  "start": "2026-12-18",
+                  "total": 1560870,
+                  "requests": 42,
+                  "models": [{"model": "deepseek-chat", "total": 1200000}]
+                }
+              ]
+            }
+            """.trimIndent()
+        ).jsonObject
+
+        val parsed = parseUsageReportJson(payload, "self", usedLegacyFallback = false)
+        assertEquals(1560870L, parsed.tokens)
+        assertEquals(1400000L, parsed.inputTokens)
+        assertEquals(160870L, parsed.outputTokens)
+        assertEquals(42L, parsed.requests)
+        assertEquals(1.25, parsed.costUsd, 0.001)
+        assertEquals(780435L, parsed.prevTokens)
+        assertEquals("deepseek-chat", parsed.models.first().key)
+        assertEquals(1200000L, parsed.models.first().totalTokens)
+        assertEquals("main", parsed.agents.first().agentId)
+        assertEquals("RokBot", parsed.agents.first().agentName)
+        assertEquals("2026-12-18", parsed.buckets.first().label)
+        assertEquals(1200000L, parsed.buckets.first().byModel["deepseek-chat"])
     }
 }

@@ -208,9 +208,13 @@ public final class SettingsViewModel {
         let resp = try? await http.getUsage(period: period)
         usageSummary = resp
         var pts: [UsageHourlyPoint] = []
-        if let arr = resp?["periods"]?.array ?? resp?["buckets"]?.array ?? resp?["series"]?.array {
+        let periodBuckets: [JSONValue]? = resp?["periods"]?.array?
+            .first(where: { $0["id"]?.text == period })?["buckets"]?.array
+        let fallbackBuckets: [JSONValue]? = resp?["buckets"]?.array ?? resp?["series"]?.array ?? resp?["periods"]?.array
+        if let arr = periodBuckets ?? fallbackBuckets {
             for (idx, item) in arr.enumerated() {
-                let label = item["label"]?.text ?? item["date"]?.text ?? item["hour"]?.string ?? "\(idx)"
+                let rawLabel = item["label"]?.text ?? item["start"]?.text
+                let label = rawLabel ?? item["date"]?.text ?? item["hour"]?.text ?? "\(idx)"
                 let inp = item["input"]?.double ?? item["inputTokens"]?.double ?? 0
                 let out = item["output"]?.double ?? item["outputTokens"]?.double ?? 0
                 pts.append(UsageHourlyPoint(id: "\(idx)-\(label)", label: label, inputTokens: inp, outputTokens: out))

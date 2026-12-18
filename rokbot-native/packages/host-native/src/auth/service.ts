@@ -127,7 +127,7 @@ export class AuthService {
       ownerUserId: userId,
       name: 'RokBot',
       title: 'Personal Assistant',
-      description: 'Cleanroom RokBot assistant',
+      description: 'RokBot personal AI assistant',
       role: 'assistant',
       avatarPath: null,
       avatarVersion: 1,

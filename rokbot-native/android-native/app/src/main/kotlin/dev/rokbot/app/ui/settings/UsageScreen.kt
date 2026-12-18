@@ -66,7 +66,7 @@ import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.roundToInt
 
-private data class UsageSeries(
+internal data class UsageSeries(
     val key: String,
     val label: String,
     val totalTokens: Long,
@@ -74,7 +74,7 @@ private data class UsageSeries(
     val totalRequests: Long
 )
 
-private data class UsageBucket(
+internal data class UsageBucket(
     val label: String,
     val totalTokens: Long,
     val totalCostUsd: Double,
@@ -83,7 +83,7 @@ private data class UsageBucket(
     val byKind: Map<String, Long>
 )
 
-private data class UsageAgentRow(
+internal data class UsageAgentRow(
     val agentId: String,
     val agentName: String,
     val tokens: Long,
@@ -91,7 +91,7 @@ private data class UsageAgentRow(
     val requests: Long
 )
 
-private data class UsageReportState(
+internal data class UsageReportState(
     val tokens: Long = 0L,
     val inputTokens: Long = 0L,
     val outputTokens: Long = 0L,
@@ -837,31 +837,37 @@ private fun InteractiveUsageChartCard(
     }
 }
 
-private fun parseUsageReportJson(
+internal fun parseUsageReportJson(
     root: JsonObject,
     requestedScope: String,
     usedLegacyFallback: Boolean
 ): UsageReportState {
-    val summaryObj = root["summary"]?.asObjOrNull() ?: root
-    val prevObj = root["previous"]?.asObjOrNull() ?: root["previousSummary"]?.asObjOrNull()
+    val summaryObj = root["totals"]?.asObjOrNull()
+        ?: root["summary"]?.asObjOrNull()
+        ?: root
+    val prevObj = root["previousTotals"]?.asObjOrNull()
+        ?: root["previousSummary"]?.asObjOrNull()
+        ?: root["previous"]?.asObjOrNull()
+    val dimsObj = root["dimensions"]?.asObjOrNull()
 
-    val tokens = summaryObj.longOf("totalTokens", "tokens")
-        ?: (summaryObj.longOf("inputTokens") ?: 0L) + (summaryObj.longOf("outputTokens") ?: 0L)
-    val inputTokens = summaryObj.longOf("inputTokens") ?: 0L
-    val outputTokens = summaryObj.longOf("outputTokens") ?: 0L
+    val tokens = summaryObj.longOf("totalTokens", "total", "tokens")
+        ?: ((summaryObj.longOf("inputTokens", "input") ?: 0L) +
+            (summaryObj.longOf("outputTokens", "output") ?: 0L))
+    val inputTokens = summaryObj.longOf("inputTokens", "input") ?: 0L
+    val outputTokens = summaryObj.longOf("outputTokens", "output") ?: 0L
     val costUsd = summaryObj.doubleOf("costUsd", "totalCostUsd", "cost") ?: 0.0
     val requests = summaryObj.longOf("requests", "requestCount", "count") ?: 0L
 
     val models = parseSeriesList(
-        root["byModel"] ?: root["models"] ?: root["series"],
+        dimsObj?.get("model") ?: root["byModel"] ?: root["models"] ?: root["series"],
         defaultLabel = "model"
     )
     val kinds = parseSeriesList(
-        root["byKind"] ?: root["byType"] ?: root["categories"],
+        dimsObj?.get("kind") ?: root["byKind"] ?: root["byType"] ?: root["categories"],
         defaultLabel = "chat"
     )
     val buckets = parseBucketList(root["buckets"] ?: root["daily"] ?: root["points"])
-    val agents = parseAgentRows(root["byAgent"] ?: root["agents"])
+    val agents = parseAgentRows(dimsObj?.get("agent") ?: root["byAgent"] ?: root["agents"])
 
     return UsageReportState(
         tokens = tokens,
@@ -869,7 +875,7 @@ private fun parseUsageReportJson(
         outputTokens = outputTokens,
         costUsd = costUsd,
         requests = requests,
-        prevTokens = prevObj?.longOf("totalTokens", "tokens"),
+        prevTokens = prevObj?.longOf("totalTokens", "total", "tokens"),
         prevCostUsd = prevObj?.doubleOf("costUsd", "totalCostUsd", "cost"),
         prevRequests = prevObj?.longOf("requests", "requestCount", "count"),
         scopeUsed = root["scope"]?.asStringOrNull() ?: requestedScope,
@@ -891,7 +897,7 @@ private fun parseSeriesList(elem: JsonElement?, defaultLabel: String): List<Usag
             UsageSeries(
                 key = key,
                 label = label,
-                totalTokens = obj.longOf("totalTokens", "tokens") ?: 0L,
+                totalTokens = obj.longOf("totalTokens", "total", "tokens") ?: 0L,
                 totalCostUsd = obj.doubleOf("costUsd", "totalCostUsd", "cost") ?: 0.0,
                 totalRequests = obj.longOf("requests", "requestCount", "count") ?: 0L
             )
@@ -902,7 +908,7 @@ private fun parseSeriesList(elem: JsonElement?, defaultLabel: String): List<Usag
                 UsageSeries(
                     key = k,
                     label = obj.stringOf("label", "name") ?: k,
-                    totalTokens = obj.longOf("totalTokens", "tokens") ?: 0L,
+                    totalTokens = obj.longOf("totalTokens", "total", "tokens") ?: 0L,
                     totalCostUsd = obj.doubleOf("costUsd", "totalCostUsd", "cost") ?: 0.0,
                     totalRequests = obj.longOf("requests", "requestCount", "count") ?: 0L
                 )
@@ -919,10 +925,10 @@ private fun parseBucketList(elem: JsonElement?): List<UsageBucket> {
     val arr = elem as? JsonArray ?: return emptyList()
     return arr.mapNotNull { item ->
         val obj = item.asObjOrNull() ?: return@mapNotNull null
-        val label = obj.stringOf("label", "date", "bucket", "day", "hour") ?: ""
+        val label = obj.stringOf("label", "date", "start", "bucket", "day", "hour") ?: ""
         val byModel = parseCountMap(obj["byModel"] ?: obj["models"])
         val byKind = parseCountMap(obj["byKind"] ?: obj["kinds"] ?: obj["byType"])
-        val totalTokens = obj.longOf("totalTokens", "tokens")
+        val totalTokens = obj.longOf("totalTokens", "total", "tokens")
             ?: (byModel.values.sum().takeIf { it > 0L } ?: 0L)
         UsageBucket(
             label = label,
@@ -939,12 +945,12 @@ private fun parseAgentRows(elem: JsonElement?): List<UsageAgentRow> {
     val arr = elem as? JsonArray ?: return emptyList()
     return arr.mapNotNull { item ->
         val obj = item.asObjOrNull() ?: return@mapNotNull null
-        val id = obj.stringOf("agentId", "id") ?: ""
-        val name = obj.stringOf("agentName", "name", "displayName") ?: id
+        val id = obj.stringOf("agentId", "id", "key") ?: ""
+        val name = obj.stringOf("agentName", "label", "name", "displayName", "key") ?: id
         UsageAgentRow(
             agentId = id,
             agentName = name,
-            tokens = obj.longOf("totalTokens", "tokens") ?: 0L,
+            tokens = obj.longOf("totalTokens", "total", "tokens") ?: 0L,
             costUsd = obj.doubleOf("costUsd", "totalCostUsd", "cost") ?: 0.0,
             requests = obj.longOf("requests", "requestCount", "count") ?: 0L
         )
@@ -952,12 +958,22 @@ private fun parseAgentRows(elem: JsonElement?): List<UsageAgentRow> {
 }
 
 private fun parseCountMap(elem: JsonElement?): Map<String, Long> {
+    if (elem is JsonArray) {
+        val out = LinkedHashMap<String, Long>()
+        for (item in elem) {
+            val obj = item.asObjOrNull() ?: continue
+            val key = obj.stringOf("model", "key", "kind", "label", "name") ?: continue
+            val count = obj.longOf("totalTokens", "total", "tokens", "count") ?: 0L
+            if (count > 0L) out[key] = count
+        }
+        return out
+    }
     val obj = elem as? JsonObject ?: return emptyMap()
     val out = LinkedHashMap<String, Long>()
     for ((k, v) in obj.entries) {
         val count = when (v) {
             is JsonPrimitive -> v.longOrNull ?: 0L
-            is JsonObject -> v.longOf("totalTokens", "tokens", "count") ?: 0L
+            is JsonObject -> v.longOf("totalTokens", "total", "tokens", "count") ?: 0L
             else -> 0L
         }
         if (count > 0L) out[k] = count

@@ -226,11 +226,7 @@ private fun resolveBrandTileSpec(key: String, name: String, fallbackTint: Color?
         "minimax" -> BrandTileSpec(solidBrush(Color(0xFFE11D48)), true)
         "siliconflow" -> BrandTileSpec(solidBrush(Color(0xFF7C3AED)), true)
         "lmstudio" -> BrandTileSpec(solidBrush(Color(0xFF0284C7)), true)
-        "demo" -> BrandTileSpec(solidBrush(Color(0xFF0EA5E9)), true)
-        "custom-oauth" -> BrandTileSpec(
-            Brush.linearGradient(listOf(Color(0xFF2563EB), Color(0xFF06B6D4))),
-            true
-        )
+        "demo", "custom-oauth" -> BrandTileSpec(solidBrush(Color(0xFF18181B)), true)
         "aurora-theme" -> BrandTileSpec(
             Brush.linearGradient(listOf(Color(0xFF06B6D4), Color(0xFF6366F1))),
             true

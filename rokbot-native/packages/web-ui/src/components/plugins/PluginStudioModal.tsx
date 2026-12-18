@@ -182,7 +182,7 @@ export const PluginStudioModal: React.FC = () => {
             <button
               type="button"
               onClick={() => setJsonText(SAMPLE_MANIFEST_JSON)}
-              className="text-xs text-[var(--rok-blue-accent)] hover:underline cursor-pointer"
+              className="text-xs text-[var(--rok-text-primary)] hover:underline cursor-pointer"
             >
               {bi('恢复示例模板', 'Reset sample', lang)}
             </button>

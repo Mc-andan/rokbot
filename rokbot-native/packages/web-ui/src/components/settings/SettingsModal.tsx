@@ -259,7 +259,7 @@ export const SettingsModal: React.FC = () => {
                     <Icon
                       className={`w-4 h-4 shrink-0 ${
                         isSelected
-                          ? 'text-[var(--rok-blue-accent)]'
+                          ? 'text-[var(--rok-text-primary)]'
                           : 'text-[var(--rok-text-muted)]'
                       }`}
                     />

@@ -192,11 +192,11 @@ fun NotificationHistorySheet(
                                     Spacer(Modifier.width(5.dp))
                                     Surface(
                                         shape = RoundedCornerShape(RokBotRadius.pill),
-                                        color = colors.blueAccent.copy(alpha = 0.16f)
+                                        color = colors.accent
                                     ) {
                                         Text(
                                             text = badgeCount.toString(),
-                                            color = colors.blueAccent,
+                                            color = colors.accentText,
                                             fontSize = 10.5.sp,
                                             fontWeight = FontWeight.Bold,
                                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
@@ -335,8 +335,8 @@ fun NotificationHistorySheet(
             // Master switch
             Surface(
                 shape = RoundedCornerShape(RokBotRadius.card),
-                color = if (enabled) colors.blueAccent.copy(alpha = 0.10f) else colors.bgCard,
-                border = BorderStroke(RokBotSize.border, if (enabled) colors.blueAccent.copy(alpha = 0.45f) else colors.border),
+                color = colors.bgCard,
+                border = BorderStroke(RokBotSize.border, if (enabled) colors.accent.copy(alpha = 0.35f) else colors.border),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
@@ -347,13 +347,13 @@ fun NotificationHistorySheet(
                         modifier = Modifier
                             .size(36.dp)
                             .clip(CircleShape)
-                            .background(if (enabled) colors.blueAccent else colors.bgSurface2),
+                            .background(if (enabled) colors.accent else colors.bgSurface2),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = if (enabled) Icons.Rounded.NotificationsActive else Icons.Rounded.NotificationsOff,
                             contentDescription = null,
-                            tint = if (enabled) Color.White else colors.textMuted,
+                            tint = if (enabled) colors.accentText else colors.textMuted,
                             modifier = Modifier.size(20.dp)
                         )
                     }
@@ -652,7 +652,7 @@ private fun ActivityInboxRow(
         color = colors.bgCard,
         border = BorderStroke(
             RokBotSize.border,
-            if (isUnread) colors.blueAccent.copy(alpha = 0.40f) else colors.border
+            if (isUnread) colors.accent.copy(alpha = 0.35f) else colors.border
         )
     ) {
         Column(
@@ -691,7 +691,7 @@ private fun ActivityInboxRow(
                             shape = RoundedCornerShape(RokBotRadius.pill),
                             color = when {
                                 isResolved -> colors.success.copy(alpha = 0.14f)
-                                isUnread -> colors.blueAccent.copy(alpha = 0.14f)
+                                isUnread -> colors.accent
                                 else -> colors.bgSurface2
                             }
                         ) {
@@ -703,7 +703,7 @@ private fun ActivityInboxRow(
                                 },
                                 color = when {
                                     isResolved -> colors.success
-                                    isUnread -> colors.blueAccent
+                                    isUnread -> colors.accentText
                                     else -> colors.textMuted
                                 },
                                 fontSize = 10.sp,
@@ -764,11 +764,11 @@ private fun ActivityInboxRow(
                         onClick = { onRerun(automationId) },
                         enabled = !isBusy,
                         shape = RoundedCornerShape(RokBotRadius.pill),
-                        color = colors.blueAccent.copy(alpha = 0.14f)
+                        color = colors.bgSurface2
                     ) {
                         Text(
                             text = tr("重新运行", "Rerun"),
-                            color = colors.blueAccent,
+                            color = colors.textPrimary,
                             fontSize = 11.5.sp,
                             fontWeight = FontWeight.SemiBold,
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)

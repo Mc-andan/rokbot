@@ -261,7 +261,7 @@ private fun BotToolPolicyDock(
                 Icon(
                     imageVector = Icons.Rounded.Security,
                     contentDescription = null,
-                    tint = colors.blueAccent,
+                    tint = colors.textPrimary,
                     modifier = Modifier.size(18.dp)
                 )
                 Column(modifier = Modifier.weight(1f)) {
@@ -428,7 +428,7 @@ private fun BotToolPolicyDock(
                     if (!statusText.isNullOrBlank()) {
                         Text(
                             text = statusText.orEmpty(),
-                            color = colors.blueAccent,
+                            color = colors.textSecondary,
                             fontSize = 11.5.sp
                         )
                     }
@@ -460,7 +460,7 @@ private fun PermissionLevelPillRow(
                 color = when {
                     selected && key == "deny" -> colors.danger.copy(alpha = 0.18f)
                     selected && key == "allow" -> colors.accent
-                    selected -> colors.blueAccent.copy(alpha = 0.18f)
+                    selected -> colors.accent.copy(alpha = 0.14f)
                     else -> colors.bgSurface2
                 }
             ) {
@@ -469,7 +469,7 @@ private fun PermissionLevelPillRow(
                     color = when {
                         selected && key == "deny" -> colors.danger
                         selected && key == "allow" -> colors.accentText
-                        selected -> colors.blueAccent
+                        selected -> colors.textPrimary
                         else -> colors.textSecondary
                     },
                     fontSize = 11.sp,
@@ -494,7 +494,7 @@ internal fun DeviceToolsBannerCard(
         color = colors.bgCard,
         border = BorderStroke(
             if (status.connected) 1.dp else 0.5.dp,
-            if (status.connected) colors.blueAccent.copy(alpha = 0.45f) else colors.border.copy(alpha = 0.65f)
+            if (status.connected) colors.accent.copy(alpha = 0.35f) else colors.border.copy(alpha = 0.65f)
         ),
         modifier = Modifier.fillMaxWidth()
     ) {
@@ -829,7 +829,7 @@ private fun ConnectorDetailSheetContent(
         SandSheetHero(
             brandId = connector.id,
             icon = iconForConnector(connector.id, connector.transport),
-            tint = if (connector.connected) colors.blueAccent else colors.textPrimary,
+            tint = colors.textPrimary,
             title = connector.name.ifBlank { connector.id },
             subtitle = connector.description,
             badge = connector.transport.takeIf { it.isNotBlank() }?.uppercase(),
@@ -995,7 +995,7 @@ private fun ConnectorDetailSheetContent(
                         title = if (launchingOAuth) tr("正在打开授权…", "Opening OAuth…") else tr("添加账号", "Add account"),
                         leadingIcon = Icons.Rounded.PersonAdd,
                         trailingIcon = null,
-                        titleColor = colors.blueAccent,
+                        titleColor = colors.textPrimary,
                         enabled = !launchingOAuth,
                         onClick = { startAddOrOAuthAccount() }
                     )
@@ -1276,7 +1276,7 @@ private fun PluginSheetContent(
         SandSheetHero(
             brandId = plugin.id,
             icon = resolvePluginIcon(plugin.icon),
-            tint = accentHint ?: colors.blueAccent,
+            tint = accentHint ?: colors.textPrimary,
             title = plugin.name.resolve(isZh),
             subtitle = plugin.description.resolve(isZh),
             badge = "v${plugin.version}",
@@ -1528,7 +1528,7 @@ private fun DeviceCuaSheetContent(
         SandSheetHero(
             brandId = "cua-driver",
             icon = Icons.Rounded.DesktopMac,
-            tint = colors.blueAccent,
+            tint = colors.textPrimary,
             title = "Desktop CUA (cua-driver)",
             subtitle = tr("桌面屏幕观察、键鼠操控与跨窗口自动化能力", "Desktop screen, mouse & keyboard automation"),
             badge = if (status.connected) tr("在线", "Online") else tr("桌面端", "Desktop"),
@@ -1576,7 +1576,7 @@ private fun DeviceCuaSheetContent(
             InsetNavRow(
                 title = tr("管理桌面设备", "Manage Computers"),
                 leadingIcon = Icons.AutoMirrored.Rounded.OpenInNew,
-                titleColor = colors.blueAccent,
+                titleColor = colors.textPrimary,
                 onClick = {
                     if (onOpenComputers != null) {
                         onDismiss()

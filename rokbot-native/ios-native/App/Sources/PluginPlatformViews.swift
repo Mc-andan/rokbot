@@ -64,7 +64,7 @@ struct PluginSlotRenderer: View {
 
     var body: some View {
         let p = RokBotPalette.forScheme(scheme)
-        let accent = PluginVisualHelper.accentColor(session: session, fallback: p.blueAccent)
+        let accent = PluginVisualHelper.accentColor(session: session, fallback: p.accent)
 
         if !items.isEmpty {
             Group {

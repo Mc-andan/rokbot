@@ -399,7 +399,7 @@ export const PluginMarketplacePanel: React.FC = () => {
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <div className="text-[14px] font-semibold flex items-center gap-2">
-              <Blocks className="w-4 h-4 text-[var(--rok-blue-accent)]" />
+              <Blocks className="w-4 h-4 text-[var(--rok-text-primary)]" />
               <span>{bi('插件扩展与 UI 引擎', 'Unified Plugin Platform', lang)}</span>
             </div>
             <p className="text-[12px] text-[var(--rok-text-muted)] mt-0.5">
@@ -480,7 +480,7 @@ export const PluginMarketplacePanel: React.FC = () => {
             className="p-4 rounded-[16px] bg-[var(--rok-bg-paper)] border border-[var(--rok-border-subtle)] space-y-2.5"
           >
             <div className="text-[12px] font-semibold text-[var(--rok-text-secondary)] flex items-center gap-1.5">
-              <KeyRound className="w-3.5 h-3.5 text-[var(--rok-blue-accent)]" />
+              <KeyRound className="w-3.5 h-3.5 text-[var(--rok-text-primary)]" />
               <span>{bi('1. 已授权 OAuth 应用', '1. Connected OAuth Apps', lang)} ({oauthAccounts.length})</span>
             </div>
             {oauthAccounts.length === 0 && oauthConnectors.length === 0 ? (
@@ -553,7 +553,7 @@ export const PluginMarketplacePanel: React.FC = () => {
             className="p-4 rounded-[16px] bg-[var(--rok-bg-paper)] border border-[var(--rok-border-subtle)] space-y-2.5"
           >
             <div className="text-[12px] font-semibold text-[var(--rok-text-secondary)] flex items-center gap-1.5">
-              <Blocks className="w-3.5 h-3.5 text-[var(--rok-blue-accent)]" />
+              <Blocks className="w-3.5 h-3.5 text-[var(--rok-text-primary)]" />
               <span>{bi('2. 已安装官方插件', '2. Installed Plugins', lang)} ({installedCatalogPlugins.length})</span>
             </div>
             {installedCatalogPlugins.length === 0 ? (
@@ -609,7 +609,7 @@ export const PluginMarketplacePanel: React.FC = () => {
             className="p-4 rounded-[16px] bg-[var(--rok-bg-paper)] border border-[var(--rok-border-subtle)] space-y-2.5"
           >
             <div className="text-[12px] font-semibold text-[var(--rok-text-secondary)] flex items-center gap-1.5">
-              <Sparkles className="w-3.5 h-3.5 text-[var(--rok-blue-accent)]" />
+              <Sparkles className="w-3.5 h-3.5 text-[var(--rok-text-primary)]" />
               <span>{bi('3. 自定义插件', '3. Custom Plugins', lang)} ({customOnly.length})</span>
             </div>
             {customOnly.length === 0 ? (
@@ -664,7 +664,7 @@ export const PluginMarketplacePanel: React.FC = () => {
             className="p-4 rounded-[16px] bg-[var(--rok-bg-paper)] border border-[var(--rok-border-subtle)] space-y-2.5"
           >
             <div className="text-[12px] font-semibold text-[var(--rok-text-secondary)] flex items-center gap-1.5">
-              <Server className="w-3.5 h-3.5 text-[var(--rok-blue-accent)]" />
+              <Server className="w-3.5 h-3.5 text-[var(--rok-text-primary)]" />
               <span>{bi('4. MCP 服务连接器', '4. MCP Servers', lang)} ({mcpConnectors.length})</span>
             </div>
             {mcpConnectors.length === 0 ? (
@@ -706,7 +706,7 @@ export const PluginMarketplacePanel: React.FC = () => {
           >
             <div className="min-w-0">
               <div className="text-[12px] font-semibold text-[var(--rok-text-secondary)] flex items-center gap-1.5">
-                <Cpu className="w-3.5 h-3.5 text-[var(--rok-blue-accent)]" />
+                <Cpu className="w-3.5 h-3.5 text-[var(--rok-text-primary)]" />
                 <span>{bi('5. 桌面 CUA 与扩展运行时', '5. CUA & Runtime Extensions', lang)}</span>
               </div>
               <div className="text-xs text-[var(--rok-text-muted)] mt-0.5">
@@ -731,7 +731,7 @@ export const PluginMarketplacePanel: React.FC = () => {
       {viewMode === 'discover' && customOnly.length > 0 && (
         <div className="p-4 rounded-[16px] bg-[var(--rok-bg-paper)] border border-[var(--rok-border-subtle)] space-y-2.5">
           <div className="text-[12px] font-medium text-[var(--rok-text-muted)] flex items-center gap-1.5">
-            <Sparkles className="w-3.5 h-3.5 text-[var(--rok-blue-accent)]" />
+            <Sparkles className="w-3.5 h-3.5 text-[var(--rok-text-primary)]" />
             <span>{bi('自定义插件', 'Custom Plugins', lang)} ({customOnly.length})</span>
           </div>
           <div className="divide-y divide-[var(--rok-border-subtle)]">
@@ -748,7 +748,7 @@ export const PluginMarketplacePanel: React.FC = () => {
                       <span className="text-[13.5px] font-semibold truncate">
                         {labelOf(rec.nameI18n ?? rec.name, lang)}
                       </span>
-                      <span className="text-[10.5px] px-1.5 py-0.5 rounded-full bg-[var(--rok-blue-accent)]/12 text-[var(--rok-blue-accent)] font-semibold">
+                      <span className="text-[10.5px] px-1.5 py-0.5 rounded-full bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-secondary)] font-semibold">
                         {bi('自定义', 'Custom', lang)}
                       </span>
                     </div>
@@ -980,7 +980,7 @@ export const PluginMarketplacePanel: React.FC = () => {
                 {/* Dense capability & permission metadata chips */}
                 <div className="flex items-center gap-1 flex-wrap pt-1 border-t border-[var(--rok-border-subtle)]/60">
                   {themeTokenCount > 0 && (
-                    <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-[var(--rok-blue-accent)]/12 text-[var(--rok-blue-accent)] font-medium">
+                    <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-secondary)] font-medium">
                       {bi(`${themeTokenCount} 主题变量`, `${themeTokenCount} tokens`, lang)}
                     </span>
                   )}

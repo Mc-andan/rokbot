@@ -176,7 +176,7 @@ export const AccountSwitcherModal: React.FC = () => {
                   closeSettings();
                   setRoute('login');
                 }}
-                className="text-xs text-[var(--rok-blue-accent)] hover:underline cursor-pointer inline-flex items-center gap-1"
+                className="text-xs text-[var(--rok-text-primary)] hover:underline cursor-pointer inline-flex items-center gap-1"
               >
                 <UserPlus className="w-3.5 h-3.5" />
                 <span>{bi('打开登录页', 'Open full login page', lang)}</span>

@@ -789,7 +789,7 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
                 }}
                 aria-label={bi('更换头像', 'Change avatar', lang)}
                 title={bi('点击更换头像', 'Click to edit avatar', lang)}
-                className="relative group cursor-pointer rounded-full focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--rok-blue-accent)]"
+                className="relative group cursor-pointer rounded-full focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--rok-accent)]"
               >
                 <RokBotLivingAvatar
                   id={agent.id}
@@ -1021,7 +1021,7 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
                           ? 'bg-[var(--rok-danger)]'
                           : ctxPct > 65
                             ? 'bg-[var(--rok-warning)]'
-                            : 'bg-[var(--rok-blue-accent)]'
+                            : 'bg-[var(--rok-accent)]'
                       }`}
                       style={{ width: `${ctxPct}%` }}
                     />
@@ -1201,7 +1201,7 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
                       title={lang === 'zh' ? `${st.nameZh} · ${st.subtitleZh}` : `${st.nameEn} · ${st.subtitleEn}`}
                       className={`px-1.5 py-2 rounded-[12px] flex flex-col items-center gap-1 transition cursor-pointer border ${
                         selected
-                          ? 'border-[var(--rok-blue-accent)] bg-[var(--rok-blue-accent)]/10'
+                          ? 'border-[var(--rok-accent)] bg-[var(--rok-bg-surface-2)]'
                           : 'border-[var(--rok-border-subtle)] bg-[var(--rok-bg-surface-2)]/40 hover:bg-[var(--rok-bg-surface-2)]'
                       }`}
                     >
@@ -1612,7 +1612,7 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
                       onClick={() => void handleColorChange(c)}
                       className={`w-7 h-7 rounded-full cursor-pointer transition-transform hover:scale-110 ${
                         selected
-                          ? 'ring-2 ring-offset-2 ring-[var(--rok-blue-accent)] ring-offset-[var(--rok-bg-card)]'
+                          ? 'ring-2 ring-offset-2 ring-[var(--rok-accent)] ring-offset-[var(--rok-bg-card)]'
                           : ''
                       }`}
                       style={{ backgroundColor: c }}
@@ -1734,7 +1734,7 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
                     }
                   }}
                   placeholder={bi('描述头像风格，例如：赛博工程师', 'Describe avatar style…', lang)}
-                  className="flex-1 h-10 px-3 rounded-[12px] bg-[var(--rok-bg-surface-2)] text-sm outline-none focus:ring-2 focus:ring-[var(--rok-blue-accent)]"
+                  className="flex-1 h-10 px-3 rounded-[12px] bg-[var(--rok-bg-surface-2)] text-sm outline-none focus:ring-2 focus:ring-[var(--rok-accent)]"
                 />
                 <button
                   type="button"
@@ -1772,7 +1772,7 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
                       type="button"
                       data-testid="avatar-studio-apply-btn"
                       onClick={() => void handleApplyGeneratedAvatar()}
-                      className="h-9 px-5 rounded-full bg-[var(--rok-blue-accent)] text-white text-sm font-semibold cursor-pointer"
+                      className="h-9 px-5 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-sm font-semibold cursor-pointer"
                     >
                       {bi('设为头像', 'Use this avatar', lang)}
                     </button>

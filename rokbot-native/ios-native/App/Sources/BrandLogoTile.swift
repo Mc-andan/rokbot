@@ -108,9 +108,9 @@ public struct BrandLogoTile: View {
             return TileSpec(background: solid("#7C3AED"), isDark: true)
         case "lmstudio":
             return TileSpec(background: solid("#0284C7"), isDark: true)
-        case "demo":
-            return TileSpec(background: solid("#0EA5E9"), isDark: true)
-        case "custom-oauth", "cua-driver", "cua", "desktop-cua":
+        case "demo", "custom-oauth":
+            return TileSpec(background: solid("#18181B"), isDark: true)
+        case "cua-driver", "cua", "desktop-cua":
             return TileSpec(background: grad("#2B7BFF", "#4F46E5"), isDark: true)
         case "aurora-theme":
             return TileSpec(background: grad("#06B6D4", "#6366F1"), isDark: true)

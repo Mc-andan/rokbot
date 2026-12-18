@@ -659,7 +659,7 @@ export const LoginPage: React.FC = () => {
                 value={hostUrl}
                 onChange={(e) => setHostUrl(e.target.value)}
                 placeholder="http://192.168.31.169:18990"
-                className="flex-1 h-10 px-3.5 rounded-[12px] bg-[var(--rok-bg-surface-2)] border border-[var(--rok-border-subtle)] text-[14px] outline-none focus:ring-2 focus:ring-[var(--rok-blue-accent)]"
+                className="flex-1 h-10 px-3.5 rounded-[12px] bg-[var(--rok-bg-surface-2)] border border-[var(--rok-border-subtle)] text-[14px] outline-none focus:ring-2 focus:ring-[var(--rok-accent)]"
               />
               <button
                 type="button"
@@ -692,7 +692,7 @@ export const LoginPage: React.FC = () => {
                   value={username}
                   onChange={(e) => setUsername(e.target.value)}
                   placeholder="admin"
-                  className="w-full h-11 pl-10 pr-3.5 rounded-[12px] bg-[var(--rok-bg-surface-2)] border border-[var(--rok-border-subtle)] text-[14.5px] outline-none focus:ring-2 focus:ring-[var(--rok-blue-accent)]"
+                  className="w-full h-11 pl-10 pr-3.5 rounded-[12px] bg-[var(--rok-bg-surface-2)] border border-[var(--rok-border-subtle)] text-[14.5px] outline-none focus:ring-2 focus:ring-[var(--rok-accent)]"
                 />
               </div>
             </div>
@@ -714,7 +714,7 @@ export const LoginPage: React.FC = () => {
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder="••••••••"
-                  className="w-full h-11 pl-10 pr-11 rounded-[12px] bg-[var(--rok-bg-surface-2)] border border-[var(--rok-border-subtle)] text-[14.5px] outline-none focus:ring-2 focus:ring-[var(--rok-blue-accent)]"
+                  className="w-full h-11 pl-10 pr-11 rounded-[12px] bg-[var(--rok-bg-surface-2)] border border-[var(--rok-border-subtle)] text-[14.5px] outline-none focus:ring-2 focus:ring-[var(--rok-accent)]"
                 />
                 <button
                   type="button"

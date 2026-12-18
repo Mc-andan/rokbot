@@ -557,7 +557,7 @@ export const RoutinesSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
                 onClick={() => setCron(preset.cron)}
                 className={`h-6 px-2 rounded-full text-[11px] font-medium cursor-pointer ${
                   cron === preset.cron
-                    ? 'bg-[var(--rok-blue-accent)] text-white'
+                    ? 'bg-[var(--rok-accent)] text-[var(--rok-accent-text)]'
                     : 'bg-[var(--rok-bg-card)] text-[var(--rok-text-secondary)]'
                 }`}
               >
@@ -685,7 +685,7 @@ export const RoutinesSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
           <div className="flex items-center gap-2 text-[13.5px] text-[var(--rok-text-primary)]">
             {isWebhook ? (
               <>
-                <Globe className="w-4 h-4 text-[var(--rok-blue-accent)] shrink-0" />
+                <Globe className="w-4 h-4 text-[var(--rok-text-primary)] shrink-0" />
                 <span>{bi('当 Webhook 被触发时', 'When webhook is triggered', lang)}</span>
               </>
             ) : (
@@ -859,7 +859,7 @@ export const RoutinesSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
                         data-testid="routine-webhook-test-btn"
                         disabled={testingWebhook}
                         onClick={() => void handleTestWebhook(resolvedWebhookId)}
-                        className="h-7 px-3 rounded-full bg-[var(--rok-blue-accent)]/12 hover:bg-[var(--rok-blue-accent)]/20 text-[var(--rok-blue-accent)] text-[11.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                        className="h-7 px-3 rounded-full bg-[var(--rok-bg-surface-2)] hover:bg-[var(--rok-border)] text-[var(--rok-text-primary)] text-[11.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                       >
                         {testingWebhook ? (
                           <Loader2 className="w-3 h-3 animate-spin" />
@@ -1056,7 +1056,7 @@ export const RoutinesSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
                 data-testid="routine-rerun-btn"
                 disabled={rerunning}
                 onClick={() => void handleRerun(selectedRoutine.id)}
-                className="text-[11px] font-semibold text-[var(--rok-blue-accent)] hover:underline inline-flex items-center gap-1 cursor-pointer disabled:opacity-40"
+                className="text-[11px] font-semibold text-[var(--rok-text-primary)] hover:underline inline-flex items-center gap-1 cursor-pointer disabled:opacity-40"
               >
                 <Play className="w-3 h-3" />
                 <span>{bi('重跑', 'Rerun', lang)}</span>
@@ -1109,7 +1109,7 @@ export const RoutinesSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
                               ? 'bg-[var(--rok-success)]/12 text-[var(--rok-success)]'
                               : isErr
                                 ? 'bg-[var(--rok-danger)]/12 text-[var(--rok-danger)]'
-                                : 'bg-[var(--rok-blue-accent)]/12 text-[var(--rok-blue-accent)]'
+                                : 'bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-primary)]'
                           }`}
                         >
                           {run.status}
@@ -1272,7 +1272,7 @@ export const RoutinesSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
                 <div className="flex items-center gap-1.5 text-[11.5px] text-[var(--rok-text-muted)]">
                   {isWebhook ? (
                     <>
-                      <Globe className="w-3.5 h-3.5 text-[var(--rok-blue-accent)] shrink-0" />
+                      <Globe className="w-3.5 h-3.5 text-[var(--rok-text-primary)] shrink-0" />
                       <span>{bi('当 Webhook 被触发时', 'When webhook is triggered', lang)}</span>
                     </>
                   ) : (
@@ -1630,7 +1630,7 @@ export const LibrarySubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
                 href={lk.url}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="min-w-0 flex-1 text-[12.5px] font-medium text-[var(--rok-blue-accent)] truncate"
+                className="min-w-0 flex-1 text-[12.5px] font-medium text-[var(--rok-text-primary)] truncate"
               >
                 {lk.title || lk.url}
               </a>
@@ -1901,7 +1901,7 @@ export const ContextSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
       >
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-1.5 text-[13.5px] font-semibold">
-            <Brain className="w-4 h-4 text-[var(--rok-blue-accent)]" />
+            <Brain className="w-4 h-4 text-[var(--rok-text-primary)]" />
             <span>{bi('Bot 持久记忆', 'Bot Memory', lang)}</span>
             {memoryDirty && (
               <span className="text-[10.5px] px-1.5 py-0.5 rounded-full bg-[var(--rok-warning)]/15 text-[var(--rok-warning)] font-medium">
@@ -1938,7 +1938,7 @@ export const ContextSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
               ? bi('读取记忆中…', 'Loading memory…', lang)
               : bi('暂无记忆内容，可直接在此编辑并保存…', 'No memory recorded yet. Edit and save here…', lang)
           }
-          className="w-full p-2.5 rounded-[10px] bg-[var(--rok-bg-surface-2)] text-[12.5px] font-mono leading-relaxed outline-none focus:ring-2 focus:ring-[var(--rok-blue-accent)]"
+          className="w-full p-2.5 rounded-[10px] bg-[var(--rok-bg-surface-2)] text-[12.5px] font-mono leading-relaxed outline-none focus:ring-2 focus:ring-[var(--rok-accent)]"
         />
 
         <div className="flex items-center justify-between gap-2">
@@ -1978,7 +1978,7 @@ export const ContextSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
                 ? 'bg-[var(--rok-danger)]'
                 : pct > 65
                   ? 'bg-[var(--rok-warning)]'
-                  : 'bg-[var(--rok-blue-accent)]'
+                  : 'bg-[var(--rok-accent)]'
             }`}
             style={{ width: `${pct}%` }}
           />
@@ -2202,7 +2202,7 @@ export const ComputerSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
             type="button"
             data-testid="computer-away-pause-btn"
             onClick={() => setAwayPaused((v) => !v)}
-            className="text-[11px] font-medium text-[var(--rok-blue-accent)] cursor-pointer"
+            className="text-[11px] font-medium text-[var(--rok-text-primary)] cursor-pointer"
           >
             {awayPaused ? bi('取消离开暂停', 'Disable Away-Pause', lang) : bi('离开时暂停', 'Away-Pause', lang)}
           </button>
@@ -2252,7 +2252,7 @@ export const ComputerSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
               type="button"
               data-testid="computer-tab-takeover-btn"
               onClick={() => openComputerModal(agentId, { initialInteractive: true })}
-              className="h-8 px-3 rounded-full bg-[var(--rok-blue-accent)]/15 text-[var(--rok-blue-accent)] hover:bg-[var(--rok-blue-accent)]/25 text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+              className="h-8 px-3 rounded-full bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-primary)] hover:bg-[var(--rok-border)] text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
             >
               <Hand className="w-3.5 h-3.5" />
               <span>{bi('接管控制', 'Take Control', lang)}</span>
@@ -2409,7 +2409,7 @@ export const CanvasSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
                   title={c.visibility}
                 >
                   {c.visibility === 'public' ? (
-                    <Globe className="w-3.5 h-3.5 text-[var(--rok-blue-accent)]" />
+                    <Globe className="w-3.5 h-3.5 text-[var(--rok-text-primary)]" />
                   ) : (
                     <Lock className="w-3.5 h-3.5" />
                   )}

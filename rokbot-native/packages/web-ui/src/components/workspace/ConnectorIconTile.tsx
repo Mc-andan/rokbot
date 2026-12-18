@@ -682,10 +682,21 @@ export const ConnectorIconTile: React.FC<ConnectorIconTileProps> = ({
       break;
     }
 
-    case 'lmstudio':
+    case 'lmstudio': {
+      bg = '#0284C7';
+      isDarkTile = true;
+      glyph = (
+        <svg width={icon} height={icon} viewBox="0 0 24 24" fill="none">
+          <circle cx="8" cy="14" r="3.5" stroke="#FFFFFF" strokeWidth="1.8" />
+          <path d="M10.8 11.5L18.5 5M16 7.2l2 2" stroke="#FFFFFF" strokeWidth="1.8" strokeLinecap="round" />
+        </svg>
+      );
+      break;
+    }
+
     case 'demo':
     case 'custom-oauth': {
-      bg = key === 'lmstudio' ? '#0284C7' : key === 'demo' ? '#0EA5E9' : 'linear-gradient(135deg, #2563EB 0%, #06B6D4 100%)';
+      bg = '#18181B';
       isDarkTile = true;
       glyph = (
         <svg width={icon} height={icon} viewBox="0 0 24 24" fill="none">

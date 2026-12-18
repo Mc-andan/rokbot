@@ -604,7 +604,7 @@ internal fun UnifiedMarketplaceScreen(
                                             color = colors.textPrimary,
                                             fontSize = 14.sp
                                         ),
-                                        cursorBrush = SolidColor(colors.blueAccent),
+                                        cursorBrush = SolidColor(colors.textPrimary),
                                         modifier = Modifier.fillMaxWidth()
                                     )
                                 }
@@ -674,7 +674,7 @@ internal fun UnifiedMarketplaceScreen(
                                 ) {
                                     Text(loadError.orEmpty(), color = colors.danger, fontSize = 13.sp, modifier = Modifier.weight(1f))
                                     TextButton(onClick = { reload() }) {
-                                        Text(tr("重试", "Retry"), color = colors.blueAccent)
+                                        Text(tr("重试", "Retry"), color = colors.textPrimary)
                                     }
                                 }
                             }
@@ -1215,7 +1215,7 @@ private fun PluginsYoursScreen(
                         title = tr("添加自定义 MCP 服务器", "Add Custom MCP Server"),
                         subtitle = tr("连接 HTTP / SSE 自建工具端点", "Connect custom HTTP or SSE endpoints"),
                         leadingIcon = Icons.Rounded.AddLink,
-                        titleColor = colors.blueAccent,
+                        titleColor = colors.textPrimary,
                         onClick = onAddCustomMcp
                     )
                     InsetDivider()
@@ -1480,7 +1480,7 @@ private fun InlineRowActionBadge(
                 CircularProgressIndicator(
                     modifier = Modifier.size(13.dp),
                     strokeWidth = 2.dp,
-                    color = colors.blueAccent
+                    color = colors.textPrimary
                 )
             }
         }
@@ -1532,14 +1532,13 @@ private fun resolveRowIconAndTint(
     colors: dev.rokbot.design.tokens.RokBotColors
 ): Pair<ImageVector, Color> = when (row) {
     is UnifiedCatalogRow.ConnectorRow -> {
-        iconForConnector(row.connector.id, row.connector.transport) to
-            if (row.connector.connected) colors.blueAccent else colors.textPrimary
+        iconForConnector(row.connector.id, row.connector.transport) to colors.textPrimary
     }
     is UnifiedCatalogRow.PluginRowItem -> {
         resolvePluginIcon(row.plugin.icon) to
             (parseHexColorOrNull(
                 row.plugin.themeTokens["--rok-blue-accent"] ?: row.plugin.themeTokens["accentHex"]
-            ) ?: colors.blueAccent)
+            ) ?: colors.textPrimary)
     }
 }
 
@@ -1602,7 +1601,7 @@ private fun CustomPluginManifestDialog(
                     rawJson = SAMPLE_CUSTOM_MANIFEST_JSON
                     parseError = null
                 }) {
-                    Text(tr("重置示例", "Sample"), fontSize = 12.sp, color = colors.blueAccent)
+                    Text(tr("重置示例", "Sample"), fontSize = 12.sp, color = colors.textPrimary)
                 }
             }
         },

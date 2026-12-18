@@ -306,14 +306,14 @@ export const QuickModelSwitcher: React.FC<QuickModelSwitcherProps> = ({
         }
         className={`h-7 pl-2 pr-2 rounded-full border text-[11.5px] font-medium inline-flex items-center gap-1.5 transition cursor-pointer max-w-[280px] min-w-0 disabled:opacity-60 ${
           open
-            ? 'border-[var(--rok-blue-accent)] bg-[var(--rok-bg-card)] text-[var(--rok-text-primary)] shadow-xs'
+            ? 'border-[var(--rok-accent)] bg-[var(--rok-bg-card)] text-[var(--rok-text-primary)] shadow-xs'
             : 'border-[var(--rok-border-subtle)] bg-[var(--rok-bg-surface-2)]/70 hover:bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-secondary)] hover:text-[var(--rok-text-primary)]'
         }`}
       >
         {switching ? (
-          <Loader2 className="w-3 h-3 animate-spin text-[var(--rok-blue-accent)] shrink-0" />
+          <Loader2 className="w-3 h-3 animate-spin text-[var(--rok-text-primary)] shrink-0" />
         ) : (
-          <Cpu className="w-3 h-3 text-[var(--rok-blue-accent)] shrink-0" />
+          <Cpu className="w-3 h-3 text-[var(--rok-text-primary)] shrink-0" />
         )}
         <span className="truncate font-semibold text-[var(--rok-text-primary)]">
           {displayLabel}
@@ -353,7 +353,7 @@ export const QuickModelSwitcher: React.FC<QuickModelSwitcherProps> = ({
             data-testid="quick-model-origin-badge"
             className={`hidden sm:inline-block px-1.5 py-0 rounded-full text-[9.5px] font-medium leading-[1.45] shrink-0 ${
               isCustomRoute
-                ? 'bg-[var(--rok-blue-accent)]/12 text-[var(--rok-blue-accent)]'
+                ? 'bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-primary)]'
                 : 'bg-[var(--rok-bg-card)]/80 text-[var(--rok-text-muted)]'
             }`}
           >
@@ -440,7 +440,7 @@ export const QuickModelSwitcher: React.FC<QuickModelSwitcherProps> = ({
             onClick={() => void handleSelectProfile(null)}
             className={`w-full px-2.5 py-2 rounded-[10px] text-left flex items-center justify-between gap-2 cursor-pointer transition ${
               !isCustomRoute
-                ? 'bg-[var(--rok-blue-accent)]/10 text-[var(--rok-text-primary)]'
+                ? 'bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-primary)]'
                 : 'hover:bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-primary)]'
             }`}
           >
@@ -454,7 +454,7 @@ export const QuickModelSwitcher: React.FC<QuickModelSwitcherProps> = ({
                   : bi('跟随系统默认路由', 'Follow global default route', lang)}
               </div>
             </div>
-            {!isCustomRoute && <Check className="w-3.5 h-3.5 text-[var(--rok-blue-accent)] shrink-0" />}
+            {!isCustomRoute && <Check className="w-3.5 h-3.5 text-[var(--rok-accent)] shrink-0" />}
           </button>
 
           {/* Profiles grouped by provider */}
@@ -491,7 +491,7 @@ export const QuickModelSwitcher: React.FC<QuickModelSwitcherProps> = ({
                         onClick={() => void handleSelectProfile(prof)}
                         className={`w-full px-2.5 py-1.5 rounded-[10px] text-left flex items-center justify-between gap-2 cursor-pointer transition ${
                           isSelected
-                            ? 'bg-[var(--rok-blue-accent)]/12 text-[var(--rok-text-primary)]'
+                            ? 'bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-primary)]'
                             : 'hover:bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-primary)]'
                         }`}
                       >
@@ -539,7 +539,7 @@ export const QuickModelSwitcher: React.FC<QuickModelSwitcherProps> = ({
                           </div>
                         </div>
                         {isSelected && (
-                          <Check className="w-3.5 h-3.5 text-[var(--rok-blue-accent)] shrink-0" />
+                          <Check className="w-3.5 h-3.5 text-[var(--rok-accent)] shrink-0" />
                         )}
                       </button>
                     );
@@ -595,7 +595,7 @@ export const QuickModelSwitcher: React.FC<QuickModelSwitcherProps> = ({
                     href={adminModelsUrl}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="text-[11px] font-semibold text-[var(--rok-blue-accent)] hover:underline inline-flex items-center gap-0.5 shrink-0"
+                    className="text-[11px] font-semibold text-[var(--rok-text-primary)] hover:underline inline-flex items-center gap-0.5 shrink-0"
                   >
                     <span>{bi('后台续期', 'Admin Models', lang)}</span>
                     <ExternalLink className="w-2.5 h-2.5" />

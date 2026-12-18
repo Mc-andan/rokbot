@@ -408,7 +408,7 @@ export const AccountSettingsPanel: React.FC = () => {
               onClick={() => setAvatarModalOpen(true)}
               aria-label={bi('更换个人头像', 'Change profile photo', lang)}
               title={bi('点击更换或移除个人头像', 'Click to upload or remove photo', lang)}
-              className="relative group shrink-0 rounded-full cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--rok-blue-accent)]"
+              className="relative group shrink-0 rounded-full cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--rok-accent)]"
             >
               <Avatar
                 id={activeAccount?.deviceId ?? 'user'}
@@ -681,7 +681,7 @@ export const AccountSettingsPanel: React.FC = () => {
                     onClick={() => setAppearance(m)}
                     className={`p-2 rounded-[14px] border text-left cursor-pointer transition flex flex-col gap-2 ${
                       selected
-                        ? 'border-[var(--rok-blue-accent)] bg-[var(--rok-bg-card)] ring-1 ring-[var(--rok-blue-accent)]'
+                        ? 'border-[var(--rok-accent)] bg-[var(--rok-bg-card)] ring-1 ring-[var(--rok-accent)]'
                         : 'border-[var(--rok-border-subtle)] bg-[var(--rok-bg-card)] hover:border-[var(--rok-border)]'
                     }`}
                   >
@@ -716,7 +716,7 @@ export const AccountSettingsPanel: React.FC = () => {
                         </div>
                       )}
                       {selected && (
-                        <span className="absolute top-1 right-1 w-4 h-4 rounded-full bg-[var(--rok-blue-accent)] text-white flex items-center justify-center">
+                        <span className="absolute top-1 right-1 w-4 h-4 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] flex items-center justify-center">
                           <Check className="w-2.5 h-2.5" />
                         </span>
                       )}
@@ -962,7 +962,7 @@ export const AccountSettingsPanel: React.FC = () => {
                   setAddError(null);
                   setAddAccountOpen(true);
                 }}
-                className="text-xs font-semibold text-[var(--rok-blue-accent)] flex items-center gap-1 cursor-pointer"
+                className="text-xs font-semibold text-[var(--rok-text-primary)] hover:underline flex items-center gap-1 cursor-pointer"
               >
                 <UserPlus className="w-3.5 h-3.5" />
                 <span>{bi('添加账号', 'Add Account', lang)}</span>
@@ -1191,7 +1191,7 @@ export const AccountSettingsPanel: React.FC = () => {
               data-testid="change-pw-revoke-others-toggle"
               checked={revokeOtherDevices}
               onChange={(e) => setRevokeOtherDevices(e.target.checked)}
-              className="w-4 h-4 accent-[var(--rok-blue-accent)] cursor-pointer"
+              className="w-4 h-4 accent-[var(--rok-accent)] cursor-pointer"
             />
           </label>
           <div className="flex justify-end gap-2 pt-1">
@@ -1816,7 +1816,7 @@ export const ModelsSettingsPanel: React.FC = () => {
                           href={`${adminPortalUrl}#models`}
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="text-[11px] font-semibold text-[var(--rok-blue-accent)] hover:underline inline-flex items-center gap-0.5"
+                          className="text-[11px] font-semibold text-[var(--rok-text-primary)] hover:underline inline-flex items-center gap-0.5"
                         >
                           <span>{bi('前往后台续期', 'Re-auth in Admin', lang)}</span>
                           <ExternalLink className="w-3 h-3" />
@@ -1961,7 +1961,7 @@ export const ModelsSettingsPanel: React.FC = () => {
             <button
               type="button"
               onClick={() => openHostAdminUrl(`${adminPortalUrl}#models`)}
-              className="text-[11px] font-semibold text-[var(--rok-blue-accent)] hover:underline inline-flex items-center gap-0.5 cursor-pointer"
+              className="text-[11px] font-semibold text-[var(--rok-text-primary)] hover:underline inline-flex items-center gap-0.5 cursor-pointer"
             >
               <span>{bi('管理', 'Manage', lang)}</span>
               <ExternalLink className="w-3 h-3" />
@@ -2087,7 +2087,7 @@ export const ModelsSettingsPanel: React.FC = () => {
                         key={prof.id}
                         className={`px-3.5 py-2.5 flex items-center justify-between gap-2.5 transition-colors ${
                           isActive
-                            ? 'bg-[var(--rok-blue-accent)]/6'
+                            ? 'bg-[var(--rok-bg-surface-2)]/70'
                             : canEditDefault
                               ? 'hover:bg-[var(--rok-bg-surface-2)]/60'
                               : ''
@@ -2104,7 +2104,7 @@ export const ModelsSettingsPanel: React.FC = () => {
                           <span
                             className={`w-4 h-4 rounded-full border flex items-center justify-center shrink-0 ${
                               isActive
-                                ? 'bg-[var(--rok-blue-accent)] border-[var(--rok-blue-accent)] text-white'
+                                ? 'bg-[var(--rok-accent)] border-[var(--rok-accent)] text-[var(--rok-accent-text)]'
                                 : 'border-[var(--rok-border)] bg-[var(--rok-bg-card)]'
                             }`}
                           >
@@ -2380,7 +2380,7 @@ export const UsageSettingsPanel: React.FC = () => {
               <span className="font-semibold text-[var(--rok-text-primary)]">
                 {activeBucket.start.slice(0, 10)}
               </span>
-              <span className="text-[var(--rok-blue-accent)] font-bold">
+              <span className="text-[var(--rok-text-primary)] font-bold">
                 {(activeBucket.total ?? activeBucket.input + activeBucket.output).toLocaleString()}
               </span>
               <span className="text-[var(--rok-text-muted)]">
@@ -2447,7 +2447,7 @@ export const UsageSettingsPanel: React.FC = () => {
                     width={16}
                     height={h}
                     rx={4}
-                    fill="var(--rok-blue-accent)"
+                    fill="var(--rok-accent)"
                     opacity={activeBarIdx === null || isActive ? 1 : 0.45}
                   />
                   <rect
@@ -2719,7 +2719,7 @@ export const AppearanceSettingsPanel: React.FC = () => {
               >
                 <span
                   className={`w-4 h-4 rounded-full border flex items-center justify-center ${
-                    soundId === s.id ? 'border-[var(--rok-blue-accent)] bg-[var(--rok-blue-accent)] text-white' : 'border-[var(--rok-border)]'
+                    soundId === s.id ? 'border-[var(--rok-accent)] bg-[var(--rok-accent)] text-[var(--rok-accent-text)]' : 'border-[var(--rok-border)]'
                   }`}
                 >
                   {soundId === s.id && <Check className="w-2.5 h-2.5" />}

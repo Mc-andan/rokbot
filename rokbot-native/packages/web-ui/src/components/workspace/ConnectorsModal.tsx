@@ -1245,7 +1245,7 @@ export const ConnectorsModal: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => void loadAll()}
-                  className="text-xs text-[var(--rok-blue-accent)] flex items-center gap-1 cursor-pointer"
+                  className="text-xs text-[var(--rok-text-primary)] flex items-center gap-1 cursor-pointer"
                 >
                   <RefreshCw className="w-3.5 h-3.5" />
                   <span>{bi('刷新', 'Refresh', lang)}</span>

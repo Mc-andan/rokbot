@@ -130,11 +130,11 @@ struct AccountSwitcherSheet: View {
                             HStack(spacing: 12) {
                                 Image(systemName: "person.badge.plus")
                                     .font(.system(size: 16))
-                                    .foregroundStyle(p.blueAccent)
+                                    .foregroundStyle(p.textPrimary)
                                     .frame(width: 24)
                                 Text(L10n.t("+ 添加账号", "+ Add Account"))
                                     .font(.system(size: 15, weight: .semibold))
-                                    .foregroundStyle(p.blueAccent)
+                                    .foregroundStyle(p.textPrimary)
                                 Spacer()
                                 ChevronGlyph()
                             }
@@ -363,10 +363,10 @@ struct AccountSwitcherSheet: View {
                     } else {
                         Text(L10n.t("切换", "Switch"))
                             .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(p.blueAccent)
+                            .foregroundStyle(p.textPrimary)
                             .padding(.horizontal, 10)
                             .padding(.vertical, 5)
-                            .background(p.blueAccent.opacity(0.12))
+                            .background(p.bgSurface2)
                             .clipShape(Capsule())
                     }
                 }

@@ -282,7 +282,7 @@ fun AccountSwitcherSheet(
                                 .clip(CircleShape)
                                 .border(
                                     width = if (item.isActive) 1.5.dp else 1.dp,
-                                    color = if (item.isActive) colors.blueAccent else colors.border,
+                                    color = if (item.isActive) colors.accent else colors.border,
                                     shape = CircleShape
                                 )
                         ) {
@@ -312,11 +312,11 @@ fun AccountSwitcherSheet(
                                     val isAdmin = item.role.equals("admin", ignoreCase = true)
                                     Surface(
                                         shape = RoundedCornerShape(RokBotRadius.pill),
-                                        color = if (isAdmin) colors.blueAccent.copy(alpha = 0.14f) else colors.bgSurface2
+                                        color = if (isAdmin) colors.accent else colors.bgSurface2
                                     ) {
                                         Text(
                                             text = if (isAdmin) tr("管理员", "Admin") else tr("成员", "Member"),
-                                            color = if (isAdmin) colors.blueAccent else colors.textSecondary,
+                                            color = if (isAdmin) colors.accentText else colors.textSecondary,
                                             fontSize = 10.sp,
                                             fontWeight = FontWeight.SemiBold,
                                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
@@ -348,7 +348,7 @@ fun AccountSwitcherSheet(
                                 Icon(
                                     imageVector = Icons.Rounded.CheckCircle,
                                     contentDescription = tr("当前账号", "Active account"),
-                                    tint = colors.blueAccent,
+                                    tint = colors.accent,
                                     modifier = Modifier
                                         .padding(horizontal = 8.dp)
                                         .size(20.dp)

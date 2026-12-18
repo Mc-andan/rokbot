@@ -251,7 +251,7 @@ export const ConnectorsSettingsPanel: React.FC = () => {
         <div className="flex items-center justify-between gap-2">
           <div>
             <div className="text-sm font-bold flex items-center gap-2">
-              <Plug className="w-4 h-4 text-[var(--rok-blue-accent)]" />
+              <Plug className="w-4 h-4 text-[var(--rok-text-primary)]" />
               <span>{bi('连接应用与 CUA 桌面操控', 'Connected Apps (MCP / OAuth) & CUA', lang)}</span>
               <span className="text-[11px] px-2 py-0.5 rounded-full bg-[var(--rok-success)]/12 text-[var(--rok-success)] font-semibold">
                 {bi('CUA 默认已开启', 'CUA Default On', lang)}
@@ -533,13 +533,13 @@ export const SuggestionsSettingsPanel: React.FC = () => {
                         if (e.key === 'Escape') setEditingPhraseId(null);
                       }}
                       autoFocus
-                      className="flex-1 min-w-0 h-8 px-2.5 rounded-lg bg-[var(--rok-bg-surface-2)] border border-[var(--rok-blue-accent)] text-sm outline-none"
+                      className="flex-1 min-w-0 h-8 px-2.5 rounded-lg bg-[var(--rok-bg-surface-2)] border border-[var(--rok-accent)] text-sm outline-none"
                     />
                     <button
                       type="submit"
                       data-testid={`quick-phrase-save-${p.id}`}
                       aria-label={bi('保存', 'Save', lang)}
-                      className="w-7 h-7 rounded-full hover:bg-[var(--rok-bg-surface-2)] text-[var(--rok-blue-accent)] flex items-center justify-center cursor-pointer"
+                      className="w-7 h-7 rounded-full hover:bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-primary)] flex items-center justify-center cursor-pointer"
                     >
                       <Check className="w-3.5 h-3.5" />
                     </button>
@@ -555,7 +555,7 @@ export const SuggestionsSettingsPanel: React.FC = () => {
                 ) : (
                   <>
                     <div className="flex items-center gap-2 min-w-0 flex-1">
-                      <Zap className="w-3.5 h-3.5 text-[var(--rok-blue-accent)] shrink-0" />
+                      <Zap className="w-3.5 h-3.5 text-[var(--rok-text-primary)] shrink-0" />
                       <span className="truncate">{p.text}</span>
                     </div>
                     <div className="flex items-center gap-1 shrink-0">
@@ -674,7 +674,7 @@ export const ProactiveSettingsPanel: React.FC = () => {
       <div className="p-4 rounded-[18px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] space-y-3">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2 text-sm font-semibold">
-            <Sparkles className="w-4 h-4 text-[var(--rok-blue-accent)]" />
+            <Sparkles className="w-4 h-4 text-[var(--rok-text-primary)]" />
             <span>{bi('主动互动', 'Proactive interaction', lang)}</span>
           </div>
           <RokBotSwitch
@@ -810,7 +810,7 @@ export const ComputersSettingsPanel: React.FC = () => {
 
           <div className="px-4 py-3 flex items-center justify-between gap-3">
             <div className="flex items-center gap-2.5 min-w-0">
-              <Cpu className="w-4 h-4 text-[var(--rok-blue-accent)] shrink-0" />
+              <Cpu className="w-4 h-4 text-[var(--rok-text-primary)] shrink-0" />
               <div className="min-w-0">
                 <div className="text-[13.5px] font-medium text-[var(--rok-text-primary)] truncate">
                   {codexInfo
@@ -876,7 +876,7 @@ export const ComputersSettingsPanel: React.FC = () => {
                           <div className="flex items-center gap-1.5 flex-wrap">
                             <span className="text-[13px] font-medium truncate">{c.label}</span>
                             {isBoxd && (
-                              <span className="text-[10.5px] px-1.5 py-0.5 rounded-full bg-[var(--rok-blue-accent)]/12 text-[var(--rok-blue-accent)] font-semibold">
+                              <span className="text-[10.5px] px-1.5 py-0.5 rounded-full bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-secondary)] font-semibold">
                                 boxd
                               </span>
                             )}
@@ -1236,7 +1236,7 @@ export const UpdatesAboutSettingsPanel: React.FC = () => {
               type="button"
               data-testid="settings-download-update-btn"
               onClick={() => void downloadUpdate()}
-              className="h-9 px-4 rounded-full bg-[var(--rok-blue-accent)] text-white text-xs font-semibold cursor-pointer"
+              className="h-9 px-4 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-xs font-semibold cursor-pointer"
             >
               {bi('下载更新', 'Download Update', lang)}
             </button>
@@ -1262,7 +1262,7 @@ export const UpdatesAboutSettingsPanel: React.FC = () => {
             }}
             className="h-9 px-4 rounded-full border border-[var(--rok-border)] bg-[var(--rok-bg-card)] hover:bg-[var(--rok-bg-surface-2)] text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
           >
-            <Sparkles className="w-3.5 h-3.5 text-[var(--rok-blue-accent)]" />
+            <Sparkles className="w-3.5 h-3.5 text-[var(--rok-text-primary)]" />
             <span>{bi('重新查看新手引导', 'Replay Onboarding Tour', lang)}</span>
           </button>
 

@@ -562,7 +562,7 @@ export const ADMIN_SCRIPTS = `
       '</form>' +
       '<div class="auth-footer">' +
       '<span class="badge">' + esc(state.status.hostVersion || '0.1.0-native') + '</span>' +
-      '<a href="/web/" style="color:var(--blue-accent);font-weight:600">' + t('打开工作区 (/web/) →', 'Open Workspace (/web/) →') + '</a>' +
+      '<a href="/web/" style="color:var(--text-primary);font-weight:600;text-decoration:underline">' + t('打开工作区 (/web/) →', 'Open Workspace (/web/) →') + '</a>' +
       '</div>' +
       '</div>' +
       '</div>'
@@ -1293,6 +1293,9 @@ export const ADMIN_SCRIPTS = `
     } else if (k === 'prompt-templates' || k.indexOf('prompt') !== -1) {
       bg = '#F59E0B'; border = 'none';
       svg = '<svg viewBox="0 0 24 24" width="58%" height="58%" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round"><rect x="6" y="4.5" width="12" height="15" rx="2"/><path d="M9.5 9.5h5M9.5 13h5M9.5 16.5h3"/></svg>';
+    } else if (k === 'custom-oauth' || k === 'demo') {
+      bg = '#18181B'; border = 'none';
+      svg = '<svg viewBox="0 0 24 24" width="58%" height="58%" fill="none" stroke="#fff" stroke-width="1.9" stroke-linecap="round"><circle cx="8" cy="14" r="3.5"/><path d="M10.8 11.5L18.5 5M16 7.2l2 2"/></svg>';
     } else if (k === 'coding-agents' || k.indexOf('cod') !== -1 || k.indexOf('dev') !== -1) {
       bg = '#10B981'; border = 'none';
       svg = '<svg viewBox="0 0 24 24" width="58%" height="58%" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8.5 8.5L4.5 12l4 3.5M15.5 8.5l4 3.5-4 3.5M13.5 6.5l-3 11"/></svg>';

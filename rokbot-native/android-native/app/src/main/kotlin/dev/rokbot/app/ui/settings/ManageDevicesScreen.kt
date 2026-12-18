@@ -116,7 +116,7 @@ fun ManageDevicesScreen(
                                 color = colors.bgCard,
                                 border = BorderStroke(
                                     RokBotSize.border,
-                                    if (dev.isCurrent) colors.blueAccent.copy(alpha = 0.45f) else colors.border
+                                    if (dev.isCurrent) colors.accent.copy(alpha = 0.45f) else colors.border
                                 )
                             ) {
                                 Row(
@@ -126,7 +126,7 @@ fun ManageDevicesScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                                 ) {
-                                    Icon(platformIcon, contentDescription = null, tint = colors.blueAccent, modifier = Modifier.size(24.dp))
+                                    Icon(platformIcon, contentDescription = null, tint = colors.textPrimary, modifier = Modifier.size(24.dp))
                                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                             Text(
@@ -141,11 +141,11 @@ fun ManageDevicesScreen(
                                             if (dev.isCurrent) {
                                                 Surface(
                                                     shape = RoundedCornerShape(RokBotRadius.pill),
-                                                    color = colors.blueAccent.copy(alpha = 0.14f)
+                                                    color = colors.accent
                                                 ) {
                                                     Text(
                                                         text = tr("本机", "Current"),
-                                                        color = colors.blueAccent,
+                                                        color = colors.accentText,
                                                         fontSize = 10.5.sp,
                                                         fontWeight = FontWeight.SemiBold,
                                                         modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)

@@ -153,7 +153,7 @@ button, input, select, textarea {
 }
 
 .rok-switch input:focus-visible + .rok-switch-track {
-  outline: 2px solid var(--blue-accent);
+  outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
 
@@ -296,7 +296,7 @@ button, input, select, textarea {
 }
 
 .input:focus, .select:focus, .textarea:focus {
-  border-color: var(--blue-accent);
+  border-color: var(--accent);
   background-color: var(--bg-card);
 }
 
@@ -686,7 +686,7 @@ button, input, select, textarea {
 .badge-success { background-color: var(--success-bg); color: var(--success); }
 .badge-warning { background-color: var(--warning-bg); color: var(--warning); }
 .badge-danger { background-color: var(--danger-bg); color: var(--danger); }
-.badge-info { background-color: var(--info-bg); color: var(--blue-accent); }
+.badge-info { background-color: var(--bg-surface-2); color: var(--text-primary); border: 1px solid var(--border); }
 
 /* Hero Overview Banner */
 .hero-banner {
@@ -1042,8 +1042,8 @@ tr:last-child td {
 }
 
 .subtab-btn.active .subtab-count {
-  background-color: var(--info-bg);
-  color: var(--blue-accent);
+  background-color: var(--bg-surface-2);
+  color: var(--text-primary);
 }
 
 .effort-pills {
@@ -1113,7 +1113,7 @@ tr:last-child td {
 }
 
 .model-profile-row.is-default {
-  background-color: var(--info-bg);
+  background-color: var(--bg-surface-2);
 }
 
 .model-radio {
@@ -1130,8 +1130,8 @@ tr:last-child td {
 }
 
 .model-radio.checked {
-  border-color: var(--blue-accent);
-  background-color: var(--blue-accent);
+  border-color: var(--accent);
+  background-color: var(--accent);
 }
 
 .model-radio.checked::after {
@@ -1139,7 +1139,7 @@ tr:last-child td {
   width: 6px;
   height: 6px;
   border-radius: 999px;
-  background-color: #FFFFFF;
+  background-color: var(--accent-text);
 }
 
 .scenario-grid {

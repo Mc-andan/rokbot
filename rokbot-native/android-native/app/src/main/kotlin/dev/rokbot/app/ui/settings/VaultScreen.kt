@@ -196,7 +196,7 @@ fun VaultScreen(
                                                 sec.envVarName?.takeIf { it.isNotBlank() }?.let { env ->
                                                     Text(
                                                         text = env,
-                                                        color = colors.blueAccent,
+                                                        color = colors.textSecondary,
                                                         fontSize = 11.5.sp,
                                                         fontFamily = FontFamily.Monospace
                                                     )
@@ -273,7 +273,7 @@ fun VaultScreen(
                                                     },
                                                     modifier = Modifier.size(28.dp)
                                                 ) {
-                                                    Icon(Icons.Rounded.ContentCopy, contentDescription = tr("复制", "Copy"), tint = colors.blueAccent, modifier = Modifier.size(16.dp))
+                                                    Icon(Icons.Rounded.ContentCopy, contentDescription = tr("复制", "Copy"), tint = colors.textPrimary, modifier = Modifier.size(16.dp))
                                                 }
                                             }
                                         }

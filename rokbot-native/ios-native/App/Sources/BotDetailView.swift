@@ -401,7 +401,7 @@ struct BotDetailView: View {
                                             .fill(p.bgSurface2)
                                             .frame(height: 4)
                                         Capsule()
-                                            .fill(ratio > 0.85 ? p.warning : p.blueAccent)
+                                            .fill(ratio > 0.85 ? p.warning : p.accent)
                                             .frame(width: max(4, geo.size.width * ratio), height: 4)
                                     }
                                 }
@@ -466,7 +466,7 @@ struct BotDetailView: View {
                                 if vm.isEnsuringComputer || isOpeningComputer {
                                     ProgressView()
                                         .progressViewStyle(.linear)
-                                        .tint(p.blueAccent)
+                                        .tint(p.accent)
                                         .padding(.horizontal, 16)
                                         .padding(.bottom, 10)
                                 }
@@ -571,7 +571,7 @@ struct BotDetailView: View {
                             if isCompacting {
                                 ProgressView()
                                     .progressViewStyle(.linear)
-                                    .tint(p.blueAccent)
+                                    .tint(p.accent)
                                     .padding(.horizontal, 16)
                                     .padding(.bottom, 10)
                             }
@@ -1574,7 +1574,7 @@ private struct BotAvatarEditorSheet: View {
                         } label: {
                             Text(L10n.t("恢复成员拼接头像", "Reset to members' avatars"))
                                 .font(.system(size: 14, weight: .medium))
-                                .foregroundStyle((hasAnyCustomImage && !isBusy) ? p.blueAccent : p.textMuted)
+                                .foregroundStyle((hasAnyCustomImage && !isBusy) ? p.textPrimary : p.textMuted)
                         }
                         .buttonStyle(.plain)
                         .disabled(!hasAnyCustomImage || isBusy)
@@ -1841,7 +1841,7 @@ private struct BotAvatarEditorSheet: View {
                         HStack {
                             Text(L10n.t("恢复默认", "Reset to default"))
                                 .font(.system(size: 16))
-                                .foregroundStyle(p.blueAccent)
+                                .foregroundStyle(p.textPrimary)
                             Spacer()
                         }
                         .padding(.horizontal, 18)
@@ -2342,18 +2342,18 @@ private struct BotTaskProgressSheet: View {
                                     if let phase = prog.phase, !phase.isEmpty {
                                         Text(phase.uppercased())
                                             .font(.system(size: 11, weight: .bold))
-                                            .foregroundStyle(p.blueAccent)
+                                            .foregroundStyle(p.textPrimary)
                                             .padding(.horizontal, 8)
                                             .padding(.vertical, 3)
-                                            .background(p.blueAccent.opacity(0.12))
+                                            .background(p.bgSurface2)
                                             .clipShape(Capsule())
                                     } else if prog.total > 0 {
                                         Text("\(prog.done)/\(prog.total)")
                                             .font(.system(size: 11, weight: .bold, design: .monospaced))
-                                            .foregroundStyle(p.blueAccent)
+                                            .foregroundStyle(p.textPrimary)
                                             .padding(.horizontal, 8)
                                             .padding(.vertical, 3)
-                                            .background(p.blueAccent.opacity(0.12))
+                                            .background(p.bgSurface2)
                                             .clipShape(Capsule())
                                     }
                                 }
@@ -2415,7 +2415,7 @@ private struct BotTaskProgressSheet: View {
     private func stepColor(_ status: String, palette p: RokBotPalette) -> Color {
         switch status.lowercased() {
         case "done", "completed": return p.success
-        case "in_progress", "running": return p.blueAccent
+        case "in_progress", "running": return p.textPrimary
         case "failed", "error": return p.danger
         default: return p.textMuted
         }
@@ -2763,7 +2763,7 @@ private struct RoutineDetailView: View {
                         } else {
                             Image(systemName: "clock")
                                 .font(.system(size: 16))
-                                .foregroundStyle(p.blueAccent)
+                                .foregroundStyle(p.textPrimary)
                             Text(describeRoutineCron(cron))
                                 .font(.system(size: 15, weight: .medium, design: .monospaced))
                                 .foregroundStyle(p.textPrimary)
@@ -2864,10 +2864,10 @@ private struct RoutineDetailView: View {
                                         Text(isTestingWebhook ? L10n.t("正在测试…", "Testing…") : L10n.t("测试 Webhook", "Test Webhook"))
                                             .font(.system(size: 13.5, weight: .semibold))
                                     }
-                                    .foregroundStyle(p.blueAccent)
+                                    .foregroundStyle(p.textPrimary)
                                     .padding(.horizontal, 14)
                                     .frame(height: 36)
-                                    .background(p.blueAccent.opacity(0.12))
+                                    .background(p.bgSurface2)
                                     .clipShape(Capsule())
                                 }
                                 .buttonStyle(.plain)
@@ -2947,7 +2947,7 @@ private struct RoutineDetailView: View {
                                                 } label: {
                                                     Label(L10n.t("刷新", "Refresh"), systemImage: "arrow.clockwise")
                                                         .font(.system(size: 12, weight: .semibold))
-                                                        .foregroundStyle(p.blueAccent)
+                                                        .foregroundStyle(p.textPrimary)
                                                 }
                                                 .buttonStyle(.plain)
                                             }
@@ -2993,7 +2993,7 @@ private struct RoutineDetailView: View {
                     actionButton(
                         icon: "bolt.fill",
                         title: isRunningTest ? L10n.t("运行中", "Running") : L10n.t("测试", "Test"),
-                        tint: p.blueAccent,
+                        tint: p.textPrimary,
                         bg: p.bgCard,
                         isBusy: isRunningTest,
                         palette: p
@@ -3904,7 +3904,7 @@ private struct BotMemorySheet: View {
                                 VStack(alignment: .leading, spacing: 4) {
                                     Text(entry.kind.uppercased())
                                         .font(.system(size: 10, weight: .bold, design: .monospaced))
-                                        .foregroundStyle(p.blueAccent)
+                                        .foregroundStyle(p.textSecondary)
                                     Text(entry.content)
                                         .font(.system(size: 14))
                                         .foregroundStyle(p.textPrimary)
@@ -4174,8 +4174,8 @@ private struct BotModelProfileRowButton: View {
                                 .font(.caption2.weight(.bold))
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 2)
-                                .background((profile.authType == "oauth" ? Color.green : Color.blue).opacity(0.14))
-                                .foregroundStyle(profile.authType == "oauth" ? Color.green : Color.blue)
+                                .background(profile.authType == "oauth" ? Color.green.opacity(0.14) : Color.secondary.opacity(0.14))
+                                .foregroundStyle(profile.authType == "oauth" ? Color.green : Color.secondary)
                                 .clipShape(Capsule())
                         }
                     }
@@ -4225,7 +4225,7 @@ private struct GroupMembersSheet: View {
                         Spacer()
                         if active {
                             Image(systemName: "checkmark.circle.fill")
-                                .foregroundStyle(p.blueAccent)
+                                .foregroundStyle(p.accent)
                         }
                     }
                 }

@@ -2511,7 +2511,7 @@ fun ModelSettingsSubpage(
                 ) {
                     Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text(loadError.orEmpty(), color = colors.danger, fontSize = 13.sp, modifier = Modifier.weight(1f))
-                        TextButton(onClick = { reload() }) { Text(tr("重试", "Retry"), color = colors.blueAccent) }
+                        TextButton(onClick = { reload() }) { Text(tr("重试", "Retry"), color = colors.textPrimary) }
                     }
                 }
             }
@@ -2519,8 +2519,8 @@ fun ModelSettingsSubpage(
             if (!canEditDefault && !isLoading) {
                 Surface(
                     shape = RoundedCornerShape(14.dp),
-                    color = colors.blueAccent.copy(alpha = if (colors.isDark) 0.14f else 0.08f),
-                    border = BorderStroke(RokBotSize.border, colors.blueAccent.copy(alpha = 0.30f)),
+                    color = colors.bgSurface2,
+                    border = BorderStroke(RokBotSize.border, colors.border),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
@@ -2528,7 +2528,7 @@ fun ModelSettingsSubpage(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Icon(Icons.Rounded.Info, contentDescription = null, tint = colors.blueAccent, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Rounded.Info, contentDescription = null, tint = colors.textPrimary, modifier = Modifier.size(18.dp))
                         Text(
                             text = tr(
                                 "当前账号可查看 Host 默认模型与可用模型档案；修改默认路由需管理员权限，你仍可在 Bot 详情设置中为单个 Bot 切换模型。",
@@ -2828,7 +2828,7 @@ fun ModelSettingsSubpage(
                                         else -> Icons.Rounded.RadioButtonUnchecked
                                     },
                                     contentDescription = null,
-                                    tint = if (isDefault) colors.blueAccent else colors.textMuted,
+                                    tint = if (isDefault) colors.accent else colors.textMuted,
                                     modifier = Modifier.size(20.dp)
                                 )
                                 Spacer(Modifier.width(10.dp))
@@ -3037,13 +3037,13 @@ fun ModelSettingsSubpage(
                         }
                     },
                     shape = RoundedCornerShape(14.dp),
-                    color = if (currentPid.isEmpty()) colors.blueAccent.copy(alpha = 0.1f) else colors.bgSurface2,
+                    color = if (currentPid.isEmpty()) colors.accent.copy(alpha = if (colors.isDark) 0.14f else 0.08f) else colors.bgSurface2,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(modifier = Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text(tr("沿用默认主模型", "Follow Default Route"), color = colors.textPrimary, fontSize = 14.sp, modifier = Modifier.weight(1f))
                         if (currentPid.isEmpty()) {
-                            Icon(Icons.Rounded.Check, contentDescription = null, tint = colors.blueAccent, modifier = Modifier.size(18.dp))
+                            Icon(Icons.Rounded.Check, contentDescription = null, tint = colors.accent, modifier = Modifier.size(18.dp))
                         }
                     }
                 }
@@ -3062,7 +3062,7 @@ fun ModelSettingsSubpage(
                             }
                         },
                         shape = RoundedCornerShape(14.dp),
-                        color = if (selected) colors.blueAccent.copy(alpha = 0.1f) else colors.bgSurface2,
+                        color = if (selected) colors.accent.copy(alpha = if (colors.isDark) 0.14f else 0.08f) else colors.bgSurface2,
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Row(modifier = Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -3076,7 +3076,7 @@ fun ModelSettingsSubpage(
                                 )
                             }
                             if (selected) {
-                                Icon(Icons.Rounded.Check, contentDescription = null, tint = colors.blueAccent, modifier = Modifier.size(18.dp))
+                                Icon(Icons.Rounded.Check, contentDescription = null, tint = colors.accent, modifier = Modifier.size(18.dp))
                             }
                         }
                     }

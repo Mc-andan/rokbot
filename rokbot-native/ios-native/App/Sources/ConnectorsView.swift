@@ -344,7 +344,7 @@ struct UnifiedMarketplaceView: View {
     @ViewBuilder
     private var mainContent: some View {
         let p = RokBotPalette.forScheme(scheme)
-        let accent = PluginVisualHelper.accentColor(session: session, fallback: p.blueAccent)
+        let accent = PluginVisualHelper.accentColor(session: session, fallback: p.accent)
 
         VStack(spacing: 0) {
             if !embeddedInNavigation {
@@ -1039,7 +1039,7 @@ private struct MarketplaceShelfView: View {
 
     var body: some View {
         let p = RokBotPalette.forScheme(scheme)
-        let accent = PluginVisualHelper.accentColor(session: session, fallback: p.blueAccent)
+        let accent = PluginVisualHelper.accentColor(session: session, fallback: p.accent)
         ScrollView {
             RokBotCardGroup {
                 ForEach(Array(shelf.entries.enumerated()), id: \.element.id) { idx, entry in
@@ -1117,7 +1117,7 @@ private struct PluginsYoursView: View {
 
     var body: some View {
         let p = RokBotPalette.forScheme(scheme)
-        let accent = PluginVisualHelper.accentColor(session: session, fallback: p.blueAccent)
+        let accent = PluginVisualHelper.accentColor(session: session, fallback: p.accent)
 
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
@@ -1578,7 +1578,7 @@ private struct ConnectorSheet: View {
                                     Task { await vm.testConnection(connectorId: conn.id) }
                                 }
                                 .font(.system(size: 13, weight: .semibold))
-                                .foregroundStyle(p.blueAccent)
+                                .foregroundStyle(p.textPrimary)
                             }
                             .padding(.horizontal, 14)
                             .frame(minHeight: 50)

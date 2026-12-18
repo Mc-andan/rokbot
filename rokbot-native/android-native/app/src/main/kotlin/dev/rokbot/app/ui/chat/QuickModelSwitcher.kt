@@ -287,13 +287,13 @@ fun QuickModelTriggerChip(
                     CircularProgressIndicator(
                         modifier = Modifier.size(12.dp),
                         strokeWidth = 1.6.dp,
-                        color = colors.blueAccent
+                        color = colors.textPrimary
                     )
                 } else {
                     Icon(
                         imageVector = if (state.isGroup) Icons.Rounded.Groups else Icons.Rounded.AutoAwesome,
                         contentDescription = null,
-                        tint = if (state.isGroup) colors.textMuted else if (state.isOverridden) colors.blueAccent else colors.textSecondary,
+                        tint = if (state.isGroup) colors.textMuted else if (state.isOverridden) colors.textPrimary else colors.textSecondary,
                         modifier = Modifier.size(13.dp)
                     )
                 }
@@ -319,11 +319,11 @@ fun QuickModelTriggerChip(
                 if (!state.isGroup && state.activeEffort != "default") {
                     Surface(
                         shape = RoundedCornerShape(RokBotRadius.pill),
-                        color = colors.blueAccent.copy(alpha = if (colors.isDark) 0.22f else 0.12f)
+                        color = colors.bgSurface2
                     ) {
                         Text(
                             text = formatEffortLabel(state.activeEffort, isZh),
-                            color = colors.blueAccent,
+                            color = colors.textPrimary,
                             fontSize = 10.sp,
                             fontWeight = FontWeight.SemiBold,
                             modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
@@ -348,12 +348,12 @@ fun QuickModelTriggerChip(
         ) {
             Surface(
                 shape = RoundedCornerShape(RokBotRadius.pill),
-                color = colors.blueAccent.copy(alpha = if (colors.isDark) 0.20f else 0.11f),
-                border = BorderStroke(RokBotSize.border, colors.blueAccent.copy(alpha = 0.28f))
+                color = colors.bgSurface2,
+                border = BorderStroke(RokBotSize.border, colors.border)
             ) {
                 Text(
                     text = statusNotice.orEmpty(),
-                    color = colors.blueAccent,
+                    color = colors.textPrimary,
                     fontSize = 10.5.sp,
                     fontWeight = FontWeight.Medium,
                     maxLines = 1,
@@ -381,12 +381,12 @@ fun QuickAuthBadge(
     val expired = isOAuth && isOAuthTokenExpired(authType, oauthStatus, oauthExpiresAtMs)
     val bg = when {
         expired -> colors.warning.copy(alpha = if (colors.isDark) 0.22f else 0.14f)
-        isOAuth -> colors.blueAccent.copy(alpha = if (colors.isDark) 0.24f else 0.12f)
+        isOAuth -> colors.accent.copy(alpha = if (colors.isDark) 0.16f else 0.08f)
         else -> colors.bgSurface2
     }
     val fg = when {
         expired -> colors.warning
-        isOAuth -> colors.blueAccent
+        isOAuth -> colors.textPrimary
         else -> colors.textMuted
     }
     Row(
@@ -537,14 +537,14 @@ fun QuickModelSwitcherSheet(
                         Surface(
                             shape = RoundedCornerShape(RokBotRadius.pill),
                             color = if (state.isOverridden) {
-                                colors.blueAccent.copy(alpha = if (colors.isDark) 0.22f else 0.12f)
+                                colors.accent.copy(alpha = if (colors.isDark) 0.16f else 0.08f)
                             } else {
                                 colors.bgSurface2
                             }
                         ) {
                             Text(
                                 text = if (state.isOverridden) tr("专属覆盖", "Custom") else tr("继承默认", "Inherited"),
-                                color = if (state.isOverridden) colors.blueAccent else colors.textMuted,
+                                color = if (state.isOverridden) colors.textPrimary else colors.textMuted,
                                 fontSize = 10.5.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
@@ -711,11 +711,11 @@ fun QuickModelSwitcherSheet(
                                     },
                                     enabled = !isBusy,
                                     shape = RoundedCornerShape(RokBotRadius.pill),
-                                    color = if (selected) colors.blueAccent else colors.bgSurface2
+                                    color = if (selected) colors.accent else colors.bgSurface2
                                 ) {
                                     Text(
                                         text = formatEffortLabel(eff, isZh),
-                                        color = if (selected) Color.White else colors.textPrimary,
+                                        color = if (selected) colors.accentText else colors.textPrimary,
                                         fontSize = 12.sp,
                                         fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
@@ -761,7 +761,7 @@ fun QuickModelSwitcherSheet(
                                 onValueChange = { searchQuery = it },
                                 singleLine = true,
                                 textStyle = TextStyle(color = colors.textPrimary, fontSize = 13.5.sp),
-                                cursorBrush = SolidColor(colors.blueAccent),
+                                cursorBrush = SolidColor(colors.textPrimary),
                                 modifier = Modifier.fillMaxWidth()
                             )
                         }
@@ -807,13 +807,13 @@ fun QuickModelSwitcherSheet(
                         enabled = !isBusy,
                         shape = RoundedCornerShape(14.dp),
                         color = if (isDefaultSelected) {
-                            colors.blueAccent.copy(alpha = if (colors.isDark) 0.16f else 0.08f)
+                            colors.accent.copy(alpha = if (colors.isDark) 0.16f else 0.08f)
                         } else {
                             colors.bgCard
                         },
                         border = BorderStroke(
                             RokBotSize.border,
-                            if (isDefaultSelected) colors.blueAccent.copy(alpha = 0.45f) else colors.border
+                            if (isDefaultSelected) colors.accent.copy(alpha = 0.40f) else colors.border
                         ),
                         modifier = Modifier.fillMaxWidth()
                     ) {
@@ -840,7 +840,7 @@ fun QuickModelSwitcherSheet(
                                 Icon(
                                     imageVector = Icons.Rounded.Check,
                                     contentDescription = null,
-                                    tint = colors.blueAccent,
+                                    tint = colors.accent,
                                     modifier = Modifier.size(18.dp)
                                 )
                             }
@@ -1007,7 +1007,7 @@ fun QuickModelSwitcherSheet(
                                             Icon(
                                                 imageVector = Icons.Rounded.Check,
                                                 contentDescription = null,
-                                                tint = colors.blueAccent,
+                                                tint = colors.accent,
                                                 modifier = Modifier.size(18.dp)
                                             )
                                         }

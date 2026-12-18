@@ -814,7 +814,7 @@ struct SettingsView: View {
     }
 
     private func highlightBg(_ anchor: String, palette p: RokBotPalette) -> Color {
-        highlightedAnchor == anchor ? p.blueAccent.opacity(0.12) : Color.clear
+        highlightedAnchor == anchor ? p.accent.opacity(0.08) : Color.clear
     }
 
     private func errorBanner(_ message: String, palette p: RokBotPalette, onDismiss: @escaping () -> Void) -> some View {
@@ -1214,7 +1214,7 @@ private struct InputSuggestionsView: View {
                             } label: {
                                 Text(isReordering ? L10n.t("完成排序", "Done") : L10n.t("拖拽排序", "Reorder"))
                                     .font(.system(size: 12.5, weight: .semibold))
-                                    .foregroundStyle(p.blueAccent)
+                                    .foregroundStyle(p.textPrimary)
                             }
                             .buttonStyle(.plain)
                         }
@@ -1236,7 +1236,7 @@ private struct InputSuggestionsView: View {
                                 HStack(spacing: 8) {
                                     Image(systemName: "bolt.fill")
                                         .font(.system(size: 14))
-                                        .foregroundStyle(p.blueAccent)
+                                        .foregroundStyle(p.textPrimary)
                                         .frame(width: 20)
 
                                     if isInlineEditing {
@@ -1349,7 +1349,7 @@ private struct InputSuggestionsView: View {
                     } label: {
                         Text(L10n.t("撤销", "Undo"))
                             .font(.system(size: 13.5, weight: .bold))
-                            .foregroundStyle(p.blueAccent)
+                            .foregroundStyle(p.textPrimary)
                             .padding(.horizontal, 12)
                             .padding(.vertical, 5)
                             .background(p.bgCard)
@@ -1859,7 +1859,7 @@ private struct AccountProfileView: View {
                                 HStack(spacing: 12) {
                                     Image(systemName: "person.2.circle")
                                         .font(.system(size: 16))
-                                        .foregroundStyle(p.blueAccent)
+                                        .foregroundStyle(p.textPrimary)
                                         .frame(width: 24)
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text(L10n.t("切换 / 管理账号", "Switch / Manage Accounts"))
@@ -2506,7 +2506,7 @@ private struct AppearanceSettingsView: View {
                 .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                 .overlay(
                     RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .stroke(selected ? p.blueAccent : p.border, lineWidth: selected ? 2.2 : 1)
+                        .stroke(selected ? p.accent : p.border, lineWidth: selected ? 2.2 : 1)
                 )
 
                 HStack(spacing: 4) {
@@ -2516,7 +2516,7 @@ private struct AppearanceSettingsView: View {
                     if selected {
                         Image(systemName: "checkmark.circle.fill")
                             .font(.system(size: 13))
-                            .foregroundStyle(p.blueAccent)
+                            .foregroundStyle(p.accent)
                     }
                 }
             }
@@ -3035,7 +3035,7 @@ private struct NotificationSoundsView: View {
                                 let isPlayingThis = playingSoundKey == key
                                 Image(systemName: isPlayingThis ? "waveform" : "music.note")
                                     .font(.system(size: 15))
-                                    .foregroundStyle(isPlayingThis ? p.blueAccent : (playSound ? p.textPrimary : p.textMuted))
+                                    .foregroundStyle(isPlayingThis ? p.accent : (playSound ? p.textPrimary : p.textMuted))
                                     .frame(width: 22)
                                 Text(friendlySoundLabel(key))
                                     .font(.system(size: RokBotType.navRowSize))
@@ -3044,10 +3044,10 @@ private struct NotificationSoundsView: View {
                                 if isPlayingThis {
                                     Text(L10n.t("播放中", "Playing"))
                                         .font(.system(size: 12, weight: .semibold))
-                                        .foregroundStyle(p.blueAccent)
+                                        .foregroundStyle(p.accentText)
                                         .padding(.horizontal, 8)
                                         .padding(.vertical, 3)
-                                        .background(p.blueAccent.opacity(0.12))
+                                        .background(p.accent)
                                         .clipShape(Capsule())
                                 } else {
                                     Text(isSelected ? L10n.t("已选", "Selected") : L10n.t("试听", "Play"))
@@ -3056,7 +3056,7 @@ private struct NotificationSoundsView: View {
                                 }
                                 Image(systemName: isPlayingThis ? "speaker.wave.2.fill" : (isSelected ? "checkmark" : "play.fill"))
                                     .font(.system(size: 13, weight: .semibold))
-                                    .foregroundStyle(isPlayingThis ? p.blueAccent : (isSelected ? p.accent : p.textMuted))
+                                    .foregroundStyle(isPlayingThis ? p.accent : (isSelected ? p.accent : p.textMuted))
                             }
                             .padding(.horizontal, 16)
                             .frame(minHeight: RokBotSize.rowMin)
@@ -3260,7 +3260,7 @@ private struct UsageSettingsView: View {
                                         .foregroundStyle(p.textPrimary)
                                     Text("In \(formatTokens(pt.inputTokens))")
                                         .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                                        .foregroundStyle(p.blueAccent)
+                                        .foregroundStyle(p.textPrimary)
                                     Text("Out \(formatTokens(pt.outputTokens))")
                                         .font(.system(size: 11, weight: .semibold, design: .monospaced))
                                         .foregroundStyle(p.warning)
@@ -3286,7 +3286,7 @@ private struct UsageSettingsView: View {
                             Chart {
                                 ForEach(vm.usagePoints) { pt in
                                     BarMark(x: .value("Time", pt.label), y: .value("Tokens", pt.inputTokens))
-                                        .foregroundStyle(selectedLabel == nil || selectedLabel == pt.label ? p.blueAccent : p.blueAccent.opacity(0.38))
+                                        .foregroundStyle(selectedLabel == nil || selectedLabel == pt.label ? p.accent : p.accent.opacity(0.38))
                                     BarMark(x: .value("Time", pt.label), y: .value("Tokens", pt.outputTokens))
                                         .foregroundStyle(selectedLabel == nil || selectedLabel == pt.label ? p.warning : p.warning.opacity(0.38))
                                 }
@@ -3363,7 +3363,7 @@ private struct ModelsSettingsView: View {
                             HStack(spacing: 10) {
                                 Image(systemName: "info.circle.fill")
                                     .font(.system(size: 16))
-                                    .foregroundStyle(p.blueAccent)
+                                    .foregroundStyle(p.textPrimary)
                                 Text(L10n.t(
                                     "Host 默认路由仅管理员可更改，但你仍可在 Bot 详情设置中随时切换当前助手的模型。",
                                     "Host default route is managed by admins. You can still switch any bot's model inside Bot Settings."
@@ -3401,10 +3401,10 @@ private struct ModelsSettingsView: View {
                                             if activeProfile.authType == "oauth" || activeProfile.authType == "api-key" {
                                                 Text(activeProfile.oauthDisplayBadge)
                                                     .font(.system(size: 10, weight: .bold))
-                                                    .foregroundStyle(activeProfile.isOAuthExpiredOrError ? Color.orange : (activeProfile.authType == "oauth" ? p.success : p.blueAccent))
+                                                    .foregroundStyle(activeProfile.isOAuthExpiredOrError ? Color.orange : (activeProfile.authType == "oauth" ? p.success : p.textSecondary))
                                                     .padding(.horizontal, 6)
                                                     .padding(.vertical, 2)
-                                                    .background((activeProfile.isOAuthExpiredOrError ? Color.orange : (activeProfile.authType == "oauth" ? p.success : p.blueAccent)).opacity(0.12))
+                                                    .background(activeProfile.isOAuthExpiredOrError ? Color.orange.opacity(0.12) : (activeProfile.authType == "oauth" ? p.success.opacity(0.12) : p.bgSurface2))
                                                     .clipShape(Capsule())
                                                     .lineLimit(1)
 
@@ -3430,10 +3430,10 @@ private struct ModelsSettingsView: View {
                                         HStack(spacing: 6) {
                                             Text(activeProfile.providerName)
                                                 .font(.system(size: 11, weight: .medium))
-                                                .foregroundStyle(p.blueAccent)
+                                                .foregroundStyle(p.textPrimary)
                                                 .padding(.horizontal, 8)
                                                 .padding(.vertical, 2)
-                                                .background(p.blueAccent.opacity(0.10))
+                                                .background(p.bgSurface2)
                                                 .clipShape(Capsule())
                                             if activeEffort != "default" {
                                                 Text("Effort: \(ModelSummaryProfile.effortLabel(activeEffort))")
@@ -3474,10 +3474,10 @@ private struct ModelsSettingsView: View {
                                                     } label: {
                                                         Text(ModelSummaryProfile.effortLabel(effort))
                                                             .font(.system(size: 12, weight: selected ? .semibold : .medium))
-                                                            .foregroundStyle(selected ? .white : p.textPrimary)
+                                                            .foregroundStyle(selected ? p.accentText : p.textPrimary)
                                                             .padding(.horizontal, 10)
                                                             .padding(.vertical, 5)
-                                                            .background(selected ? p.blueAccent : p.bgSurface2)
+                                                            .background(selected ? p.accent : p.bgSurface2)
                                                             .clipShape(Capsule())
                                                     }
                                                     .buttonStyle(.plain)
@@ -3639,10 +3639,10 @@ private struct ModelsSettingsView: View {
                                                         if prof.authType == "oauth" || prof.authType == "api-key" {
                                                             Text(prof.oauthDisplayBadge)
                                                                 .font(.system(size: 10, weight: .bold))
-                                                                .foregroundStyle(prof.isOAuthExpiredOrError ? Color.orange : (prof.authType == "oauth" ? p.success : p.blueAccent))
+                                                                .foregroundStyle(prof.isOAuthExpiredOrError ? Color.orange : (prof.authType == "oauth" ? p.success : p.textSecondary))
                                                                 .padding(.horizontal, 6)
                                                                 .padding(.vertical, 1.5)
-                                                                .background((prof.isOAuthExpiredOrError ? Color.orange : (prof.authType == "oauth" ? p.success : p.blueAccent)).opacity(0.12))
+                                                                .background(prof.isOAuthExpiredOrError ? Color.orange.opacity(0.12) : (prof.authType == "oauth" ? p.success.opacity(0.12) : p.bgSurface2))
                                                                 .clipShape(Capsule())
                                                                 .lineLimit(1)
 
@@ -3665,7 +3665,7 @@ private struct ModelsSettingsView: View {
                                                 if isSelected {
                                                     Image(systemName: "checkmark.circle.fill")
                                                         .font(.system(size: 17))
-                                                        .foregroundStyle(p.blueAccent)
+                                                        .foregroundStyle(p.accent)
                                                 } else if canEdit {
                                                     Image(systemName: "circle")
                                                         .font(.system(size: 17))
@@ -3772,10 +3772,10 @@ private struct ModelsSettingsView: View {
                 Text(L10n.t("刷新", "Refresh"))
                     .font(.system(size: 11, weight: .semibold))
             }
-            .foregroundStyle(p.blueAccent)
+            .foregroundStyle(p.textPrimary)
             .padding(.horizontal, 8)
             .padding(.vertical, 4)
-            .background(p.blueAccent.opacity(0.12))
+            .background(p.bgSurface2)
             .clipShape(Capsule())
         }
         .buttonStyle(.plain)

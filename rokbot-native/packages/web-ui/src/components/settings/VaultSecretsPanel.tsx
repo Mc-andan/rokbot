@@ -103,7 +103,7 @@ export const VaultSecretsPanel: React.FC = () => {
     <div data-testid="vault-secrets-panel" className="space-y-3">
       <div className="flex items-center justify-between gap-2 flex-wrap">
         <div className="flex items-center gap-2">
-          <KeyRound className="w-4 h-4 text-[var(--rok-blue-accent)]" />
+          <KeyRound className="w-4 h-4 text-[var(--rok-text-primary)]" />
           <span className="text-[14px] font-semibold">
             {bi('保险库密钥 (Vault Secrets)', 'Vault Secrets', lang)}
           </span>
@@ -132,7 +132,7 @@ export const VaultSecretsPanel: React.FC = () => {
             type="button"
             data-testid="vault-new-btn"
             onClick={() => setFormOpen((o) => !o)}
-            className="h-7 px-3 rounded-full bg-[var(--rok-blue-accent)] text-white text-[11.5px] font-semibold flex items-center gap-1 cursor-pointer"
+            className="h-7 px-3 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-[11.5px] font-semibold flex items-center gap-1 cursor-pointer"
           >
             <Plus className="w-3.5 h-3.5" />
             <span>{bi('新增密钥', 'Add Secret', lang)}</span>
@@ -256,7 +256,7 @@ export const VaultSecretsPanel: React.FC = () => {
                     {sec.scope}
                   </span>
                   {sec.envVarName && (
-                    <span className="text-[10.5px] px-1.5 py-0.5 rounded bg-[var(--rok-blue-accent)]/10 text-[var(--rok-blue-accent)] font-mono">
+                    <span className="text-[10.5px] px-1.5 py-0.5 rounded bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-secondary)] font-mono">
                       ${sec.envVarName}
                     </span>
                   )}

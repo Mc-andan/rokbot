@@ -459,7 +459,7 @@ fun BotDetailScreen(
                     val ratio = (ctx.usedTokens.toFloat() / ctx.contextWindowTokens.toFloat()).coerceIn(0f, 1f)
                     LinearProgressIndicator(
                         progress = { ratio },
-                        color = if (ratio > 0.85f) colors.warning else colors.blueAccent,
+                        color = if (ratio > 0.85f) colors.warning else colors.accent,
                         trackColor = colors.bgSurface2,
                         gapSize = 0.dp,
                         drawStopIndicator = {},
@@ -525,7 +525,7 @@ fun BotDetailScreen(
                     )
                     if (ensuringBox) {
                         LinearProgressIndicator(
-                            color = colors.blueAccent,
+                            color = colors.accent,
                             trackColor = colors.bgSurface2,
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -612,7 +612,7 @@ fun BotDetailScreen(
                 )
                 if (compacting) {
                     LinearProgressIndicator(
-                        color = colors.blueAccent,
+                        color = colors.accent,
                         trackColor = colors.bgSurface2,
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1217,10 +1217,10 @@ private fun HeroQuickActionPill(
         onClick = onClick,
         enabled = !busy,
         shape = RoundedCornerShape(RokBotRadius.pill),
-        color = if (active) colors.blueAccent.copy(alpha = if (colors.isDark) 0.22f else 0.12f) else colors.bgCard,
+        color = if (active) colors.accent.copy(alpha = if (colors.isDark) 0.16f else 0.09f) else colors.bgCard,
         border = BorderStroke(
             RokBotSize.border,
-            if (active) colors.blueAccent.copy(alpha = 0.45f) else colors.border
+            if (active) colors.accent.copy(alpha = 0.35f) else colors.border
         )
     ) {
         Row(
@@ -1232,19 +1232,19 @@ private fun HeroQuickActionPill(
                 CircularProgressIndicator(
                     modifier = Modifier.size(14.dp),
                     strokeWidth = 1.8.dp,
-                    color = colors.blueAccent
+                    color = colors.accent
                 )
             } else {
                 Icon(
                     imageVector = icon,
                     contentDescription = null,
-                    tint = if (active) colors.blueAccent else colors.textPrimary,
+                    tint = if (active) colors.accent else colors.textPrimary,
                     modifier = Modifier.size(15.dp)
                 )
             }
             Text(
                 text = label,
-                color = if (active) colors.blueAccent else colors.textPrimary,
+                color = if (active) colors.accent else colors.textPrimary,
                 fontSize = 12.5.sp,
                 fontWeight = FontWeight.Medium,
                 maxLines = 1
@@ -1404,7 +1404,7 @@ private fun BotMemorySheet(
                         ) {
                             Text(loadError.orEmpty(), color = colors.danger, fontSize = 12.5.sp, modifier = Modifier.weight(1f))
                             TextButton(onClick = { reloadNonce++ }) {
-                                Text(tr("重试", "Retry"), color = colors.blueAccent)
+                                Text(tr("重试", "Retry"), color = colors.textPrimary)
                             }
                         }
                     }
@@ -1523,7 +1523,7 @@ private fun SkillsManagementSheet(
                     modifier = Modifier.weight(1f)
                 )
                 TextButton(onClick = onOpenReviewQueue) {
-                    Text(tr("审查队列", "Reviews"), color = colors.blueAccent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    Text(tr("审查队列", "Reviews"), color = colors.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                 }
                 Spacer(Modifier.width(4.dp))
                 Button(

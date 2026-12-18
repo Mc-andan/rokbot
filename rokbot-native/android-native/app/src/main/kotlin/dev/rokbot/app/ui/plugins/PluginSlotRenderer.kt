@@ -430,7 +430,7 @@ fun PluginSlotHost(
                                 Icon(
                                     imageVector = resolvePluginIcon(item.icon),
                                     contentDescription = null,
-                                    tint = colors.blueAccent,
+                                    tint = colors.textPrimary,
                                     modifier = Modifier.size(14.dp)
                                 )
                             }
@@ -484,7 +484,7 @@ fun PluginSlotHost(
                                         Icon(
                                             imageVector = resolvePluginIcon(item.icon),
                                             contentDescription = null,
-                                            tint = colors.blueAccent,
+                                            tint = colors.textPrimary,
                                             modifier = Modifier.size(16.dp)
                                         )
                                         Spacer(Modifier.width(8.dp))
@@ -499,11 +499,11 @@ fun PluginSlotHost(
                                         if (!badge.isNullOrBlank()) {
                                             Surface(
                                                 shape = RoundedCornerShape(RokBotRadius.pill),
-                                                color = colors.blueAccent
+                                                color = colors.accent
                                             ) {
                                                 Text(
                                                     text = badge,
-                                                    color = Color.White,
+                                                    color = colors.accentText,
                                                     fontSize = 11.sp,
                                                     fontWeight = FontWeight.SemiBold,
                                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
@@ -545,7 +545,7 @@ fun PluginSlotHost(
                                     Icon(
                                         imageVector = resolvePluginIcon(item.icon),
                                         contentDescription = null,
-                                        tint = colors.blueAccent,
+                                        tint = colors.textPrimary,
                                         modifier = Modifier.size(18.dp)
                                     )
                                     Spacer(Modifier.width(10.dp))
@@ -577,7 +577,7 @@ fun PluginSlotHost(
                                             Icon(
                                                 imageVector = resolvePluginIcon(item.icon),
                                                 contentDescription = null,
-                                                tint = colors.blueAccent,
+                                                tint = colors.textPrimary,
                                                 modifier = Modifier.size(15.dp)
                                             )
                                             Spacer(Modifier.width(6.dp))
@@ -757,7 +757,7 @@ fun PluginWidgetRenderer(
                     ) {
                         pair.forEach { item ->
                             val toneColor = when (item.tone) {
-                                "accent" -> colors.blueAccent
+                                "accent" -> colors.accent
                                 "success" -> colors.success
                                 "warn" -> colors.warning
                                 else -> colors.textPrimary
@@ -851,14 +851,14 @@ fun PluginWidgetRenderer(
                     val unitSuffix = widget.unit?.let { " $it" }.orEmpty()
                     Text(
                         text = "${widget.value.toInt()} / ${widget.max.toInt()}$unitSuffix ($pct%)",
-                        color = colors.blueAccent,
+                        color = colors.textPrimary,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold
                     )
                 }
                 LinearProgressIndicator(
                     progress = { ratio },
-                    color = colors.blueAccent,
+                    color = colors.accent,
                     trackColor = colors.bgSurface2,
                     modifier = Modifier
                         .fillMaxWidth()

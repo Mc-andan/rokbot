@@ -148,7 +148,7 @@ export const RokBotSwitch: React.FC<RokBotSwitchProps> = ({
         }
         onChange(!checked);
       }}
-      className={`relative inline-flex shrink-0 items-center rounded-full p-0.5 touch-none select-none transition-colors duration-200 ease-out focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--rok-blue-accent)] ${trackW} ${trackH} ${
+      className={`relative inline-flex shrink-0 items-center rounded-full p-0.5 touch-none select-none transition-colors duration-200 ease-out focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--rok-accent)] ${trackW} ${trackH} ${
         disabled ? 'opacity-45 cursor-not-allowed' : 'cursor-pointer'
       }`}
       style={{

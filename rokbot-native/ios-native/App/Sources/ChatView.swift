@@ -1846,7 +1846,12 @@ private struct ChatContentView: View {
             )
 
             if session.isVoiceCallPresented && !session.isVoiceCallExpanded {
-                HiddenCallButton(durationSeconds: session.voiceCall.durationSeconds, compact: true) {
+                HiddenCallButton(
+                    durationSeconds: session.voiceCall.durationSeconds,
+                    compact: true,
+                    agent: session.home.agents.first { $0.id == session.voiceCallAgentId },
+                    avatarStyle: session.globalAvatarStyle
+                ) {
                     session.expandVoiceCall()
                 }
             }

@@ -316,6 +316,7 @@ export const HiddenCallButton: React.FC<{ className?: string }> = ({ className =
   if (!voiceCallAgentId) return null;
   const callAgent = agents.find((a) => a.id === voiceCallAgentId);
   const label = callAgent?.name ?? bi('语音通话', 'Voice call', lang);
+  const callAgentStyle = (callAgent as { avatarStyle?: string } | undefined)?.avatarStyle;
 
   return (
     <button
@@ -330,7 +331,7 @@ export const HiddenCallButton: React.FC<{ className?: string }> = ({ className =
         );
       }}
       title={bi(`返回与 ${label} 的语音通话`, `Return to voice call with ${label}`, lang)}
-      className={`pointer-events-auto h-8 px-3 rounded-full bg-[#10B981] hover:bg-[#059669] text-white shadow-[0_6px_18px_rgba(16,185,129,0.35)] inline-flex items-center gap-1.5 text-[12px] font-semibold transition cursor-pointer shrink-0 ${className}`}
+      className={`pointer-events-auto h-8 pl-2 pr-3 rounded-full bg-[#10B981] hover:bg-[#059669] text-white shadow-[0_6px_18px_rgba(16,185,129,0.35)] inline-flex items-center gap-1.5 text-[12px] font-semibold transition cursor-pointer shrink-0 ${className}`}
     >
       <span
         data-testid="hidden-call-pulse-dot"
@@ -338,7 +339,16 @@ export const HiddenCallButton: React.FC<{ className?: string }> = ({ className =
           voiceCallPhase === 'failed' ? 'opacity-60' : 'animate-pulse'
         }`}
       />
-      <Phone className="w-3.5 h-3.5 shrink-0" />
+      <RokBotLivingAvatar
+        id={callAgent?.id ?? voiceCallAgentId}
+        name={label}
+        avatarShape={callAgent?.avatarShape}
+        avatarColor={callAgent?.avatarColor}
+        avatarStyle={callAgentStyle}
+        avatarUrl={callAgent?.avatarUrl ?? undefined}
+        avatarDataUrl={callAgent?.avatarDataUrl ?? undefined}
+        size={18}
+      />
       <span className="truncate max-w-[96px]">{label}</span>
       <span data-testid="hidden-call-duration" className="font-mono tabular-nums">
         {formatCallDuration(voiceCallElapsedSec)}
@@ -565,6 +575,7 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
   const wasLiveRef = useRef<boolean>(false);
   const startMicRef = useRef<(() => Promise<void>) | null>(null);
   const transcriptScrollRef = useRef<HTMLDivElement>(null);
+  const mp3QueueRef = useRef<Array<{ b64: string; mimeType: string; itemId?: string }>>([]);
 
   const setMinimized = useCallback(
     (next: boolean) => {
@@ -582,6 +593,7 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
   }, [activity]);
 
   const stopActiveAudio = useCallback(() => {
+    mp3QueueRef.current = [];
     if (activeAudioRef.current) {
       try {
         activeAudioRef.current.onended = null;
@@ -751,49 +763,71 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
   const playAudioPayload = useCallback(
     async (b64: string, mimeType: string, itemId?: string) => {
       if (!b64 || speakerMutedRef.current || userEndedRef.current) return;
-      stopActiveAudio();
-      if (itemId) activeOutputItemIdRef.current = itemId;
-      activeOutputStartMsRef.current = Date.now();
-      const { url, revoke } = base64ToAudioUrl(b64, mimeType);
-      const audio = new Audio(url);
-      activeAudioRef.current = audio;
-      activeAudioUrlRef.current = revoke ? url : null;
+      if (activeAudioRef.current) {
+        mp3QueueRef.current.push({ b64, mimeType, itemId });
+        return;
+      }
 
-      // Connect HTMLAudioElement through real AnalyserNode for speaker waveform metering
-      const ctx = ensureAudioContext();
-      if (ctx && typeof ctx.createMediaElementSource === 'function') {
-        try {
-          const speakerAnalyser = ensureSpeakerAnalyser(ctx);
-          if (speakerAnalyser) {
-            const mediaSrc = ctx.createMediaElementSource(audio);
-            mediaSrc.connect(speakerAnalyser);
-            activeMediaSourceRef.current = mediaSrc;
+      const startNext = async (chunk: { b64: string; mimeType: string; itemId?: string }) => {
+        if (!chunk.b64 || speakerMutedRef.current || userEndedRef.current) {
+          mp3QueueRef.current = [];
+          return;
+        }
+        if (chunk.itemId) activeOutputItemIdRef.current = chunk.itemId;
+        activeOutputStartMsRef.current = Date.now();
+        const { url, revoke } = base64ToAudioUrl(chunk.b64, chunk.mimeType);
+        const audio = new Audio(url);
+        activeAudioRef.current = audio;
+        activeAudioUrlRef.current = revoke ? url : null;
+
+        const ctx = ensureAudioContext();
+        if (ctx && typeof ctx.createMediaElementSource === 'function') {
+          try {
+            const speakerAnalyser = ensureSpeakerAnalyser(ctx);
+            if (speakerAnalyser) {
+              const mediaSrc = ctx.createMediaElementSource(audio);
+              mediaSrc.connect(speakerAnalyser);
+              activeMediaSourceRef.current = mediaSrc;
+            }
+          } catch {
+            // Graceful fallback if createMediaElementSource is unsupported
           }
-        } catch {
-          // Graceful fallback if createMediaElementSource is unsupported
         }
-      }
 
-      setActivity('agent-speaking');
-      audio.onended = () => {
-        if (activeAudioRef.current === audio) {
-          activeOutputItemIdRef.current = null;
-          stopActiveAudio();
+        const finishChunk = () => {
+          if (activeAudioRef.current !== audio) return;
+          activeAudioRef.current = null;
+          if (activeMediaSourceRef.current) {
+            try { activeMediaSourceRef.current.disconnect(); } catch { /* ignore */ }
+            activeMediaSourceRef.current = null;
+          }
+          if (activeAudioUrlRef.current) {
+            try { URL.revokeObjectURL(activeAudioUrlRef.current); } catch { /* ignore */ }
+            activeAudioUrlRef.current = null;
+          }
+          const next = mp3QueueRef.current.shift();
+          if (next && !speakerMutedRef.current && !userEndedRef.current) {
+            void startNext(next);
+          } else {
+            activeOutputItemIdRef.current = null;
+            activeOutputStartMsRef.current = 0;
+            setActivity((prev) => (prev === 'agent-speaking' ? 'quiet' : prev));
+          }
+        };
+
+        setActivity('agent-speaking');
+        audio.onended = finishChunk;
+        audio.onerror = finishChunk;
+        try {
+          await audio.play();
+        } catch {
+          finishChunk();
         }
       };
-      audio.onerror = () => {
-        if (activeAudioRef.current === audio) {
-          activeOutputItemIdRef.current = null;
-          stopActiveAudio();
-        }
-      };
-      try {
-        await audio.play();
-      } catch {
-        stopActiveAudio();
-      }
+
+      await startNext({ b64, mimeType, itemId });
     },
-    [ensureAudioContext, ensureSpeakerAnalyser, stopActiveAudio],
+    [ensureAudioContext, ensureSpeakerAnalyser],
   );
 
   const playPcm16DeltaChunk = useCallback(
@@ -1177,7 +1211,7 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
     const startSession = () => {
       if (cancelled || userEndedRef.current) return;
       void api
-        .createVoiceSession(agentId, 'legacy', sessionVoicePref)
+        .createVoiceSession(agentId, 'native-aec-v1', sessionVoicePref)
         .then(async (session) => {
           if (cancelled || userEndedRef.current) return;
           if ((session as { callId?: string }).callId) {

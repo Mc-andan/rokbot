@@ -266,6 +266,25 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
   const [editingSectionId, setEditingSectionId] = useState<string | null>(null);
   const [editingSectionName, setEditingSectionName] = useState('');
   const [sectionMenuId, setSectionMenuId] = useState<string | null>(null);
+  const sectionMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!sectionMenuId) return;
+    const onPointerDown = (ev: MouseEvent) => {
+      if (sectionMenuRef.current && ev.target instanceof Node && !sectionMenuRef.current.contains(ev.target)) {
+        setSectionMenuId(null);
+      }
+    };
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') setSectionMenuId(null);
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [sectionMenuId]);
   const [editBotsSection, setEditBotsSection] = useState<SidebarSection | null>(null);
   const [editBotsAgentIds, setEditBotsAgentIds] = useState<string[]>([]);
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
@@ -1711,9 +1730,12 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
 
                   {isMenuOpen && (
                     <div
+                      ref={sectionMenuRef}
                       data-testid={`sidebar-section-menu-${section.id}`}
                       onMouseLeave={() => setSectionMenuId(null)}
-                      className="absolute right-2 top-8 z-30 w-44 bg-[var(--rok-bg-card)] border border-[var(--rok-border)] rounded-[12px] shadow-xl py-1 text-[12.5px]"
+                      className={`rok-popover-spring absolute right-2 z-30 w-44 bg-[var(--rok-bg-card)] border border-[var(--rok-border)] rounded-[12px] shadow-xl py-1 text-[12.5px] ${
+                        isLast ? 'bottom-8' : 'top-8'
+                      }`}
                     >
                       <button
                         type="button"

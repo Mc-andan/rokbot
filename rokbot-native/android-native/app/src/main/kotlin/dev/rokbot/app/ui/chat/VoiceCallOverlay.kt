@@ -786,7 +786,8 @@ fun MinimizedCallTopBarButton(
     phase: VoiceCallPhase,
     isMuted: Boolean,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    agent: AgentSummary? = null
 ) {
     val haptics = rememberRokBotHaptics()
     val interaction = remember { MutableInteractionSource() }
@@ -822,15 +823,26 @@ fun MinimizedCallTopBarButton(
             .rokBotSoftShadow(shapeRadiusDp = 20.dp)
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 11.dp),
+            modifier = Modifier.padding(
+                start = if (agent != null) 7.dp else 11.dp,
+                end = 11.dp
+            ),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp)
         ) {
+            if (agent != null) {
+                AgentAvatar(
+                    agent = agent,
+                    allAgents = emptyList(),
+                    gatewayUrl = null,
+                    size = 20.dp
+                )
+            }
             Icon(
                 imageVector = if (isMuted) Icons.Rounded.MicOff else Icons.Rounded.Call,
                 contentDescription = tr("回到通话", "Return to call"),
                 tint = Color.White,
-                modifier = Modifier.size(15.dp)
+                modifier = Modifier.size(14.dp)
             )
             Text(
                 text = labelText,
@@ -851,14 +863,16 @@ fun HiddenCallButton(
     isMuted: Boolean,
     activity: VoiceCallActivity,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    agent: AgentSummary? = null
 ) {
     MinimizedCallTopBarButton(
         elapsedSec = elapsedSec,
         phase = VoiceCallPhase.LIVE,
         isMuted = isMuted,
         onClick = onClick,
-        modifier = modifier
+        modifier = modifier,
+        agent = agent
     )
 }
 
@@ -2336,6 +2350,7 @@ private fun VoiceCallSessionContent(
                 elapsedSec = elapsedSec,
                 phase = phase,
                 isMuted = isMuted,
+                agent = currentAgent,
                 onClick = {
                     haptics.tick()
                     onExpand()

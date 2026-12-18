@@ -454,7 +454,10 @@ public class NotificationService extends Service {
         String body = UiChrome.jsonStr(item, "body");
         String defaultDeepLink = "rokbot-local://agent/" + agentId;
         String deepLink = UiChrome.jsonStr(item, "deepLink", defaultDeepLink);
-        if (deepLink.isEmpty() || (!deepLink.startsWith("rokbot-local://") && !deepLink.startsWith("grokbot://"))) {
+        if (deepLink.isEmpty()
+                || (!deepLink.startsWith("rokbot://")
+                    && !deepLink.startsWith("rokbot-local://")
+                    && !deepLink.startsWith("grokbot://"))) {
             deepLink = defaultDeepLink;
         }
 

@@ -324,7 +324,7 @@ describe('VoiceCallReceiptCard replay & VoiceCallOverlay alignment', () => {
     render(<VoiceCallOverlay />);
 
     await waitFor(() =>
-      expect(sessSpy).toHaveBeenCalledWith('bot-vc', 'legacy', {
+      expect(sessSpy).toHaveBeenCalledWith('bot-vc', 'native-aec-v1', {
         id: 'nova',
         voiceId: 'nova',
         speed: 1.3,

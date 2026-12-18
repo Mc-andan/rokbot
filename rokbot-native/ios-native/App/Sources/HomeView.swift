@@ -542,7 +542,12 @@ struct HomeView: View {
             Spacer(minLength: 4)
 
             if session.isVoiceCallPresented && !session.isVoiceCallExpanded {
-                HiddenCallButton(durationSeconds: session.voiceCall.durationSeconds, compact: true) {
+                HiddenCallButton(
+                    durationSeconds: session.voiceCall.durationSeconds,
+                    compact: true,
+                    agent: home.agents.first { $0.id == session.voiceCallAgentId },
+                    avatarStyle: session.globalAvatarStyle
+                ) {
                     session.expandVoiceCall()
                 }
             }
@@ -1494,11 +1499,12 @@ private struct AgentSwipeRow<Content: View, MenuContent: View, PreviewContent: V
                         }
                         onToggleRead()
                     } label: {
+                        let rowUnread = HomeArrangement.groupFor(agent) == .unread || agent.hasUnread || agent.unreadCount > 0
                         VStack(spacing: 4) {
-                            Image(systemName: agent.hasUnread ? "envelope.open.fill" : "envelope.badge.fill")
+                            Image(systemName: rowUnread ? "envelope.open.fill" : "envelope.badge.fill")
                                 .font(.system(size: 16, weight: .semibold))
                                 .scaleEffect(leadingIconScale)
-                            Text(agent.hasUnread ? L10n.t("已读", "Read") : L10n.t("未读", "Unread"))
+                            Text(rowUnread ? L10n.t("已读", "Read") : L10n.t("未读", "Unread"))
                                 .font(.system(size: 11.5, weight: .semibold))
                                 .lineLimit(1)
                         }
@@ -2811,7 +2817,9 @@ private struct CreateBotSheet: View {
     @FocusState private var nameFocused: Bool
 
     @State private var name = ""
+    @State private var description = ""
     @State private var shape: BotAvatarShapeKind = .blob
+    @State private var avatarStyle: BotAvatarStyle = .orb
     @State private var colorId = "blue"
     @State private var instructions = ""
     @State private var selectedTemplate: BotPersonaTemplate?
@@ -2869,7 +2877,7 @@ private struct CreateBotSheet: View {
                 VStack(spacing: 18) {
                     // Block 1: Live 168pt Avatar GPU-scaled to 64pt on keyboard open
                     RokBotLivingAvatar(
-                        style: .orb,
+                        style: avatarStyle,
                         seed: trimmedName.isEmpty ? "new-bot" : trimmedName,
                         name: trimmedName.isEmpty ? "Bot" : trimmedName,
                         shape: shape.rawValue,
@@ -2880,6 +2888,7 @@ private struct CreateBotSheet: View {
                     .scaleEffect(collapseScale)
                     .frame(width: restAvatarSize, height: avatarContainerHeight)
                     .animation(.spring(response: 0.34, dampingFraction: 0.82), value: shape)
+                    .animation(.spring(response: 0.30, dampingFraction: 0.82), value: avatarStyle)
                     .animation(.easeInOut(duration: 0.2), value: colorId)
                     .animation(.spring(response: 0.30, dampingFraction: 0.86), value: keyboardProgress)
                     .padding(.top, 4)
@@ -2903,6 +2912,40 @@ private struct CreateBotSheet: View {
                             .fill(nameFocused ? p.textPrimary : p.border)
                             .frame(width: 220, height: nameFocused ? 1.5 : 1.0)
                             .animation(.easeInOut(duration: 0.18), value: nameFocused)
+                        TextField(L10n.t("一句话简介（可选）", "Short description (optional)"), text: $description)
+                            .font(.system(size: 13.5))
+                            .foregroundStyle(p.textSecondary)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 28)
+                            .padding(.top, 4)
+                    }
+
+                    // Block 2.2: Compact 5-style BotAvatarStyle strip
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(BotAvatarStyle.allCases) { st in
+                                let isSelected = st == avatarStyle
+                                Button {
+                                    RokBotHaptics.tick()
+                                    withAnimation(.spring(response: 0.26, dampingFraction: 0.82)) {
+                                        avatarStyle = st
+                                    }
+                                } label: {
+                                    Text(L10n.isChinese ? st.nameZh : st.nameEn)
+                                        .font(.system(size: 12.5, weight: isSelected ? .semibold : .medium))
+                                        .foregroundStyle(isSelected ? p.accentText : p.textPrimary)
+                                        .padding(.horizontal, 12)
+                                        .frame(height: 30)
+                                        .background(isSelected ? p.accent : p.bgSurface2)
+                                        .clipShape(Capsule())
+                                        .overlay(
+                                            Capsule().stroke(isSelected ? Color.clear : p.borderSubtle, lineWidth: 0.75)
+                                        )
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(.vertical, 2)
                     }
 
                     // Block 2.5: Persona Template chips + optional instructions field
@@ -3004,7 +3047,7 @@ private struct CreateBotSheet: View {
                                             }
                                         } label: {
                                             RokBotLivingAvatar(
-                                                style: .orb,
+                                                style: avatarStyle,
                                                 seed: "pick-\(kind.rawValue)",
                                                 name: kind.label,
                                                 shape: kind.rawValue,
@@ -3133,6 +3176,7 @@ private struct CreateBotSheet: View {
         error = nil
         defer { isCreating = false }
         let trimmedInst = instructions.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedDesc = description.trimmingCharacters(in: .whitespacesAndNewlines)
         do {
             let bot: AgentSummary
             if let tpl = selectedTemplate, !tpl.isBuiltIn {
@@ -3143,17 +3187,17 @@ private struct CreateBotSheet: View {
                     instructions: trimmedInst.isEmpty ? nil : trimmedInst,
                     avatarShape: shape.rawValue,
                     avatarColor: colorId,
-                    avatarStyle: BotAvatarStyle.orb.rawValue
+                    avatarStyle: avatarStyle.rawValue
                 )
             } else {
                 bot = try await home.createBot(
                     name: trimmedName,
                     title: selectedTemplate?.title.isEmpty == false ? selectedTemplate?.title : nil,
-                    description: nil,
+                    description: trimmedDesc.isEmpty ? nil : trimmedDesc,
                     instructions: trimmedInst.isEmpty ? nil : trimmedInst,
                     avatarShape: shape.rawValue,
                     avatarColor: colorId,
-                    avatarStyle: BotAvatarStyle.orb.rawValue
+                    avatarStyle: avatarStyle.rawValue
                 )
             }
             RokBotHaptics.confirm()

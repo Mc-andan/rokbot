@@ -370,4 +370,60 @@ describe('Round 6 Track B Polish (B1, B2)', () => {
       ]),
     ).toBe(true);
   });
+
+  it('R10: HiddenCallButton renders callee avatar and NotificationsDrawer keeps unread badges when opened', async () => {
+    const { HiddenCallButton } = await import('@/components/chat/VoiceCallOverlay');
+    const { NotificationsDrawer } = await import('@/components/workspace/NotificationsDrawer');
+    vi.spyOn(api, 'getActivityInbox').mockResolvedValue([] as never);
+    const markAllSpy = vi.spyOn(api, 'markNotificationsReadAll').mockResolvedValue({ ok: true } as never);
+
+    useRosterStore.setState({
+      agents: [
+        {
+          id: 'main',
+          name: 'RokBot',
+          avatarShape: 'blob',
+          avatarColor: '#2563EB',
+          createdAtMs: 1,
+          updatedAtMs: 1,
+        } as AgentSummary,
+      ],
+    });
+    useUiStore.setState({
+      voiceCallAgentId: 'main',
+      voiceCallElapsedSec: 12,
+      voiceCallPhase: 'live',
+      notificationsOpen: true,
+    });
+    useSessionStore.setState({
+      notifications: [
+        {
+          id: 'n1',
+          agentId: 'main',
+          title: 'Ping',
+          body: 'Unread ping body',
+          createdAtMs: 1000,
+        } as never,
+      ],
+      unreadNotificationIds: ['n1'],
+      unreadNotificationCount: 1,
+    });
+
+    render(
+      React.createElement(
+        React.Fragment,
+        null,
+        React.createElement(HiddenCallButton, null),
+        React.createElement(NotificationsDrawer, null),
+      ),
+    );
+
+    const callBtn = screen.getByTestId('hidden-call-button');
+    expect(callBtn).toHaveAttribute('title', expect.stringContaining('RokBot'));
+    expect(screen.getByText('Ping')).toBeInTheDocument();
+    expect(useSessionStore.getState().unreadNotificationIds).toContain('n1');
+    expect(markAllSpy).not.toHaveBeenCalled();
+
+    useUiStore.setState({ voiceCallAgentId: null, notificationsOpen: false });
+  });
 });

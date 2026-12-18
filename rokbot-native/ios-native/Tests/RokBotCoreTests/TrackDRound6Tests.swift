@@ -152,4 +152,30 @@ struct TrackDRound6Tests {
         await vm.onAppear()
         #expect(vm.firstNewEntryId == nil)
     }
+
+    @Test("R10: response.done keeps .botSpeaking while MP3 playback or queue is active and enters .listening once drained")
+    @MainActor
+    func voiceResponseDoneWaitsForMP3QueueDrain() {
+        let engine = VoiceCallEngine(http: RokBotHTTPClient())
+        engine.mp3PlaybackFactoryForTesting = { _ in true }
+
+        let chunk1 = Data([0x49, 0x44, 0x33, 0x01])
+        let chunk2 = Data([0x49, 0x44, 0x33, 0x02])
+        engine.handleServerJSON(#"{"type":"response.output_audio_transcript.delta","delta":"Testing audio tail"}"#)
+        engine.handleServerJSON(#"{"type":"response.audio.mp3","audio":"\#(chunk1.base64EncodedString())"}"#)
+        engine.handleServerJSON(#"{"type":"response.audio.mp3","audio":"\#(chunk2.base64EncodedString())"}"#)
+        #expect(engine.state == .botSpeaking)
+
+        // response.done arrives before audio playback finishes: must stay in .botSpeaking
+        engine.handleServerJSON(#"{"type":"response.done"}"#)
+        #expect(engine.state == .botSpeaking)
+
+        // Drain first chunk -> still playing second chunk -> must stay in .botSpeaking
+        engine.finishCurrentMP3ChunkForTesting()
+        #expect(engine.state == .botSpeaking)
+
+        // Drain final chunk -> now returns to .listening
+        engine.finishCurrentMP3ChunkForTesting()
+        #expect(engine.state == .listening)
+    }
 }

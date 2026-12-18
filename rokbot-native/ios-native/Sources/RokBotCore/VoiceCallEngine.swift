@@ -1064,7 +1064,8 @@ public final class VoiceCallEngine {
             outputLevel = 0
             speakerWaveformBins = Array(repeating: 0, count: 12)
             responseCompletedNonce += 1
-            if state != .ended && state != .idle && state != .error {
+            let audioStillPlaying = !mp3Queue.isEmpty || mp3Player != nil || activeMP3DataForTesting != nil
+            if state != .ended && state != .idle && state != .error && !audioStillPlaying {
                 state = .listening
             }
         case "response.cancelled", "output_audio_buffer.stopped":

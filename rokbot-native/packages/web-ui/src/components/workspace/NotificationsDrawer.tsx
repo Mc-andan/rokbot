@@ -68,11 +68,7 @@ export const NotificationsDrawer: React.FC = () => {
   useEffect(() => {
     if (!open) return;
     void loadActivityInbox().catch(() => undefined);
-    if (unreadCount > 0 || unreadIds.length > 0) {
-      clearUnread();
-      void api.markNotificationsReadAll().catch(() => undefined);
-    }
-  }, [open, unreadCount, unreadIds.length, clearUnread, loadActivityInbox]);
+  }, [open, loadActivityInbox]);
 
   const unread = new Set(unreadIds);
   const fail = (err: unknown, fallback: string) =>

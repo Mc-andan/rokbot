@@ -6,7 +6,7 @@ import { useSessionStore } from '@/stores/session-store';
 import { startRealtimeSync, stopRealtimeSync } from '@/stores/sse-coordinator';
 import { getDesktopBridge, isMacDesktopFrameless } from '@/transport/desktop-bridge';
 import { ChatPane } from '@/components/chat/ChatPane';
-import { VoiceCallHostContext, VoiceCallOverlay } from '@/components/chat/VoiceCallOverlay';
+import { HiddenCallButton, VoiceCallHostContext, VoiceCallOverlay } from '@/components/chat/VoiceCallOverlay';
 
 export const PopoutChatShell: React.FC<{ agentId: string }> = ({ agentId }) => {
   const lang = useSessionStore((s) => s.lang);
@@ -64,7 +64,8 @@ export const PopoutChatShell: React.FC<{ agentId: string }> = ({ agentId }) => {
           <span className="font-semibold truncate">
             {bi('独立会话窗口', 'Popout Chat', lang)}
           </span>
-          <div className="rok-titlebar-no-drag flex items-center gap-1">
+          <div className="rok-titlebar-no-drag flex items-center gap-1.5">
+            <HiddenCallButton />
             {bridge?.window && (
               <>
                 <button

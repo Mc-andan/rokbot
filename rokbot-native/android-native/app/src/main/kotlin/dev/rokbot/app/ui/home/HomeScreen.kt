@@ -2026,11 +2026,13 @@ private fun HomeTopBar(
         Spacer(Modifier.weight(1f))
 
         if (voiceCallController != null && voiceCallController.shouldShowMinimizedButton()) {
+            val activeCallee = state.agents.firstOrNull { it.id == voiceCallController.activeAgent?.id } ?: voiceCallController.activeAgent
             MinimizedCallTopBarButton(
                 elapsedSec = voiceCallController.elapsedSec,
                 phase = voiceCallController.phase,
                 isMuted = voiceCallController.isMuted,
-                onClick = onOpenActiveCall
+                onClick = onOpenActiveCall,
+                agent = activeCallee
             )
             Spacer(Modifier.width(6.dp))
         }

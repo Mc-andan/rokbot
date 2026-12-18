@@ -171,12 +171,14 @@ fun CreateBotSheet(
     val haptics = rememberRokBotHaptics()
 
     var name by remember { mutableStateOf("") }
+    var description by remember { mutableStateOf("") }
     var botTitle by remember { mutableStateOf<String?>(null) }
     var instructions by remember { mutableStateOf("") }
     var selectedTemplateId by remember { mutableStateOf<String?>(null) }
     var instructionsExpanded by remember { mutableStateOf(false) }
     var savedTemplates by remember { mutableStateOf<List<BotTemplateItem>>(emptyList()) }
     var shape by remember { mutableStateOf("blob") }
+    var avatarStyle by remember { mutableStateOf(BotAvatarStyle.orb) }
     val defaultBlueIndex = remember { CreateBotSwatches.indexOfFirst { it.id == "blue" }.coerceAtLeast(0) }
     var colorIndex by remember { mutableIntStateOf(defaultBlueIndex) }
     var creating by remember { mutableStateOf(false) }
@@ -220,10 +222,10 @@ fun CreateBotSheet(
                 repository.createBot(
                     name = name.trim(),
                     title = botTitle?.takeIf { it.isNotBlank() },
-                    description = null,
+                    description = description.trim().takeIf { it.isNotEmpty() },
                     avatarShape = shape,
                     avatarColor = activeSwatch.id,
-                    avatarStyle = BotAvatarStyle.orb.id,
+                    avatarStyle = avatarStyle.id,
                     instructions = instructions.trim().takeIf { it.isNotEmpty() },
                     templateId = selectedTemplateId
                 )
@@ -353,7 +355,7 @@ fun CreateBotSheet(
                         ) {
                             RokBotLivingAvatar(
                                 id = "new-bot-preview",
-                                style = BotAvatarStyle.orb,
+                                style = avatarStyle,
                                 shapeKey = shape,
                                 baseColor = activeColor,
                                 size = 168.dp,
@@ -506,19 +508,76 @@ fun CreateBotSheet(
                         }
                     }
                     AnimatedVisibility(visible = instructionsExpanded) {
-                        OutlinedTextField(
-                            value = instructions,
-                            onValueChange = { if (!creating && it.length <= 2000) instructions = it },
-                            enabled = !creating,
-                            label = { Text(tr("系统指令 / 人设", "System Instructions / Persona"), fontSize = 12.sp) },
-                            placeholder = { Text(tr("描述 Bot 的角色定位、回复风格或专注领域…", "Describe role, tone, or specialty…"), fontSize = 12.5.sp) },
-                            minLines = 2,
-                            maxLines = 4,
-                            shape = RoundedCornerShape(14.dp),
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(top = 8.dp)
-                        )
+                                .padding(top = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedTextField(
+                                value = description,
+                                onValueChange = { if (!creating && it.length <= 200) description = it },
+                                enabled = !creating,
+                                singleLine = true,
+                                label = { Text(tr("一句话简介（可选）", "Short description (optional)"), fontSize = 12.sp) },
+                                placeholder = { Text(tr("展示在 Bot 详情中的简短说明", "Shown in Bot details"), fontSize = 12.5.sp) },
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            OutlinedTextField(
+                                value = instructions,
+                                onValueChange = { if (!creating && it.length <= 2000) instructions = it },
+                                enabled = !creating,
+                                label = { Text(tr("系统指令 / 人设", "System Instructions / Persona"), fontSize = 12.sp) },
+                                placeholder = { Text(tr("描述 Bot 的角色定位、回复风格或专注领域…", "Describe role, tone, or specialty…"), fontSize = 12.5.sp) },
+                                minLines = 2,
+                                maxLines = 4,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.height(10.dp))
+
+                    // Compact 5-style living avatar style selector pills
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        BotAvatarStyle.entries.forEach { st ->
+                            val selected = st == avatarStyle
+                            Surface(
+                                onClick = {
+                                    if (!creating) {
+                                        haptics.tick()
+                                        avatarStyle = st
+                                    }
+                                },
+                                shape = RoundedCornerShape(RokBotRadius.pill),
+                                color = if (selected) activeColor.copy(alpha = if (colors.isDark) 0.24f else 0.14f) else colors.bgCard,
+                                border = BorderStroke(
+                                    RokBotSize.border,
+                                    if (selected) activeColor.copy(alpha = 0.55f) else colors.border
+                                ),
+                                modifier = Modifier.height(28.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier.padding(horizontal = 10.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = if (isZh) st.nameZh else st.nameEn,
+                                        color = if (selected) colors.textPrimary else colors.textSecondary,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                                    )
+                                }
+                            }
+                        }
                     }
 
                     Spacer(Modifier.height(14.dp))

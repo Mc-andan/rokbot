@@ -104,7 +104,6 @@ fun NotificationHistorySheet(
     }
 
     LaunchedEffect(Unit) {
-        runCatching { repository.markNotificationsReadAll() }
         refresh(silent = false)
         refreshActivity()
     }

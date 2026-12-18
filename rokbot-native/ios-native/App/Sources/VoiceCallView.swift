@@ -1482,6 +1482,8 @@ private struct VoiceCallDottedWaveform: View {
 struct HiddenCallButton: View {
     let durationSeconds: Int
     var compact: Bool = false
+    var agent: AgentSummary? = nil
+    var avatarStyle: BotAvatarStyle = .orb
     let onTap: () -> Void
 
     @Environment(\.colorScheme) private var scheme
@@ -1511,6 +1513,18 @@ struct HiddenCallButton: View {
                     Circle()
                         .fill(green)
                         .frame(width: 7.5, height: 7.5)
+                }
+
+                if let agent {
+                    RokBotLivingAvatar(
+                        style: agent.explicitAvatarStyle ?? avatarStyle,
+                        seed: agent.id,
+                        name: agent.name,
+                        shape: agent.avatarShape ?? "blob",
+                        accentHex: agent.avatarColor,
+                        size: 18,
+                        isActive: true
+                    )
                 }
 
                 Image(systemName: "phone.fill")

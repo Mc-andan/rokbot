@@ -29,6 +29,7 @@ import java.io.InputStream
 import java.time.Instant
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.min
 
 internal fun classifyOutboxItemLane(item: OutboxItemEntity): OutboxLane {
@@ -98,6 +99,7 @@ data class ChatSessionState(
     val nextBeforeSeq: Long? = null,
     val threadCounts: Map<String, Int> = emptyMap(),
     val isLoadingInitial: Boolean = false,
+    val hasLoadedServerWindow: Boolean = false,
     val isLoadingOlder: Boolean = false,
     val initialLastViewedAt: Long = 0L,
     val windowReachesBoundary: Boolean = false,
@@ -171,6 +173,7 @@ class ChatRepository(
     private var activeAgentId: String? = null
     @Volatile
     private var currentHostId: String = "default"
+    private val sessionEpoch = AtomicLong(0L)
     private val suggestionsLock = Any()
     private var inFlightSuggestionsKey: String? = null
     private var lastSuggestionsKey: String? = null
@@ -195,7 +198,11 @@ class ChatRepository(
         val avatarStyle = RokBotAvatarManager.getStyle(context) ?: BotAvatarStyle.defaultStyle.id
         val listArrangement = normalizeListArrangement(Storage.getStringPref(context, "listArrangement", "official"))
         val isPaired = Storage.isPaired(context)
-        val initialHostId = HostKeyHelper.hostId(Storage.getGatewayUrl(context), Storage.getDeviceId(context))
+        val initialHostId = HostKeyHelper.hostId(
+            Storage.getGatewayUrl(context),
+            Storage.getDeviceId(context),
+            Storage.getAccountUserId(context) ?: Storage.getAccountUsername(context)
+        )
         currentHostId = initialHostId
         val initialCollapsed = loadCollapsedMirror(initialHostId)
         val cachedSuggestions = loadSuggestionSettingsCache(initialHostId)
@@ -207,7 +214,8 @@ class ChatRepository(
         val coldRoster = if (isPaired) ColdStartRosterCache.readSync(context, initialHostId) else null
         val coldAgents = coldRoster?.agents.orEmpty().map { ag ->
             val persisted = ChatReadStateStore.get(context, initialHostId, ag.id)
-            if (persisted.unreadCount > 0 && ag.unreadCount == 0 && !ag.hasUnread) {
+            val serverKnowsRead = ag.lastViewedAt >= (ag.lastMessageAt ?: 0L)
+            if (!serverKnowsRead && persisted.unreadCount > 0 && ag.unreadCount == 0 && !ag.hasUnread) {
                 ag.copy(hasUnread = true, unreadCount = persisted.unreadCount)
             } else {
                 ag
@@ -301,12 +309,15 @@ class ChatRepository(
     }
 
     fun refreshHostId(): String {
-        val id = HostKeyHelper.hostId(Storage.getGatewayUrl(context), Storage.getDeviceId(context))
+        val userKey = Storage.getAccountUserId(context)?.takeIf { it.isNotBlank() }
+            ?: Storage.getAccountUsername(context)?.takeIf { it.isNotBlank() }
+        val id = HostKeyHelper.hostId(Storage.getGatewayUrl(context), Storage.getDeviceId(context), userKey)
         currentHostId = id
         return id
     }
 
     fun onPairingStateChanged() {
+        val epoch = sessionEpoch.incrementAndGet()
         val paired = Storage.isPaired(context)
         api.invalidateGatewayCache()
         val accounts = runCatching { SavedAccountStore.load(context) }.getOrDefault(emptyList())
@@ -316,7 +327,7 @@ class ChatRepository(
             _pendingCallCrashRecovery.value = VoiceCallCrashJournal.readPending(context, currentHostId)
             eventStream.resetSession()
             scope.launch {
-                loadSnapshotThenRefresh()
+                loadSnapshotThenRefresh(epoch)
                 scheduleOutboxRetrySweep()
             }
         } else {
@@ -326,6 +337,8 @@ class ChatRepository(
             RokBotStatusWidgetProvider.requestRefresh(context)
             PluginThemeTokenBridge.clear()
             agentTranscriptCache.clear()
+            localReadWatermarks.clear()
+            explicitlyUnreadAgents.clear()
             synchronized(pendingEntriesLock) { pendingTranscriptMap.clear() }
             _chatState.value = ChatSessionState()
             _draftsByAgent.value = emptyMap()
@@ -333,11 +346,21 @@ class ChatRepository(
             _homeState.update {
                 it.copy(
                     agents = emptyList(),
+                    hostSettings = HostSettings(),
+                    sectionCollapsed = emptyMap(),
+                    unreadFilter = "all",
+                    diskPressure = null,
+                    mainAgentId = null,
+                    profile = ProfileResponse(),
                     isOffline = false,
                     needsModel = false,
                     notifications = emptyList(),
                     unreadNotificationCount = 0,
-                    pluginRuntime = null
+                    pluginRuntime = null,
+                    modelSummary = null,
+                    activityInbox = emptyList(),
+                    unreadActivityCount = 0,
+                    voiceCallNudges = emptyMap()
                 )
             }
         }
@@ -363,21 +386,53 @@ class ChatRepository(
 
     suspend fun switchSavedAccount(accountId: String): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
-            ConnectionHistory.switchTo(context, accountId)
-            val updatedAccounts = SavedAccountStore.upsertCurrent(context)
+            val historyEntries = runCatching { ConnectionHistory.load(context) }.getOrDefault(emptyList())
+            val directEntry = historyEntries.firstOrNull { it.id == accountId }
+            val resolvedEntryId = if (directEntry != null) {
+                directEntry.id
+            } else {
+                val rec = SavedAccountStore.load(context).firstOrNull { it.id == accountId }
+                val normHost = rec?.let { SavedAccountStore.normalizeHostUrl(it.hostUrl) }.orEmpty()
+                val normUser = rec?.username.orEmpty().trim()
+                historyEntries.firstOrNull { entry ->
+                    (rec != null && rec.deviceId.isNotBlank() && entry.deviceId == rec.deviceId) ||
+                        (rec != null &&
+                            SavedAccountStore.normalizeHostUrl(entry.address.orEmpty()) == normHost &&
+                            normUser.isNotBlank() &&
+                            entry.accountMetaLine(context).contains("@$normUser", ignoreCase = true))
+                }?.id ?: accountId
+            }
+
+            ConnectionHistory.switchTo(context, resolvedEntryId)
+            val epoch = sessionEpoch.incrementAndGet()
+            api.invalidateGatewayCache()
+            val newHostId = refreshHostId()
             PluginThemeTokenBridge.clear()
             agentTranscriptCache.clear()
+            localReadWatermarks.clear()
+            explicitlyUnreadAgents.clear()
             synchronized(pendingEntriesLock) { pendingTranscriptMap.clear() }
             activeAgentId = null
             _chatState.value = ChatSessionState()
             _draftsByAgent.value = emptyMap()
+            val freshCollapsed = loadCollapsedMirror(newHostId)
+            val freshSuggestions = loadSuggestionSettingsCache(newHostId)
+            val updatedAccounts = SavedAccountStore.upsertCurrent(context)
             _homeState.update {
                 it.copy(
+                    isPaired = true,
+                    isLoading = true,
                     agents = emptyList(),
+                    hostSettings = HostSettings(),
+                    sectionCollapsed = freshCollapsed,
+                    unreadFilter = "all",
+                    diskPressure = null,
+                    mainAgentId = null,
                     profile = ProfileResponse(),
                     notifications = emptyList(),
                     unreadNotificationCount = 0,
                     pluginRuntime = null,
+                    suggestionSettings = freshSuggestions,
                     savedAccounts = updatedAccounts,
                     modelSummary = null,
                     activityInbox = emptyList(),
@@ -385,9 +440,11 @@ class ChatRepository(
                     voiceCallNudges = emptyMap()
                 )
             }
-            withContext(Dispatchers.Main) {
-                onPairingStateChanged()
-            }
+            eventStream.resetSession()
+            observeHostLocalTables(newHostId)
+            loadSnapshotThenRefresh(epoch)
+            scheduleOutboxRetrySweep()
+            Unit
         }
     }
 
@@ -651,17 +708,17 @@ class ChatRepository(
         _homeState.update { it.copy(hapticsEnabled = enabled) }
     }
 
-    suspend fun loadSnapshotThenRefresh() {
+    suspend fun loadSnapshotThenRefresh(expectedEpoch: Long = sessionEpoch.get()) {
         val paired = Storage.isPaired(context)
         _homeState.update { it.copy(isPaired = paired) }
-        if (!paired) return
+        if (!paired || expectedEpoch != sessionEpoch.get()) return
 
         val hostId = refreshHostId()
         observeHostLocalTables(hostId)
 
         // Synchronous-feel cold start from Room snapshot
         val snap = db.homeSnapshotDao().getSnapshot(hostId)
-        if (snap != null) {
+        if (snap != null && expectedEpoch == sessionEpoch.get()) {
             val agents = runCatching { json.decodeFromString<List<AgentSummary>>(snap.agentsJson) }.getOrDefault(emptyList())
             val settings = runCatching { json.decodeFromString<HostSettings>(snap.hostSettingsJson) }.getOrDefault(HostSettings())
             val isStale = (System.currentTimeMillis() - snap.savedAt) > 7L * 24L * 3600L * 1000L
@@ -679,7 +736,7 @@ class ChatRepository(
             }
         }
 
-        refreshHomeFromHost()
+        refreshHomeFromHost(expectedEpoch)
     }
 
     private var localObserversJob: Job? = null
@@ -689,6 +746,8 @@ class ChatRepository(
         if (observedHostId == hostId && localObserversJob?.isActive == true) return
         observedHostId = hostId
         localObserversJob?.cancel()
+        val mirror = loadCollapsedMirror(hostId)
+        _homeState.update { it.copy(sectionCollapsed = mirror) }
         localObserversJob = scope.launch {
             launch {
                 db.draftDao().observeDrafts(hostId).collect { list ->
@@ -721,14 +780,15 @@ class ChatRepository(
         }
     }
 
-    suspend fun refreshHomeFromHost() {
-        if (!Storage.isPaired(context)) return
+    suspend fun refreshHomeFromHost(expectedEpoch: Long = sessionEpoch.get()) {
+        if (!Storage.isPaired(context) || expectedEpoch != sessionEpoch.get()) return
         _homeState.update { it.copy(isLoading = true) }
         try {
             coroutineScope {
                 val agentsDeferred = async { api.listAgents() }
                 val settingsDeferred = async { runCatching { api.getHostSettings() }.getOrNull() }
                 val statusDeferred = async { runCatching { api.getConnectStatus() }.getOrNull() }
+                val localStatusDeferred = async { runCatching { api.getLocalStatus() }.getOrNull() }
                 val profileDeferred = async { runCatching { api.getProfile() }.getOrNull() }
                 val notifsDeferred = async { runCatching { api.getNotifications() }.getOrNull() }
                 val healthDeferred = async { runCatching { api.getHealthWithRoute() }.getOrNull() }
@@ -743,7 +803,27 @@ class ChatRepository(
                 val agents = agentsDeferred.await()
                 val settings = settingsDeferred.await() ?: _homeState.value.hostSettings
                 val status = statusDeferred.await()
-                val profile = profileDeferred.await() ?: _homeState.value.profile
+                val localStatus = localStatusDeferred.await()
+                val fetchedProfile = profileDeferred.await()
+                val statusUser = localStatus?.user
+                val baseProfile = fetchedProfile ?: _homeState.value.profile
+                val mergedDisplayName = baseProfile.displayName.takeIf { it.isNotBlank() }
+                    ?: statusUser?.displayName?.takeIf { it.isNotBlank() }
+                    ?: Storage.getAccountDisplayName(context).orEmpty()
+                val mergedUsername = baseProfile.username?.takeIf { it.isNotBlank() }
+                    ?: statusUser?.username?.takeIf { it.isNotBlank() }
+                    ?: Storage.getAccountUsername(context).orEmpty()
+                val mergedRole = baseProfile.role?.takeIf { it.isNotBlank() }
+                    ?: localStatus?.role?.takeIf { it.isNotBlank() }
+                    ?: statusUser?.role?.takeIf { it.isNotBlank() }
+                    ?: Storage.getAccountRole(context).orEmpty()
+                val profile = baseProfile.copy(
+                    id = baseProfile.id ?: statusUser?.id,
+                    displayName = mergedDisplayName,
+                    username = mergedUsername.takeIf { it.isNotBlank() },
+                    role = mergedRole.takeIf { it.isNotBlank() },
+                    avatarDataUrl = fetchedProfile?.avatarDataUrl ?: baseProfile.avatarDataUrl
+                )
                 val notifs = notifsDeferred.await() ?: _homeState.value.notifications
                 val route = healthDeferred.await()?.second
                 val pluginRuntime = pluginRuntimeDeferred.await() ?: _homeState.value.pluginRuntime
@@ -753,21 +833,48 @@ class ChatRepository(
                 val trays = traysDeferred.await() ?: _homeState.value.trays
                 val modelSummary = modelSummaryDeferred.await() ?: _homeState.value.modelSummary
                 val activityRes = activityInboxDeferred.await()
+
+                if (expectedEpoch != sessionEpoch.get()) return@coroutineScope
+
                 pluginRuntime?.let { PluginThemeTokenBridge.update(it.themeTokens) }
-                if (!profile.avatarDataUrl.isNullOrBlank()) {
-                    runCatching {
+                runCatching {
+                    val uid = profile.id?.takeIf { it.isNotBlank() } ?: Storage.getAccountUserId(context).orEmpty()
+                    val cid = Storage.getActiveClientDeviceId(context).orEmpty()
+                    Storage.setAccountMeta(
+                        context,
+                        uid,
+                        mergedUsername,
+                        mergedDisplayName,
+                        mergedRole,
+                        cid
+                    )
+                    SavedAccountStore.upsertCurrent(
+                        context = context,
+                        username = mergedUsername,
+                        displayName = mergedDisplayName,
+                        role = mergedRole,
+                        avatarDataUrl = profile.avatarDataUrl
+                    )
+                    if (!profile.avatarDataUrl.isNullOrBlank()) {
                         SavedAccountStore.updateAvatarForCurrent(context, profile.avatarDataUrl, clear = false)
                     }
+                    ConnectionHistory.recordCurrent(context)
                 }
                 val savedAccounts = runCatching { SavedAccountStore.load(context) }.getOrDefault(_homeState.value.savedAccounts)
 
                 val cleanedAgents = agents.map {
-                    sanitizeAgentReadState(
+                    val s = sanitizeAgentReadState(
                         ag = it,
                         activeId = activeAgentId,
                         explicitUnread = explicitlyUnreadAgents,
                         watermarks = localReadWatermarks
                     )
+                    if (!s.hasUnread && s.unreadCount == 0 && s.id !in explicitlyUnreadAgents) {
+                        ChatReadStateStore.update(context, currentHostId, s.id) { pos ->
+                            if (pos.unreadCount != 0) pos.copy(unreadCount = 0) else pos
+                        }
+                    }
+                    s
                 }
 
                 _homeState.update {
@@ -775,7 +882,7 @@ class ChatRepository(
                         isLoading = false,
                         isOffline = false,
                         isStaleSnapshot = false,
-                        needsModel = status?.needsModel ?: it.needsModel,
+                        needsModel = status?.needsModel ?: localStatus?.needsModel ?: it.needsModel,
                         agents = cleanedAgents,
                         hostSettings = settings,
                         profile = profile,
@@ -1499,9 +1606,20 @@ class ChatRepository(
         val agent = _homeState.value.agents.find { it.id == agentId }
         val lastViewedAt = agent?.lastViewedAt ?: 0L
         val persistedPos = getPersistedChatPosition(agentId)
+        val agentActuallyUnread = agent != null && (
+            agent.hasUnread ||
+                agent.unreadCount > 0 ||
+                (lastViewedAt > 0L && (agent.lastMessageAt ?: 0L) > lastViewedAt && agent.lastMessageAuthorId == null)
+            )
+        val effectiveLastViewedAt = if (agentActuallyUnread) lastViewedAt else 0L
         val eagerWatermark = maxOf(System.currentTimeMillis(), agent?.lastMessageAt ?: 0L)
         localReadWatermarks[agentId] = maxOf(eagerWatermark, localReadWatermarks[agentId] ?: 0L)
-        savePersistedChatPosition(agentId = agentId, unreadCount = 0)
+        savePersistedChatPosition(
+            agentId = agentId,
+            unreadCount = 0,
+            scrollItemIndex = if (agentActuallyUnread) persistedPos.scrollItemIndex else 0,
+            scrollItemOffset = if (agentActuallyUnread) persistedPos.scrollItemOffset else 0
+        )
         _homeState.update { st ->
             st.copy(
                 agents = st.agents.map {
@@ -1531,15 +1649,20 @@ class ChatRepository(
             withOutbox.forEach { pendingTranscriptMap[it.id] = it }
         }
 
-        val initialUnreadAnchor = resolveUnreadAnchorFromLastRead(withOutbox, persistedPos.lastReadEntryId)
+        val initialUnreadAnchor = if (agentActuallyUnread) {
+            resolveUnreadAnchorFromLastRead(withOutbox, persistedPos.lastReadEntryId, effectiveLastViewedAt)
+        } else {
+            null
+        }
 
         _chatState.value = ChatSessionState(
             agentId = agentId,
             entries = withOutbox,
             normalizedItems = TranscriptNormalizer.normalizeTranscript(withOutbox),
             isLoadingInitial = withOutbox.isEmpty(),
-            initialLastViewedAt = lastViewedAt,
-            windowReachesBoundary = TranscriptNormalizer.windowReachesBoundary(withOutbox, null, lastViewedAt),
+            hasLoadedServerWindow = false,
+            initialLastViewedAt = effectiveLastViewedAt,
+            windowReachesBoundary = TranscriptNormalizer.windowReachesBoundary(withOutbox, null, effectiveLastViewedAt),
             unreadAnchorEntryId = initialUnreadAnchor,
             suggestionsDismissed = isSuggestionsDismissed(agentId)
         )
@@ -1561,9 +1684,13 @@ class ChatRepository(
                 merged.forEach { pendingTranscriptMap[it.id] = it }
             }
             agentTranscriptCache[agentId] = window.entries.takeLast(80)
-            val reachesBoundary = TranscriptNormalizer.windowReachesBoundary(merged, window.nextBeforeSeq, lastViewedAt)
-            val resolvedAnchor = _chatState.value.unreadAnchorEntryId
-                ?: resolveUnreadAnchorFromLastRead(merged, persistedPos.lastReadEntryId)
+            val reachesBoundary = TranscriptNormalizer.windowReachesBoundary(merged, window.nextBeforeSeq, effectiveLastViewedAt)
+            val resolvedAnchor = if (agentActuallyUnread) {
+                _chatState.value.unreadAnchorEntryId
+                    ?: resolveUnreadAnchorFromLastRead(merged, persistedPos.lastReadEntryId, effectiveLastViewedAt)
+            } else {
+                null
+            }
             _chatState.update {
                 it.copy(
                     entries = merged,
@@ -1572,7 +1699,8 @@ class ChatRepository(
                     threadCounts = window.threadCounts,
                     windowReachesBoundary = reachesBoundary,
                     unreadAnchorEntryId = resolvedAnchor,
-                    isLoadingInitial = false
+                    isLoadingInitial = false,
+                    hasLoadedServerWindow = true
                 )
             }
             persistTranscriptTail(agentId, window.entries.takeLast(80))
@@ -1605,19 +1733,24 @@ class ChatRepository(
             }
             loadSuggestions(agentId)
         } catch (_: Throwable) {
-            _chatState.update { it.copy(isLoadingInitial = false) }
+            _chatState.update { it.copy(isLoadingInitial = false, hasLoadedServerWindow = true) }
         }
     }
 
     private fun resolveUnreadAnchorFromLastRead(
         entries: List<TranscriptEntry>,
-        lastReadEntryId: String?
+        lastReadEntryId: String?,
+        lastViewedAtMs: Long = 0L
     ): String? {
         if (lastReadEntryId.isNullOrBlank() || entries.isEmpty()) return null
         val idx = entries.indexOfFirst { it.id == lastReadEntryId }
         if (idx < 0 || idx >= entries.lastIndex) return null
         return entries.subList(idx + 1, entries.size)
-            .firstOrNull { !it.id.startsWith("local-") && it.role != "user" }
+            .firstOrNull { entry ->
+                !entry.id.startsWith("local-") &&
+                    entry.role != "user" &&
+                    (lastViewedAtMs <= 0L || entry.effectiveTimestampMs <= 0L || entry.effectiveTimestampMs > lastViewedAtMs)
+            }
             ?.id
     }
 

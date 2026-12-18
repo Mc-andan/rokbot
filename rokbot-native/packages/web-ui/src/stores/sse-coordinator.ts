@@ -4,7 +4,7 @@ import { getDesktopBridge, type Unsub } from '@/transport/desktop-bridge';
 import { useChatStore } from './chat-store';
 import { useOutboxStore } from './outbox-store';
 import { classifyAgentGroup, useRosterStore } from './roster-store';
-import { useSessionStore } from './session-store';
+import { sanitizeDiskPressure, useSessionStore } from './session-store';
 import { useUiStore } from './ui-store';
 
 let activeUnsub: Unsub | null = null;
@@ -209,7 +209,7 @@ export function startRealtimeSync(): Unsub {
           break;
         }
         case 'box-disk-pressure': {
-          useSessionStore.getState().setBoxDiskPressure(env.payload);
+          useSessionStore.getState().setBoxDiskPressure(sanitizeDiskPressure(env.payload));
           break;
         }
         case 'tray': {

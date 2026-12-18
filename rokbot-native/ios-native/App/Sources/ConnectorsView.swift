@@ -675,7 +675,7 @@ struct UnifiedMarketplaceView: View {
                 LazyHStack(spacing: 12) {
                     ForEach(previewRows) { entry in
                         marketplaceShelfCard(entry, palette: p, accent: accent)
-                            .frame(width: 284)
+                            .frame(width: 256)
                     }
                 }
                 .scrollTargetLayout()
@@ -862,35 +862,35 @@ private struct MarketplaceConnectorRow: View {
     var onInlineAction: (() -> Void)? = nil
 
     var body: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 10) {
             Button {
                 RokBotHaptics.lightClick()
                 onTap()
             } label: {
-                HStack(spacing: 12) {
+                HStack(spacing: 10) {
                     Image(systemName: resolvedConnectorSymbol(iconName: item.iconName, id: item.id, category: item.category))
-                        .font(.system(size: 17))
+                        .font(.system(size: 15))
                         .foregroundStyle(palette.textPrimary)
-                        .frame(width: 40, height: 40)
+                        .frame(width: 34, height: 34)
                         .background(palette.bgSurface2)
-                        .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+                        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
 
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack(spacing: 6) {
+                    VStack(alignment: .leading, spacing: 1.5) {
+                        HStack(spacing: 5) {
                             Text(item.name)
-                                .font(.system(size: 15.5, weight: .semibold))
+                                .font(.system(size: 14, weight: .semibold))
                                 .foregroundStyle(palette.textPrimary)
                                 .lineLimit(1)
                             Text(item.category.title)
-                                .font(.system(size: 10, weight: .medium))
+                                .font(.system(size: 9.5, weight: .medium))
                                 .foregroundStyle(palette.textSecondary)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 2)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1.5)
                                 .background(palette.bgSurface2)
                                 .clipShape(Capsule())
                         }
                         Text(item.description)
-                            .font(.system(size: 12.5))
+                            .font(.system(size: 11.5))
                             .foregroundStyle(palette.textSecondary)
                             .lineLimit(2)
                     }
@@ -911,25 +911,25 @@ private struct MarketplaceConnectorRow: View {
                 Group {
                     if installed != nil {
                         Text(L10n.t("管理", "Manage"))
-                            .font(.system(size: 12, weight: .semibold))
+                            .font(.system(size: 11.5, weight: .semibold))
                             .foregroundStyle(palette.textPrimary)
-                            .padding(.horizontal, 12)
-                            .frame(height: 30)
+                            .padding(.horizontal, 10)
+                            .frame(height: 26)
                             .background(palette.bgSurface2)
                             .clipShape(Capsule())
                     } else {
                         HStack(spacing: 4) {
                             if busy {
                                 ProgressView()
-                                    .scaleEffect(0.7)
+                                    .scaleEffect(0.65)
                                     .tint(palette.accentText)
                             }
                             Text(item.authType == "oauth" ? L10n.t("连接", "Connect") : L10n.t("安装", "Install"))
-                                .font(.system(size: 12, weight: .bold))
+                                .font(.system(size: 11.5, weight: .bold))
                         }
                         .foregroundStyle(palette.accentText)
-                        .padding(.horizontal, 12)
-                        .frame(height: 30)
+                        .padding(.horizontal, 10)
+                        .frame(height: 26)
                         .background(palette.accent)
                         .clipShape(Capsule())
                     }
@@ -938,8 +938,9 @@ private struct MarketplaceConnectorRow: View {
             .buttonStyle(.plain)
             .disabled(busy)
         }
-        .padding(.horizontal, 14)
-        .frame(minHeight: 72)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .frame(minHeight: 58)
     }
 }
 
@@ -953,40 +954,40 @@ private struct MarketplacePluginRow: View {
     let onConfigure: () -> Void
 
     var body: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 10) {
             Image(systemName: PluginVisualHelper.sfSymbol(for: plugin.icon))
-                .font(.system(size: 17, weight: .semibold))
+                .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(accent)
-                .frame(width: 40, height: 40)
+                .frame(width: 34, height: 34)
                 .background(accent.opacity(palette.isDark ? 0.2 : 0.12))
-                .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+                .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
 
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 6) {
+            VStack(alignment: .leading, spacing: 1.5) {
+                HStack(spacing: 5) {
                     Text(plugin.name.localized)
-                        .font(.system(size: 15.5, weight: .semibold))
+                        .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(palette.textPrimary)
                         .lineLimit(1)
                     Text("v\(plugin.version)")
-                        .font(.system(size: 10.5, design: .monospaced))
+                        .font(.system(size: 9.5, design: .monospaced))
                         .foregroundStyle(palette.textMuted)
                 }
                 Text(plugin.description.localized)
-                    .font(.system(size: 12.5))
+                    .font(.system(size: 11.5))
                     .foregroundStyle(palette.textSecondary)
                     .lineLimit(2)
             }
 
-            Spacer()
+            Spacer(minLength: 4)
 
             if plugin.installed {
                 if !plugin.configSchema.isEmpty {
                     Button(action: onConfigure) {
                         Text(L10n.t("配置", "Config"))
-                            .font(.system(size: 12, weight: .semibold))
+                            .font(.system(size: 11.5, weight: .semibold))
                             .foregroundStyle(palette.textPrimary)
-                            .padding(.horizontal, 10)
-                            .frame(height: 28)
+                            .padding(.horizontal, 9)
+                            .frame(height: 26)
                             .background(palette.bgSurface2)
                             .clipShape(Capsule())
                     }
@@ -999,13 +1000,13 @@ private struct MarketplacePluginRow: View {
             } else {
                 Button(action: onInstall) {
                     HStack(spacing: 4) {
-                        if busy { ProgressView().scaleEffect(0.7).tint(palette.accentText) }
+                        if busy { ProgressView().scaleEffect(0.65).tint(palette.accentText) }
                         Text(L10n.t("安装", "Install"))
-                            .font(.system(size: 12, weight: .bold))
+                            .font(.system(size: 11.5, weight: .bold))
                     }
                     .foregroundStyle(palette.accentText)
-                    .padding(.horizontal, 12)
-                    .frame(height: 30)
+                    .padding(.horizontal, 10)
+                    .frame(height: 26)
                     .background(palette.accent)
                     .clipShape(Capsule())
                 }
@@ -1013,8 +1014,9 @@ private struct MarketplacePluginRow: View {
                 .disabled(busy)
             }
         }
-        .padding(.horizontal, 14)
-        .frame(minHeight: 72)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .frame(minHeight: 58)
     }
 }
 

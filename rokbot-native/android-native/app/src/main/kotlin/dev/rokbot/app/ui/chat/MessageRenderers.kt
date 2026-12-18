@@ -1966,6 +1966,8 @@ fun FileAttachmentCardView(
     }
 }
 
+private val resolvedImageSourceCache = object : LruCache<String, Pair<String, Map<String, String>>>(64) {}
+
 internal suspend fun resolveAttachmentImageSource(
     ref: AttachmentRef,
     agentId: String,
@@ -1973,20 +1975,32 @@ internal suspend fun resolveAttachmentImageSource(
 ): Pair<String, Map<String, String>>? {
     ref.dataUrl?.takeIf { it.isNotBlank() }?.let { return it to emptyMap() }
     val p = ref.resolvedPath?.takeIf { it.isNotBlank() } ?: return null
-    if (p.startsWith("http://", true) || p.startsWith("https://", true)) {
-        val spec = runCatching { repository.api.attachmentStreamSpec(agentId, p) }.getOrNull()
-        return (spec?.url ?: p) to (spec?.headers ?: emptyMap())
+    val cacheKey = "$agentId|$p"
+    resolvedImageSourceCache.get(cacheKey)?.let { return it }
+
+    if (p.startsWith("data:", true) || p.startsWith("content:", true) || p.startsWith("file:", true)) {
+        val result: Pair<String, Map<String, String>> = p to emptyMap()
+        resolvedImageSourceCache.put(cacheKey, result)
+        return result
     }
-    if (p.startsWith("data:", true) || p.startsWith("content://", true) || p.startsWith("file://", true)) {
-        return p to emptyMap()
+    // Prefer direct binary HTTP stream so Coil handles streaming, downsampling, and disk caching
+    // off the main thread without base64 JSON serialization overhead on every scroll-in.
+    val spec = runCatching { repository.api.attachmentStreamSpec(agentId, p) }.getOrNull()
+    if (spec != null && spec.url.isNotBlank()) {
+        val result: Pair<String, Map<String, String>> = spec.url to spec.headers
+        resolvedImageSourceCache.put(cacheKey, result)
+        return result
+    }
+    if (p.startsWith("http://", true) || p.startsWith("https://", true)) {
+        val result: Pair<String, Map<String, String>> = p to emptyMap()
+        resolvedImageSourceCache.put(cacheKey, result)
+        return result
     }
     val dataUrl = runCatching { repository.api.readAttachmentImage(p) }.getOrNull()
     if (!dataUrl.isNullOrBlank()) {
-        return dataUrl to emptyMap()
-    }
-    val spec = runCatching { repository.api.attachmentStreamSpec(agentId, p) }.getOrNull()
-    if (spec != null) {
-        return spec.url to spec.headers
+        val result: Pair<String, Map<String, String>> = dataUrl to emptyMap()
+        resolvedImageSourceCache.put(cacheKey, result)
+        return result
     }
     return null
 }
@@ -2002,15 +2016,25 @@ private fun AttachmentImageCard(
 ) {
     val context = LocalContext.current
     val haptics = rememberRokBotHaptics()
-    var resolvedSource by remember(ref.resolvedPath, ref.dataUrl) { mutableStateOf(ref.dataUrl) }
-    var streamHeaders by remember(ref.resolvedPath) { mutableStateOf<Map<String, String>>(emptyMap()) }
-    var resolveDone by remember(ref.resolvedPath, ref.dataUrl) { mutableStateOf(ref.dataUrl != null) }
-    var imageDecodeError by remember(ref.resolvedPath, ref.dataUrl) { mutableStateOf(false) }
+    val rawPathKey = remember(agentId, ref.resolvedPath, ref.dataUrl) {
+        ref.dataUrl?.let { "data:${it.hashCode()}" } ?: "$agentId|${ref.resolvedPath.orEmpty()}"
+    }
+    val preResolved = remember(rawPathKey) {
+        ref.dataUrl?.takeIf { it.isNotBlank() }?.let { it to emptyMap<String, String>() }
+            ?: ref.resolvedPath?.takeIf { it.isNotBlank() }?.let { resolvedImageSourceCache.get("$agentId|$it") }
+    }
+    var resolvedSource by remember(rawPathKey) { mutableStateOf(preResolved?.first) }
+    var streamHeaders by remember(rawPathKey) { mutableStateOf(preResolved?.second ?: emptyMap()) }
+    var resolveDone by remember(rawPathKey) { mutableStateOf(preResolved != null) }
+    var imageDecodeError by remember(rawPathKey) { mutableStateOf(false) }
     var retryNonce by remember { mutableIntStateOf(0) }
 
-    LaunchedEffect(ref.resolvedPath, ref.dataUrl, retryNonce) {
+    LaunchedEffect(rawPathKey, retryNonce) {
         imageDecodeError = false
         if (resolvedSource == null || retryNonce > 0) {
+            if (retryNonce > 0) {
+                ref.resolvedPath?.let { resolvedImageSourceCache.remove("$agentId|$it") }
+            }
             resolveDone = false
             val res = resolveAttachmentImageSource(ref, agentId, repository)
             resolvedSource = res?.first
@@ -2020,27 +2044,26 @@ private fun AttachmentImageCard(
         resolvedSource?.let { onResolved(it, streamHeaders) }
     }
 
-    val model = remember(resolvedSource, streamHeaders) {
-        val src = resolvedSource
-        if (src != null && streamHeaders.isNotEmpty() && src.startsWith("http", true)) {
+    val model = remember(resolvedSource, streamHeaders, rawPathKey) {
+        val src = resolvedSource ?: return@remember null
+        val builder = ImageRequest.Builder(context)
+            .data(src)
+            .size(720, 720)
+            .memoryCacheKey("att_img:$rawPathKey")
+            .diskCacheKey("att_img:$rawPathKey")
+        if (streamHeaders.isNotEmpty() && src.startsWith("http", true)) {
             val nh = NetworkHeaders.Builder().apply {
                 streamHeaders.forEach { (k, v) -> set(k, v) }
             }.build()
-            ImageRequest.Builder(context).data(src).httpHeaders(nh).build()
-        } else {
-            src
+            builder.httpHeaders(nh)
         }
+        builder.build()
     }
 
     val colors = RokBotPalette
     val imageShape = RoundedCornerShape(16.dp)
     val unavailable = (resolveDone && resolvedSource == null) || imageDecodeError
     var imageLoaded by remember(model) { mutableStateOf(false) }
-    val arrivalAlpha by animateFloatAsState(
-        targetValue = if (imageLoaded) 1f else 0f,
-        animationSpec = tween(durationMillis = 220),
-        label = "media_arrival_fade"
-    )
 
     Box(
         modifier = modifier
@@ -2084,7 +2107,7 @@ private fun AttachmentImageCard(
             }
             model != null -> {
                 if (!imageLoaded) {
-                    ShimmerBox(modifier = Modifier.fillMaxSize())
+                    Box(modifier = Modifier.fillMaxSize().background(colors.bgSurface2))
                 }
                 AsyncImage(
                     model = model,
@@ -2092,13 +2115,11 @@ private fun AttachmentImageCard(
                     contentScale = ContentScale.Crop,
                     onSuccess = { imageLoaded = true },
                     onError = { imageDecodeError = true },
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .graphicsLayer { alpha = arrivalAlpha }
+                    modifier = Modifier.fillMaxSize()
                 )
             }
             else -> {
-                ShimmerBox(modifier = Modifier.fillMaxSize())
+                Box(modifier = Modifier.fillMaxSize().background(colors.bgSurface2))
             }
         }
     }
@@ -2161,7 +2182,7 @@ private suspend fun loadVideoPosterThumbnail(
 
     val diskCacheFile = File(context.cacheDir, "video_poster_${cacheKey.hashCode()}.jpg")
     if (diskCacheFile.exists() && diskCacheFile.length() > 0L) {
-        val decoded = runCatching { BitmapFactory.decodeFile(diskCacheFile.absolutePath) }.getOrNull()
+        val decoded = runCatching { decodeSampledBitmapFile(diskCacheFile.absolutePath, 720) }.getOrNull()
         if (decoded != null) {
             videoPosterMemoryCache.put(cacheKey, decoded)
             return@withContext decoded.asImageBitmap()
@@ -2742,15 +2763,24 @@ fun HandoffBannerView(
         }
     }
 
-    val decodedSnapshotBitmap = remember(snapshotDataUrl) {
-        val raw = snapshotDataUrl ?: return@remember null
-        if (!raw.startsWith("data:image/")) return@remember null
+    var decodedSnapshotBitmap by remember(snapshotDataUrl) { mutableStateOf<ImageBitmap?>(null) }
+    LaunchedEffect(snapshotDataUrl) {
+        val raw = snapshotDataUrl
+        if (raw == null || !raw.startsWith("data:image/")) {
+            decodedSnapshotBitmap = null
+            return@LaunchedEffect
+        }
         val commaIdx = raw.indexOf(',')
-        if (commaIdx <= 0) return@remember null
-        runCatching {
-            val bytes = Base64.decode(raw.substring(commaIdx + 1), Base64.DEFAULT)
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
-        }.getOrNull()
+        if (commaIdx <= 0) {
+            decodedSnapshotBitmap = null
+            return@LaunchedEffect
+        }
+        decodedSnapshotBitmap = withContext(Dispatchers.IO) {
+            runCatching {
+                val bytes = Base64.decode(raw.substring(commaIdx + 1), Base64.DEFAULT)
+                decodeSampledBitmapBytes(bytes, 720)?.asImageBitmap()
+            }.getOrNull()
+        }
     }
 
     Surface(
@@ -2777,10 +2807,11 @@ fun HandoffBannerView(
                             onTakeOver(targetReqId)
                         }
                 ) {
+                    val snapBmp = decodedSnapshotBitmap
                     when {
-                        decodedSnapshotBitmap != null -> {
+                        snapBmp != null -> {
                             Image(
-                                bitmap = decodedSnapshotBitmap,
+                                bitmap = snapBmp,
                                 contentDescription = null,
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier.fillMaxSize()
@@ -3608,4 +3639,33 @@ internal fun CollapsibleUserMessage(
             )
         }
     }
+}
+
+private fun calculateSampleSize(opts: BitmapFactory.Options, maxDim: Int): Int {
+    val rawMax = max(opts.outWidth, opts.outHeight)
+    var sample = 1
+    while (rawMax / sample > maxDim * 2) {
+        sample *= 2
+    }
+    return sample
+}
+
+private fun decodeSampledBitmapFile(path: String, maxDim: Int): Bitmap? {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeFile(path, bounds)
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+    val opts = BitmapFactory.Options().apply {
+        inSampleSize = calculateSampleSize(bounds, maxDim)
+    }
+    return BitmapFactory.decodeFile(path, opts)
+}
+
+private fun decodeSampledBitmapBytes(bytes: ByteArray, maxDim: Int): Bitmap? {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+    val opts = BitmapFactory.Options().apply {
+        inSampleSize = calculateSampleSize(bounds, maxDim)
+    }
+    return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
 }

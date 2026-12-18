@@ -516,27 +516,9 @@ struct SettingsView: View {
                                 .id("avatar-style")
                             }
 
-                            // 7. System
+                            // 7. System (Updates, About & Sign Out; account/connection consolidated under Account card)
                             sectionLabel(L10n.t("系统", "System"), palette: p)
                             RokBotCardGroup {
-                                navSubtitleRow(
-                                    title: L10n.t("连接与账号切换", "Connect & Sign In"),
-                                    subtitle: [session.hostProfile?.gatewayUrl, session.routeMode].compactMap { $0 }.joined(separator: " · "),
-                                    icon: "link",
-                                    palette: p
-                                ) {
-                                    showAccountSignInSheet = true
-                                }
-                                .id("connection")
-
-                                RokBotDivider()
-
-                                navRow(title: L10n.t("连接详情与设备", "Connection & Device"), icon: "iphone", palette: p) {
-                                    path.append(.connection)
-                                }
-
-                                RokBotDivider()
-
                                 navRow(title: L10n.t("更新", "Updates"), icon: "arrow.down.circle", palette: p) {
                                     path.append(.updates)
                                 }
@@ -798,7 +780,8 @@ struct SettingsView: View {
             AccountProfileView(
                 vm: vm,
                 session: session,
-                initialProfile: profileMeta
+                initialProfile: profileMeta,
+                onOpenConnection: { path.append(.connection) }
             ) { updated in
                 profileMeta = updated
             }
@@ -1657,6 +1640,7 @@ private struct AccountProfileView: View {
     @Bindable var vm: SettingsViewModel
     let session: AppSessionViewModel
     let initialProfile: ProfileResponse?
+    var onOpenConnection: (() -> Void)? = nil
     let onProfileUpdated: (ProfileResponse) -> Void
 
     @Environment(\.dismiss) private var dismiss
@@ -1893,6 +1877,36 @@ private struct AccountProfileView: View {
                                 .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
+
+                            if let onOpenConnection {
+                                RokBotDivider()
+
+                                Button {
+                                    RokBotHaptics.lightClick()
+                                    onOpenConnection()
+                                } label: {
+                                    HStack(spacing: 12) {
+                                        Image(systemName: "iphone")
+                                            .font(.system(size: 16))
+                                            .foregroundStyle(p.textPrimary)
+                                            .frame(width: 24)
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(L10n.t("连接详情与设备", "Connection & Devices"))
+                                                .font(.system(size: RokBotType.navRowSize))
+                                                .foregroundStyle(p.textPrimary)
+                                            Text(L10n.t("查看当前 Host 与已登录设备会话", "Inspect Host route and signed-in devices"))
+                                                .font(.system(size: 13))
+                                                .foregroundStyle(p.textSecondary)
+                                        }
+                                        Spacer()
+                                        ChevronGlyph()
+                                    }
+                                    .padding(.horizontal, 16)
+                                    .padding(.vertical, 12)
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                            }
                         }
                     }
                 }

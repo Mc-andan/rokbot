@@ -1,5 +1,6 @@
 import AVFoundation
 import AVKit
+import ImageIO
 import Photos
 import PhotosUI
 import QuickLook
@@ -516,10 +517,41 @@ struct UserProfileAvatarView: View {
 }
 
 enum DataURLImageDecoder {
+    // NSCache is documented thread-safe for concurrent get/set across background decode tasks.
+    nonisolated(unsafe) private static let cache: NSCache<NSString, UIImage> = {
+        let c = NSCache<NSString, UIImage>()
+        c.totalCostLimit = 32 * 1024 * 1024
+        c.countLimit = 64
+        return c
+    }()
+
     static func decode(_ dataUrl: String) -> UIImage? {
+        let key = NSString(string: "\(dataUrl.count):\(dataUrl.prefix(64)):\(dataUrl.suffix(32))")
+        if let hit = cache.object(forKey: key) { return hit }
+        guard let comma = dataUrl.firstIndex(of: ",") else { return nil }
+        let b64 = String(dataUrl[dataUrl.index(after: comma)...])
+        guard let data = Data(base64Encoded: b64), let img = UIImage(data: data) else { return nil }
+        cache.setObject(img, forKey: key, cost: max(1, data.count))
+        return img
+    }
+
+    static func decodeDownsampled(_ dataUrl: String, maxPixelSize: CGFloat = 960) -> UIImage? {
         guard let comma = dataUrl.firstIndex(of: ",") else { return nil }
         let b64 = String(dataUrl[dataUrl.index(after: comma)...])
         guard let data = Data(base64Encoded: b64) else { return nil }
+        let srcOpts = [kCGImageSourceShouldCache: false] as CFDictionary
+        guard let source = CGImageSourceCreateWithData(data as CFData, srcOpts) else {
+            return UIImage(data: data)
+        }
+        let thumbOpts: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
+        ]
+        if let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbOpts as CFDictionary) {
+            return UIImage(cgImage: cg)
+        }
         return UIImage(data: data)
     }
 }

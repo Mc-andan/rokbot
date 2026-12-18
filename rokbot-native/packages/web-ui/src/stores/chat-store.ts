@@ -514,9 +514,10 @@ export const useChatStore = create<ChatState>((set, get) => ({
       const res = await api.openAgentWindowed({ id: agentId });
       const entries = normaliseTranscript(res.entries);
 
-      // Compute NEW divider placement (UX_SPEC §4.2): first Bot entry newer than lastViewedAt
+      // Compute NEW divider placement (UX_SPEC §4.2): only when Bot is genuinely unread
+      const agentIsUnread = Boolean(agent?.hasUnread || (agent?.unreadCount ?? 0) > 0);
       let dividerId: string | null = null;
-      if (prevViewedAt > 0) {
+      if (agentIsUnread && prevViewedAt > 0) {
         const firstNewBot = entries.find((e) => {
           const ts = e.timestampMs ?? 0;
           if (ts <= prevViewedAt) return false;

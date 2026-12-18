@@ -436,7 +436,7 @@ fun HomeScreen(
             openSwipeAgentId = null
         }
     }
-    val hasBanners = state.isOffline || state.isStaleSnapshot || state.needsModel || state.diskPressure != null
+    val hasBanners = state.isOffline || state.isStaleSnapshot || state.needsModel || (state.diskPressure?.isActiveWarning == true)
 
     val isStatusGroupedMode = state.listArrangement == "lastMessage"
     val (pinnedAgents, unpinnedFilteredAgents) = remember(filteredAgents, state.hostSettings.pinnedAgentIds) {
@@ -2336,7 +2336,12 @@ private fun HomeBanners(
         }
     }
 
-    state.diskPressure?.let { dp ->
+    val activeDiskPressure = state.diskPressure?.takeIf { it.isActiveWarning }
+    var dismissedDiskBannerKey by remember { mutableStateOf<String?>(null) }
+    val showDiskBanner = activeDiskPressure != null &&
+        dismissedDiskBannerKey != "${activeDiskPressure.level}:${activeDiskPressure.freeBytes}"
+
+    activeDiskPressure?.takeIf { showDiskBanner }?.let { dp ->
         Surface(
             color = if (dp.level == "critical") colors.danger.copy(alpha = 0.14f) else colors.warning.copy(alpha = 0.14f),
             modifier = Modifier
@@ -2345,7 +2350,7 @@ private fun HomeBanners(
             shape = RoundedCornerShape(12.dp)
         ) {
             Row(
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                modifier = Modifier.padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Icon(
@@ -2355,12 +2360,29 @@ private fun HomeBanners(
                     modifier = Modifier.size(16.dp)
                 )
                 Spacer(Modifier.width(8.dp))
-                val freeMb = dp.freeBytes / (1024 * 1024)
+                val freeMb = (dp.freeBytes / (1024 * 1024)).coerceAtLeast(0L)
+                val sizeLabel = if (freeMb > 0L) {
+                    tr("云端存储空间偏低（剩余 ${freeMb} MB）", "Box disk space low (${freeMb} MB free)")
+                } else {
+                    tr("云端存储空间偏低", "Box disk space low")
+                }
                 Text(
-                    text = tr("云端存储空间偏低（剩余 ${freeMb} MB）", "Box disk space low (${freeMb} MB free)"),
+                    text = sizeLabel,
                     color = colors.textPrimary,
-                    fontSize = 13.sp
+                    fontSize = 13.sp,
+                    modifier = Modifier.weight(1f)
                 )
+                IconButton(
+                    onClick = { dismissedDiskBannerKey = "${dp.level}:${dp.freeBytes}" },
+                    modifier = Modifier.size(28.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = tr("关闭", "Dismiss"),
+                        tint = colors.textSecondary,
+                        modifier = Modifier.size(15.dp)
+                    )
+                }
             }
         }
     }

@@ -79,6 +79,8 @@ import dev.rokbot.app.ui.theme.RokBotPalette
 import dev.rokbot.app.ui.theme.tr
 import dev.rokbot.design.tokens.RokBotRadius
 import dev.rokbot.design.tokens.RokBotSize
+import dev.rokbot.nativeapp.AppContextHolder
+import dev.rokbot.nativeapp.ConnectionHistory
 import dev.rokbot.nativeapp.HostProfile
 import dev.rokbot.nativeapp.NotificationService
 import dev.rokbot.nativeapp.Storage
@@ -1724,7 +1726,9 @@ fun InputSuggestionsSubpage(
 @Composable
 fun AccountProfileSubpage(
     repository: ChatRepository,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    onOpenPairing: () -> Unit = {},
+    onOpenManageDevices: () -> Unit = {}
 ) {
     val state by repository.homeState.collectAsState()
     val colors = RokBotPalette
@@ -1741,10 +1745,13 @@ fun AccountProfileSubpage(
     val role = remember(profile.role) {
         profile.role?.takeIf { it.isNotBlank() } ?: Storage.getAccountRole(context).orEmpty()
     }
+    val gatewayUrl = remember(profile.hostName, state.savedAccounts) {
+        Storage.getGatewayUrl(context).orEmpty()
+    }
     val hostLabel = remember(profile.hostName) {
         profile.hostName?.takeIf { it.isNotBlank() }
             ?: HostProfile.hostName(context)?.takeIf { it.isNotBlank() }
-            ?: Storage.getGatewayUrl(context).orEmpty()
+            ?: gatewayUrl
     }
 
     var displayName by remember(profile.displayName) {
@@ -1757,6 +1764,8 @@ fun AccountProfileSubpage(
     var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
     var showCameraPermissionRationale by remember { mutableStateOf(false) }
     var showChangePassword by remember { mutableStateOf(false) }
+    var showRevokeConfirm by remember { mutableStateOf(false) }
+    var revokingDevice by remember { mutableStateOf(false) }
 
     val takePictureLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.TakePicture()
@@ -1871,7 +1880,7 @@ fun AccountProfileSubpage(
     val avatarUrl = profile.avatarDataUrl?.takeIf { it.isNotBlank() }
     val avatarLabel = displayName.ifBlank { profile.displayName.ifBlank { username.ifBlank { "RokBot" } } }
 
-    SubpageScaffold(title = tr("个人资料", "Account Profile"), onBack = onBack) {
+    SubpageScaffold(title = tr("账号与连接", "Account & Connection"), onBack = onBack) {
         Column(
             modifier = Modifier
                 .weight(1f)
@@ -2053,14 +2062,37 @@ fun AccountProfileSubpage(
                 }
             }
 
-            // Security / Change Password
-            SectionLabel(tr("账号安全", "Security"))
+            // Security / Change Password & Unified Host Connection / Devices
+            SectionLabel(tr("连接、安全与设备", "Connection, Security & Devices"))
             InsetGroup {
                 InsetNavRow(
                     title = tr("修改密码", "Change Password"),
                     subtitle = tr("修改当前账号的 Host 登录密码", "Update your Host account password"),
                     leadingIcon = Icons.Rounded.Key,
                     onClick = { showChangePassword = true }
+                )
+                InsetDivider()
+                InsetNavRow(
+                    title = tr("添加账号 / 连接新 Host", "Add Account / Connect Host"),
+                    subtitle = listOfNotNull(gatewayUrl.takeIf { it.isNotBlank() }, state.routeLabel).joinToString(" · "),
+                    leadingIcon = Icons.Rounded.Link,
+                    onClick = onOpenPairing
+                )
+                InsetDivider()
+                InsetNavRow(
+                    title = tr("管理已登录设备", "Manage Devices"),
+                    subtitle = tr("查看并撤销账号下的其他设备会话", "Inspect & revoke signed-in devices"),
+                    leadingIcon = Icons.Rounded.Devices,
+                    onClick = onOpenManageDevices
+                )
+                InsetDivider()
+                InsetNavRow(
+                    title = tr("撤销本设备", "Revoke this device"),
+                    leadingIcon = Icons.Rounded.PhonelinkErase,
+                    titleColor = colors.danger,
+                    trailingIcon = null,
+                    enabled = !revokingDevice,
+                    onClick = { showRevokeConfirm = true }
                 )
             }
 
@@ -2190,6 +2222,47 @@ fun AccountProfileSubpage(
         ChangePasswordDialog(
             repository = repository,
             onDismiss = { showChangePassword = false }
+        )
+    }
+
+    if (showRevokeConfirm) {
+        AlertDialog(
+            onDismissRequest = { if (!revokingDevice) showRevokeConfirm = false },
+            containerColor = colors.bgCard,
+            title = { Text(tr("撤销本设备？", "Revoke this device?"), color = colors.textPrimary) },
+            text = {
+                Text(
+                    tr(
+                        "将向 Host 申请立即注销设备令牌，注销后需重新登录。",
+                        "Requests the Host to invalidate this device token immediately. You'll need to sign in again."
+                    ),
+                    color = colors.textSecondary
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !revokingDevice,
+                    onClick = {
+                        haptics.destructiveConfirm()
+                        revokingDevice = true
+                        scope.launch {
+                            runCatching { repository.api.revokeDevice() }
+                            revokingDevice = false
+                            showRevokeConfirm = false
+                            ConnectionHistory.forgetCurrent(context)
+                            Storage.clearCredentials(context)
+                            AppContextHolder.onPairingChanged()
+                        }
+                    }
+                ) {
+                    Text(tr("撤销", "Revoke"), color = colors.danger)
+                }
+            },
+            dismissButton = {
+                TextButton(enabled = !revokingDevice, onClick = { showRevokeConfirm = false }) {
+                    Text(tr("取消", "Cancel"), color = colors.textSecondary)
+                }
+            }
         )
     }
 }

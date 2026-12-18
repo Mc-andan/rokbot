@@ -11,11 +11,14 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
 
 data class SseFrame(
     val id: String? = null,
@@ -168,12 +171,7 @@ object HostEventDecoder {
                 }
             }
             "box-disk-pressure" -> {
-                val pressure = if (payload == null || payload is JsonNull) {
-                    null
-                } else {
-                    runCatching { json.decodeFromJsonElement<BoxDiskPressure>(payload) }.getOrNull()
-                }
-                HostEvent.DiskPressureChanged(pressure)
+                HostEvent.DiskPressureChanged(parseDiskPressurePayload(payload))
             }
             "reasoning" -> {
                 val obj = payload as? JsonObject ?: return null
@@ -269,5 +267,38 @@ object HostEventDecoder {
     fun decodeNotificationFrame(frame: SseFrame): NotificationItem? {
         if (frame.data.isBlank()) return null
         return runCatching { json.decodeFromString<NotificationItem>(frame.data) }.getOrNull()
+    }
+
+    fun parseDiskPressurePayload(payload: JsonElement?): BoxDiskPressure? {
+        val obj = payload as? JsonObject ?: return null
+        if (obj["active"]?.jsonPrimitive?.booleanOrNull == false) return null
+        if (obj["isLow"]?.jsonPrimitive?.booleanOrNull == false) return null
+        val level = (obj["level"] ?: obj["severity"] ?: obj["state"])
+            ?.jsonPrimitive?.contentOrNull?.trim()?.lowercase()
+            ?: return null
+        if (level !in setOf("warn", "warning", "critical")) return null
+
+        fun positiveBytes(key: String, multiplier: Long = 1L): Long {
+            val raw = obj[key]?.jsonPrimitive?.doubleOrNull ?: obj[key]?.jsonPrimitive?.longOrNull?.toDouble() ?: return 0L
+            if (!raw.isFinite() || raw <= 0.0) return 0L
+            return (raw * multiplier).toLong().coerceAtLeast(0L)
+        }
+
+        val freeBytes = listOf(
+            positiveBytes("freeBytes"),
+            positiveBytes("availableBytes"),
+            positiveBytes("diskFreeBytes"),
+            positiveBytes("freeMb", 1024L * 1024L),
+            positiveBytes("availableMb", 1024L * 1024L)
+        ).firstOrNull { it > 0L } ?: 0L
+
+        val totalBytes = listOf(
+            positiveBytes("totalBytes"),
+            positiveBytes("diskTotalBytes"),
+            positiveBytes("totalMb", 1024L * 1024L)
+        ).firstOrNull { it > 0L } ?: 0L
+
+        if (freeBytes <= 0L && totalBytes <= 0L) return null
+        return BoxDiskPressure(level = level, freeBytes = freeBytes, totalBytes = totalBytes)
     }
 }

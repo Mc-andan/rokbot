@@ -63,27 +63,37 @@ private fun loadSwitcherAccounts(context: Context, state: HomeUiState): List<Swi
         }
     )
     val byId = storedRecords.associateBy { it.id }
+    val byDeviceId = storedRecords.filter { it.deviceId.isNotBlank() }.associateBy { it.deviceId }
+    val byDedupe = storedRecords.associateBy {
+        SavedAccountStore.dedupeKey(it.hostUrl, it.username, it.id)
+    }
 
     if (history.isNotEmpty()) {
         val deduped = LinkedHashMap<String, SwitcherAccountUi>()
         history.forEach { entry ->
             val active = runCatching { ConnectionHistory.isCurrent(context, entry) }.getOrDefault(false)
+            val meta = entry.accountMetaLine(context).ifBlank { entry.address.orEmpty() }
+            val normHost = SavedAccountStore.normalizeHostUrl(entry.address.orEmpty())
+            val metaUser = extractMetaUsername(meta)
             val rec = byId[entry.id]
+                ?: entry.deviceId?.takeIf { it.isNotBlank() }?.let { byDeviceId[it] }
+                ?: byDedupe[SavedAccountStore.dedupeKey(normHost, metaUser, entry.id)]
             val role = if (active) {
                 state.profile.role?.takeIf { it.isNotBlank() }
                     ?: Storage.getAccountRole(context).orEmpty()
+                    ?: rec?.role.orEmpty()
             } else {
                 rec?.role.orEmpty()
             }
             val title = if (active) {
-                state.profile.displayName.takeIf { it.isNotBlank() } ?: entry.displayName()
+                state.profile.displayName.takeIf { it.isNotBlank() }
+                    ?: entry.displayName().takeIf { it.isNotBlank() }
+                    ?: rec?.displayName.orEmpty()
             } else {
-                entry.displayName()
+                rec?.displayName?.takeIf { it.isNotBlank() } ?: entry.displayName()
             }
-            val meta = entry.accountMetaLine(context).ifBlank { entry.address.orEmpty() }
-            val normHost = SavedAccountStore.normalizeHostUrl(entry.address.orEmpty())
             val normUser = rec?.username?.trim()?.takeIf { it.isNotBlank() }
-                ?: if (active) Storage.getAccountUsername(context).orEmpty().trim() else extractMetaUsername(meta)
+                ?: if (active) Storage.getAccountUsername(context).orEmpty().trim() else metaUser
             val key = SavedAccountStore.dedupeKey(normHost, normUser, entry.id)
             val ui = SwitcherAccountUi(
                 id = entry.id,

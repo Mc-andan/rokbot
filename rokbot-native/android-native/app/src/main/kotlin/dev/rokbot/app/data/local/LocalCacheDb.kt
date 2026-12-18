@@ -24,8 +24,12 @@ import java.security.MessageDigest
 import java.util.UUID
 
 object HostKeyHelper {
-    fun hostId(gatewayUrl: String?, deviceId: String?): String {
-        val raw = "${gatewayUrl.orEmpty()}|${deviceId.orEmpty()}"
+    fun hostId(gatewayUrl: String?, deviceId: String?, userKey: String? = null): String {
+        val cleanUrl = gatewayUrl.orEmpty().trim().trimEnd('/').lowercase()
+        val cleanDev = deviceId.orEmpty().trim()
+        val cleanUser = userKey.orEmpty().trim().lowercase()
+        val identity = cleanDev.ifBlank { cleanUser }
+        val raw = "$cleanUrl|$identity"
         if (raw == "|") return "default"
         val digest = MessageDigest.getInstance("SHA-256").digest(raw.toByteArray(Charsets.UTF_8))
         return digest.joinToString("") { "%02x".format(it) }.take(16)
@@ -398,23 +402,33 @@ object SavedAccountStore {
         val currentHistory = runCatching { ConnectionHistory.load(context) }.getOrDefault(emptyList())
         val activeEntry = currentHistory.firstOrNull { runCatching { ConnectionHistory.isCurrent(context, it) }.getOrDefault(false) }
         val existing = load(context).toMutableList()
-        val normHost = normalizeHostUrl(activeEntry?.address ?: hostUrl)
+        val activeHost = normalizeHostUrl(activeEntry?.address ?: hostUrl)
         val trimmedUser = username.trim()
         val matchedExisting = existing.firstOrNull {
             it.id == activeEntry?.id ||
                 (deviceId.isNotBlank() && it.deviceId == deviceId) ||
-                (normalizeHostUrl(it.hostUrl) == normHost && it.username.trim().equals(trimmedUser, ignoreCase = true))
+                (normalizeHostUrl(it.hostUrl) == activeHost &&
+                    trimmedUser.isNotBlank() &&
+                    it.username.trim().equals(trimmedUser, ignoreCase = true))
         }
         val id = activeEntry?.id
             ?: matchedExisting?.id
             ?: UUID.randomUUID().toString()
+        val resolvedUser = trimmedUser.ifBlank {
+            Storage.getAccountUsername(context).orEmpty().trim()
+        }.ifBlank { matchedExisting?.username.orEmpty().trim() }
+        val resolvedRole = role.ifBlank {
+            Storage.getAccountRole(context).orEmpty()
+        }.ifBlank { matchedExisting?.role.orEmpty() }.ifBlank { "member" }
         val resolvedAvatar = avatarDataUrl?.takeIf { it.isNotBlank() } ?: matchedExisting?.avatarDataUrl
         val updated = SavedAccountRecord(
             id = id,
-            hostUrl = normHost,
-            username = trimmedUser,
-            displayName = displayName.ifBlank { activeEntry?.displayName().orEmpty() }.ifBlank { trimmedUser.ifBlank { normHost } },
-            role = role.ifBlank { "member" },
+            hostUrl = activeHost,
+            username = resolvedUser,
+            displayName = displayName.ifBlank { Storage.getAccountDisplayName(context).orEmpty() }
+                .ifBlank { activeEntry?.displayName().orEmpty() }
+                .ifBlank { resolvedUser.ifBlank { activeHost } },
+            role = resolvedRole,
             token = "",
             deviceId = deviceId.ifBlank { activeEntry?.deviceId.orEmpty() },
             clientDeviceId = clientDeviceId,

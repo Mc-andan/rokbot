@@ -584,32 +584,9 @@ fun SettingsHomeScreen(
                 )
             }
 
-            // 7. System
+            // 7. System (Updates, About & Sign Out; connection & device controls consolidated under Account & Connection)
             SectionLabel(tr("系统", "System"))
             InsetGroup(highlighted = highlightedSection == "connection" || highlightedSection == "updates" || highlightedSection == "about") {
-                InsetNavRow(
-                    title = tr("连接与登录", "Connect & Sign In"),
-                    subtitle = listOfNotNull(activeGatewayUrl, state.routeLabel).joinToString(" · "),
-                    leadingIcon = Icons.Rounded.Link,
-                    onClick = onOpenPairing
-                )
-                InsetDivider()
-                InsetNavRow(
-                    title = tr("管理已登录设备", "Manage Devices"),
-                    subtitle = tr("查看并撤销账号下的其他设备会话", "Inspect & revoke signed-in devices"),
-                    leadingIcon = Icons.Rounded.Devices,
-                    onClick = onOpenManageDevices
-                )
-                InsetDivider()
-                InsetNavRow(
-                    title = tr("撤销本设备", "Revoke this device"),
-                    leadingIcon = Icons.Rounded.PhonelinkErase,
-                    titleColor = colors.danger,
-                    trailingIcon = null,
-                    enabled = !revokingDevice,
-                    onClick = { showRevokeConfirm = true }
-                )
-                InsetDivider()
                 InsetNavRow(
                     title = tr("更新", "Updates"),
                     leadingIcon = Icons.Rounded.SystemUpdate,

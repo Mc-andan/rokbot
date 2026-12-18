@@ -1,5 +1,6 @@
 import AVFoundation
 import AVKit
+import ImageIO
 import Photos
 import PhotosUI
 import QuickLook
@@ -89,7 +90,6 @@ private struct ChatContentView: View {
     @State private var vncPayload: VNCLaunchPayload? = nil
     @State private var isOpeningVNC = false
     @State private var showContextSheet = false
-    @State private var showQuickModelSheet = false
     @State private var lightboxSession: LightboxSessionState?
     @State private var timestampPeekOffset: CGFloat = 0
     @State private var scrollViewportHeight: CGFloat = 0
@@ -605,23 +605,23 @@ private struct ChatContentView: View {
                                         forceScrollTrigger += 1
                                     }
                                 } label: {
-                                    HStack(spacing: 6) {
+                                    HStack(spacing: 5) {
                                         Image(systemName: "arrow.down")
-                                            .font(.system(size: 12.5, weight: .bold))
+                                            .font(.system(size: 11.5, weight: .bold))
                                         Text(L10n.t("\(vm.unreadBelowCount) 条新消息", "\(vm.unreadBelowCount) new"))
-                                            .font(.system(size: 13, weight: .semibold))
+                                            .font(.system(size: 12, weight: .semibold))
                                             .monospacedDigit()
                                     }
                                     .foregroundStyle(p.accentText)
-                                    .padding(.horizontal, 14)
-                                    .frame(height: 36)
+                                    .padding(.horizontal, 12)
+                                    .frame(height: 30)
                                     .background(p.accent)
                                     .clipShape(Capsule())
-                                    .shadow(color: Color.black.opacity(0.16), radius: 6, y: 2)
+                                    .shadow(color: Color.black.opacity(0.14), radius: 5, y: 2)
                                 }
                                 .buttonStyle(RokBotTactileButtonStyle())
-                                .padding(.trailing, 16)
-                                .padding(.bottom, 12)
+                                .padding(.trailing, 14)
+                                .padding(.bottom, 6)
                                 .transition(.scale(scale: 0.9).combined(with: .opacity))
                             } else {
                                 Button {
@@ -629,17 +629,17 @@ private struct ChatContentView: View {
                                     forceScrollTrigger += 1
                                 } label: {
                                     Image(systemName: "arrow.down")
-                                        .font(.system(size: 16, weight: .semibold))
+                                        .font(.system(size: 14.5, weight: .semibold))
                                         .foregroundStyle(p.textPrimary)
-                                        .frame(width: 40, height: 40)
+                                        .frame(width: 34, height: 34)
                                         .background(p.bgCard)
                                         .clipShape(Circle())
                                         .overlay(Circle().stroke(p.border, lineWidth: 1))
-                                        .shadow(color: Color.black.opacity(0.12), radius: 4, y: 2)
+                                        .shadow(color: Color.black.opacity(0.10), radius: 4, y: 2)
                                 }
                                 .buttonStyle(RokBotTactileButtonStyle())
-                                .padding(.trailing, 16)
-                                .padding(.bottom, 12)
+                                .padding(.trailing, 14)
+                                .padding(.bottom, 6)
                             }
                         }
                     }
@@ -973,11 +973,6 @@ private struct ChatContentView: View {
             }
             .sheet(isPresented: $showContextSheet) {
                 ContextInspectorSheet(agentId: agentId, session: session)
-            }
-            .sheet(isPresented: $showQuickModelSheet) {
-                QuickModelSwitcherSheet(vm: vm)
-                    .presentationDetents([.medium, .large])
-                    .presentationCornerRadius(RokBotRadius.sheet)
             }
             .sheet(item: $activeVoiceReceipt) { receipt in
                 VoiceCallTranscriptSheet(
@@ -2808,174 +2803,6 @@ private struct ChatContentView: View {
         .animation(.spring(response: 0.34, dampingFraction: 0.82), value: session.activeVoiceCallNudge?.id)
     }
 
-    @ViewBuilder
-    private func quickModelComposerStrip(palette p: RokBotPalette, accent: Color) -> some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 6) {
-                if vm.isGroupChat {
-                    Button {
-                        RokBotHaptics.lightClick()
-                        session.showToast(L10n.t("群聊中每位发言助手将按各自配置路由模型", "In group chats, each speaking bot uses its own configured model route."))
-                    } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: "person.2.wave.2")
-                                .font(.system(size: 10.5, weight: .medium))
-                                .foregroundStyle(p.textMuted)
-                            Text(L10n.t("按发言助手路由模型", "Per-speaker model"))
-                                .font(.system(size: 11.5, weight: .medium))
-                                .foregroundStyle(p.textSecondary)
-                        }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(p.bgSurface2.opacity(0.85))
-                        .clipShape(Capsule())
-                        .overlay(Capsule().stroke(p.borderSubtle, lineWidth: 0.75))
-                    }
-                    .buttonStyle(RokBotTactileButtonStyle())
-                    .accessibilityLabel(L10n.t("群聊按发言助手路由模型", "Per-speaker model"))
-                } else if let summary = vm.modelSummary, !summary.profiles.isEmpty {
-                    let profile = vm.effectiveModelProfile
-                    let routeInfo = vm.effectiveModelRoute
-
-                    Button {
-                        RokBotHaptics.lightClick()
-                        showQuickModelSheet = true
-                    } label: {
-                        HStack(spacing: 5) {
-                            if vm.modelSwitchBusy {
-                                ProgressView()
-                                    .controlSize(.mini)
-                            } else {
-                                Circle()
-                                    .fill(routeInfo.isCustom ? accent : p.textMuted.opacity(0.65))
-                                    .frame(width: 6, height: 6)
-                            }
-
-                            Text(vm.activeModelDisplayLabel)
-                                .font(.system(size: 11.5, weight: .semibold))
-                                .foregroundStyle(p.textPrimary)
-                                .lineLimit(1)
-
-                            if let effort = vm.activeEffortDisplayLabel {
-                                Text(effort)
-                                    .font(.system(size: 10.5, weight: .semibold))
-                                    .foregroundStyle(accent)
-                                    .padding(.horizontal, 5)
-                                    .padding(.vertical, 1.5)
-                                    .background(accent.opacity(0.14))
-                                    .clipShape(Capsule())
-                            }
-
-                            if let profile, profile.authType == "oauth" || profile.authType == "api-key" {
-                                Text(profile.oauthDisplayBadge)
-                                    .font(.system(size: 9.5, weight: .bold))
-                                    .foregroundStyle(profile.isOAuthExpiredOrError ? Color.orange : (profile.authType == "oauth" ? p.success : p.blueAccent))
-                                    .padding(.horizontal, 5)
-                                    .padding(.vertical, 1.5)
-                                    .background((profile.isOAuthExpiredOrError ? Color.orange : (profile.authType == "oauth" ? p.success : p.blueAccent)).opacity(0.12))
-                                    .clipShape(Capsule())
-                                    .lineLimit(1)
-
-                                if profile.isOAuthExpiredOrError {
-                                    Text(L10n.t("已过期", "Expired"))
-                                        .font(.system(size: 9.5, weight: .bold))
-                                        .foregroundStyle(p.danger)
-                                        .padding(.horizontal, 5)
-                                        .padding(.vertical, 1.5)
-                                        .background(p.danger.opacity(0.14))
-                                        .clipShape(Capsule())
-                                }
-                            }
-
-                            Image(systemName: "chevron.up.chevron.down")
-                                .font(.system(size: 9.5, weight: .semibold))
-                                .foregroundStyle(p.textMuted)
-                        }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(p.bgSurface2)
-                        .clipShape(Capsule())
-                        .overlay(
-                            Capsule().stroke(
-                                routeInfo.isCustom ? accent.opacity(0.45) : p.borderSubtle,
-                                lineWidth: 0.75
-                            )
-                        )
-                    }
-                    .buttonStyle(RokBotTactileButtonStyle())
-                    .disabled(vm.modelSwitchBusy)
-                    .accessibilityLabel(L10n.t("切换模型", "Switch model"))
-
-                    if let profile, profile.isOAuthExpiredOrError, summary.canEditDefaultRoute {
-                        let isRefreshing = vm.refreshingOAuthProfileIds.contains(profile.id)
-                        Button {
-                            RokBotHaptics.tick()
-                            Task {
-                                _ = try? await vm.refreshModelOAuth(profileId: profile.id, providerId: profile.providerId)
-                            }
-                        } label: {
-                            HStack(spacing: 4) {
-                                if isRefreshing {
-                                    ProgressView()
-                                        .controlSize(.mini)
-                                } else {
-                                    Image(systemName: "arrow.clockwise")
-                                        .font(.system(size: 10, weight: .semibold))
-                                }
-                                Text(L10n.t("刷新", "Refresh"))
-                                    .font(.system(size: 11, weight: .semibold))
-                            }
-                            .foregroundStyle(p.blueAccent)
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 5)
-                            .background(p.blueAccent.opacity(0.12))
-                            .clipShape(Capsule())
-                            .overlay(Capsule().stroke(p.blueAccent.opacity(0.32), lineWidth: 0.75))
-                        }
-                        .buttonStyle(RokBotTactileButtonStyle())
-                        .disabled(isRefreshing || vm.modelSwitchBusy)
-                        .accessibilityLabel(L10n.t("刷新 OAuth 凭证", "Refresh OAuth credentials"))
-                    }
-                } else {
-                    Button {
-                        Task { await session.loadModelSummary() }
-                    } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: "sparkles")
-                                .font(.system(size: 10.5))
-                                .foregroundStyle(p.textMuted)
-                            Text(L10n.t("未配置模型", "No model configured"))
-                                .font(.system(size: 11.5, weight: .medium))
-                                .foregroundStyle(p.textSecondary)
-                        }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(p.bgSurface2.opacity(0.75))
-                        .clipShape(Capsule())
-                    }
-                    .buttonStyle(RokBotTactileButtonStyle())
-                }
-
-                if let notice = vm.modelSwitchNotice {
-                    HStack(spacing: 4) {
-                        Image(systemName: notice.isError ? "exclamationmark.triangle.fill" : (notice.isNextTurn ? "clock.arrow.circlepath" : "checkmark.circle.fill"))
-                            .font(.system(size: 10.5, weight: .semibold))
-                        Text(notice.message)
-                            .font(.system(size: 11, weight: .medium))
-                            .lineLimit(1)
-                    }
-                    .foregroundStyle(notice.isError ? p.danger : (notice.isNextTurn ? Color.orange : p.success))
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 4.5)
-                    .background((notice.isError ? p.danger : (notice.isNextTurn ? Color.orange : p.success)).opacity(0.12))
-                    .clipShape(Capsule())
-                    .transition(.opacity.combined(with: .scale(scale: 0.95)))
-                }
-            }
-            .padding(.horizontal, 14)
-        }
-    }
-
     private func composerBar(palette p: RokBotPalette) -> some View {
         let accent = botTint.enabled ? botTint.strong : p.blueAccent
 
@@ -3076,7 +2903,6 @@ private struct ChatContentView: View {
             }
 
             if editingEntry == nil {
-                quickModelComposerStrip(palette: p, accent: accent)
                 PluginSlotRenderer(
                     slot: PluginSlotLocation.chatComposerActions,
                     agentId: agentId,
@@ -10398,6 +10224,42 @@ private struct ViewerVideoControls: View {
     }
 }
 
+private final class ChatAttachmentImageCache: @unchecked Sendable {
+    static let shared = ChatAttachmentImageCache()
+    private let cache: NSCache<NSString, UIImage> = {
+        let c = NSCache<NSString, UIImage>()
+        c.totalCostLimit = 64 * 1024 * 1024
+        c.countLimit = 80
+        return c
+    }()
+
+    func image(forKey key: String) -> UIImage? {
+        cache.object(forKey: key as NSString)
+    }
+
+    func store(_ image: UIImage, forKey key: String) {
+        let cost = Int(image.size.width * image.size.height * image.scale * image.scale * 4)
+        cache.setObject(image, forKey: key as NSString, cost: max(1, cost))
+    }
+
+    static func decodeDownsampled(data: Data, maxPixelSize: CGFloat = 960) -> UIImage? {
+        let sourceOpts = [kCGImageSourceShouldCache: false] as CFDictionary
+        guard let source = CGImageSourceCreateWithData(data as CFData, sourceOpts) else {
+            return UIImage(data: data)
+        }
+        let thumbOpts: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
+        ]
+        guard let cgImg = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbOpts as CFDictionary) else {
+            return UIImage(data: data)
+        }
+        return UIImage(cgImage: cgImg)
+    }
+}
+
 private struct RemoteAttachmentImage: View {
     let att: AttachmentRef
     let agentId: String
@@ -10411,7 +10273,6 @@ private struct RemoteAttachmentImage: View {
     @State private var image: UIImage?
     @State private var loadFailed = false
     @State private var retryNonce = 0
-    @State private var shimmerPhase = false
 
     private var targetSize: CGSize {
         if let fixedSize { return fixedSize }
@@ -10426,21 +10287,28 @@ private struct RemoteAttachmentImage: View {
         return box
     }
 
+    private var cacheKey: String {
+        if let path = att.path, !path.isEmpty {
+            return "\(agentId)|\(path)|\(Int(maxSize ?? 960))"
+        }
+        return "inline|\(att.name)|\(att.dataUrl?.count ?? 0)"
+    }
+
     var body: some View {
         let box = targetSize
+        let cachedHit = image ?? ChatAttachmentImageCache.shared.image(forKey: cacheKey)
         ZStack {
-            if let image {
+            if let displayImg = cachedHit {
                 Button {
-                    onOpenImage(image)
+                    onOpenImage(displayImg)
                 } label: {
-                    Image(uiImage: image)
+                    Image(uiImage: displayImg)
                         .resizable()
                         .scaledToFill()
                         .frame(width: box.width, height: box.height)
                         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                 }
                 .buttonStyle(.plain)
-                .transition(.opacity.animation(.easeOut(duration: 0.22)))
             } else if loadFailed {
                 Button {
                     RokBotHaptics.lightClick()
@@ -10466,319 +10334,53 @@ private struct RemoteAttachmentImage: View {
             } else {
                 RoundedRectangle(cornerRadius: 16, style: .continuous)
                     .fill(p.bgSurface2)
-                    .overlay(
-                        LinearGradient(
-                            colors: [.clear, p.textPrimary.opacity(0.08), .clear],
-                            startPoint: .leading,
-                            endPoint: .trailing
-                        )
-                        .offset(x: shimmerPhase ? box.width : -box.width)
-                    )
                     .frame(width: box.width, height: box.height)
-                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                    .onAppear {
-                        withAnimation(.linear(duration: 1.15).repeatForever(autoreverses: false)) {
-                            shimmerPhase = true
-                        }
-                    }
             }
         }
-        .animation(.easeOut(duration: 0.22), value: image != nil)
         .task(id: "\(att.path ?? att.name)|\(retryNonce)") {
             loadFailed = false
-            if let urlStr = att.dataUrl, let img = DataURLImageDecoder.decode(urlStr) {
-                image = img
+            let key = cacheKey
+            if retryNonce == 0, let cached = ChatAttachmentImageCache.shared.image(forKey: key) {
+                image = cached
                 return
             }
-            if let path = att.path, let dataUrl = try? await http.readAttachmentImage(path: path, agentId: agentId),
-               let img = DataURLImageDecoder.decode(dataUrl) {
-                image = img
-                return
+            if let urlStr = att.dataUrl {
+                let decoded = await Task.detached(priority: .userInitiated) {
+                    DataURLImageDecoder.decodeDownsampled(urlStr, maxPixelSize: 960)
+                }.value
+                if let img = decoded {
+                    ChatAttachmentImageCache.shared.store(img, forKey: key)
+                    image = img
+                    return
+                }
             }
             if let spec = await resolveAttachmentStreamRequest(att: att, agentId: agentId, http: http) {
                 var req = URLRequest(url: spec.url)
                 spec.headers.forEach { req.setValue($1, forHTTPHeaderField: $0) }
                 if let (data, resp) = try? await URLSession.shared.data(for: req),
-                   (resp as? HTTPURLResponse).map({ (200...299).contains($0.statusCode) }) ?? true,
-                   let img = UIImage(data: data) {
+                   (resp as? HTTPURLResponse).map({ (200...299).contains($0.statusCode) }) ?? true {
+                    let decoded = await Task.detached(priority: .userInitiated) {
+                        ChatAttachmentImageCache.decodeDownsampled(data: data, maxPixelSize: 960)
+                    }.value
+                    if let img = decoded {
+                        ChatAttachmentImageCache.shared.store(img, forKey: key)
+                        image = img
+                        return
+                    }
+                }
+            }
+            if let path = att.path, let dataUrl = try? await http.readAttachmentImage(path: path, agentId: agentId) {
+                let decoded = await Task.detached(priority: .userInitiated) {
+                    DataURLImageDecoder.decodeDownsampled(dataUrl, maxPixelSize: 960)
+                }.value
+                if let img = decoded {
+                    ChatAttachmentImageCache.shared.store(img, forKey: key)
                     image = img
                     return
                 }
             }
             loadFailed = true
         }
-    }
-}
-
-private struct QuickModelSwitcherSheet: View {
-    @Bindable var vm: ChatViewModel
-    @Environment(\.dismiss) private var dismiss
-    @Environment(\.colorScheme) private var scheme
-    @Environment(\.botTint) private var botTint
-    @State private var searchQuery = ""
-
-    var body: some View {
-        let p = RokBotPalette.forScheme(scheme)
-        let accent = botTint.enabled ? botTint.strong : p.blueAccent
-        let summary = vm.modelSummary
-        let effective = vm.effectiveModelRoute
-        let activeProfile = vm.effectiveModelProfile
-        let defaultProfile = summary?.profile(for: summary?.defaultRoute?.profileId)
-        let groups = summary?.groupedProfiles(matching: searchQuery) ?? []
-        let canRefreshOAuth = summary?.canEditDefaultRoute ?? false
-
-        NavigationStack {
-            List {
-                if let notice = vm.modelSwitchNotice {
-                    Section {
-                        HStack(spacing: 8) {
-                            Image(systemName: notice.isError ? "exclamationmark.triangle.fill" : (notice.isNextTurn ? "clock.arrow.circlepath" : "checkmark.circle.fill"))
-                                .foregroundStyle(notice.isError ? p.danger : (notice.isNextTurn ? Color.orange : p.success))
-                            Text(notice.message)
-                                .font(.system(size: 13.5, weight: .medium))
-                                .foregroundStyle(p.textPrimary)
-                        }
-                    }
-                }
-
-                // Active Route & Effort Selector
-                if let activeProfile, let route = effective.route {
-                    Section {
-                        VStack(alignment: .leading, spacing: 10) {
-                            HStack(spacing: 8) {
-                                Text(activeProfile.name)
-                                    .font(.system(size: 15, weight: .semibold))
-                                    .foregroundStyle(p.textPrimary)
-                                if activeProfile.authType == "oauth" || activeProfile.authType == "api-key" {
-                                    Text(activeProfile.oauthDisplayBadge)
-                                        .font(.system(size: 10, weight: .bold))
-                                        .foregroundStyle(activeProfile.isOAuthExpiredOrError ? Color.orange : (activeProfile.authType == "oauth" ? p.success : p.blueAccent))
-                                        .padding(.horizontal, 6)
-                                        .padding(.vertical, 2)
-                                        .background((activeProfile.isOAuthExpiredOrError ? Color.orange : (activeProfile.authType == "oauth" ? p.success : p.blueAccent)).opacity(0.14))
-                                        .clipShape(Capsule())
-                                        .lineLimit(1)
-
-                                    if activeProfile.isOAuthExpiredOrError {
-                                        Text(L10n.t("已过期", "Expired"))
-                                            .font(.system(size: 10, weight: .bold))
-                                            .foregroundStyle(p.danger)
-                                            .padding(.horizontal, 6)
-                                            .padding(.vertical, 2)
-                                            .background(p.danger.opacity(0.14))
-                                            .clipShape(Capsule())
-
-                                        if canRefreshOAuth {
-                                            refreshOAuthButton(for: activeProfile, palette: p, accent: accent)
-                                        }
-                                    }
-                                }
-                                Spacer()
-                                Text(effective.isCustom ? L10n.t("助手专属", "Custom") : L10n.t("继承默认", "Inherited"))
-                                    .font(.system(size: 11, weight: .medium))
-                                    .foregroundStyle(effective.isCustom ? accent : p.textMuted)
-                            }
-
-                            Text("\(activeProfile.providerName) · \(activeProfile.model)")
-                                .font(.system(size: 12))
-                                .foregroundStyle(p.textSecondary)
-
-                            if activeProfile.supportedEfforts.count > 1 {
-                                VStack(alignment: .leading, spacing: 6) {
-                                    Text(L10n.t("推理强度", "Reasoning Effort"))
-                                        .font(.system(size: 11.5, weight: .semibold))
-                                        .foregroundStyle(p.textMuted)
-                                    ScrollView(.horizontal, showsIndicators: false) {
-                                        HStack(spacing: 6) {
-                                            ForEach(activeProfile.supportedEfforts, id: \.self) { effort in
-                                                let selected = route.effort == effort
-                                                Button {
-                                                    RokBotHaptics.tick()
-                                                    Task {
-                                                        _ = try? await vm.switchModelRoute(
-                                                            profileId: route.profileId,
-                                                            effort: effort
-                                                        )
-                                                    }
-                                                } label: {
-                                                    Text(ModelSummaryProfile.effortLabel(effort))
-                                                        .font(.system(size: 12, weight: selected ? .semibold : .medium))
-                                                        .foregroundStyle(selected ? .white : p.textPrimary)
-                                                        .padding(.horizontal, 10)
-                                                        .padding(.vertical, 5)
-                                                        .background(selected ? accent : p.bgSurface2)
-                                                        .clipShape(Capsule())
-                                                }
-                                                .buttonStyle(.plain)
-                                                .disabled(vm.modelSwitchBusy)
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        .padding(.vertical, 4)
-                    } header: {
-                        Text(L10n.t("当前模型与推理强度", "Active Route & Effort"))
-                    }
-                }
-
-                // Use Host Default option
-                if searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    Section {
-                        Button {
-                            RokBotHaptics.confirm()
-                            Task {
-                                if let result = try? await vm.switchModelRoute(profileId: nil), !result.isNextTurn {
-                                    dismiss()
-                                }
-                            }
-                        } label: {
-                            HStack(spacing: 10) {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(L10n.t("使用主机默认路由", "Use Host Default"))
-                                        .font(.system(size: 14.5, weight: .medium))
-                                        .foregroundStyle(p.textPrimary)
-                                    if let defaultProfile {
-                                        Text("\(defaultProfile.name) · \(ModelSummaryProfile.effortLabel(summary?.defaultRoute?.effort ?? "default"))")
-                                            .font(.system(size: 12))
-                                            .foregroundStyle(p.textSecondary)
-                                    }
-                                }
-                                Spacer()
-                                if !effective.isCustom {
-                                    Image(systemName: "checkmark")
-                                        .font(.system(size: 13, weight: .semibold))
-                                        .foregroundStyle(accent)
-                                }
-                            }
-                        }
-                        .disabled(vm.modelSwitchBusy)
-                    }
-                }
-
-                // Provider-grouped Profiles
-                if groups.isEmpty {
-                    ContentUnavailableView(
-                        L10n.t("未找到匹配模型", "No matching models"),
-                        systemImage: "magnifyingglass"
-                    )
-                } else {
-                    ForEach(groups) { group in
-                        Section(group.providerName) {
-                            ForEach(group.profiles) { prof in
-                                let isSelected = effective.isCustom && effective.route?.profileId == prof.id
-                                let isInherited = !effective.isCustom && effective.route?.profileId == prof.id
-                                HStack(spacing: 10) {
-                                    Button {
-                                        RokBotHaptics.confirm()
-                                        Task {
-                                            let nextEffort = isSelected ? effective.route?.effort : "default"
-                                            if let result = try? await vm.switchModelRoute(profileId: prof.id, effort: nextEffort),
-                                               !result.isNextTurn {
-                                                dismiss()
-                                            }
-                                        }
-                                    } label: {
-                                        HStack(spacing: 10) {
-                                            VStack(alignment: .leading, spacing: 3) {
-                                                HStack(spacing: 6) {
-                                                    Text(prof.name)
-                                                        .font(.system(size: 14.5, weight: .medium))
-                                                        .foregroundStyle(p.textPrimary)
-                                                    if prof.authType == "oauth" || prof.authType == "api-key" {
-                                                        Text(prof.oauthDisplayBadge)
-                                                            .font(.system(size: 9.5, weight: .bold))
-                                                            .foregroundStyle(prof.isOAuthExpiredOrError ? Color.orange : (prof.authType == "oauth" ? p.success : p.blueAccent))
-                                                            .padding(.horizontal, 5)
-                                                            .padding(.vertical, 1.5)
-                                                            .background((prof.isOAuthExpiredOrError ? Color.orange : (prof.authType == "oauth" ? p.success : p.blueAccent)).opacity(0.12))
-                                                            .clipShape(Capsule())
-                                                            .lineLimit(1)
-
-                                                        if prof.isOAuthExpiredOrError {
-                                                            Text(L10n.t("已过期", "Expired"))
-                                                                .font(.system(size: 9.5, weight: .bold))
-                                                                .foregroundStyle(p.danger)
-                                                                .padding(.horizontal, 5)
-                                                                .padding(.vertical, 1.5)
-                                                                .background(p.danger.opacity(0.14))
-                                                                .clipShape(Capsule())
-                                                        }
-                                                    }
-                                                }
-                                                Text(prof.model)
-                                                    .font(.system(size: 12))
-                                                    .foregroundStyle(p.textSecondary)
-                                                    .lineLimit(1)
-                                            }
-                                            Spacer()
-                                            if isSelected {
-                                                Image(systemName: "checkmark")
-                                                    .font(.system(size: 13, weight: .semibold))
-                                                    .foregroundStyle(accent)
-                                            } else if isInherited {
-                                                Text(L10n.t("默认", "Default"))
-                                                    .font(.system(size: 11, weight: .medium))
-                                                    .foregroundStyle(p.textMuted)
-                                            }
-                                        }
-                                        .contentShape(Rectangle())
-                                    }
-                                    .buttonStyle(.plain)
-                                    .disabled(vm.modelSwitchBusy)
-
-                                    if canRefreshOAuth && prof.isOAuthExpiredOrError {
-                                        refreshOAuthButton(for: prof, palette: p, accent: accent)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            .searchable(text: $searchQuery, prompt: L10n.t("搜索模型或提供商", "Search models or providers"))
-            .navigationTitle(L10n.t("切换模型", "Switch Model"))
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button(L10n.t("关闭", "Close")) { dismiss() }
-                }
-            }
-            .task {
-                await vm.refreshModelSummaryIfNeeded()
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func refreshOAuthButton(for prof: ModelSummaryProfile, palette p: RokBotPalette, accent: Color) -> some View {
-        let isRefreshing = vm.refreshingOAuthProfileIds.contains(prof.id)
-        Button {
-            RokBotHaptics.tick()
-            Task {
-                _ = try? await vm.refreshModelOAuth(profileId: prof.id, providerId: prof.providerId)
-            }
-        } label: {
-            HStack(spacing: 4) {
-                if isRefreshing {
-                    ProgressView()
-                        .controlSize(.mini)
-                } else {
-                    Image(systemName: "arrow.clockwise")
-                        .font(.system(size: 10, weight: .semibold))
-                }
-                Text(L10n.t("刷新", "Refresh"))
-                    .font(.system(size: 11, weight: .semibold))
-            }
-            .foregroundStyle(accent)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 4)
-            .background(accent.opacity(0.12))
-            .clipShape(Capsule())
-        }
-        .buttonStyle(.plain)
-        .disabled(isRefreshing || vm.modelSwitchBusy)
     }
 }
 

@@ -1068,7 +1068,11 @@ data class BoxDiskPressure(
     val level: String = "warn",
     val freeBytes: Long = 0L,
     val totalBytes: Long = 0L
-)
+) {
+    val isActiveWarning: Boolean
+        get() = level.trim().lowercase() in setOf("warn", "warning", "critical") &&
+            (totalBytes > 0L || freeBytes > 0L)
+}
 
 @Serializable
 data class LocalStatusResponse(

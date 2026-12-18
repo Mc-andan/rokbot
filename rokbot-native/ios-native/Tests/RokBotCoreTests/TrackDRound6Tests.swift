@@ -89,4 +89,67 @@ struct TrackDRound6Tests {
         let restored = SearchScoring.rankAgents(agents, pinnedIds: [], query: "", filter: .all)
         #expect(restored.count == 2)
     }
+
+    @Test("R8: parseDiskPressureWarning ignores empty, 0MB, inactive, or healthy payloads")
+    @MainActor
+    func diskPressureValidation() {
+        #expect(AppSessionViewModel.parseDiskPressureWarning(.null) == nil)
+        #expect(AppSessionViewModel.parseDiskPressureWarning(.object([:])) == nil)
+        #expect(AppSessionViewModel.parseDiskPressureWarning(.object([
+            "level": .string("warn"),
+            "freeBytes": .number(0),
+            "totalBytes": .number(0),
+        ])) == nil)
+        #expect(AppSessionViewModel.parseDiskPressureWarning(.object([
+            "level": .string("ok"),
+            "freeBytes": .number(1024 * 1024 * 500),
+        ])) == nil)
+        #expect(AppSessionViewModel.parseDiskPressureWarning(.object([
+            "level": .string("warn"),
+            "active": .bool(false),
+            "freeBytes": .number(1024 * 1024 * 500),
+        ])) == nil)
+        let valid = AppSessionViewModel.parseDiskPressureWarning(.object([
+            "level": .string("critical"),
+            "freeMb": .number(256),
+            "totalMb": .number(4096),
+        ]))
+        #expect(valid != nil)
+        #expect(valid?.contains("256 MB") == true)
+    }
+
+    @Test("R8: already-read agent with lastMessageAt does not trigger stale NEW divider on open")
+    @MainActor
+    func alreadyReadAgentHasNoStaleNewDivider() async throws {
+        let (session, _) = try makeSession { req in
+            switch req.url?.path {
+            case "/api/openAgentWindowed":
+                return (200, [:], Data("""
+                {
+                  "entries": [
+                    { "id": "e1", "kind": "message", "role": "user", "content": "hi", "timestampMs": 1000, "seq": 1 },
+                    { "id": "e2", "kind": "message", "role": "assistant", "content": "hello", "timestampMs": 4000, "seq": 2 }
+                  ],
+                  "reachesBoundary": true
+                }
+                """.utf8))
+            default:
+                return (200, [:], Data(#"{"ok":true}"#.utf8))
+            }
+        }
+        let readAgent = try #require(AgentSummary(json: .object([
+            "id": .string("bot-read"),
+            "name": .string("BotRead"),
+            "lastViewedAt": .number(2500),
+            "lastMessageAt": .number(4000),
+            "hasUnread": .bool(false),
+            "unreadCount": .number(0),
+            "isGroup": .bool(false),
+        ])))
+        session.home.replaceRoster([readAgent])
+
+        let vm = ChatViewModel(agentId: "bot-read", session: session)
+        await vm.onAppear()
+        #expect(vm.firstNewEntryId == nil)
+    }
 }

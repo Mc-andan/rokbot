@@ -93,6 +93,8 @@ import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalViewConfiguration
@@ -995,29 +997,6 @@ fun ChatScreen(
     var taskProgressSnapshot by remember(agentId) { mutableStateOf<TaskProgressModel.AgentProgressSnapshot?>(null) }
     var loadingTaskProgress by remember { mutableStateOf(false) }
     var activePluginSlashSheet by remember { mutableStateOf<Triple<String, String, kotlinx.serialization.json.JsonObject>?>(null) }
-    var showModelSwitcherSheet by remember { mutableStateOf(false) }
-    var isSwitchingModel by remember { mutableStateOf(false) }
-    var modelSwitchNotice by remember(agentId) { mutableStateOf<String?>(null) }
-    var modelSwitchError by remember(agentId) { mutableStateOf<String?>(null) }
-    LaunchedEffect(agentId) {
-        if (homeState.modelSummary == null) {
-            repository.refreshModelSummary()
-        }
-    }
-    LaunchedEffect(modelSwitchNotice) {
-        if (modelSwitchNotice != null) {
-            delay(2600L)
-            modelSwitchNotice = null
-        }
-    }
-    val effectiveBotModelState = remember(agentId, agent.isGroup, homeState.modelSummary, isZh) {
-        resolveEffectiveBotModelState(
-            agentId = agentId,
-            isGroup = agent.isGroup,
-            summary = homeState.modelSummary,
-            isZh = isZh
-        )
-    }
 
     // Latest draft snapshot helper (used in non-cancellable DisposableEffect & ON_STOP flushes)
     fun currentDraftAttachments(): List<DraftAttachment> = composerAttachments.map {
@@ -2259,9 +2238,6 @@ fun ChatScreen(
     BackHandler(enabled = !isBackSwipePreview && actionMenuItem == null && !showFindBar && !isMultiSelect && showTaskProgressPopover) {
         showTaskProgressPopover = false
     }
-    BackHandler(enabled = !isBackSwipePreview && actionMenuItem == null && !showFindBar && !isMultiSelect && !showTaskProgressPopover && showModelSwitcherSheet) {
-        showModelSwitcherSheet = false
-    }
     BackHandler(
         enabled = !isBackSwipePreview && actionMenuItem == null && !showFindBar && !isMultiSelect && !showTaskProgressPopover &&
             (pendingDeleteIds.isNotEmpty() || showStartFreshConfirm)
@@ -2390,23 +2366,18 @@ fun ChatScreen(
 
     val animatedArrivalIds = remember(agentId) { mutableStateMapOf<String, Boolean>() }
 
-    // Restore persisted per-agent scroll position once initial transcript is painted
-    LaunchedEffect(agentId, chatState.agentId, chatState.isLoadingInitial, displayRowsReversed.size, isBackSwipePreview) {
-        if (isBackSwipePreview || restoredScrollPosition || chatState.agentId != agentId || chatState.isLoadingInitial) {
+    // Start pinned at bottom for already-read chats; only restore unread anchor or explicit search jump.
+    LaunchedEffect(agentId, chatState.agentId, chatState.hasLoadedServerWindow, displayRowsReversed.size, isBackSwipePreview) {
+        if (isBackSwipePreview || restoredScrollPosition || chatState.agentId != agentId || !chatState.hasLoadedServerWindow) {
             return@LaunchedEffect
         }
         if (displayRowsReversed.isEmpty()) return@LaunchedEffect
         restoredScrollPosition = true
         if (!initialJumpEntryId.isNullOrBlank()) return@LaunchedEffect
-        val persisted = repository.getPersistedChatPosition(agentId)
-        val targetIndex = if (persisted.scrollItemIndex > 0) {
-            persisted.scrollItemIndex.coerceAtMost(displayRowsReversed.lastIndex)
-        } else {
-            -1
-        }
-        if (targetIndex > 0) {
+        val dividerLazyIdx = resolveLazyUnreadDividerIndex(displayRowsReversed)
+        if (!chatState.unreadAnchorEntryId.isNullOrBlank() && dividerLazyIdx > 0) {
             scrollMode = ChatScrollMode.FREE
-            listState.scrollToItem(targetIndex, persisted.scrollItemOffset.coerceAtLeast(0))
+            listState.scrollToItem(dividerLazyIdx, 0)
         }
     }
 
@@ -2431,17 +2402,19 @@ fun ChatScreen(
     }
 
     // Track unviewed new arrivals while scrolled up in FREE mode + play arrival haptic
-    LaunchedEffect(agentId, chatState.agentId, chatState.isLoadingInitial, chatState.normalizedItems.size) {
-        if (chatState.agentId != agentId || chatState.isLoadingInitial) return@LaunchedEffect
+    LaunchedEffect(agentId, chatState.agentId, chatState.hasLoadedServerWindow, chatState.normalizedItems.size) {
+        if (chatState.agentId != agentId) return@LaunchedEffect
         val items = chatState.normalizedItems
-        if (!seededKnownEntries) {
+        if (!chatState.hasLoadedServerWindow || !seededKnownEntries) {
             items.forEach {
                 knownEntryIds.add(it.entryId)
                 val nonce = (it as? NormalizedChatItem.MessageBubble)?.clientNonce
                     ?: (it as? NormalizedChatItem.UserAttachmentTile)?.clientNonce
                 if (!nonce.isNullOrBlank()) knownClientNonces.add(nonce)
             }
-            seededKnownEntries = true
+            if (chatState.hasLoadedServerWindow) {
+                seededKnownEntries = true
+            }
             return@LaunchedEffect
         }
         val newlyArrived = items.filter { it.entryId !in knownEntryIds }
@@ -3487,7 +3460,7 @@ fun ChatScreen(
                                 listState = listState,
                                 jumpThresholdPx = jumpThresholdPx,
                                 arrivalCount = unviewedArrivalIds.size,
-                                unreadCount = agent.unreadCount,
+                                unreadCount = 0,
                                 isMultiSelect = isMultiSelect,
                                 isZh = isZh,
                                 onJumpToFirstArrival = {
@@ -3502,7 +3475,7 @@ fun ChatScreen(
                                     unviewedArrivalIds.clear()
                                     scope.launch { listState.animateScrollToItem(0) }
                                 },
-                                modifier = Modifier.padding(bottom = 10.dp)
+                                modifier = Modifier.padding(bottom = 4.dp)
                             )
                             if (!isMultiSelect) {
                                 ComposerFloatingOverlayHost(
@@ -3524,21 +3497,6 @@ fun ChatScreen(
                                         agentId = agentId,
                                         onInsertText = ::insertTextIntoComposer
                                     )
-                                    if (homeState.modelSummary != null || agent.isGroup) {
-                                        QuickModelTriggerChip(
-                                            state = effectiveBotModelState,
-                                            isSwitching = isSwitchingModel,
-                                            statusNotice = modelSwitchNotice,
-                                            onClick = {
-                                                RokBotHaptics.tick(hostView)
-                                                modelSwitchError = null
-                                                showModelSwitcherSheet = true
-                                                if (homeState.modelSummary == null) {
-                                                    scope.launch { repository.refreshModelSummary() }
-                                                }
-                                            }
-                                        )
-                                    }
                                     ComposerBar(
                                         agent = agent,
                                         allAgents = homeState.agents,
@@ -4124,72 +4082,6 @@ fun ChatScreen(
                 }
             }
 
-            // Quick Model + Effort Switcher Sheet (`POST /local/agents/:id/model`)
-            if (showModelSwitcherSheet && !agent.isGroup) {
-                QuickModelSwitcherSheet(
-                    agentName = agent.name.ifBlank { agent.id },
-                    summary = homeState.modelSummary,
-                    state = effectiveBotModelState,
-                    isBusy = isSwitchingModel,
-                    errorMessage = modelSwitchError,
-                    onSelectProfile = { profileId, effort ->
-                        if (isSwitchingModel) return@QuickModelSwitcherSheet
-                        isSwitchingModel = true
-                        modelSwitchError = null
-                        scope.launch {
-                            val res = repository.switchBotModelRoute(agentId, profileId, effort)
-                            isSwitchingModel = false
-                            res.onSuccess { resp ->
-                                val targetName = homeState.modelSummary?.profiles
-                                    ?.firstOrNull { it.id == profileId }
-                                    ?.let { it.name.ifBlank { it.model } }
-                                RokBotHaptics.confirm(hostView)
-                                modelSwitchNotice = formatModelSwitchNotice(resp, targetName, isZh)
-                                showModelSwitcherSheet = false
-                            }.onFailure { err ->
-                                RokBotHaptics.reject(hostView)
-                                modelSwitchError = err.message ?: trZh(isZh, "切换模型失败", "Failed to switch model")
-                            }
-                        }
-                    },
-                    onSelectEffort = { effort ->
-                        val activeProfileId = effectiveBotModelState.activeProfile?.id ?: return@QuickModelSwitcherSheet
-                        if (isSwitchingModel) return@QuickModelSwitcherSheet
-                        isSwitchingModel = true
-                        modelSwitchError = null
-                        scope.launch {
-                            val res = repository.switchBotModelRoute(agentId, activeProfileId, effort)
-                            isSwitchingModel = false
-                            res.onSuccess { resp ->
-                                RokBotHaptics.confirm(hostView)
-                                modelSwitchNotice = formatModelSwitchNotice(resp, effectiveBotModelState.displayLabel, isZh)
-                            }.onFailure { err ->
-                                RokBotHaptics.reject(hostView)
-                                modelSwitchError = err.message ?: trZh(isZh, "切换推理深度失败", "Failed to switch effort")
-                            }
-                        }
-                    },
-                    onRefresh = {
-                        scope.launch { repository.refreshModelSummary() }
-                    },
-                    onDismiss = {
-                        modelSwitchError = null
-                        showModelSwitcherSheet = false
-                    },
-                    canEditDefaultRoute = homeState.modelSummary?.canEditDefaultRoute == true,
-                    onRefreshOAuth = { prof ->
-                        runCatching {
-                            repository.api.refreshModelOAuth(
-                                profileId = prof.id,
-                                providerId = prof.providerId.takeIf { it.isNotBlank() }
-                            )
-                            repository.refreshModelSummary()
-                            Unit
-                        }
-                    }
-                )
-            }
-
             // Inter-Bot Agent Exchange Sheet (`/api/getAgentExchange`)
             activeAgentExchangeTarget?.let { (peerId, peerBot, peerName) ->
                 AgentExchangeSheet(
@@ -4497,7 +4389,7 @@ private fun BackUnreadButton(
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             if (arrivalCount > 0) {
                 Surface(
@@ -4509,10 +4401,10 @@ private fun BackUnreadButton(
                     color = colors.blueAccent,
                     shadowElevation = 0.dp,
                     tonalElevation = 0.dp,
-                    modifier = Modifier.rokBotSoftShadow(shapeRadiusDp = 22.dp)
+                    modifier = Modifier.rokBotSoftShadow(shapeRadiusDp = 18.dp)
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
@@ -4520,27 +4412,67 @@ private fun BackUnreadButton(
                             imageVector = Icons.Rounded.ArrowDownward,
                             contentDescription = null,
                             tint = Color.White,
-                            modifier = Modifier.size(15.dp)
+                            modifier = Modifier.size(13.dp)
                         )
                         Text(
                             text = if (isZh) "$arrivalCount 条新消息" else "$arrivalCount new",
                             color = Color.White,
-                            fontSize = 13.sp,
+                            fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
                             style = TextStyle(fontFeatureSettings = "tnum")
                         )
                     }
                 }
             }
-            CircleIconButton(
-                icon = Icons.Rounded.ArrowDownward,
-                contentDescription = tr("回到底部", "Jump to bottom"),
-                badgeCount = if (arrivalCount == 0) unreadCount else 0,
-                onClick = {
-                    haptics.detent()
-                    onJumpToBottom()
+            val jumpContentDesc = tr("回到底部", "Jump to bottom")
+            Box(
+                modifier = Modifier
+                    .sizeIn(minWidth = 38.dp, minHeight = 38.dp)
+                    .semantics { this.contentDescription = jumpContentDesc },
+                contentAlignment = Alignment.Center
+            ) {
+                Surface(
+                    onClick = {
+                        haptics.detent()
+                        onJumpToBottom()
+                    },
+                    shape = CircleShape,
+                    color = colors.glassSurface,
+                    border = BorderStroke(1.dp, colors.glassStroke),
+                    shadowElevation = 0.dp,
+                    tonalElevation = 0.dp,
+                    modifier = Modifier
+                        .size(34.dp)
+                        .rokBotSoftShadow(isCircle = true)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.ArrowDownward,
+                            contentDescription = null,
+                            tint = colors.textPrimary,
+                            modifier = Modifier.size(17.dp)
+                        )
+                    }
                 }
-            )
+                if (arrivalCount == 0 && unreadCount > 0) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(2.dp)
+                            .size(14.dp)
+                            .clip(CircleShape)
+                            .background(colors.warning),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = if (unreadCount > 9) "9+" else unreadCount.toString(),
+                            color = Color.White,
+                            fontSize = 8.5.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
         }
     }
 }

@@ -176,6 +176,15 @@ private struct RootContentView: View {
         }
         .onAppear {
             syncWindowAppearance(scheme: scheme, appearance: session.appearance)
+#if DEBUG
+            if let rawUri = ProcessInfo.processInfo.environment["ROKBOT_DEEP_LINK_URI"],
+               !rawUri.isEmpty,
+               let url = URL(string: rawUri) {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                    session.handleDeepLink(url)
+                }
+            }
+#endif
         }
         .onChange(of: scheme) { _, next in
             syncWindowAppearance(scheme: next, appearance: session.appearance)

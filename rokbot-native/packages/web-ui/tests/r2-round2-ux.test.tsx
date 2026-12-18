@@ -238,9 +238,9 @@ describe('Round 2 Track B UX Alignment (B1–B4)', () => {
 
     render(<SpotlightShell />);
     await waitFor(() => {
-      expect(screen.getByTestId('quick-model-switcher')).toBeInTheDocument();
+      expect(screen.getByTestId('spotlight-prompt-input')).toBeInTheDocument();
     });
-    expect(screen.getByTestId('quick-model-auth-badge')).toHaveTextContent('OAuth · alice@example.com');
+    expect(screen.queryByTestId('quick-model-switcher')).not.toBeInTheDocument();
   });
 
   it('B3: Markdown Preview opens Stage and StageViewers renders untrusted HTML & SVG inside sandbox="" iframe without dangerouslySetInnerHTML', () => {

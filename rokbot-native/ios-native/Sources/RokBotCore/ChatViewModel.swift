@@ -478,7 +478,9 @@ public final class ChatViewModel {
         }
         if let agent = session.home.agent(for: agentId) {
             isRunning = agent.isRunning || agent.isComposingMessage
-            lastViewedAtOnOpen = agent.lastViewedAt
+            let hasRealLastMessage = (agent.lastMessageAt ?? 0) > 0
+            let explicitlyRead = !agent.hasUnread && agent.unreadCount == 0 && hasRealLastMessage
+            lastViewedAtOnOpen = explicitlyRead ? 0 : agent.lastViewedAt
             activeProgress = agent.activeProgress
             taskProgressText = agent.progressText ?? agent.activeProgress?.headline
             recomputeBackgroundTasks()
@@ -1864,7 +1866,10 @@ public final class ChatViewModel {
     }
 
     private func computeFirstNewDivider() {
-        guard lastViewedAtOnOpen > 0 else { return }
+        guard lastViewedAtOnOpen > 0 else {
+            firstNewEntryId = nil
+            return
+        }
         firstNewEntryId = visibleEntries.first(where: { entry in
             entry.role != "user" && entry.kind != "user-attachment" && entry.timestampMs > lastViewedAtOnOpen
         })?.id

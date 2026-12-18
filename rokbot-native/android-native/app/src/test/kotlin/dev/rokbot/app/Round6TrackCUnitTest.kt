@@ -1,13 +1,22 @@
 package dev.rokbot.app
 
+import dev.rokbot.app.data.local.HostKeyHelper
+import dev.rokbot.app.data.model.BoxDiskPressure
+import dev.rokbot.app.data.remote.HostEventDecoder
 import dev.rokbot.app.ui.chat.ChatRowModel
 import dev.rokbot.app.ui.chat.ChatScrollMode
 import dev.rokbot.app.ui.chat.formatComposerPlaceholder
 import dev.rokbot.app.ui.chat.isUnreadDividerAboveViewport
 import dev.rokbot.app.ui.chat.resolveLazyUnreadDividerIndex
 import dev.rokbot.app.ui.chat.resolveScrollModeAfterJumpToUnread
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -85,5 +94,43 @@ class Round6TrackCUnitTest {
             "向 工程组 提问 · @ 提及成员",
             formatComposerPlaceholder("工程组", isGroupChat = true, isZh = true)
         )
+    }
+
+    @Test
+    fun `R8 parseDiskPressurePayload rejects empty 0MB and non-warning payloads`() {
+        assertNull(HostEventDecoder.parseDiskPressurePayload(null))
+        assertNull(HostEventDecoder.parseDiskPressurePayload(JsonNull))
+        assertNull(HostEventDecoder.parseDiskPressurePayload(buildJsonObject {}))
+        assertNull(HostEventDecoder.parseDiskPressurePayload(buildJsonObject {
+            put("level", "warn")
+            put("freeBytes", 0L)
+            put("totalBytes", 0L)
+        }))
+        assertNull(HostEventDecoder.parseDiskPressurePayload(buildJsonObject {
+            put("level", "ok")
+            put("freeBytes", 1024L * 1024L * 512L)
+            put("totalBytes", 1024L * 1024L * 10240L)
+        }))
+        assertNull(HostEventDecoder.parseDiskPressurePayload(buildJsonObject {
+            put("level", "warn")
+            put("active", false)
+            put("freeBytes", 1024L * 1024L * 512L)
+        }))
+        val valid = HostEventDecoder.parseDiskPressurePayload(buildJsonObject {
+            put("level", "critical")
+            put("freeMb", 256)
+            put("totalMb", 2048)
+        })
+        assertNotNull(valid)
+        assertTrue(valid!!.isActiveWarning)
+        assertEquals(256L * 1024L * 1024L, valid.freeBytes)
+        assertFalse(BoxDiskPressure(level = "warn", freeBytes = 0L, totalBytes = 0L).isActiveWarning)
+    }
+
+    @Test
+    fun `R8 HostKeyHelper distinguishes accounts on same host when deviceId is blank`() {
+        val alice = HostKeyHelper.hostId("https://host.local/", "", "alice")
+        val bob = HostKeyHelper.hostId("https://host.local", null, "bob")
+        assertNotEquals(alice, bob)
     }
 }

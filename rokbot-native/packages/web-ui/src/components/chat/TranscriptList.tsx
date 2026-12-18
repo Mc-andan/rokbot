@@ -1427,8 +1427,8 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
             });
           }}
           className={`rok-jump-btn-in rok-pop-glass absolute ${
-            composerSuggestionsVisible ? 'bottom-[64px]' : 'bottom-3'
-          } left-1/2 -translate-x-1/2 z-30 h-9 px-3.5 gap-1.5 rounded-full shadow-[0_6px_20px_rgba(0,0,0,0.08)] flex items-center justify-center text-[12.5px] font-semibold cursor-pointer hover:bg-[var(--rok-bg-surface-2)] transition-[bottom,opacity,transform,background-color] duration-200`}
+            composerSuggestionsVisible ? 'bottom-[52px]' : 'bottom-2'
+          } left-1/2 -translate-x-1/2 z-30 h-8 px-3 gap-1.5 rounded-full shadow-[0_6px_20px_rgba(0,0,0,0.08)] flex items-center justify-center text-[12px] font-semibold cursor-pointer hover:bg-[var(--rok-bg-surface-2)] transition-[bottom,opacity,transform,background-color] duration-200`}
         >
           <ArrowDown className="w-3.5 h-3.5 text-[var(--rok-blue-accent)] shrink-0" />
           {unviewedArrivalIds.length > 0 ? (

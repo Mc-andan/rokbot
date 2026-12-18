@@ -7,7 +7,7 @@ import { Composer } from '@/components/chat/Composer';
 import { TranscriptList } from '@/components/chat/TranscriptList';
 import { useChatStore } from '@/stores/chat-store';
 import { useRosterStore } from '@/stores/roster-store';
-import { useSessionStore } from '@/stores/session-store';
+import { sanitizeDiskPressure, useSessionStore } from '@/stores/session-store';
 import { useUiStore } from '@/stores/ui-store';
 import { api } from '@/transport';
 
@@ -244,5 +244,41 @@ describe('Round 6 Track B Polish (B1, B2)', () => {
 
     rerender(<Composer agent={soloBot} />);
     expect(screen.getByTestId('composer-input')).toHaveAttribute('placeholder', 'Message Alpha');
+  });
+
+  it('R8: ignores empty or 0-MB disk pressure telemetry and suppresses unread divider on already-read chats', async () => {
+    expect(sanitizeDiskPressure(null)).toBeNull();
+    expect(sanitizeDiskPressure({})).toBeNull();
+    expect(sanitizeDiskPressure({ level: 'warn', freeBytes: 0, totalBytes: 0 })).toBeNull();
+    expect(sanitizeDiskPressure({ level: 'ok', freeBytes: 1024, totalBytes: 2048 })).toBeNull();
+    expect(sanitizeDiskPressure({ level: 'warn', active: false, freeBytes: 1024, totalBytes: 2048 })).toBeNull();
+    expect(sanitizeDiskPressure({ level: 'critical', freeBytes: 512 * 1024 * 1024, totalBytes: 10 * 1024 * 1024 * 1024 })).toEqual({
+      level: 'critical',
+      freeBytes: 512 * 1024 * 1024,
+      totalBytes: 10 * 1024 * 1024 * 1024,
+    });
+
+    vi.spyOn(api, 'openAgentWindowed').mockResolvedValue({
+      entries: [
+        {
+          id: 'msg-older',
+          kind: 'message',
+          role: 'assistant',
+          content: 'Already read reply',
+          timestampMs: 5000,
+        },
+      ],
+      nextBeforeSeq: null,
+    });
+    vi.spyOn(api, 'markAgentRead').mockResolvedValue(null as never);
+    vi.spyOn(api, 'markAgentViewed').mockResolvedValue(null as never);
+
+    useRosterStore.setState({
+      agents: [
+        makeAgent('bot-read', 'ReadBot', { hasUnread: false, unreadCount: 0, lastViewedAt: 1000 }),
+      ],
+    });
+    await useChatStore.getState().openChat('bot-read');
+    expect(useChatStore.getState().unreadDividerEntryIdByAgent['bot-read']).toBeNull();
   });
 });

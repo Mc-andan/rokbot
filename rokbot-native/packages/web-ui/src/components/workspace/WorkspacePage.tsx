@@ -353,7 +353,7 @@ export const WorkspacePage: React.FC = () => {
       className="relative h-full w-full flex flex-col bg-[var(--rok-bg-paper)] text-[var(--rok-text-primary)] overflow-hidden"
     >
       {/* Global disk pressure & tray banners */}
-      {boxDiskPressure && (
+      {boxDiskPressure && ((boxDiskPressure.totalBytes ?? 0) > 0 || (boxDiskPressure.freeBytes ?? 0) > 0) && (
         <div
           data-testid="disk-pressure-banner"
           className="px-4 py-1.5 bg-[var(--rok-warning)]/15 border-b border-[var(--rok-warning)]/30 text-xs flex items-center justify-center gap-2 text-[var(--rok-warning)] font-medium"
@@ -361,7 +361,7 @@ export const WorkspacePage: React.FC = () => {
           <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
           <span>
             {bi('容器磁盘空间不足', 'Box disk space low', lang)}
-            {boxDiskPressure.freeBytes !== undefined
+            {boxDiskPressure.freeBytes !== undefined && boxDiskPressure.freeBytes > 0
               ? ` (${formatBytes(boxDiskPressure.freeBytes)} free)`
               : ''}
           </span>

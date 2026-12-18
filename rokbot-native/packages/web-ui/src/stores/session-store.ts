@@ -37,6 +37,39 @@ export interface DiskPressureState {
   level?: string;
   freeBytes?: number;
   totalBytes?: number;
+  active?: boolean;
+  isLow?: boolean;
+}
+
+export function sanitizeDiskPressure(raw: unknown): DiskPressureState | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  if (obj.active === false || obj.isLow === false) return null;
+  const rawLevel = typeof obj.level === 'string'
+    ? obj.level
+    : typeof obj.severity === 'string'
+      ? obj.severity
+      : typeof obj.state === 'string'
+        ? obj.state
+        : '';
+  const level = rawLevel.trim().toLowerCase();
+  if (level !== 'warn' && level !== 'warning' && level !== 'critical') {
+    return null;
+  }
+  const toBytes = (val: unknown, mult = 1): number =>
+    typeof val === 'number' && Number.isFinite(val) && val > 0 ? val * mult : 0;
+  const freeBytes =
+    toBytes(obj.freeBytes) ||
+    toBytes(obj.availableBytes) ||
+    toBytes(obj.diskFreeBytes) ||
+    toBytes(obj.freeMb, 1024 * 1024) ||
+    toBytes(obj.availableMb, 1024 * 1024);
+  const totalBytes =
+    toBytes(obj.totalBytes) ||
+    toBytes(obj.diskTotalBytes) ||
+    toBytes(obj.totalMb, 1024 * 1024);
+  if (freeBytes <= 0 && totalBytes <= 0) return null;
+  return { level, freeBytes, totalBytes };
 }
 
 export interface TrayAlert {
@@ -546,10 +579,16 @@ export const useSessionStore = create<SessionState>((set, get) => {
         hapticsEnabled: cache.readHapticsEnabled(),
         hostSettings: snap ? { ...DEFAULT_SETTINGS, ...snap.snapshot.hostSettings } : DEFAULT_SETTINGS,
         profile,
+        needsModel: false,
+        canConfigureModel: false,
       });
-      resetWorkspaceForAccountSwitch({ restartSse: wasSyncing || true, loadFresh: true });
+      resetWorkspaceForAccountSwitch({ restartSse: wasSyncing || true, loadFresh: false });
       useUiStore.getState().setRoute('workspace');
       navigateUrlForRoute('workspace');
+      await Promise.allSettled([
+        get().refreshHostContext(),
+        useRosterStore.getState().loadAgents(),
+      ]);
     },
 
     removeAccount: async (id) => {
@@ -621,6 +660,7 @@ export const useSessionStore = create<SessionState>((set, get) => {
 
     refreshHostContext: async () => {
       if (!get().authenticated) return;
+      const expectedAccountId = get().activeAccount?.id ?? null;
       const [statusRes, settingsRes, profileRes, notifRes, traysRes, modelSummaryRes, activityRes] =
         await Promise.allSettled([
           api.localStatus(),
@@ -632,13 +672,37 @@ export const useSessionStore = create<SessionState>((set, get) => {
           typeof api.getActivityInbox === 'function' ? api.getActivityInbox() : Promise.resolve(null),
         ]);
 
+      if ((get().activeAccount?.id ?? null) !== expectedAccountId) return;
+
       set((s) => {
-        const nextProfile = profileRes.status === 'fulfilled' ? profileRes.value : s.profile;
-        const savedAccounts = s.activeAccount
+        const rawProf = profileRes.status === 'fulfilled' ? profileRes.value : s.profile;
+        const statusUser = statusRes.status === 'fulfilled' ? (statusRes.value as { user?: { id?: string; username?: string; displayName?: string; role?: string } }).user : undefined;
+        const nextProfile = {
+          ...rawProf,
+          displayName: rawProf.displayName || statusUser?.displayName || s.activeAccount?.user?.displayName || '',
+          username: (rawProf as { username?: string }).username || statusUser?.username || s.activeAccount?.user?.username,
+          role: (rawProf as { role?: string }).role || statusUser?.role || s.activeAccount?.user?.role,
+        };
+        const updatedActiveAccount = s.activeAccount
+          ? {
+              ...s.activeAccount,
+              label: nextProfile.displayName || s.activeAccount.label,
+              user: {
+                id: statusUser?.id || s.activeAccount.user?.id || '',
+                username: nextProfile.username || s.activeAccount.user?.username || '',
+                displayName: nextProfile.displayName || s.activeAccount.user?.displayName || '',
+                role: (nextProfile.role || s.activeAccount.user?.role || 'member') as 'admin' | 'member',
+              },
+            }
+          : null;
+        const updatedAccounts = updatedActiveAccount
+          ? s.accounts.map((a) => (a.id === updatedActiveAccount.id ? updatedActiveAccount : a))
+          : s.accounts;
+        const savedAccounts = updatedActiveAccount
           ? mergeSavedAccounts(
-              s.accounts,
+              updatedAccounts,
               s.savedAccounts,
-              s.activeAccount.id,
+              updatedActiveAccount.id,
               nextProfile,
             )
           : s.savedAccounts;
@@ -671,6 +735,8 @@ export const useSessionStore = create<SessionState>((set, get) => {
           modelSummaryRevision:
             nextModelSummary !== s.modelSummary ? s.modelSummaryRevision + 1 : s.modelSummaryRevision,
           profile: nextProfile,
+          accounts: updatedAccounts,
+          activeAccount: updatedActiveAccount,
           savedAccounts,
           notifications: nextNotifications,
           unreadNotificationIds: nextUnreadIds,
@@ -791,7 +857,7 @@ export const useSessionStore = create<SessionState>((set, get) => {
     },
 
     setConnectionState: (connectionState) => set({ connectionState }),
-    setBoxDiskPressure: (boxDiskPressure) => set({ boxDiskPressure }),
+    setBoxDiskPressure: (boxDiskPressure) => set({ boxDiskPressure: sanitizeDiskPressure(boxDiskPressure) }),
     setHostSettingsLocal: (hostSettings) => set({ hostSettings }),
     pushNotification: (n) =>
       set((s) => {

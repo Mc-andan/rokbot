@@ -6,6 +6,7 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentSummary, ModelSummaryResponse } from '@rokbot/protocol';
 import { Composer } from '@/components/chat/Composer';
+import { QuickModelSwitcher } from '@/components/chat/QuickModelSwitcher';
 import { AccountSwitcherModal } from '@/components/common/AccountSwitcherModal';
 import { BotDetailPanel } from '@/components/detail/BotDetailPanel';
 import { LoginPage } from '@/components/login/LoginPage';
@@ -261,57 +262,52 @@ describe('M2 Quick Model Switcher, Settings Parity & Option C Favicons', () => {
       </>,
     );
 
+    // Composer deliberately omits any quick model switcher (lives strictly in Bot Detail Settings)
+    expect(screen.queryByTestId('composer-model-toolbar')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('quick-model-switcher')).not.toBeInTheDocument();
+
     await waitFor(() =>
-      expect(screen.getByTestId('quick-model-switcher')).toHaveTextContent('Claude Sonnet 4.6'),
+      expect(screen.getByTestId('detail-nav-model')).toHaveTextContent('Claude Sonnet 4.6'),
     );
-    expect(screen.getByTestId('quick-model-auth-badge')).toHaveTextContent('OAuth');
-    expect(screen.getByTestId('quick-model-origin-badge')).toHaveTextContent('Inherited default');
-    expect(screen.getByTestId('quick-model-effort-badge')).toHaveTextContent('Med');
 
-    // Open popover, search, and switch to GPT-5.4 (idle -> immediate)
-    await userEvent.click(screen.getByTestId('quick-model-switcher'));
-    expect(screen.getByTestId('quick-model-popover')).toBeInTheDocument();
-    expect(screen.getByTestId('quick-model-option-default')).toBeInTheDocument();
-    await userEvent.type(screen.getByTestId('quick-model-search'), 'GPT');
-    expect(screen.queryByTestId('quick-model-profile-prof-claude')).not.toBeInTheDocument();
-    await userEvent.click(screen.getByTestId('quick-model-profile-prof-gpt'));
-
+    // Switch to GPT-5.4 from BotDetailPanel -> Model subview (idle -> immediate)
+    await userEvent.click(screen.getByTestId('detail-nav-model'));
+    await userEvent.selectOptions(screen.getByTestId('detail-model-select'), 'prof-gpt');
     await waitFor(() => expect(setBotSpy).toHaveBeenCalledTimes(1));
     expect(setBotSpy).toHaveBeenNthCalledWith(1, 'bot-1', {
       profileId: 'prof-gpt',
       effort: 'medium',
     });
-    expect(screen.getByTestId('quick-model-apply-notice')).toHaveTextContent('Switched to gpt-5.4');
-    expect(screen.getByTestId('quick-model-origin-badge')).toHaveTextContent('Custom');
 
-    // BotDetailPanel stays synced with GPT-5.4
-    expect(screen.getByTestId('detail-nav-model')).toHaveTextContent('GPT-5.4 (gpt-5.4)');
-
-    // Open popover again and switch effort to high (busy -> next_turn)
-    await userEvent.click(screen.getByTestId('quick-model-switcher'));
-    await userEvent.click(screen.getByTestId('quick-model-effort-high'));
-
+    // Switch effort to high inside BotDetailPanel (busy -> next_turn)
+    await userEvent.click(screen.getByTestId('detail-model-effort-high'));
     await waitFor(() => expect(setBotSpy).toHaveBeenCalledTimes(2));
     expect(setBotSpy).toHaveBeenNthCalledWith(2, 'bot-1', {
       profileId: 'prof-gpt',
       effort: 'high',
     });
-    expect(screen.getByTestId('quick-model-apply-notice')).toHaveTextContent(
-      'Applied for next turn',
-    );
 
     // Switch back to Host Default from BotDetailPanel -> Model subview
-    await userEvent.click(screen.getByTestId('detail-nav-model'));
     await userEvent.selectOptions(screen.getByTestId('detail-model-select'), '');
     await waitFor(() => expect(setBotSpy).toHaveBeenCalledTimes(3));
     expect(setBotSpy).toHaveBeenNthCalledWith(3, 'bot-1', { profileId: null });
-    expect(screen.getByTestId('quick-model-origin-badge')).toHaveTextContent('Inherited default');
 
-    // Group chat renders disabled switcher cleanly
-    rerender(<Composer agent={group} />);
+    // Standalone QuickModelSwitcher still supports immediate & next_turn contracts if rendered directly
+    const qmRender = render(<QuickModelSwitcher agent={bot} />);
+    await userEvent.click(screen.getByTestId('quick-model-switcher'));
+    expect(screen.getByTestId('quick-model-popover')).toBeInTheDocument();
+    expect(screen.getByTestId('quick-model-option-default')).toBeInTheDocument();
+    await userEvent.type(screen.getByTestId('quick-model-search'), 'GPT');
+    expect(screen.queryByTestId('quick-model-profile-prof-claude')).not.toBeInTheDocument();
+    qmRender.rerender(<QuickModelSwitcher agent={group} />);
     const grpPill = screen.getByTestId('quick-model-switcher');
     expect(grpPill).toBeDisabled();
     expect(grpPill).toHaveTextContent('Per-speaker model');
+    qmRender.unmount();
+
+    // Group chat Composer stays clean with no model switcher
+    rerender(<Composer agent={group} />);
+    expect(screen.queryByTestId('composer-model-toolbar')).not.toBeInTheDocument();
   });
 
   it('3. SSE model-config channel refreshes modelSummary automatically', async () => {
@@ -492,8 +488,11 @@ describe('M2 Quick Model Switcher, Settings Parity & Option C Favicons', () => {
     });
 
     render(<Composer agent={bot} />);
+    expect(screen.queryByTestId('quick-model-switcher')).not.toBeInTheDocument();
+    const qmRender = render(<QuickModelSwitcher agent={bot} />);
     await userEvent.click(screen.getByTestId('quick-model-switcher'));
     expect(screen.getByTestId('quick-model-option-default')).toBeInTheDocument();
     expect(screen.getByTestId('quick-model-profile-default')).toBeInTheDocument();
+    qmRender.unmount();
   });
 });

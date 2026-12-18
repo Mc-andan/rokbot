@@ -1073,7 +1073,12 @@ private fun RokBotNavHost(
                     SettingsSubpageRoute.AUTO_REVIEW.route -> AutoReviewRulesSubpage(repository, buttonOrSystemBack)
                     SettingsSubpageRoute.CONNECTORS.route -> ConnectorsSubpage(repository, buttonOrSystemBack)
                     SettingsSubpageRoute.INPUT_SUGGESTIONS.route -> InputSuggestionsSubpage(repository, buttonOrSystemBack)
-                    SettingsSubpageRoute.ACCOUNT_PROFILE.route -> AccountProfileSubpage(repository, buttonOrSystemBack)
+                    SettingsSubpageRoute.ACCOUNT_PROFILE.route -> AccountProfileSubpage(
+                        repository = repository,
+                        onBack = buttonOrSystemBack,
+                        onOpenPairing = { navController.navigate("pairing?host=&username=&password=") },
+                        onOpenManageDevices = { navController.navigate("manage-devices") }
+                    )
                 }
             }
         }
@@ -1384,7 +1389,7 @@ private fun UnderlyingRoutePreview(
                 SettingsSubpageRoute.AUTO_REVIEW.route -> AutoReviewRulesSubpage(repository) {}
                 SettingsSubpageRoute.CONNECTORS.route -> ConnectorsSubpage(repository) {}
                 SettingsSubpageRoute.INPUT_SUGGESTIONS.route -> InputSuggestionsSubpage(repository) {}
-                SettingsSubpageRoute.ACCOUNT_PROFILE.route -> AccountProfileSubpage(repository) {}
+                SettingsSubpageRoute.ACCOUNT_PROFILE.route -> AccountProfileSubpage(repository = repository, onBack = {})
             }
         }
         routePattern.startsWith("usage") -> {

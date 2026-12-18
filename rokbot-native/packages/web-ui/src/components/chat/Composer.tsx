@@ -43,7 +43,6 @@ import {
   VideoDurationPill,
   detectDocumentPreviewKind,
 } from './AttachmentPreview';
-import { QuickModelSwitcher } from './QuickModelSwitcher';
 
 const CHUNK_SIZE = 512 * 1024; // 512 KiB per API_CONTRACT §2.3
 const MAX_FILE_BYTES = 25 * 1024 * 1024;
@@ -2028,24 +2027,39 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
             }}
             onScroll={syncMirrorScrollTop}
             onPaste={(e) => {
-              const pastedImages: File[] = [];
+              const pastedFiles: File[] = [];
               if (e.clipboardData?.files && e.clipboardData.files.length > 0) {
                 for (const f of Array.from(e.clipboardData.files)) {
-                  if (f.type.startsWith('image/')) pastedImages.push(f);
+                  pastedFiles.push(f);
                 }
               } else if (e.clipboardData?.items) {
                 for (const item of Array.from(e.clipboardData.items)) {
-                  if (item.kind === 'file' && item.type.startsWith('image/')) {
+                  if (item.kind === 'file') {
                     const f = item.getAsFile();
-                    if (f) pastedImages.push(f);
+                    if (f) pastedFiles.push(f);
                   }
                 }
               }
-              if (pastedImages.length > 0) {
+              if (pastedFiles.length > 0) {
                 if (!e.clipboardData?.getData('text/plain')) {
                   e.preventDefault();
                 }
-                void handleUploadFiles(pastedImages);
+                void handleUploadFiles(pastedFiles);
+                return;
+              }
+              const htmlFlavor = e.clipboardData?.getData('text/html');
+              const markdownFlavor = !htmlFlavor ? e.clipboardData?.getData('text/markdown') : '';
+              if (markdownFlavor && markdownFlavor.trim()) {
+                e.preventDefault();
+                const el = e.currentTarget;
+                const start = el.selectionStart ?? draft.text.length;
+                const end = el.selectionEnd ?? start;
+                const next = `${draft.text.slice(0, start)}${markdownFlavor}${draft.text.slice(end)}`;
+                setDraftText(agent.id, next);
+                const nextPos = start + markdownFlavor.length;
+                requestAnimationFrame(() => {
+                  textareaRef.current?.setSelectionRange(nextPos, nextPos);
+                });
               }
             }}
             onSelect={syncCaretAtEnd}
@@ -2304,14 +2318,6 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
             </button>
           ) : null}
         </div>
-        </div>
-
-        {/* Crisp Desktop-parity bottom composer toolbar with Quick Model + Effort Switcher */}
-        <div
-          data-testid="composer-model-toolbar"
-          className="px-2.5 pb-2 pt-0.5 flex items-center justify-between gap-2"
-        >
-          <QuickModelSwitcher agent={agent} />
         </div>
       </div>
 

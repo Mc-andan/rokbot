@@ -7,7 +7,6 @@ import { useSessionStore } from '@/stores/session-store';
 import { useUiStore } from '@/stores/ui-store';
 import { api } from '@/transport';
 import { getDesktopBridge } from '@/transport/desktop-bridge';
-import { QuickModelSwitcher } from '@/components/chat/QuickModelSwitcher';
 
 export const SpotlightShell: React.FC = () => {
   const lang = useSessionStore((s) => s.lang);
@@ -101,9 +100,6 @@ export const SpotlightShell: React.FC = () => {
                   </option>
                 ))}
             </select>
-            {selectedAgent && (
-              <QuickModelSwitcher agent={selectedAgent} popoverDirection="down" compact />
-            )}
           </div>
           <button
             type="button"

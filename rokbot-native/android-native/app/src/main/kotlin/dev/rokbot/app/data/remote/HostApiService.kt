@@ -110,8 +110,14 @@ class HostApiService(
     suspend fun listAgents(): List<AgentSummary> = withContext(Dispatchers.IO) {
         val raw = rpcRaw("listAgents", JsonObject(emptyMap()))
         val elem = json.parseToJsonElement(raw)
-        if (elem is JsonArray) {
-            json.decodeFromJsonElement<List<AgentSummary>>(elem)
+        val arr = when {
+            elem is JsonArray -> elem
+            elem is JsonObject && elem["agents"] is JsonArray -> elem["agents"]!!.jsonArray
+            elem is JsonObject && elem["items"] is JsonArray -> elem["items"]!!.jsonArray
+            else -> null
+        }
+        if (arr != null) {
+            arr.mapNotNull { item -> runCatching { json.decodeFromJsonElement<AgentSummary>(item) }.getOrNull() }
         } else {
             json.decodeFromJsonElement<AgentsEnvelope>(elem).agents
         }
@@ -1380,7 +1386,12 @@ class HostApiService(
 
     suspend fun getModelConfig(): ModelGetResponse = getJson("/local/model")
 
-    suspend fun getProfile(): ProfileResponse = getJson("/local/profile")
+    suspend fun getProfile(): ProfileResponse {
+        val raw = getRaw("/local/profile")
+        val elem = json.parseToJsonElement(raw)
+        val target = (elem as? JsonObject)?.get("profile") ?: elem
+        return json.decodeFromJsonElement(target)
+    }
 
     suspend fun updateProfile(
         displayName: String? = null,

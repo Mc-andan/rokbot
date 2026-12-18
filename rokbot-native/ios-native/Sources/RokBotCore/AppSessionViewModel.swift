@@ -211,6 +211,7 @@ public final class AppSessionViewModel {
     public private(set) var activityInbox: [ActivityInboxItem] = []
     public private(set) var activityInboxRevision: Int = 0
     public private(set) var activeVoiceCallNudge: VoiceCallNudge?
+    private var sessionEpoch: Int = 0
 
     public var appearance: AppAppearance = .system
     public var language: AppLanguage = .system
@@ -458,6 +459,7 @@ public final class AppSessionViewModel {
             return false
         }
 
+        sessionEpoch += 1
         await stopStreams()
         endVoiceCall(showFeedbackIfTurns: false)
         activeChatAgentId = nil
@@ -467,6 +469,7 @@ public final class AppSessionViewModel {
         isPluginsPresented = false
         isAvatarStylePresented = false
         home.reset()
+        await home.configure(hostId: SavedAccount.makeId(hostUrl: account.hostUrl, username: account.username))
         notifications = []
         unreadNotificationIds = []
         hasUnreadNotification = false
@@ -500,9 +503,9 @@ public final class AppSessionViewModel {
         await http.configure(baseURL: baseURL, token: token)
         voiceCall.configure(hostId: profile.hostId)
         await loadCachedHome(hostId: profile.hostId)
-        await syncCurrentAccountToStore(token: token)
         await startStreams(profile: profile, baseURL: baseURL, token: token)
         await refreshAll()
+        await syncCurrentAccountToStore(token: token)
         startNetworkMonitor()
         return true
     }
@@ -667,6 +670,7 @@ public final class AppSessionViewModel {
 
     public func refreshAll() async {
         guard isPaired else { return }
+        let reqEpoch = sessionEpoch
         do {
             async let statusTask = http.getConnectStatus()
             async let agentsTask = http.listAgents()
@@ -675,11 +679,28 @@ public final class AppSessionViewModel {
             async let notifsTask = try? http.getNotifications()
 
             let (status, agents, settings, prof, notifs) = try await (statusTask, agentsTask, settingsTask, profileTask, notifsTask)
+            guard reqEpoch == sessionEpoch else { return }
             self.needsModel = status.needsModel
             self.routeMode = await http.lastRouteHeader ?? self.routeMode
             if let prof {
-                self.profileDisplayName = prof["displayName"]?.text ?? hostProfile?.user?.displayName
-                self.profileAvatarDataUrl = prof["avatarDataUrl"]?.text
+                let unwrapped = prof["profile"] ?? prof
+                let resolvedDisplay = unwrapped["displayName"]?.text?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let resolvedUsername = unwrapped["username"]?.text?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let resolvedRole = unwrapped["role"]?.text?.trimmingCharacters(in: .whitespacesAndNewlines)
+                self.profileDisplayName = (resolvedDisplay?.isEmpty == false ? resolvedDisplay : nil)
+                    ?? hostProfile?.user?.displayName
+                self.profileAvatarDataUrl = unwrapped["avatarDataUrl"]?.text
+                if var hp = self.hostProfile {
+                    let prevUser = hp.user
+                    hp.user = PairUser(
+                        id: unwrapped["id"]?.text ?? prevUser?.id,
+                        username: (resolvedUsername?.isEmpty == false ? resolvedUsername : nil) ?? prevUser?.username,
+                        displayName: self.profileDisplayName ?? prevUser?.displayName,
+                        role: (resolvedRole?.isEmpty == false ? resolvedRole : nil) ?? prevUser?.role
+                    )
+                    self.hostProfile = hp
+                    try? await store.saveHostProfile(hp)
+                }
             } else {
                 self.profileDisplayName = hostProfile?.user?.displayName
             }
@@ -1300,6 +1321,40 @@ public final class AppSessionViewModel {
         connectionState = .disconnected
     }
 
+    public static func parseDiskPressureWarning(_ payload: JSONValue) -> String? {
+        guard !payload.isNull, let obj = payload.object else { return nil }
+        if obj["active"]?.bool == false || obj["isLow"]?.bool == false { return nil }
+        let level = (obj["level"]?.text ?? obj["severity"]?.text ?? obj["state"]?.text ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        guard level == "warn" || level == "warning" || level == "critical" else { return nil }
+        let freeBytes = positiveDiskBytes(obj, keys: ["freeBytes", "availableBytes", "diskFreeBytes"])
+            ?? positiveDiskBytes(obj, keys: ["freeMb", "availableMb"], multiplier: 1024 * 1024)
+            ?? 0
+        let totalBytes = positiveDiskBytes(obj, keys: ["totalBytes", "diskTotalBytes"])
+            ?? positiveDiskBytes(obj, keys: ["totalMb"], multiplier: 1024 * 1024)
+            ?? 0
+        guard freeBytes > 0 || totalBytes > 0 else { return nil }
+        let freeMb = Int64(freeBytes / (1024 * 1024))
+        if level == "critical" {
+            return freeMb > 0
+                ? L10n.t("云端存储空间严重不足（剩余 \(freeMb) MB）", "Box disk space critically low (\(freeMb) MB free)")
+                : L10n.t("云端存储空间严重不足", "Box disk space critically low")
+        }
+        return freeMb > 0
+            ? L10n.t("云端存储空间偏低（剩余 \(freeMb) MB）", "Box disk space low (\(freeMb) MB free)")
+            : L10n.t("云端存储空间偏低", "Box disk space low")
+    }
+
+    private static func positiveDiskBytes(_ obj: [String: JSONValue], keys: [String], multiplier: Double = 1) -> Double? {
+        for key in keys {
+            if let v = obj[key]?.double, v.isFinite, v > 0 {
+                return v * multiplier
+            }
+        }
+        return nil
+    }
+
     func setPairedForTesting(_ paired: Bool) {
         isPaired = paired
     }
@@ -1348,14 +1403,7 @@ public final class AppSessionViewModel {
             }
 
         case "box-disk-pressure":
-            if event.payload.isNull {
-                diskPressureWarning = nil
-            } else {
-                let level = event.payload["level"]?.text ?? "warn"
-                diskPressureWarning = level == "critical"
-                    ? L10n.t("Bot 电脑磁盘空间严重不足", "Bot computer disk space critically low")
-                    : L10n.t("Bot 电脑磁盘空间不足", "Bot computer disk space low")
-            }
+            diskPressureWarning = Self.parseDiskPressureWarning(event.payload)
 
         case "transcript", "reasoning", "task-progress":
             activeTranscriptListener?(event)

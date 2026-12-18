@@ -396,12 +396,8 @@ describe('Milestone M3c — Deep R3 UX Alignment', () => {
 
     render(<ChatPane />);
 
-    // QuickModelSwitcher popover uses rok-pop-spring
-    await userEvent.click(screen.getByTestId('quick-model-switcher'));
-    const qmPopover = screen.getByTestId('quick-model-popover');
-    expect(qmPopover.className).toContain('rok-pop-spring');
-    fireEvent.keyDown(document, { key: 'Escape' });
-    expect(screen.queryByTestId('quick-model-popover')).not.toBeInTheDocument();
+    // Composer stays clean (model switcher only lives in Bot Detail Settings)
+    expect(screen.queryByTestId('quick-model-switcher')).not.toBeInTheDocument();
 
     // ChatPane more menu uses rok-pop-spring and closes on Escape
     await userEvent.click(screen.getByTestId('chat-more-btn'));

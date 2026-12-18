@@ -1318,7 +1318,7 @@ private fun ShelfHeaderRow(
     }
 }
 
-/** Clean icon-first `PluginRow` with squircle brand tile, inline pill badge and hairline chevron. */
+/** Compact dense `PluginRow` so more marketplace items & capabilities fit per viewport. */
 @Composable
 private fun PluginRow(
     row: UnifiedCatalogRow,
@@ -1332,43 +1332,61 @@ private fun PluginRow(
 
     Surface(
         onClick = onClick,
-        shape = RoundedCornerShape(RokBotRadius.card),
+        shape = RoundedCornerShape(12.dp),
         color = colors.bgCard,
         border = BorderStroke(0.5.dp, colors.border.copy(alpha = if (colors.isDark) 0.55f else 0.7f)),
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = 68.dp)
+            .heightIn(min = 54.dp)
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 11.dp),
+                .padding(horizontal = 11.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             ConnectorBrandTile(
                 id = rawId,
                 name = row.title,
-                size = 44.dp,
+                size = 36.dp,
                 fallbackIcon = icon,
                 fallbackTint = tint
             )
-            Spacer(Modifier.width(12.dp))
+            Spacer(Modifier.width(10.dp))
             Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = row.title,
-                    color = colors.textPrimary,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Text(
+                        text = row.title,
+                        color = colors.textPrimary,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    if (row is UnifiedCatalogRow.PluginRowItem) {
+                        val v = row.plugin.version.trim()
+                        if (v.isNotBlank()) {
+                            Text(
+                                text = "v$v",
+                                color = colors.textMuted,
+                                fontSize = 10.sp,
+                                fontFamily = FontFamily.Monospace
+                            )
+                        }
+                    }
+                }
                 if (row.subtitle.isNotBlank()) {
-                    Spacer(Modifier.height(2.dp))
+                    Spacer(Modifier.height(1.dp))
                     Text(
                         text = row.subtitle,
                         color = colors.textSecondary,
-                        fontSize = 12.5.sp,
-                        maxLines = 1,
+                        fontSize = 11.5.sp,
+                        lineHeight = 15.sp,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
@@ -1384,13 +1402,13 @@ private fun PluginRow(
                 imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
                 contentDescription = null,
                 tint = colors.textMuted.copy(alpha = 0.7f),
-                modifier = Modifier.size(18.dp)
+                modifier = Modifier.size(16.dp)
             )
         }
     }
 }
 
-/** Icon-first vertical app tile matching upstream Grok Bot / App Store shelves. */
+/** Compact icon-first vertical app tile for horizontal marketplace shelves. */
 @Composable
 private fun ShelfPluginCard(
     row: UnifiedCatalogRow,
@@ -1404,30 +1422,30 @@ private fun ShelfPluginCard(
 
     Surface(
         onClick = onClick,
-        shape = RoundedCornerShape(RokBotRadius.card),
+        shape = RoundedCornerShape(12.dp),
         color = colors.bgCard,
         border = BorderStroke(0.5.dp, colors.border.copy(alpha = if (colors.isDark) 0.55f else 0.7f)),
         modifier = Modifier
-            .width(114.dp)
+            .width(104.dp)
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 14.dp),
+                .padding(horizontal = 8.dp, vertical = 10.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             ConnectorBrandTile(
                 id = rawId,
                 name = row.title,
-                size = 54.dp,
+                size = 44.dp,
                 fallbackIcon = icon,
                 fallbackTint = tint
             )
             Text(
                 text = row.title,
                 color = colors.textPrimary,
-                fontSize = 13.sp,
+                fontSize = 12.5.sp,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,

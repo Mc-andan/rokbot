@@ -106,3 +106,21 @@ Each round appends exact file changes, build/test verification results, and scre
 ## Round 23 — Host Admin & Runtime Health Final Sweep (20:16–20:19 +08:00)
 - **Web Runtime**: Scrolled center transcript viewport (`812px`), verified embedded Canvas preview card (`全国天气速览 · 2026-12-17`) + Markdown weather table rendering cleanly (`web_chat_jump_pill_r23.png`) with `consoleErrors: []`.
 - **Host `/admin/` & Endpoints**: Verified `/admin/` Models/OAuth layout (`admin_models_zh_r23.png`) and restored Chinese default UI (`admin_overview_zh_r23.png`); confirmed `/healthz`, `/admin/`, `/web/` HTTP `200` and clean `emulator-5554` logcat (`android_logcat=CLEAN`).
+
+
+## Final Signing & 7-Suite Verification Ledger (Post-Commit `5c821780`)
+
+### Official Release Artifacts (`dist/`)
+- **macOS Desktop**: `dist/RokBot-mac-arm64-signed.dmg` (`123M`) & `dist/RokBot-mac-arm64-signed.zip` (`123M`) — Developer ID signed (`TeamIdentifier=33R6USA42W`), notarized & stapled (`xcrun stapler validate`: `The validate action worked!`, `spctl --assess`: `accepted, source=Notarized Developer ID`).
+- **iOS Native**: `dist/RokBot-ios-v0.1.32-devsigned.ipa` (`7.5M`) — Release `iphoneos` archive signed with `Apple Development: Created via API (Q94W878YZC)` (`TeamIdentifier=33R6USA42W`, `Identifier=dev.rokbot.app`); embedded `RokBotNative.app` verified via `codesign --verify --deep --strict` (`PROVISIONED=0` since Team `33R6USA42W` has 0 registered devices).
+- **Android Release**: `dist/RokBot-android-v0.1.32-marathon-release-signed.apk` (`17M`) — Signed via `android-native/scripts/sign-release.mjs` (`cert SHA-256: 46214d3d1737ebdf1c0cde3ba29671f5ae057c87570e29daaa74da6558e9fe79`); verified via `apksigner verify --verbose` (v3 scheme).
+
+### All 7 Test Suites (0 Failures, 0 Skips After Final Code Edit)
+- `@rokbot/protocol`: 5 files / 27 passed (0 failed, 0 skipped)
+- `@rokbot/design-tokens`: `build-tokens.mjs --check` PASS
+- `@rokbot/host-native`: 38 files / 173 passed (0 failed, 0 skipped)
+- `@rokbot/web-ui`: 29 files / 192 passed (0 failed, 0 skipped)
+- `@rokbot/desktop-app`: 18 files / 70 passed (0 failed, 0 skipped)
+- `android-native` (`:app:testDebugUnitTest`): 32 files / 175 passed (0 failed, 0 skipped)
+- `ios-native` (`swift test`): 31 suites / 134 passed (0 failed, 0 skipped)
+- **Total**: **771 automated tests + token/asset check passing with 0 failures & 0 skips**; `/healthz`, `/admin/`, `/web/` HTTP `200`; Light Mode restored on Android & iOS.

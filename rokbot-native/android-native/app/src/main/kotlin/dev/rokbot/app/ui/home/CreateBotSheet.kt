@@ -43,6 +43,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -412,68 +414,6 @@ fun CreateBotSheet(
                         )
                     }
 
-                    Spacer(Modifier.height(10.dp))
-
-                    // Block 2b: Persona Templates pill row + collapsible instructions
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        personaOptions.forEach { preset ->
-                            val selected = selectedTemplateId == preset.id
-                            val label = if (isZh) preset.nameZh else preset.nameEn
-                            Surface(
-                                onClick = {
-                                    if (!creating) {
-                                        haptics.tick()
-                                        if (selected) {
-                                            selectedTemplateId = null
-                                            botTitle = null
-                                        } else {
-                                            selectedTemplateId = preset.id
-                                            if (name.isBlank()) name = label.take(48)
-                                            botTitle = preset.title
-                                            instructions = preset.instructions
-                                            shape = preset.shape
-                                            val idx = CreateBotSwatches.indexOfFirst { it.id == preset.colorId }
-                                            if (idx >= 0) colorIndex = idx
-                                        }
-                                    }
-                                },
-                                shape = RoundedCornerShape(RokBotRadius.pill),
-                                color = if (selected) activeColor.copy(alpha = if (colors.isDark) 0.24f else 0.14f) else colors.bgCard,
-                                border = BorderStroke(
-                                    RokBotSize.border,
-                                    if (selected) activeColor.copy(alpha = 0.55f) else colors.border
-                                ),
-                                modifier = Modifier.height(32.dp)
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 12.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.AutoAwesome,
-                                        contentDescription = null,
-                                        tint = if (selected) activeColor else colors.textMuted,
-                                        modifier = Modifier.size(13.dp)
-                                    )
-                                    Text(
-                                        text = label,
-                                        color = if (selected) colors.textPrimary else colors.textSecondary,
-                                        fontSize = 12.5.sp,
-                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                        maxLines = 1
-                                    )
-                                }
-                            }
-                        }
-                    }
-
                     Spacer(Modifier.height(8.dp))
                     Surface(
                         onClick = {
@@ -604,6 +544,7 @@ fun CreateBotSheet(
                                     rowShapes.forEach { (key, zh, en) ->
                                         ShapeGridCell(
                                             shapeKey = key,
+                                            avatarStyle = avatarStyle,
                                             label = if (isZh) zh else en,
                                             selected = shape == key,
                                             tint = activeColor,
@@ -727,27 +668,23 @@ fun CreateBotSheet(
 @Composable
 private fun ShapeGridCell(
     shapeKey: String,
+    avatarStyle: BotAvatarStyle,
     label: String,
     selected: Boolean,
     tint: Color,
     carveColor: Color,
     onClick: () -> Unit
 ) {
-    val colors = RokBotPalette
     val ringAlpha by animateFloatAsState(
         targetValue = if (selected) 1f else 0f,
         animationSpec = tween(COLOR_FOLD_MS),
         label = "shape_halo_alpha"
     )
-    val fillColor by animateColorAsState(
-        targetValue = if (selected) tint else colors.textSecondary.copy(alpha = 0.24f),
-        animationSpec = tween(COLOR_FOLD_MS),
-        label = "shape_fill"
-    )
     val interaction = remember(shapeKey) { MutableInteractionSource() }
     Box(
         modifier = Modifier
             .size(60.dp)
+            .semantics { contentDescription = label }
             .rokBotPressScale(pressedScale = 0.94f, interactionSource = interaction)
             .clickable(
                 interactionSource = interaction,
@@ -756,9 +693,9 @@ private fun ShapeGridCell(
             ),
         contentAlignment = Alignment.Center
     ) {
-        Canvas(modifier = Modifier.size(52.dp)) {
-            val haloRadius = size.minDimension / 2f - 1.5.dp.toPx()
-            if (ringAlpha > 0.01f) {
+        if (ringAlpha > 0.01f) {
+            Canvas(modifier = Modifier.size(54.dp)) {
+                val haloRadius = size.minDimension / 2f - 1.5.dp.toPx()
                 drawCircle(
                     color = tint.copy(alpha = ringAlpha),
                     radius = haloRadius,
@@ -770,15 +707,14 @@ private fun ShapeGridCell(
                     style = Stroke(width = 2.dp.toPx())
                 )
             }
-            val markPx = 36.dp.toPx()
-            val inset = (size.minDimension - markPx) / 2f
-            val path = buildCanonicalShapePath(shapeKey, markPx)
-            translate(left = inset, top = inset) {
-                drawPath(path, color = fillColor)
-                if (!selected) {
-                    drawPath(path, color = colors.textSecondary.copy(alpha = 0.55f), style = Stroke(width = 1.2.dp.toPx()))
-                }
-            }
         }
+        RokBotLivingAvatar(
+            id = "shape-$shapeKey",
+            style = avatarStyle,
+            shapeKey = shapeKey,
+            baseColor = tint,
+            size = 42.dp,
+            isActive = false
+        )
     }
 }

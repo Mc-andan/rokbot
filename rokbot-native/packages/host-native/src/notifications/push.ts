@@ -11,13 +11,15 @@ import { validateWebhookTargetUrl } from '../kernel/kernel.js';
  * dry-run / unconfigured status reporting.
  */
 
-export type PushProviderKind = 'apns' | 'fcm' | 'bark' | 'pushover' | 'ntfy' | 'webhook' | 'sse' | 'none';
+export type PushProviderKind = 'apns' | 'fcm' | 'unifiedpush' | 'bark' | 'pushover' | 'ntfy' | 'webhook' | 'sse' | 'none';
 
 export interface PushPayload {
   title: string;
   body: string;
   deepLink?: string;
   agentId?: string;
+  notificationId?: string;
+  type?: string;
   priority?: 'normal' | 'high';
 }
 
@@ -141,7 +143,7 @@ export class PushDispatcher {
     }
 
     if (provider === 'fcm') {
-      const deviceToken = String(pushConfig.deviceToken ?? '').trim();
+      const deviceToken = String(pushConfig.deviceToken ?? pushConfig.fcmToken ?? '').trim();
       const projectId = String(pushConfig.projectId ?? process.env.ROKBOT_FCM_PROJECT_ID ?? '').trim();
       const accessToken = String(pushConfig.accessToken ?? '').trim();
       if (!deviceToken || !projectId || !accessToken) {
@@ -168,7 +170,57 @@ export class PushDispatcher {
       }
     }
 
-    void this.db;
+    if (provider === 'unifiedpush') {
+      const endpoint = String(pushConfig.endpoint ?? pushConfig.webhookUrl ?? pushConfig.url ?? '').trim();
+      if (!endpoint) {
+        return { provider, delivered: false, configured: false, error: 'missing unifiedpush endpoint' };
+      }
+      const urlCheck = validateWebhookTargetUrl(endpoint);
+      if (!urlCheck.ok) {
+        return { provider, delivered: false, configured: false, error: urlCheck.reason };
+      }
+      try {
+        const resp = await this.fetchImpl(endpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            id: msg.notificationId ?? '',
+            notificationId: msg.notificationId ?? '',
+            type: msg.type ?? 'reply',
+            agentId: msg.agentId ?? '',
+            title: msg.title,
+            body: msg.body,
+            deepLink: msg.deepLink ?? '',
+          }),
+        });
+        return { provider, delivered: resp.ok, configured: true, statusCode: resp.status };
+      } catch (err) {
+        return { provider, delivered: false, configured: true, error: err instanceof Error ? err.message : String(err) };
+      }
+    }
+
     return { provider, delivered: false, configured: false };
+  }
+
+  async dispatchToUserDevices(userId: string, msg: PushPayload): Promise<PushDispatchResult[]> {
+    const devices = this.db.listDevices(userId).filter((dev) => {
+      if (dev.revokedAtMs != null || !dev.pushCapable) return false;
+      const prov = String(dev.pushConfig?.provider ?? 'none');
+      return prov !== 'none' && prov !== 'sse';
+    });
+    if (devices.length === 0) return [];
+    const settled = await Promise.allSettled(
+      devices.map((dev) => this.dispatchToDeviceConfig(dev.pushConfig as Record<string, unknown>, msg)),
+    );
+    return settled.map((res, idx) =>
+      res.status === 'fulfilled'
+        ? res.value
+        : {
+            provider: String(devices[idx]?.pushConfig?.provider ?? 'none') as PushProviderKind,
+            delivered: false,
+            configured: true,
+            error: res.reason instanceof Error ? res.reason.message : String(res.reason),
+          },
+    );
   }
 }

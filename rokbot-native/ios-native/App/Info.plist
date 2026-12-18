@@ -72,6 +72,12 @@
 	<string>RokBot saves shared images and videos to your photo library.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>RokBot uses your photo library to attach images and set Bot avatars.</string>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>remote-notification</string>
+		<string>fetch</string>
+		<string>audio</string>
+	</array>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

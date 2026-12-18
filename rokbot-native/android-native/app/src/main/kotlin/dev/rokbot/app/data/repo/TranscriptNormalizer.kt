@@ -383,6 +383,87 @@ object TranscriptNormalizer {
         return true
     }
 
+    enum class RichPreviewSpanKind {
+        TEXT,
+        BOLD,
+        ITALIC,
+        CODE,
+        STRIKE
+    }
+
+    data class RichPreviewToken(
+        val kind: RichPreviewSpanKind,
+        val text: String
+    )
+
+    /**
+     * Normalizes block-level Markdown & truncated trailing markers for single-line Bot previews
+     * while preserving inline formatting (`**bold**`, `*italic*`, `` `code` ``, `~~strike~~`).
+     */
+    fun normalizeInlineRichPreview(raw: String): String {
+        if (raw.isBlank()) return ""
+        var text = raw
+            .replace(Regex("```[\\s\\S]*?```")) { match ->
+                match.value.replace(Regex("```[^\\n]*\\n?|```"), " ")
+            }
+            .replace(Regex("```[^\\n]*\\n?"), " ")
+            .replace(Regex("!\\[([^\\]]*)]\\([^)]*\\)"), "$1")
+            .replace(Regex("\\[([^\\]]+)]\\([^)]*\\)"), "$1")
+            .replace(Regex("(?m)^\\s{0,3}(?:#{1,6}\\s+|>\\s?|[-*+]\\s+|\\d+[.)]\\s+)"), "")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+
+        fun balanceToken(input: String, marker: String): String {
+            val escaped = Regex.escape(marker)
+            val count = Regex(escaped).findAll(input).count()
+            if (count % 2 == 1) {
+                return if (input.endsWith(marker)) {
+                    input.dropLast(marker.length).trimEnd()
+                } else {
+                    input + marker
+                }
+            }
+            return input
+        }
+        text = balanceToken(text, "`")
+        text = balanceToken(text, "**")
+        text = balanceToken(text, "__")
+        text = balanceToken(text, "~~")
+        return text.trim()
+    }
+
+    /** Parses normalized inline Markdown into styled tokens for Bot list previews. */
+    fun parseInlineRichTokens(raw: String): List<RichPreviewToken> {
+        val clean = normalizeInlineRichPreview(raw)
+        if (clean.isEmpty()) return emptyList()
+        val regex = Regex("(`[^`\\n]+`|\\*\\*[^*\\n]+?\\*\\*|__[^_\\n]+?__|~~[^~\\n]+?~~|\\*[^*\\n]+?\\*)")
+        val out = ArrayList<RichPreviewToken>()
+        var last = 0
+        for (match in regex.findAll(clean)) {
+            if (match.range.first > last) {
+                out.add(RichPreviewToken(RichPreviewSpanKind.TEXT, clean.substring(last, match.range.first)))
+            }
+            val token = match.value
+            when {
+                token.startsWith("`") && token.endsWith("`") && token.length >= 2 ->
+                    out.add(RichPreviewToken(RichPreviewSpanKind.CODE, token.substring(1, token.length - 1)))
+                (token.startsWith("**") && token.endsWith("**")) ||
+                    (token.startsWith("__") && token.endsWith("__")) ->
+                    out.add(RichPreviewToken(RichPreviewSpanKind.BOLD, token.substring(2, token.length - 2)))
+                token.startsWith("~~") && token.endsWith("~~") ->
+                    out.add(RichPreviewToken(RichPreviewSpanKind.STRIKE, token.substring(2, token.length - 2)))
+                token.startsWith("*") && token.endsWith("*") && token.length >= 2 ->
+                    out.add(RichPreviewToken(RichPreviewSpanKind.ITALIC, token.substring(1, token.length - 1)))
+                else -> out.add(RichPreviewToken(RichPreviewSpanKind.TEXT, token))
+            }
+            last = match.range.last + 1
+        }
+        if (last < clean.length) {
+            out.add(RichPreviewToken(RichPreviewSpanKind.TEXT, clean.substring(last)))
+        }
+        return out
+    }
+
     /** Strips raw Markdown syntax for clean single-line previews in Home rows and Search snippets. */
     fun stripMarkdownForPreview(raw: String): String {
         if (raw.isBlank()) return ""

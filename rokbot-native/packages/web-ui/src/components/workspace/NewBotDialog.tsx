@@ -1,12 +1,10 @@
-import React, { useEffect, useState } from 'react';
-import type { BotTemplate } from '@rokbot/protocol';
+import React, { useState } from 'react';
 import { BOT_AVATAR_STYLES, DEFAULT_BOT_AVATAR_STYLE } from '@rokbot/design-tokens';
 import { bi } from '@/lib/i18n';
 import { AVATAR_SHAPES, AVATAR_SWATCHES, type AvatarShapeId } from '@/lib/avatar-shapes';
 import { useRosterStore } from '@/stores/roster-store';
 import { useSessionStore } from '@/stores/session-store';
 import { useUiStore } from '@/stores/ui-store';
-import { api } from '@/transport';
 import { Modal } from '@/components/common/Modal';
 import { RokBotLivingAvatar } from '@/components/common/LivingAvatar';
 
@@ -67,8 +65,6 @@ export const NewBotDialog: React.FC = () => {
   const pushToast = useUiStore((s) => s.pushToast);
   const lang = useSessionStore((s) => s.lang);
   const createBot = useRosterStore((s) => s.createBot);
-  const upsertAgent = useRosterStore((s) => s.upsertAgent);
-  const selectAgent = useRosterStore((s) => s.selectAgent);
 
   const [name, setName] = useState('');
   const [title, setTitle] = useState('');
@@ -76,62 +72,7 @@ export const NewBotDialog: React.FC = () => {
   const [avatarStyle, setAvatarStyle] = useState<string>(DEFAULT_BOT_AVATAR_STYLE);
   const [avatarShape, setAvatarShape] = useState<AvatarShapeId>('blob');
   const [avatarColor, setAvatarColor] = useState<string>(AVATAR_SWATCHES[0]);
-  const [templateId, setTemplateId] = useState<string | null>(null);
-  const [hostTemplates, setHostTemplates] = useState<BotTemplate[]>([]);
-  const [selectedHostTemplateId, setSelectedHostTemplateId] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
-
-  useEffect(() => {
-    if (!open) return;
-    let cancelled = false;
-    void api
-      .listTemplates()
-      .then((res) => {
-        if (!cancelled && Array.isArray(res?.templates)) {
-          setHostTemplates(res.templates);
-        }
-      })
-      .catch(() => {
-        if (!cancelled) setHostTemplates([]);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [open]);
-
-  const applyTemplate = (t: PersonaTemplate) => {
-    const key = lang === 'zh' ? 'zh' : 'en';
-    setSelectedHostTemplateId(null);
-    setTemplateId(t.id);
-    if (!name.trim()) setName(t[key]);
-    setTitle(t.title[key]);
-    setDescription(t.description[key]);
-  };
-
-  const applyHostTemplate = (tpl: BotTemplate) => {
-    const ext = tpl as BotTemplate & {
-      id?: string;
-      title?: string;
-      description?: string;
-      instructions?: string;
-      avatarShape?: string;
-      avatarColor?: string;
-      avatarStyle?: string;
-    };
-    const tid = ext.id || tpl.name;
-    setTemplateId(null);
-    setSelectedHostTemplateId(tid);
-    if (!name.trim() && tpl.name) setName(tpl.name);
-    if (ext.title) setTitle(ext.title);
-    if (ext.instructions || ext.description) {
-      setDescription(ext.instructions || ext.description || '');
-    }
-    if (ext.avatarShape && AVATAR_SHAPES.some((s) => s.id === ext.avatarShape)) {
-      setAvatarShape(ext.avatarShape as AvatarShapeId);
-    }
-    if (ext.avatarColor) setAvatarColor(ext.avatarColor);
-    if (ext.avatarStyle) setAvatarStyle(ext.avatarStyle);
-  };
 
   const reset = () => {
     setName('');
@@ -140,8 +81,6 @@ export const NewBotDialog: React.FC = () => {
     setAvatarStyle(DEFAULT_BOT_AVATAR_STYLE);
     setAvatarShape('blob');
     setAvatarColor(AVATAR_SWATCHES[0]);
-    setTemplateId(null);
-    setSelectedHostTemplateId(null);
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -150,25 +89,14 @@ export const NewBotDialog: React.FC = () => {
     if (!trimmed) return;
     setSaving(true);
     try {
-      if (selectedHostTemplateId) {
-        const res = await api.createAgentFromTemplate({
-          templateId: selectedHostTemplateId,
-          name: trimmed,
-        });
-        if (res?.agent) {
-          upsertAgent(res.agent);
-          selectAgent(res.agent.id);
-        }
-      } else {
-        await createBot({
-          name: trimmed,
-          ...(title.trim() ? { title: title.trim() } : {}),
-          ...(description.trim() ? { description: description.trim() } : {}),
-          avatarShape,
-          avatarColor,
-          avatarStyle,
-        });
-      }
+      await createBot({
+        name: trimmed,
+        ...(title.trim() ? { title: title.trim() } : {}),
+        ...(description.trim() ? { description: description.trim() } : {}),
+        avatarShape,
+        avatarColor,
+        avatarStyle,
+      });
       reset();
       setOpen(false);
     } catch (err) {
@@ -214,56 +142,6 @@ export const NewBotDialog: React.FC = () => {
           </span>
         </div>
 
-        {/* Persona starters */}
-        <div>
-          <label className={labelCls}>{bi('快速人设', 'Quick persona', lang)}</label>
-          <div className="flex flex-wrap gap-1.5" data-testid="new-bot-templates">
-            {PERSONA_TEMPLATES.map((t) => (
-              <button
-                key={t.id}
-                type="button"
-                data-testid={`new-bot-template-${t.id}`}
-                aria-pressed={templateId === t.id}
-                onClick={() => applyTemplate(t)}
-                className={`h-8 px-3 rounded-full text-[13px] font-medium border cursor-pointer transition-all duration-150 ${
-                  templateId === t.id
-                    ? 'bg-[var(--rok-accent)] text-[var(--rok-accent-text)] border-transparent'
-                    : 'bg-[var(--rok-bg-surface-2)] border-[var(--rok-border)] hover:border-[var(--rok-text-muted)]'
-                }`}
-              >
-                {lang === 'zh' ? t.zh : t.en}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        {hostTemplates.length > 0 && (
-          <div>
-            <label className={labelCls}>{bi('已保存模板', 'Saved Templates', lang)}</label>
-            <div className="flex flex-wrap gap-1.5" data-testid="new-bot-host-templates">
-              {hostTemplates.map((tpl) => {
-                const tid = (tpl as BotTemplate & { id?: string }).id || tpl.name;
-                return (
-                  <button
-                    key={tid}
-                    type="button"
-                    data-testid={`new-bot-host-template-${tid}`}
-                    aria-pressed={selectedHostTemplateId === tid}
-                    onClick={() => applyHostTemplate(tpl)}
-                    className={`h-8 px-3 rounded-full text-[13px] font-medium border cursor-pointer transition-all duration-150 ${
-                      selectedHostTemplateId === tid
-                        ? 'bg-[var(--rok-accent)] text-[var(--rok-accent-text)] border-transparent'
-                        : 'bg-[var(--rok-bg-surface-2)] border-[var(--rok-border)] hover:border-[var(--rok-text-muted)]'
-                    }`}
-                  >
-                    {tpl.name}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        )}
-
         <div>
           <label className={labelCls}>{bi('名称 *', 'Name *', lang)}</label>
           <input
@@ -272,12 +150,12 @@ export const NewBotDialog: React.FC = () => {
             required
             value={name}
             onChange={(e) => setName(e.target.value)}
-            placeholder={bi('例如：代码助手', 'e.g. Code Assistant', lang)}
+            placeholder={bi('给 Bot 起个名字', 'Name your Bot', lang)}
             className={inputCls}
           />
         </div>
 
-        {/* Shape chips */}
+        {/* Shape chips displaying full Bot style avatars */}
         <div>
           <label className={labelCls}>{bi('形状', 'Shape', lang)}</label>
           <div className="flex flex-wrap gap-2" data-testid="new-bot-shapes">
@@ -289,15 +167,20 @@ export const NewBotDialog: React.FC = () => {
                 aria-pressed={avatarShape === sh.id}
                 aria-label={lang === 'zh' ? sh.zh : sh.en}
                 onClick={() => setAvatarShape(sh.id)}
-                className={`h-11 px-2.5 rounded-[14px] border flex items-center gap-1.5 cursor-pointer transition-all duration-150 ${
+                className={`h-12 px-2.5 rounded-[14px] border flex items-center gap-2 cursor-pointer transition-all duration-150 ${
                   avatarShape === sh.id
                     ? 'border-[var(--rok-text-primary)] bg-[var(--rok-bg-surface-2)]'
                     : 'border-[var(--rok-border)] hover:border-[var(--rok-text-muted)]'
                 }`}
               >
-                <svg width="22" height="22" viewBox="0 0 100 100" aria-hidden="true">
-                  <path d={sh.path} fill={avatarColor} />
-                </svg>
+                <RokBotLivingAvatar
+                  id={`shape-${sh.id}`}
+                  name={name.trim() || 'Bot'}
+                  avatarStyle={avatarStyle}
+                  avatarShape={sh.id}
+                  avatarColor={avatarColor}
+                  size={30}
+                />
                 <span className="text-[12px] text-[var(--rok-text-secondary)]">
                   {lang === 'zh' ? sh.zh : sh.en}
                 </span>

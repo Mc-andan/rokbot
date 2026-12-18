@@ -14,6 +14,29 @@ const SIZE_CLASSES: Record<'sm' | 'md' | 'lg', { box: string; icon: number; text
   lg: { box: 'w-14 h-14 rounded-[15px]', icon: 30, text: 'text-[20px]' },
 };
 
+export function resolveModelBrandKey(name = '', baseUrl = '', extra = ''): string {
+  const nameExtra = `${name} ${extra}`.toLowerCase();
+  const url = baseUrl.toLowerCase();
+  const hay = `${nameExtra} ${url}`;
+  if (hay.includes('copilot') || hay.includes('github')) return 'github-copilot';
+  if (hay.includes('gemini') || hay.includes('google') || hay.includes('antigravity')) return 'google';
+  if (hay.includes('anthropic') || hay.includes('claude')) return 'anthropic';
+  if (hay.includes('deepseek')) return 'deepseek';
+  if (hay.includes('qwen') || hay.includes('dashscope') || hay.includes('tongyi')) return 'qwen';
+  if (hay.includes('xai') || hay.includes('grok')) return 'xai';
+  if (hay.includes('openrouter')) return 'openrouter';
+  if (hay.includes('groq')) return 'groq';
+  if (hay.includes('ollama') || hay.includes('11434')) return 'ollama';
+  if (hay.includes('moonshot') || hay.includes('kimi')) return 'moonshot';
+  if (hay.includes('zhipu') || hay.includes('glm') || hay.includes('bigmodel')) return 'zhipu';
+  if (hay.includes('minimax')) return 'minimax';
+  if (hay.includes('silicon')) return 'siliconflow';
+  if (hay.includes('lm studio') || hay.includes('1234')) return 'lmstudio';
+  if (nameExtra.includes('openai') || url.includes('api.openai.com') || hay.includes('chatgpt') || hay.includes('codex') || hay.includes('gpt')) return 'openai';
+  if (hay.includes('demo')) return 'demo';
+  return 'custom-oauth';
+}
+
 function normId(id: string): string {
   return id.trim().toLowerCase().replace(/[_\s]+/g, '-');
 }
@@ -454,6 +477,254 @@ export const ConnectorIconTile: React.FC<ConnectorIconTileProps> = ({
           <circle cx="12" cy="12" r="7.5" stroke="#FFFFFF" strokeWidth="1.7" />
           <ellipse cx="12" cy="12" rx="3.2" ry="7.5" stroke="#FFFFFF" strokeWidth="1.4" />
           <path d="M4.8 12h14.4" stroke="#FFFFFF" strokeWidth="1.4" />
+        </svg>
+      );
+      break;
+    }
+
+    case 'openai':
+    case 'openai-codex': {
+      bg = '#10A37F';
+      isDarkTile = true;
+      glyph = (
+        <svg width={icon} height={icon} viewBox="0 0 24 24" fill="none">
+          <path
+            d="M12 3.2c2.1 0 3.9 1.2 4.7 3 1.9.3 3.5 1.8 3.9 3.7.4 1.9-.4 3.9-2 5 .3 1.9-.7 3.8-2.4 4.7-1.7.9-3.8.6-5.2-.7-1.4 1.3-3.5 1.6-5.2.7-1.7-.9-2.7-2.8-2.4-4.7-1.6-1.1-2.4-3.1-2-5 .4-1.9 2-3.4 3.9-3.7.8-1.8 2.6-3 4.7-3z"
+            stroke="#FFFFFF"
+            strokeWidth="1.75"
+            strokeLinejoin="round"
+          />
+          <circle cx="12" cy="12" r="2.6" stroke="#FFFFFF" strokeWidth="1.75" />
+        </svg>
+      );
+      break;
+    }
+
+    case 'anthropic':
+    case 'claude': {
+      bg = '#D97757';
+      isDarkTile = true;
+      glyph = (
+        <svg width={icon} height={icon} viewBox="0 0 24 24" fill="none">
+          <path
+            d="M14.2 5.2h2.4L21 18.8h-2.5l-1.1-3.3h-4.1l-1.1 3.3H9.7l4.5-13.6zm-.1 8.1h2.5l-1.2-3.9-1.3 3.9zM7.6 5.2H10L5.5 18.8H3L7.6 5.2z"
+            fill="#FFFFFF"
+          />
+        </svg>
+      );
+      break;
+    }
+
+    case 'google':
+    case 'gemini':
+    case 'gemini-cli': {
+      bg = '#FFFFFF';
+      glyph = (
+        <svg width={icon} height={icon} viewBox="0 0 24 24" fill="none">
+          <defs>
+            <linearGradient id="rokGemGrad" x1="0" y1="0" x2="24" y2="24" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stopColor="#4285F4" />
+              <stop offset="50%" stopColor="#8B5CF6" />
+              <stop offset="100%" stopColor="#EC4899" />
+            </linearGradient>
+          </defs>
+          <path
+            d="M12 2.5C12.8 7.5 16.5 11.2 21.5 12C16.5 12.8 12.8 16.5 12 21.5C11.2 16.5 7.5 12.8 2.5 12C7.5 11.2 11.2 7.5 12 2.5Z"
+            fill="url(#rokGemGrad)"
+          />
+        </svg>
+      );
+      break;
+    }
+
+    case 'github-copilot': {
+      bg = '#18181B';
+      isDarkTile = true;
+      glyph = (
+        <svg width={icon} height={icon} viewBox="0 0 24 24" fill="none">
+          <path
+            d="M12 3.5c4.5 0 8 2.8 8 6.8v4.2c0 2.3-1.8 4-4.2 4h-7.6C5.8 18.5 4 16.8 4 14.5v-4.2C4 6.3 7.5 3.5 12 3.5z"
+            stroke="#FFFFFF"
+            strokeWidth="1.75"
+          />
+          <rect x="7" y="9.5" width="4" height="3.2" rx="1.2" fill="#FFFFFF" />
+          <rect x="13" y="9.5" width="4" height="3.2" rx="1.2" fill="#FFFFFF" />
+        </svg>
+      );
+      break;
+    }
+
+    case 'qwen':
+    case 'qwen-portal': {
+      bg = '#615CED';
+      isDarkTile = true;
+      glyph = (
+        <svg width={icon} height={icon} viewBox="0 0 24 24" fill="none">
+          <polygon points="12,3 20,7.5 20,16.5 12,21 4,16.5 4,7.5" stroke="#FFFFFF" strokeWidth="1.8" strokeLinejoin="round" />
+          <path d="M12 8.2L15.4 10.2V14L12 16L8.6 14V10.2Z" stroke="#FFFFFF" strokeWidth="1.6" strokeLinejoin="round" />
+        </svg>
+      );
+      break;
+    }
+
+    case 'deepseek': {
+      bg = '#4D6BFE';
+      isDarkTile = true;
+      glyph = (
+        <svg width={icon} height={icon} viewBox="0 0 24 24" fill="none">
+          <path
+            d="M19.2 10.4c-.7-3.1-3.4-5.2-6.7-5.2-3.8 0-6.9 3-6.9 6.8 0 3.8 3.1 6.8 7 6.8 2.8 0 5.1-1.5 6.2-3.9.2-.4-.1-.8-.5-.7-1.1.3-2.2.1-3.1-.6 1.5-.2 2.9-1.2 4-3.2z"
+            fill="#FFFFFF"
+          />
+          <circle cx="10.5" cy="12" r="1.15" fill="#4D6BFE" />
+        </svg>
+      );
+      break;
+    }
+
+    case 'xai':
+    case 'grok': {
+      bg = '#09090B';
+      isDarkTile = true;
+      glyph = (
+        <svg width={icon} height={icon} viewBox="0 0 24 24" fill="none">
+          <circle cx="12" cy="12" r="7.5" stroke="rgba(255,255,255,0.45)" strokeWidth="1.5" />
+          <path d="M6.5 17.5L17.5 6.5M7 7.5l9.5 9.5" stroke="#FFFFFF" strokeWidth="2.1" strokeLinecap="round" />
+        </svg>
+      );
+      break;
+    }
+
+    case 'openrouter': {
+      bg = '#6366F1';
+      isDarkTile = true;
+      glyph = (
+        <svg width={icon} height={icon} viewBox="0 0 24 24" fill="none">
+          <circle cx="6" cy="12" r="2.2" stroke="#FFFFFF" strokeWidth="1.8" />
+          <circle cx="18" cy="7" r="2.2" stroke="#FFFFFF" strokeWidth="1.8" />
+          <circle cx="18" cy="17" r="2.2" stroke="#FFFFFF" strokeWidth="1.8" />
+          <path d="M8.2 11.4l7.6-3.6M8.2 12.6l7.6 3.6" stroke="#FFFFFF" strokeWidth="1.8" strokeLinecap="round" />
+        </svg>
+      );
+      break;
+    }
+
+    case 'groq': {
+      bg = '#F55036';
+      isDarkTile = true;
+      glyph = (
+        <svg width={icon} height={icon} viewBox="0 0 24 24" fill="none">
+          <path d="M16.5 8.5A6 6 0 1 0 18 12h-5.5v3.5" stroke="#FFFFFF" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      );
+      break;
+    }
+
+    case 'ollama': {
+      bg = '#18181B';
+      isDarkTile = true;
+      glyph = (
+        <svg width={icon} height={icon} viewBox="0 0 24 24" fill="none">
+          <path
+            d="M8.5 4.5c1 0 1.8 1.1 2.1 2.6.9-.2 1.9-.2 2.8 0 .3-1.5 1.1-2.6 2.1-2.6 1.1 0 1.8 1.3 1.7 3 1.2 1.1 1.8 2.7 1.8 4.6 0 3.7-3 6.4-7 6.4s-7-2.7-7-6.4c0-1.9.6-3.5 1.8-4.6-.1-1.7.6-3 1.7-3z"
+            fill="#FFFFFF"
+          />
+          <circle cx="9.6" cy="11.6" r="1.05" fill="#18181B" />
+          <circle cx="14.4" cy="11.6" r="1.05" fill="#18181B" />
+        </svg>
+      );
+      break;
+    }
+
+    case 'moonshot':
+    case 'kimi': {
+      bg = '#0F172A';
+      isDarkTile = true;
+      glyph = (
+        <svg width={icon} height={icon} viewBox="0 0 24 24" fill="none">
+          <path d="M14.8 4.4A7.6 7.6 0 1 0 19.6 16a6.4 6.4 0 0 1-4.8-11.6z" fill="#FFFFFF" />
+        </svg>
+      );
+      break;
+    }
+
+    case 'zhipu': {
+      bg = '#2563EB';
+      isDarkTile = true;
+      glyph = (
+        <svg width={icon} height={icon} viewBox="0 0 24 24" fill="none">
+          <path d="M6 7h12L6 17h12" stroke="#FFFFFF" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      );
+      break;
+    }
+
+    case 'minimax': {
+      bg = '#E11D48';
+      isDarkTile = true;
+      glyph = (
+        <svg width={icon} height={icon} viewBox="0 0 24 24" fill="none">
+          <path d="M4.5 16V8l4 5L12 8l3.5 5 4-5v8" stroke="#FFFFFF" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      );
+      break;
+    }
+
+    case 'siliconflow': {
+      bg = '#7C3AED';
+      isDarkTile = true;
+      glyph = (
+        <svg width={icon} height={icon} viewBox="0 0 24 24" fill="none">
+          <rect x="6" y="6" width="12" height="12" rx="3" stroke="#FFFFFF" strokeWidth="1.9" />
+          <path d="M9 12h6M12 9v6" stroke="#FFFFFF" strokeWidth="1.9" strokeLinecap="round" />
+        </svg>
+      );
+      break;
+    }
+
+    case 'lmstudio':
+    case 'demo':
+    case 'custom-oauth': {
+      bg = key === 'lmstudio' ? '#0284C7' : key === 'demo' ? '#0EA5E9' : 'linear-gradient(135deg, #2563EB 0%, #06B6D4 100%)';
+      isDarkTile = true;
+      glyph = (
+        <svg width={icon} height={icon} viewBox="0 0 24 24" fill="none">
+          <circle cx="8" cy="14" r="3.5" stroke="#FFFFFF" strokeWidth="1.8" />
+          <path d="M10.8 11.5L18.5 5M16 7.2l2 2" stroke="#FFFFFF" strokeWidth="1.8" strokeLinecap="round" />
+        </svg>
+      );
+      break;
+    }
+
+    case 'aurora-theme': {
+      bg = 'linear-gradient(135deg, #06B6D4 0%, #6366F1 100%)';
+      isDarkTile = true;
+      glyph = (
+        <svg width={icon} height={icon} viewBox="0 0 24 24" fill="none">
+          <path d="M12 4.2l1.8 4.2 4.4 1.8-4.4 1.8L12 16.2l-1.8-4.2-4.4-1.8 4.4-1.8z" stroke="#FFFFFF" strokeWidth="1.8" strokeLinejoin="round" />
+        </svg>
+      );
+      break;
+    }
+
+    case 'prompt-templates': {
+      bg = '#F59E0B';
+      isDarkTile = true;
+      glyph = (
+        <svg width={icon} height={icon} viewBox="0 0 24 24" fill="none">
+          <rect x="6" y="4.5" width="12" height="15" rx="2" stroke="#FFFFFF" strokeWidth="1.8" />
+          <path d="M9.5 9.5h5M9.5 13h5M9.5 16.5h3" stroke="#FFFFFF" strokeWidth="1.7" strokeLinecap="round" />
+        </svg>
+      );
+      break;
+    }
+
+    case 'coding-agents': {
+      bg = '#10B981';
+      isDarkTile = true;
+      glyph = (
+        <svg width={icon} height={icon} viewBox="0 0 24 24" fill="none">
+          <path d="M8.5 8.5L4.5 12l4 3.5M15.5 8.5l4 3.5-4 3.5M13.5 6.5l-3 11" stroke="#FFFFFF" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
         </svg>
       );
       break;

@@ -204,4 +204,14 @@ struct TrackDRound6Tests {
         let codeBlock = "```\nSECRET=OK\n```"
         #expect(codeBlock.strippedMarkdownPreview == "SECRET=OK")
     }
+
+    @Test("R24: normalizedRichPreviewMarkdown preserves inline styles and closes truncated markers cleanly")
+    func richPreviewMarkdownNormalization() {
+        let sample = "- **杭州** 今天 `3~6°C` [详情](https://example.com)"
+        #expect(sample.normalizedRichPreviewMarkdown == "**杭州** 今天 `3~6°C` 详情")
+        let truncatedBold = "**杭州今天阴有雨"
+        #expect(truncatedBold.normalizedRichPreviewMarkdown == "**杭州今天阴有雨**")
+        let danglingTrailing = "杭州天气 **"
+        #expect(danglingTrailing.normalizedRichPreviewMarkdown == "杭州天气")
+    }
 }

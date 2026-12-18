@@ -1684,6 +1684,19 @@ public actor RokBotHTTPClient {
         _ = try await sendJSON("POST", path: "/local/device/revoke", body: .object([:]))
     }
 
+    public func registerPushDevice(deviceToken: String, topic: String, sandbox: Bool) async throws -> JSONValue {
+        let body: JSONValue = .object([
+            "pushCapable": .bool(true),
+            "push": .object([
+                "provider": .string("apns"),
+                "deviceToken": .string(deviceToken),
+                "topic": .string(topic),
+                "sandbox": .bool(sandbox),
+            ]),
+        ])
+        return try await sendJSON("PUT", path: "/local/device", body: body)
+    }
+
     public func getNotificationSettings() async throws -> JSONValue { try await getJSON("/local/notification-settings") }
     public func fetchNotificationSettings() async throws -> NotificationSettings {
         NotificationSettings(json: try await getNotificationSettings())

@@ -8,6 +8,7 @@ import dev.rokbot.app.data.model.AutomationWebhookCredential
 import dev.rokbot.app.data.model.SavedAccountRecord
 import dev.rokbot.app.data.remote.HostApiService
 import dev.rokbot.app.data.remote.HostEventDecoder
+import dev.rokbot.app.data.repo.TranscriptNormalizer
 import dev.rokbot.app.ui.detail.buildAbsoluteWebhookUrl
 import dev.rokbot.app.ui.plugins.PluginWidget
 import dev.rokbot.app.ui.plugins.parsePluginWidget
@@ -384,5 +385,62 @@ class Round16ProductCompletenessTest {
         assertEquals("RokBot", parsed.agents.first().agentName)
         assertEquals("2026-12-18", parsed.buckets.first().label)
         assertEquals(1200000L, parsed.buckets.first().byModel["deepseek-chat"])
+    }
+
+    @Test
+    fun `rich preview tokenizer preserves bold code and handles truncated markers`() {
+        val tokens = TranscriptNormalizer.parseInlineRichTokens("- **杭州** `3~6°C` *小雨* [天气](https://w.example)")
+        assertEquals(
+            listOf(
+                TranscriptNormalizer.RichPreviewToken(TranscriptNormalizer.RichPreviewSpanKind.BOLD, "杭州"),
+                TranscriptNormalizer.RichPreviewToken(TranscriptNormalizer.RichPreviewSpanKind.TEXT, " "),
+                TranscriptNormalizer.RichPreviewToken(TranscriptNormalizer.RichPreviewSpanKind.CODE, "3~6°C"),
+                TranscriptNormalizer.RichPreviewToken(TranscriptNormalizer.RichPreviewSpanKind.TEXT, " "),
+                TranscriptNormalizer.RichPreviewToken(TranscriptNormalizer.RichPreviewSpanKind.ITALIC, "小雨"),
+                TranscriptNormalizer.RichPreviewToken(TranscriptNormalizer.RichPreviewSpanKind.TEXT, " 天气")
+            ),
+            tokens
+        )
+        val truncated = TranscriptNormalizer.parseInlineRichTokens("**杭州今天阴有雨")
+        assertEquals(
+            listOf(TranscriptNormalizer.RichPreviewToken(TranscriptNormalizer.RichPreviewSpanKind.BOLD, "杭州今天阴有雨")),
+            truncated
+        )
+    }
+
+    @Test
+    fun `android notification fallback routes background and non-active bot events`() {
+        assertFalse(
+            dev.rokbot.app.data.repo.ChatRepository.shouldDeliverFallbackNotification(
+                type = "reply",
+                agentId = "main",
+                isForeground = true,
+                viewingAgentId = "main"
+            )
+        )
+        assertTrue(
+            dev.rokbot.app.data.repo.ChatRepository.shouldDeliverFallbackNotification(
+                type = "reply",
+                agentId = "bot-2",
+                isForeground = true,
+                viewingAgentId = "main"
+            )
+        )
+        assertTrue(
+            dev.rokbot.app.data.repo.ChatRepository.shouldDeliverFallbackNotification(
+                type = "reply",
+                agentId = "main",
+                isForeground = false,
+                viewingAgentId = "main"
+            )
+        )
+        assertTrue(
+            dev.rokbot.app.data.repo.ChatRepository.shouldDeliverFallbackNotification(
+                type = "test",
+                agentId = "main",
+                isForeground = true,
+                viewingAgentId = "main"
+            )
+        )
     }
 }

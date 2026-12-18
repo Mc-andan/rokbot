@@ -1,15 +1,20 @@
 package dev.rokbot.app
 
+import android.Manifest
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
@@ -75,6 +80,8 @@ import dev.rokbot.app.ui.theme.tr
 import dev.rokbot.design.tokens.BotAvatarStyle
 import dev.rokbot.nativeapp.AppContextHolder
 import dev.rokbot.nativeapp.Localize
+import dev.rokbot.nativeapp.NotificationService
+import dev.rokbot.nativeapp.PushManager
 import dev.rokbot.nativeapp.Storage
 import dev.rokbot.nativeapp.UiChrome
 import kotlinx.coroutines.Dispatchers
@@ -138,11 +145,37 @@ class MainActivity : ComponentActivity() {
             var prefillUsername by remember { mutableStateOf<String?>(null) }
             var prefillPassword by remember { mutableStateOf<String?>(null) }
             var pendingPostPairTab by remember { mutableStateOf<String?>(null) }
+            var notificationPermissionPrompted by remember { mutableStateOf(false) }
+
+            val notificationPermLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.RequestPermission()
+            ) { granted ->
+                NotificationService.createChannels(context)
+                NotificationService.sync(context, true)
+                PushManager.getInstance(context).syncDeviceAsync(AppContextHolder.isForeground(), true)
+                if (!granted) {
+                    Toast.makeText(
+                        context,
+                        if (isChinese) "请在系统设置中开启通知权限以接收 Bot 回复提醒" else "Enable notifications in System Settings to receive Bot alerts",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
 
             LaunchedEffect(homeState.isPaired) {
                 if (homeState.isPaired) {
                     resolvedGateway = repository.api.resolveGatewayUrl(forceRefresh = true)
                     repository.loadSnapshotThenRefresh()
+                    NotificationService.createChannels(context)
+                    NotificationService.sync(context, false)
+                    PushManager.getInstance(context).syncDeviceAsync(AppContextHolder.isForeground(), false)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                        !notificationPermissionPrompted &&
+                        ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                    ) {
+                        notificationPermissionPrompted = true
+                        notificationPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    }
                     val tab = pendingPostPairTab
                     if (tab != null) {
                         pendingPostPairTab = null
@@ -389,6 +422,8 @@ class MainActivity : ComponentActivity() {
         if (pairedNow != repository.homeState.value.isPaired) {
             repository.onPairingStateChanged()
         } else if (pairedNow) {
+            NotificationService.sync(this)
+            PushManager.getInstance(this).syncDeviceAsync(true, false)
             resumeRefreshJob?.cancel()
             resumeRefreshJob = lifecycleScope.launch(Dispatchers.IO) {
                 runCatching { repository.refreshHomeFromHost() }

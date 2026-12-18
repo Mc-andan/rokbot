@@ -4062,46 +4062,18 @@ private struct BotModelPickerSheet: View {
 
                 if !groups.isEmpty {
                     ForEach(groups) { group in
-                        Section(group.providerName) {
-                            ForEach(group.profiles) { prof in
-                                Button {
-                                    Task {
-                                        isSwitching = true
-                                        defer { isSwitching = false }
-                                        let nextEffort = (vm.modelProfileId == prof.id) ? effective.route?.effort : "default"
-                                        if let result = try? await vm.setBotModelRoute(profileId: prof.id, effort: nextEffort),
-                                           !result.isNextTurn {
-                                            dismiss()
-                                        }
-                                    }
-                                } label: {
-                                    HStack {
-                                        VStack(alignment: .leading, spacing: 3) {
-                                            HStack(spacing: 6) {
-                                                Text(prof.name)
-                                                if prof.authType == "oauth" || prof.authType == "api-key" {
-                                                    Text(prof.authBadgeLabel)
-                                                        .font(.caption2.weight(.bold))
-                                                        .padding(.horizontal, 6)
-                                                        .padding(.vertical, 2)
-                                                        .background((prof.authType == "oauth" ? Color.green : Color.blue).opacity(0.14))
-                                                        .foregroundStyle(prof.authType == "oauth" ? Color.green : Color.blue)
-                                                        .clipShape(Capsule())
-                                                }
-                                            }
-                                            Text(prof.model)
-                                                .font(.caption)
-                                                .foregroundStyle(.secondary)
-                                        }
-                                        Spacer()
-                                        if vm.modelProfileId == prof.id {
-                                            Image(systemName: "checkmark")
-                                        }
-                                    }
+                        BotModelProviderSection(
+                            group: group,
+                            selectedProfileId: vm.modelProfileId,
+                            activeEffort: effective.route?.effort,
+                            isSwitching: $isSwitching,
+                            onSelect: { profId, effort in
+                                if let result = try? await vm.setBotModelRoute(profileId: profId, effort: effort),
+                                   !result.isNextTurn {
+                                    dismiss()
                                 }
-                                .disabled(isSwitching)
                             }
-                        }
+                        )
                     }
                 } else {
                     ForEach(vm.availableProfiles, id: \.id) { prof in
@@ -4113,7 +4085,12 @@ private struct BotModelPickerSheet: View {
                                 dismiss()
                             }
                         } label: {
-                            HStack {
+                            HStack(spacing: 10) {
+                                BrandLogoTile(
+                                    id: resolveModelBrandKey(name: prof.name),
+                                    name: prof.name,
+                                    size: 26
+                                )
                                 Text(prof.name)
                                 Spacer()
                                 if vm.modelProfileId == prof.id {
@@ -4132,6 +4109,87 @@ private struct BotModelPickerSheet: View {
                 ToolbarItem(placement: .cancellationAction) { Button(L10n.t("关闭", "Close")) { dismiss() } }
             }
         }
+    }
+}
+
+private struct BotModelProviderSection: View {
+    let group: ModelProfileGroup
+    let selectedProfileId: String?
+    let activeEffort: String?
+    @Binding var isSwitching: Bool
+    let onSelect: (String, String?) async -> Void
+
+    var body: some View {
+        Section {
+            ForEach(group.profiles) { prof in
+                BotModelProfileRowButton(
+                    profile: prof,
+                    providerName: group.providerName,
+                    isSelected: selectedProfileId == prof.id,
+                    nextEffort: (selectedProfileId == prof.id) ? activeEffort : "default",
+                    isSwitching: $isSwitching,
+                    onSelect: onSelect
+                )
+            }
+        } header: {
+            HStack(spacing: 6) {
+                BrandLogoTile(
+                    id: resolveModelBrandKey(name: group.providerName, extra: group.profiles.first?.model ?? ""),
+                    name: group.providerName,
+                    size: 18
+                )
+                Text(group.providerName)
+            }
+        }
+    }
+}
+
+private struct BotModelProfileRowButton: View {
+    let profile: ModelSummaryProfile
+    let providerName: String
+    let isSelected: Bool
+    let nextEffort: String?
+    @Binding var isSwitching: Bool
+    let onSelect: (String, String?) async -> Void
+
+    var body: some View {
+        Button {
+            Task {
+                isSwitching = true
+                defer { isSwitching = false }
+                await onSelect(profile.id, nextEffort)
+            }
+        } label: {
+            HStack(spacing: 10) {
+                BrandLogoTile(
+                    id: resolveModelBrandKey(name: providerName, extra: profile.model),
+                    name: providerName,
+                    size: 26
+                )
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 6) {
+                        Text(profile.name)
+                        if profile.authType == "oauth" || profile.authType == "api-key" {
+                            Text(profile.authBadgeLabel)
+                                .font(.caption2.weight(.bold))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background((profile.authType == "oauth" ? Color.green : Color.blue).opacity(0.14))
+                                .foregroundStyle(profile.authType == "oauth" ? Color.green : Color.blue)
+                                .clipShape(Capsule())
+                        }
+                    }
+                    Text(profile.model)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                if isSelected {
+                    Image(systemName: "checkmark")
+                }
+            }
+        }
+        .disabled(isSwitching)
     }
 }
 

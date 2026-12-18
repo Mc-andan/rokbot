@@ -4,6 +4,7 @@ import type { TolerantTranscriptEntry } from '@rokbot/protocol';
 import type { EventBus } from '../events/bus.js';
 import type { BoxManager } from '../box/client.js';
 import type { ConnectorsManager } from '../connectors/manager.js';
+import type { PushDispatcher } from '../notifications/push.js';
 import { mimeForFilename } from '../server/attachments.js';
 import type { AgentRecord, HostDatabase } from '../storage/db.js';
 import { isRichDocumentExtension } from '../util/doc-extract.js';
@@ -280,6 +281,7 @@ export class AgentKernel {
     cuaRelay?: CuaRelay,
     private readonly attachments?: AttachmentReader,
     private readonly webhookFetchImpl?: FetchLike,
+    private readonly push?: PushDispatcher,
   ) {
     this.prompts = new PromptAssembler(db);
     this.compactor = new AutoCompactionController(db, bus);
@@ -933,6 +935,18 @@ export class AgentKernel {
           createdAt,
           deepLink,
         });
+
+        void this.push
+          ?.dispatchToUserDevices(finalRec.ownerUserId, {
+            title: finalRec.name,
+            body: replyPreview,
+            agentId,
+            deepLink,
+            notificationId: notifId,
+            type: 'reply',
+            priority: 'normal',
+          })
+          .catch(() => {});
       }
     }
 
@@ -2002,6 +2016,51 @@ export class AgentKernel {
             { action: 'created', itemId: aprAct.id, agentId: convId },
             { ownerUserId: conversation.ownerUserId, agentId: convId },
           );
+          const aprNotifId = uuid();
+          const aprCreatedAt = new Date(now).toISOString();
+          const aprTitle = String(tc.arguments.title ?? `${conversation.name}: Approval needed`);
+          const aprBody = review.reason ?? String(tc.arguments.reason ?? tc.name);
+          const aprDeepLink = `rokbot-local://agent/${convId}`;
+          const hostNotifSettingsAppr = this.db.getHostSettings(conversation.ownerUserId) as {
+            notifications?: { isEnabled?: boolean };
+          };
+          if (hostNotifSettingsAppr?.notifications?.isEnabled !== false && conversation.notifyOnUpdatesEnabled) {
+            this.db.db
+              .prepare(
+                `INSERT INTO notifications (id, user_id, agent_id, type, title, body, deep_link, created_at_iso, created_at_ms)
+                 VALUES (?, ?, ?, 'attention', ?, ?, ?, ?, ?)`,
+              )
+              .run(
+                aprNotifId,
+                conversation.ownerUserId,
+                convId,
+                aprTitle,
+                aprBody,
+                aprDeepLink,
+                aprCreatedAt,
+                now,
+              );
+            this.bus.publishNotification(conversation.ownerUserId, {
+              id: aprNotifId,
+              type: 'attention',
+              agentId: convId,
+              title: aprTitle,
+              body: aprBody,
+              createdAt: aprCreatedAt,
+              deepLink: aprDeepLink,
+            });
+            void this.push
+              ?.dispatchToUserDevices(conversation.ownerUserId, {
+                title: aprTitle,
+                body: aprBody,
+                agentId: convId,
+                deepLink: aprDeepLink,
+                notificationId: aprNotifId,
+                type: 'attention',
+                priority: 'high',
+              })
+              .catch(() => {});
+          }
           pauseForCard = true;
           continue;
         }

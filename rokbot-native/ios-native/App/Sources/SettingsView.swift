@@ -2940,6 +2940,54 @@ private struct NotificationSoundsView: View {
                         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                 }
 
+                // System notification permission status & action
+                RokBotCardGroup {
+                    let authStatus = LocalNotificationManager.shared.authorizationStatus
+                    HStack(spacing: 12) {
+                        Image(systemName: authStatus == .authorized || authStatus == .provisional ? "bell.badge.fill" : "bell.slash")
+                            .font(.system(size: 16))
+                            .foregroundStyle(authStatus == .authorized || authStatus == .provisional ? p.success : p.warning)
+                            .frame(width: 24)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(L10n.t("系统通知权限", "System Notification Permission"))
+                                .font(.system(size: RokBotType.navRowSize))
+                                .foregroundStyle(p.textPrimary)
+                            Text(
+                                authStatus == .authorized || authStatus == .provisional
+                                    ? L10n.t("已授权接收横幅、声音与离线推送", "Authorized for banners, sound & push alerts")
+                                    : L10n.t("未开启系统通知，将无法弹出离线/后台消息提醒", "Disabled in iOS Settings; tap to enable push alerts")
+                            )
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(p.textSecondary)
+                        }
+                        Spacer()
+                        Button(
+                            authStatus == .authorized || authStatus == .provisional
+                                ? L10n.t("已开启", "Enabled")
+                                : (authStatus == .denied ? L10n.t("去设置", "Settings") : L10n.t("开启权限", "Enable"))
+                        ) {
+                            RokBotHaptics.tick()
+                            if authStatus == .denied {
+                                LocalNotificationManager.shared.openSystemNotificationSettings()
+                            } else {
+                                Task { await LocalNotificationManager.shared.requestAuthorizationIfNeeded() }
+                            }
+                        }
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(authStatus == .authorized || authStatus == .provisional ? p.success : p.accentText)
+                        .padding(.horizontal, 10)
+                        .frame(height: 28)
+                        .background(authStatus == .authorized || authStatus == .provisional ? p.success.opacity(0.14) : p.accent)
+                        .clipShape(Capsule())
+                        .buttonStyle(.plain)
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 12)
+                }
+                .task {
+                    await LocalNotificationManager.shared.refreshStatus()
+                }
+
                 // Play Notification Sound Master Toggle
                 RokBotCardGroup {
                     HStack(spacing: 12) {
@@ -3125,7 +3173,16 @@ private struct NotificationSoundsView: View {
         testPushStatus = nil
         defer { isSendingTestPush = false }
         do {
-            _ = try await session.http.sendTestPush()
+            let res = try await session.http.sendTestPush()
+            let notifId = res["notificationId"]?.string ?? "test-\(Int(Date().timeIntervalSince1970))"
+            await LocalNotificationManager.shared.requestAuthorizationIfNeeded()
+            LocalNotificationManager.shared.deliverLocal(
+                id: notifId,
+                title: "Test Notification",
+                body: L10n.t("来自 RokBot Host 的推送测试提醒", "Push delivery check from RokBot Host"),
+                agentId: session.home.agents.first?.id ?? "main",
+                type: "test"
+            )
             RokBotHaptics.confirm()
             testPushStatus = (true, L10n.t("已发送 ✓", "Sent ✓"))
             session.showToast(L10n.t("测试通知已发送", "Test notification sent"))
@@ -3308,8 +3365,8 @@ private struct ModelsSettingsView: View {
                                     .font(.system(size: 16))
                                     .foregroundStyle(p.blueAccent)
                                 Text(L10n.t(
-                                    "Host 默认路由仅管理员可更改，但你可以在任意聊天中随时切换当前助手的模型。",
-                                    "Host default route is managed by admins. You can still switch any bot's model directly from its chat."
+                                    "Host 默认路由仅管理员可更改，但你仍可在 Bot 详情设置中随时切换当前助手的模型。",
+                                    "Host default route is managed by admins. You can still switch any bot's model inside Bot Settings."
                                 ))
                                 .font(.system(size: 13))
                                 .foregroundStyle(p.textSecondary)
@@ -3327,14 +3384,14 @@ private struct ModelsSettingsView: View {
                         VStack(alignment: .leading, spacing: 12) {
                             if let activeProfile {
                                 HStack(alignment: .top, spacing: 10) {
-                                    Circle()
-                                        .fill(p.blueAccent.opacity(0.14))
-                                        .frame(width: 36, height: 36)
-                                        .overlay(
-                                            Image(systemName: "cpu.fill")
-                                                .font(.system(size: 15, weight: .semibold))
-                                                .foregroundStyle(p.blueAccent)
-                                        )
+                                    BrandLogoTile(
+                                        id: resolveModelBrandKey(
+                                            name: activeProfile.providerName.isEmpty ? activeProfile.name : activeProfile.providerName,
+                                            extra: activeProfile.model
+                                        ),
+                                        name: activeProfile.providerName.isEmpty ? activeProfile.name : activeProfile.providerName,
+                                        size: 38
+                                    )
 
                                     VStack(alignment: .leading, spacing: 3) {
                                         HStack(spacing: 6) {
@@ -3544,11 +3601,21 @@ private struct ModelsSettingsView: View {
                         }
                     } else {
                         ForEach(groups) { group in
-                            Text(group.providerName)
-                                .font(.system(size: 12.5, weight: .semibold))
-                                .foregroundStyle(p.textMuted)
-                                .padding(.horizontal, 4)
-                                .padding(.top, 4)
+                            HStack(spacing: 8) {
+                                BrandLogoTile(
+                                    id: resolveModelBrandKey(
+                                        name: group.providerName,
+                                        extra: group.profiles.first?.model ?? ""
+                                    ),
+                                    name: group.providerName,
+                                    size: 22
+                                )
+                                Text(group.providerName)
+                                    .font(.system(size: 12.5, weight: .semibold))
+                                    .foregroundStyle(p.textMuted)
+                            }
+                            .padding(.horizontal, 4)
+                            .padding(.top, 4)
 
                             RokBotCardGroup {
                                 ForEach(Array(group.profiles.enumerated()), id: \.element.id) { idx, prof in

@@ -29,6 +29,7 @@ import {
 import { Modal } from '@/components/common/Modal';
 import { RokBotSwitch } from '@/components/common/RokBotSwitch';
 import { SegmentedTabs } from '@/components/common/SegmentedTabs';
+import { ConnectorIconTile } from '@/components/workspace/ConnectorIconTile';
 import { PluginSlotRenderer } from './PluginSlotRenderer';
 
 const PLUGIN_CATEGORIES: Array<{ id: string; zh: string; en: string }> = [
@@ -490,12 +491,15 @@ export const PluginMarketplacePanel: React.FC = () => {
               <div className="divide-y divide-[var(--rok-border-subtle)]">
                 {oauthAccounts.map((acc) => (
                   <div key={acc.id} className="py-2 flex items-center justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="text-[13px] font-semibold truncate">
-                        {acc.label || acc.email || acc.connectorId}
-                      </div>
-                      <div className="text-[11px] text-[var(--rok-text-muted)]">
-                        {acc.connectorId} · {acc.status}
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <ConnectorIconTile id={acc.connectorId} name={acc.label || acc.connectorId} size="sm" />
+                      <div className="min-w-0">
+                        <div className="text-[13px] font-semibold truncate">
+                          {acc.label || acc.email || acc.connectorId}
+                        </div>
+                        <div className="text-[11px] text-[var(--rok-text-muted)]">
+                          {acc.connectorId} · {acc.status}
+                        </div>
                       </div>
                     </div>
                     <button
@@ -516,9 +520,12 @@ export const PluginMarketplacePanel: React.FC = () => {
                 ))}
                 {oauthConnectors.map((conn) => (
                   <div key={conn.id} className="py-2 flex items-center justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="text-[13px] font-semibold truncate">{conn.name}</div>
-                      <div className="text-[11px] text-[var(--rok-text-muted)]">{conn.status}</div>
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <ConnectorIconTile id={conn.id} name={conn.name} size="sm" />
+                      <div className="min-w-0">
+                        <div className="text-[13px] font-semibold truncate">{conn.name}</div>
+                        <div className="text-[11px] text-[var(--rok-text-muted)]">{conn.status}</div>
+                      </div>
                     </div>
                     <button
                       type="button"
@@ -557,12 +564,15 @@ export const PluginMarketplacePanel: React.FC = () => {
               <div className="divide-y divide-[var(--rok-border-subtle)]">
                 {installedCatalogPlugins.map((rec) => (
                   <div key={rec.id} className="py-2 flex items-center justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="text-[13px] font-semibold truncate">
-                        {labelOf(rec.nameI18n ?? rec.name, lang)}
-                      </div>
-                      <div className="text-[11px] text-[var(--rok-text-muted)] truncate">
-                        v{rec.version} · {rec.category}
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <ConnectorIconTile id={rec.id} name={labelOf(rec.nameI18n ?? rec.name, lang)} category={rec.category} size="sm" />
+                      <div className="min-w-0">
+                        <div className="text-[13px] font-semibold truncate">
+                          {labelOf(rec.nameI18n ?? rec.name, lang)}
+                        </div>
+                        <div className="text-[11px] text-[var(--rok-text-muted)] truncate">
+                          v{rec.version} · {rec.category}
+                        </div>
                       </div>
                     </div>
                     <div className="flex items-center gap-1.5 shrink-0">
@@ -610,12 +620,15 @@ export const PluginMarketplacePanel: React.FC = () => {
               <div className="divide-y divide-[var(--rok-border-subtle)]">
                 {customOnly.map((rec) => (
                   <div key={rec.id} className="py-2 flex items-center justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="text-[13px] font-semibold truncate">
-                        {labelOf(rec.nameI18n ?? rec.name, lang)}
-                      </div>
-                      <div className="text-[11px] text-[var(--rok-text-muted)] truncate">
-                        {labelOf(rec.descriptionI18n ?? rec.description, lang)}
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <ConnectorIconTile id={rec.id} name={labelOf(rec.nameI18n ?? rec.name, lang)} category={rec.category} size="sm" />
+                      <div className="min-w-0">
+                        <div className="text-[13px] font-semibold truncate">
+                          {labelOf(rec.nameI18n ?? rec.name, lang)}
+                        </div>
+                        <div className="text-[11px] text-[var(--rok-text-muted)] truncate">
+                          {labelOf(rec.descriptionI18n ?? rec.description, lang)}
+                        </div>
                       </div>
                     </div>
                     <div className="flex items-center gap-1.5 shrink-0">
@@ -662,10 +675,13 @@ export const PluginMarketplacePanel: React.FC = () => {
               <div className="divide-y divide-[var(--rok-border-subtle)]">
                 {mcpConnectors.map((conn) => (
                   <div key={conn.id} className="py-2 flex items-center justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="text-[13px] font-semibold truncate">{conn.name}</div>
-                      <div className="text-[11px] text-[var(--rok-text-muted)]">
-                        {conn.kind} · {conn.status}
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <ConnectorIconTile id={conn.catalogId || conn.id} name={conn.name} size="sm" />
+                      <div className="min-w-0">
+                        <div className="text-[13px] font-semibold truncate">{conn.name}</div>
+                        <div className="text-[11px] text-[var(--rok-text-muted)]">
+                          {conn.kind} · {conn.status}
+                        </div>
                       </div>
                     </div>
                     <span
@@ -725,17 +741,20 @@ export const PluginMarketplacePanel: React.FC = () => {
                 data-testid={`plugin-card-${rec.id}`}
                 className="py-2.5 flex items-center justify-between gap-3"
               >
-                <div className="min-w-0">
-                  <div className="flex items-center gap-1.5">
-                    <span className="text-[13.5px] font-semibold truncate">
-                      {labelOf(rec.nameI18n ?? rec.name, lang)}
-                    </span>
-                    <span className="text-[10.5px] px-1.5 py-0.5 rounded-full bg-[var(--rok-blue-accent)]/12 text-[var(--rok-blue-accent)] font-semibold">
-                      {bi('自定义', 'Custom', lang)}
-                    </span>
-                  </div>
-                  <div className="text-[12px] text-[var(--rok-text-muted)] truncate mt-0.5">
-                    {labelOf(rec.descriptionI18n ?? rec.description, lang)}
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <ConnectorIconTile id={rec.id} name={labelOf(rec.nameI18n ?? rec.name, lang)} category={rec.category} size="sm" />
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-[13.5px] font-semibold truncate">
+                        {labelOf(rec.nameI18n ?? rec.name, lang)}
+                      </span>
+                      <span className="text-[10.5px] px-1.5 py-0.5 rounded-full bg-[var(--rok-blue-accent)]/12 text-[var(--rok-blue-accent)] font-semibold">
+                        {bi('自定义', 'Custom', lang)}
+                      </span>
+                    </div>
+                    <div className="text-[12px] text-[var(--rok-text-muted)] truncate mt-0.5">
+                      {labelOf(rec.descriptionI18n ?? rec.description, lang)}
+                    </div>
                   </div>
                 </div>
                 <div className="flex items-center gap-2 shrink-0">
@@ -820,9 +839,7 @@ export const PluginMarketplacePanel: React.FC = () => {
                 <div className="space-y-1.5 min-w-0">
                   <div className="flex items-start justify-between gap-2">
                     <div className="flex items-center gap-2 min-w-0">
-                      <span className="w-7 h-7 rounded-[8px] bg-[var(--rok-bg-surface-2)] text-[var(--rok-blue-accent)] flex items-center justify-center shrink-0">
-                        <Blocks className="w-3.5 h-3.5" />
-                      </span>
+                      <ConnectorIconTile id={item.id} name={title} category={item.category} size="sm" />
                       <div className="min-w-0">
                         <div className="flex items-center gap-1 flex-wrap">
                           <span className="text-[13px] font-semibold text-[var(--rok-text-primary)] truncate max-w-[140px]">

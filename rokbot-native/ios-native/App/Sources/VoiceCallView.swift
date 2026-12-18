@@ -1734,91 +1734,47 @@ struct VoiceCallReceiptCard: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.botTint) private var botTint
 
-    private var previewLine: String {
-        if let s = receipt.summary?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !s.isEmpty,
-           !s.lowercased().hasPrefix("voice call (") {
-            return s
-        }
-        return receipt.turns.first(where: { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })?.text ?? ""
-    }
-
     var body: some View {
         let p = RokBotPalette.forScheme(scheme)
         let accent = botTint.enabled ? botTint.strong : p.blueAccent
+        let durationLabel = formatVoiceCallDuration(receipt.durationMs)
 
-        Button {
-            RokBotHaptics.lightClick()
-            onOpenSheet()
-        } label: {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 10) {
-                    ZStack {
-                        Circle()
-                            .fill(accent.opacity(0.14))
-                            .frame(width: 30, height: 30)
-                        Image(systemName: "waveform")
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(accent)
-                    }
-
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(L10n.t("语音通话", "Voice call"))
-                            .font(.system(size: 14.5, weight: .semibold))
-                            .foregroundStyle(p.textPrimary)
-                            .lineLimit(1)
-                        Text(formatVoiceCallDuration(receipt.durationMs))
-                            .font(.system(size: 12))
-                            .monospacedDigit()
-                            .foregroundStyle(p.textSecondary)
-                            .lineLimit(1)
-                    }
-
-                    Spacer(minLength: 4)
-
-                    if !receipt.turns.isEmpty {
-                        Text(L10n.t("\(receipt.turns.count) 条对话", "\(receipt.turns.count) turns"))
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(p.textSecondary)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
-                            .background(p.bgSurface2)
-                            .clipShape(Capsule())
-                    }
-
-                    Image(systemName: "chevron.right")
+        HStack {
+            Spacer(minLength: 0)
+            Button {
+                RokBotHaptics.lightClick()
+                onOpenSheet()
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "waveform")
                         .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(p.textMuted)
-                }
-
-                if !previewLine.isEmpty {
-                    Text(previewLine)
-                        .font(.system(size: 13))
+                        .foregroundStyle(accent)
+                    Text("\(L10n.t("语音通话", "Voice chat")) · \(durationLabel)")
+                        .font(.system(size: 12.5, weight: .medium))
+                        .monospacedDigit()
                         .foregroundStyle(p.textSecondary)
-                        .lineLimit(2)
-                        .multilineTextAlignment(.leading)
+                        .lineLimit(1)
                 }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(p.bgCard)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .stroke(p.border, lineWidth: RokBotSize.border)
+                )
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 11)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(p.bgCard)
-            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .stroke(p.border, lineWidth: RokBotSize.border)
-            )
-            .shadow(color: p.isDark ? .clear : p.shadowAmbient, radius: 3, y: 1)
+            .buttonStyle(VoiceCallReceiptPressStyle())
+            Spacer(minLength: 0)
         }
-        .buttonStyle(VoiceCallReceiptPressStyle())
     }
 }
 
 private struct VoiceCallReceiptPressStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .scaleEffect(configuration.isPressed ? 0.985 : 1.0)
-            .opacity(configuration.isPressed ? 0.72 : 1.0)
+            .scaleEffect(configuration.isPressed ? 0.97 : 1.0)
+            .opacity(configuration.isPressed ? 0.68 : 1.0)
             .animation(RokBotMotion.tactile, value: configuration.isPressed)
     }
 }

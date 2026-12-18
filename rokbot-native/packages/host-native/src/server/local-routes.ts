@@ -38,6 +38,7 @@ import { compileCanvasTsx } from './canvas-compiler.js';
 import { generateMediaImage, getVoiceOptions, transcribeAudio } from './external-services.js';
 import { handleFederationLocalRoutes } from './federation.js';
 import type { LinkPreviewService } from './link-preview.js';
+import type { PushDispatcher } from '../notifications/push.js';
 import { handleLocalExecRoutes, type LocalExecBridge } from './local-exec.js';
 import { executeMigrationImport, parseMigrationPayload, type ParsedMigrationPackage } from './migrate.js';
 import { handleShareRoutes } from './sharing.js';
@@ -72,6 +73,7 @@ export interface LocalDeps {
   modelOAuth?: ModelOAuthManager;
   linkPreview: LinkPreviewService;
   rpc: RpcRouter;
+  push?: PushDispatcher;
   fetchImpl?: FetchLike;
 }
 
@@ -2170,12 +2172,16 @@ export async function handleLocalRoute(
       )
       .run(notificationId, auth.user.id, agentId, 'test', notif.title, notif.body, notif.deepLink, createdAt, Date.now());
     deps.bus.publishNotification(auth.user.id, notif);
+    const pushResults = suppressed || !deps.push
+      ? []
+      : await deps.push.dispatchToUserDevices(auth.user.id, notif);
     sendJson(res, 200, {
       ok: true,
       delivered: !suppressed,
       suppressed,
       ...(suppressed ? { reason: 'foreground' } : {}),
       provider: String(auth.device?.pushConfig?.provider ?? 'sse'),
+      ...(pushResults.length > 0 ? { pushResults } : {}),
       notificationId,
     });
     return true;

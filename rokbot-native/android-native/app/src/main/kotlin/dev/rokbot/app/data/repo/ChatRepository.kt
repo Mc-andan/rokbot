@@ -2699,6 +2699,24 @@ class ChatRepository(
                         unreadNotificationCount = if (shouldCount) st.unreadNotificationCount + 1 else st.unreadNotificationCount
                     )
                 }
+                if (shouldDeliverFallbackNotification(
+                        type = notif.type,
+                        agentId = notif.agentId,
+                        isForeground = AppContextHolder.isForeground(),
+                        viewingAgentId = AppContextHolder.getViewingAgentId()
+                    )
+                ) {
+                    val devId = Storage.getDeviceId(context).orEmpty().ifBlank { "default" }
+                    val payload = org.json.JSONObject().apply {
+                        put("id", notif.id.ifBlank { "sse-${System.currentTimeMillis()}" })
+                        put("type", notif.type)
+                        put("agentId", notif.agentId)
+                        put("title", notif.title)
+                        put("body", notif.body)
+                        put("deepLink", notif.deepLink ?: "rokbot-local://agent/${notif.agentId}")
+                    }
+                    runCatching { NotificationService.deliverIncoming(context, devId, payload, notif.id, false) }
+                }
             }
         }
     }
@@ -2993,6 +3011,20 @@ class ChatRepository(
         db.transcriptCacheDao().deleteTranscript(key)
         db.outboxDao().deleteForAgent(currentHostId, agentId)
         scheduleHomeSnapshotSave()
+    }
+
+    companion object {
+        internal fun shouldDeliverFallbackNotification(
+            type: String,
+            agentId: String,
+            isForeground: Boolean,
+            viewingAgentId: String?
+        ): Boolean {
+            if (type.equals("test", ignoreCase = true)) return true
+            if (!isForeground) return true
+            val cur = viewingAgentId?.trim().orEmpty()
+            return cur.isEmpty() || cur != agentId
+        }
     }
 }
 

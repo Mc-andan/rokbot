@@ -73,7 +73,9 @@ import dev.rokbot.app.ui.chat.formatAuthBadgeLabel
 import dev.rokbot.app.ui.chat.formatEffortLabel
 import dev.rokbot.app.ui.chat.isOAuthTokenExpired
 import dev.rokbot.app.ui.components.*
+import dev.rokbot.app.ui.connectors.ConnectorBrandTile
 import dev.rokbot.app.ui.connectors.ConnectorsScreen
+import dev.rokbot.app.ui.connectors.resolveModelBrandKey
 import dev.rokbot.app.ui.theme.LocalIsChinese
 import dev.rokbot.app.ui.theme.RokBotPalette
 import dev.rokbot.app.ui.theme.tr
@@ -2278,23 +2280,6 @@ fun ConnectorsSubpage(
     )
 }
 
-private fun resolveProviderBrand(name: String, baseUrl: String = ""): Pair<Color, String> {
-    val hay = "$name $baseUrl".lowercase()
-    return when {
-        "openai" in hay || "gpt" in hay -> Color(0xFF10A37F) to "OA"
-        "anthropic" in hay || "claude" in hay -> Color(0xFFD97757) to "CL"
-        "deepseek" in hay || "ds" in hay -> Color(0xFF4D6BFE) to "DS"
-        "gemini" in hay || "google" in hay -> Color(0xFF2563EB) to "GM"
-        "groq" in hay -> Color(0xFFF55036) to "GQ"
-        "openrouter" in hay -> Color(0xFF6366F1) to "OR"
-        "silicon" in hay -> Color(0xFF7C3AED) to "SF"
-        "ollama" in hay || "11434" in hay -> Color(0xFF18181B) to "OL"
-        "lm studio" in hay || "1234" in hay -> Color(0xFF0284C7) to "LM"
-        "demo" in hay -> Color(0xFF0EA5E9) to "DM"
-        else -> Color(0xFF3F3F46) to (name.trim().take(2).uppercase().ifEmpty { "AI" })
-    }
-}
-
 private data class ScenarioMeta(val key: String, val zh: String, val en: String)
 
 private val MODEL_SCENARIO_LIST = listOf(
@@ -2546,8 +2531,8 @@ fun ModelSettingsSubpage(
                         Icon(Icons.Rounded.Info, contentDescription = null, tint = colors.blueAccent, modifier = Modifier.size(18.dp))
                         Text(
                             text = tr(
-                                "当前账号可查看 Host 默认模型与可用模型档案；修改默认路由需管理员权限，你仍可在任意对话中按 Bot 切换模型。",
-                                "You can view the Host default model and available profiles. Changing the default route requires admin access; you can still switch models per bot inside any chat."
+                                "当前账号可查看 Host 默认模型与可用模型档案；修改默认路由需管理员权限，你仍可在 Bot 详情设置中为单个 Bot 切换模型。",
+                                "You can view the Host default model and available profiles. Changing the default route requires admin access; you can still switch models per bot inside Bot Settings."
                             ),
                             color = colors.textSecondary,
                             fontSize = 12.5.sp,
@@ -2558,9 +2543,10 @@ fun ModelSettingsSubpage(
             }
 
             // 1. Hero Active Model Card
-            val (heroColor, heroGlyph) = resolveProviderBrand(
-                defaultProvider?.name ?: defaultProfile?.providerName ?: defaultProfile?.name ?: "AI",
-                defaultProvider?.baseUrl.orEmpty()
+            val heroBrandId = resolveModelBrandKey(
+                name = defaultProvider?.name ?: defaultProfile?.providerName ?: defaultProfile?.name ?: "AI",
+                baseUrl = defaultProvider?.baseUrl.orEmpty(),
+                extra = defaultProfile?.model.orEmpty()
             )
             InsetGroup {
                 Column(
@@ -2573,15 +2559,11 @@ fun ModelSettingsSubpage(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = heroColor,
-                            modifier = Modifier.size(42.dp)
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Text(heroGlyph, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                            }
-                        }
+                        ConnectorBrandTile(
+                            id = heroBrandId,
+                            name = defaultProvider?.name ?: defaultProfile?.name ?: "AI",
+                            size = 42.dp
+                        )
                         Spacer(Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Row(
@@ -2792,7 +2774,7 @@ fun ModelSettingsSubpage(
 
                 SectionLabel(tr("可用模型 (${summaryProfiles.size})", "Available Models (${summaryProfiles.size})"))
                 groupedByProvider.forEach { (prov, pName, items) ->
-                    val (pColor, pGlyph) = resolveProviderBrand(pName, prov?.baseUrl.orEmpty())
+                    val provBrandId = resolveModelBrandKey(pName, prov?.baseUrl.orEmpty())
                     val sampleItem = items.firstOrNull()
                     val groupAuthType = sampleItem?.authType ?: prov?.authType ?: "api-key"
                     InsetGroup {
@@ -2803,11 +2785,11 @@ fun ModelSettingsSubpage(
                                 .padding(horizontal = 14.dp, vertical = 9.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Surface(shape = RoundedCornerShape(7.dp), color = pColor, modifier = Modifier.size(22.dp)) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Text(pGlyph, color = Color.White, fontSize = 9.5.sp, fontWeight = FontWeight.Bold)
-                                }
-                            }
+                            ConnectorBrandTile(
+                                id = provBrandId,
+                                name = pName,
+                                size = 24.dp
+                            )
                             Spacer(Modifier.width(8.dp))
                             Text(pName, color = colors.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                             QuickAuthBadge(

@@ -267,6 +267,22 @@ public struct AgentSummary: Sendable, Hashable, Identifiable, Codable {
         }
     }
 
+    /// Raw single-line rich-text preview preserving inline markdown (`**bold**`, `` `code` ``, etc.)
+    /// with block markers & truncated trailing delimiters normalized cleanly.
+    public var rawPreviewText: String {
+        if let t = lastEntryText, !t.isEmpty {
+            let clean = t.normalizedRichPreviewMarkdown
+            return clean.isEmpty ? t.singleLine : clean
+        }
+        if lastEntryAttachmentCount > 0 {
+            let label = AttachmentKindLabel.label(for: lastEntryAttachmentKind)
+            return lastEntryAttachmentCount > 1 ? "\(label) ×\(lastEntryAttachmentCount)" : label
+        }
+        let raw = lastMessagePreview ?? ""
+        let clean = raw.normalizedRichPreviewMarkdown
+        return clean.isEmpty ? raw.singleLine : clean
+    }
+
     /// Plain text for a Home row preview (UX_SPEC §3.3).
     public var previewText: String {
         if let t = lastEntryText, !t.isEmpty {
@@ -321,6 +337,37 @@ extension String {
     public var singleLine: String {
         split(whereSeparator: { $0.isNewline }).joined(separator: " ")
             .trimmingCharacters(in: .whitespaces)
+    }
+
+    public var normalizedRichPreviewMarkdown: String {
+        if isEmpty { return "" }
+        var text = self
+        text = text.replacingOccurrences(of: #"```[^\n]*\n?|```"#, with: " ", options: .regularExpression)
+        text = text.replacingOccurrences(of: #"!\[([^\]]*)\]\([^)]*\)"#, with: "$1", options: .regularExpression)
+        text = text.replacingOccurrences(of: #"\[([^\]]+)\]\([^)]*\)"#, with: "$1", options: .regularExpression)
+        text = text.replacingOccurrences(of: #"(?m)^\s{0,3}(?:#{1,6}\s+|>\s?|[-*+]\s+|\d+[.)]\s+)"#, with: "", options: .regularExpression)
+        text = text.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+
+        func balance(_ input: String, marker: String) -> String {
+            var count = 0
+            var searchStart = input.startIndex
+            while let range = input.range(of: marker, range: searchStart..<input.endIndex) {
+                count += 1
+                searchStart = range.upperBound
+            }
+            guard count % 2 == 1 else { return input }
+            if input.hasSuffix(marker) {
+                return String(input.dropLast(marker.count)).trimmingCharacters(in: .whitespaces)
+            }
+            return input + marker
+        }
+
+        text = balance(text, marker: "`")
+        text = balance(text, marker: "**")
+        text = balance(text, marker: "__")
+        text = balance(text, marker: "~~")
+        return text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     public var strippedMarkdownPreview: String {

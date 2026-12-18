@@ -38,7 +38,7 @@ import {
 } from 'lucide-react';
 import type { AgentSummary, SidebarSection } from '@rokbot/protocol';
 import { getDesktopBridge, isMacDesktopFrameless } from '@/transport/desktop-bridge';
-import { bi, stripMarkdownForPreview } from '@/lib/i18n';
+import { bi, normalizeInlineRichPreview, parseInlineRichSegments } from '@/lib/i18n';
 import {
   buildOfficialBotSections,
   classifyAgentGroup,
@@ -114,6 +114,49 @@ const TypingDots: React.FC<{ testId?: string }> = ({ testId }) => (
   </span>
 );
 
+const RichPreviewText: React.FC<{ text: string }> = ({ text }) => {
+  const segments = React.useMemo(() => parseInlineRichSegments(text), [text]);
+  if (segments.length === 0) return <>{text}</>;
+  return (
+    <>
+      {segments.map((seg, idx) => {
+        if (seg.kind === 'bold') {
+          return (
+            <strong key={idx} className="font-semibold text-[var(--rok-text-primary)]">
+              {seg.text}
+            </strong>
+          );
+        }
+        if (seg.kind === 'italic') {
+          return (
+            <em key={idx} className="italic">
+              {seg.text}
+            </em>
+          );
+        }
+        if (seg.kind === 'code') {
+          return (
+            <code
+              key={idx}
+              className="px-1 py-[0.5px] rounded bg-[var(--rok-bg-surface-2)] font-mono text-[11px] text-[var(--rok-text-primary)]"
+            >
+              {seg.text}
+            </code>
+          );
+        }
+        if (seg.kind === 'strike') {
+          return (
+            <s key={idx} className="line-through opacity-75">
+              {seg.text}
+            </s>
+          );
+        }
+        return <React.Fragment key={idx}>{seg.text}</React.Fragment>;
+      })}
+    </>
+  );
+};
+
 function renderPreviewText(
   agent: AgentSummary,
   groupKey: RosterGroupKey,
@@ -161,7 +204,7 @@ function renderPreviewText(
     body = agent.lastMessagePreview || agent.title || bi('开始新对话', 'Start a conversation', lang);
   }
 
-  const cleanBody = stripMarkdownForPreview(body) || body;
+  const cleanBody = normalizeInlineRichPreview(body) || body;
   if (agent.isGroup && agent.lastMessageAuthorId) {
     const author = agentMap.get(agent.lastMessageAuthorId);
     if (author) {
@@ -950,7 +993,7 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
                 {preview.prefix}
               </span>
             )}
-            {preview.text}
+            <RichPreviewText text={preview.text} />
           </p>
         </div>
 

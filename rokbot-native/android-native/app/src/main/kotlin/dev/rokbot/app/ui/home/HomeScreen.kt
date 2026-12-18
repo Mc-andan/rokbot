@@ -88,11 +88,15 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.IntOffset
@@ -3264,14 +3268,18 @@ private fun HomeAgentRow(
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     if (draft != null && draft.text.isNotBlank()) {
-                        val draftClean = TranscriptNormalizer.stripMarkdownForPreview(draft.text)
                         val draftAnnotated = buildAnnotatedString {
                             withStyle(SpanStyle(color = colors.danger, fontWeight = FontWeight.Medium)) {
                                 append(if (isZh) "[草稿] " else "[Draft] ")
                             }
-                            withStyle(SpanStyle(color = colors.textSecondary)) {
-                                append(draftClean.ifBlank { draft.text.replace('\n', ' ') })
-                            }
+                            append(
+                                buildRichPreviewAnnotatedString(
+                                    raw = draft.text,
+                                    baseColor = colors.textSecondary,
+                                    strongColor = colors.textPrimary,
+                                    codeBg = colors.bgSurface2
+                                )
+                            )
                         }
                         Text(
                             text = draftAnnotated,
@@ -3301,10 +3309,19 @@ private fun HomeAgentRow(
                             )
                         }
                     } else {
-                        val preview = buildAgentPreview(agent, groupKey, allAgents, isZh)
+                        val rawPreview = buildAgentPreview(agent, groupKey, allAgents, isZh, preserveInlineMarkdown = true)
+                        val baseColor = if (groupKey == HomeGroupKey.PENDING) colors.warning else colors.textSecondary
+                        val richPreview = remember(rawPreview, baseColor, colors.textPrimary, colors.bgSurface2) {
+                            buildRichPreviewAnnotatedString(
+                                raw = rawPreview,
+                                baseColor = baseColor,
+                                strongColor = colors.textPrimary,
+                                codeBg = colors.bgSurface2
+                            )
+                        }
                         Text(
-                            text = preview,
-                            color = if (groupKey == HomeGroupKey.PENDING) colors.warning else colors.textSecondary,
+                            text = richPreview,
+                            color = baseColor,
                             fontSize = RokBotType.listPreviewSize,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -3335,12 +3352,49 @@ private fun HomeAgentRow(
     }
 }
 
+private fun buildRichPreviewAnnotatedString(
+    raw: String,
+    baseColor: Color,
+    strongColor: Color,
+    codeBg: Color
+): AnnotatedString {
+    val tokens = TranscriptNormalizer.parseInlineRichTokens(raw)
+    if (tokens.isEmpty()) return AnnotatedString(raw.replace('\n', ' '))
+    return buildAnnotatedString {
+        tokens.forEach { tok ->
+            when (tok.kind) {
+                TranscriptNormalizer.RichPreviewSpanKind.TEXT ->
+                    withStyle(SpanStyle(color = baseColor)) { append(tok.text) }
+                TranscriptNormalizer.RichPreviewSpanKind.BOLD ->
+                    withStyle(SpanStyle(color = strongColor, fontWeight = FontWeight.SemiBold)) { append(tok.text) }
+                TranscriptNormalizer.RichPreviewSpanKind.ITALIC ->
+                    withStyle(SpanStyle(color = baseColor, fontStyle = FontStyle.Italic)) { append(tok.text) }
+                TranscriptNormalizer.RichPreviewSpanKind.CODE ->
+                    withStyle(
+                        SpanStyle(
+                            color = strongColor,
+                            background = codeBg,
+                            fontFamily = FontFamily.Monospace
+                        )
+                    ) { append(tok.text) }
+                TranscriptNormalizer.RichPreviewSpanKind.STRIKE ->
+                    withStyle(SpanStyle(color = baseColor, textDecoration = TextDecoration.LineThrough)) { append(tok.text) }
+            }
+        }
+    }
+}
+
 private fun buildAgentPreview(
     agent: AgentSummary,
     groupKey: HomeGroupKey,
     allAgents: List<AgentSummary>,
-    isZh: Boolean
+    isZh: Boolean,
+    preserveInlineMarkdown: Boolean = false
 ): String {
+    fun formatSnippet(s: String): String =
+        if (preserveInlineMarkdown) TranscriptNormalizer.normalizeInlineRichPreview(s)
+        else TranscriptNormalizer.stripMarkdownForPreview(s)
+
     if (groupKey == HomeGroupKey.PENDING) {
         val kind = agent.pendingAction?.kind
         return when (kind) {
@@ -3366,7 +3420,7 @@ private fun buildAgentPreview(
     val le = agent.lastEntry
     if (le != null) {
         if (le.kind == "text" && !le.text.isNullOrBlank()) {
-            return memberPrefix + TranscriptNormalizer.stripMarkdownForPreview(le.text)
+            return memberPrefix + formatSnippet(le.text)
         }
         if (le.kind == "attachment") {
             val count = le.count ?: 1
@@ -3384,7 +3438,7 @@ private fun buildAgentPreview(
         ?: agent.title.takeIf { it.isNotBlank() }
         ?: agent.description.takeIf { it.isNotBlank() }
         ?: (if (isZh) "开始对话" else "Start a conversation")
-    return memberPrefix + TranscriptNormalizer.stripMarkdownForPreview(raw).ifBlank { raw.replace('\n', ' ') }
+    return memberPrefix + formatSnippet(raw).ifBlank { raw.replace('\n', ' ') }
 }
 
 @Composable

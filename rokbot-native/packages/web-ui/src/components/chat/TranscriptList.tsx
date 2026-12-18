@@ -266,11 +266,15 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
   }, []);
 
   const [scrollMode, setScrollMode] = useState<'pinned-bottom' | 'free'>('pinned-bottom');
+  const [scrolledFarFromBottom, setScrolledFarFromBottom] = useState(false);
   const [visibleRange, setVisibleRange] = useState<{ startIndex: number; endIndex: number } | null>(null);
   const scrollModeRef = useRef<'pinned-bottom' | 'free'>('pinned-bottom');
   const updateScrollMode = useCallback((next: 'pinned-bottom' | 'free') => {
     scrollModeRef.current = next;
     setScrollMode(next);
+    if (next === 'pinned-bottom') {
+      setScrolledFarFromBottom(false);
+    }
   }, []);
 
   const [unviewedArrivalIds, setUnviewedArrivalIds] = useState<string[]>([]);
@@ -875,6 +879,8 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
       }
 
       const recentUpIntent = now - lastUserUpIntentAtRef.current < 450 || pointerDownOnScrollbarRef.current;
+      const isFarFromBottom = distFromBottom >= 340;
+      setScrolledFarFromBottom((prev) => (prev === isFarFromBottom ? prev : isFarFromBottom));
 
       if (distFromBottom <= 20 && now - lastUserUpIntentAtRef.current > 180) {
         if (scrollModeRef.current !== 'pinned-bottom') {
@@ -1369,6 +1375,7 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
             if (unreadDividerIdx < 0) return;
             lastUserUpIntentAtRef.current = Date.now();
             forcePinUntilRef.current = 0;
+            setScrolledFarFromBottom(true);
             updateScrollMode('free');
             virtuosoRef.current?.scrollToIndex({
               index: unreadDividerIdx,
@@ -1388,8 +1395,8 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
         </button>
       )}
 
-      {/* Jump-to-latest / "N new messages" pill */}
-      {scrollMode === 'free' && renderItems.length > 0 && (
+      {/* Jump-to-latest / "N new messages" pill — only appears after scrolling a meaningful distance (>= 340px) or when new messages arrive offscreen */}
+      {scrollMode === 'free' && renderItems.length > 0 && (scrolledFarFromBottom || unviewedArrivalIds.length > 0) && (
         <button
           type="button"
           data-testid="chat-jump-to-bottom"

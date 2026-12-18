@@ -1876,8 +1876,7 @@ private struct AgentListRow: View {
                         HStack(spacing: 4) {
                             Text(L10n.t("[草稿]", "[Draft]"))
                                 .foregroundStyle(p.danger)
-                            Text(TranscriptNormaliser.stripMarkdownForPreview(draft.text.singleLine))
-                                .foregroundStyle(p.textSecondary)
+                            Text(richPreviewAttributedString(draft.text.normalizedRichPreviewMarkdown, palette: p, weight: .regular))
                         }
                         .font(.system(size: RokBotType.listPreviewSize))
                         .lineLimit(1)
@@ -1887,9 +1886,7 @@ private struct AgentListRow: View {
                             ActivityLabel(text: rowPreview)
                         }
                     } else {
-                        Text(rowPreview)
-                            .font(.system(size: RokBotType.listPreviewSize, weight: groupKey == .pending ? .medium : .regular))
-                            .foregroundStyle(groupKey == .pending ? p.warning : p.textSecondary)
+                        Text(richPreviewAttributedString(rowPreview, palette: p, weight: groupKey == .pending ? .medium : .regular))
                             .lineLimit(1)
                     }
 
@@ -1908,6 +1905,44 @@ private struct AgentListRow: View {
         .frame(minHeight: 80)
     }
 
+    private func richPreviewAttributedString(_ raw: String, palette p: RokBotPalette, weight: Font.Weight) -> AttributedString {
+        let baseFont = Font.system(size: RokBotType.listPreviewSize, weight: weight)
+        let baseColor = groupKey == .pending ? p.warning : p.textSecondary
+        let clean = raw.normalizedRichPreviewMarkdown
+        guard !clean.isEmpty else {
+            var plain = AttributedString(raw)
+            plain.font = baseFont
+            plain.foregroundColor = baseColor
+            return plain
+        }
+        if var attr = try? AttributedString(
+            markdown: clean,
+            options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+        ) {
+            attr.font = baseFont
+            attr.foregroundColor = baseColor
+            for run in attr.runs {
+                if let intent = run.inlinePresentationIntent {
+                    if intent.contains(.stronglyEmphasized) {
+                        attr[run.range].font = Font.system(size: RokBotType.listPreviewSize, weight: .semibold)
+                        attr[run.range].foregroundColor = p.textPrimary
+                    } else if intent.contains(.emphasized) {
+                        attr[run.range].font = Font.system(size: RokBotType.listPreviewSize, weight: weight).italic()
+                    } else if intent.contains(.code) {
+                        attr[run.range].font = .system(size: RokBotType.listPreviewSize - 1, design: .monospaced)
+                        attr[run.range].backgroundColor = p.bgSurface2
+                        attr[run.range].foregroundColor = p.textPrimary
+                    }
+                }
+            }
+            return attr
+        }
+        var fallback = AttributedString(clean)
+        fallback.font = baseFont
+        fallback.foregroundColor = baseColor
+        return fallback
+    }
+
     private var rowPreview: String {
         let baseRaw: String
         switch groupKey {
@@ -1917,23 +1952,25 @@ private struct AgentListRow: View {
                 : L10n.t("等待你的回复", "Waiting for your reply"))
         case .running:
             if let prog = agent.progressText, !prog.isEmpty {
-                baseRaw = prog
+                baseRaw = TranscriptNormaliser.stripMarkdownForPreview(prog)
             } else {
                 let raw = TranscriptNormaliser.stripMarkdownForPreview(agent.previewText)
                 baseRaw = raw.isEmpty ? L10n.t("正在处理…", "Working…") : "\(raw)…"
             }
         case .unread, .read:
-            let cleaned = TranscriptNormaliser.stripMarkdownForPreview(agent.previewText)
-            baseRaw = cleaned.isEmpty && agent.isGroup ? L10n.t("群聊", "Group Chat") : cleaned
+            let rich = agent.rawPreviewText
+            baseRaw = rich.isEmpty && agent.isGroup ? L10n.t("群聊", "Group Chat") : rich
         }
 
-        let base = TranscriptNormaliser.stripMarkdownForPreview(baseRaw)
+        let formatted = (groupKey == .running || groupKey == .pending)
+            ? TranscriptNormaliser.stripMarkdownForPreview(baseRaw)
+            : baseRaw.normalizedRichPreviewMarkdown
         if agent.isGroup, let authorId = agent.lastMessageAuthorId,
            let author = members.first(where: { $0.id == authorId }),
-           !base.isEmpty {
-            return "\(author.name): \(base)"
+           !formatted.isEmpty {
+            return "\(author.name): \(formatted)"
         }
-        return base
+        return formatted
     }
 }
 
@@ -2948,12 +2985,9 @@ private struct CreateBotSheet: View {
                         .padding(.vertical, 2)
                     }
 
-                    // Block 2.5: Persona Template chips + optional instructions field
+                    // Block 2.5: Optional custom instructions toggle (no persona suggestion chips near Name input)
                     VStack(alignment: .leading, spacing: 10) {
                         HStack {
-                            Text(L10n.t("角色模板", "Persona Templates"))
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(p.textMuted)
                             Spacer()
                             Button {
                                 RokBotHaptics.tick()
@@ -2963,54 +2997,12 @@ private struct CreateBotSheet: View {
                             } label: {
                                 Text(showInstructionsField
                                      ? L10n.t("收起指令", "Hide instructions")
-                                     : L10n.t("自定义指令", "Instructions"))
+                                     : L10n.t("自定义指令（可选）", "Instructions (optional)"))
                                     .font(.system(size: 11.5, weight: .semibold))
                                     .foregroundStyle(p.blueAccent)
                             }
                             .buttonStyle(.plain)
-                        }
-                        .padding(.horizontal, 2)
-
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 8) {
-                                ForEach(templates) { tpl in
-                                    let isSelected = selectedTemplate?.id == tpl.id
-                                    Button {
-                                        RokBotHaptics.tick()
-                                        withAnimation(.spring(response: 0.26, dampingFraction: 0.82)) {
-                                            if isSelected {
-                                                selectedTemplate = nil
-                                            } else {
-                                                selectedTemplate = tpl
-                                                if trimmedName.isEmpty {
-                                                    name = tpl.name
-                                                }
-                                                instructions = tpl.instructions
-                                                showInstructionsField = true
-                                            }
-                                        }
-                                    } label: {
-                                        HStack(spacing: 5) {
-                                            if !tpl.isBuiltIn {
-                                                Image(systemName: "bookmark.fill")
-                                                    .font(.system(size: 10))
-                                            }
-                                            Text(tpl.name)
-                                                .font(.system(size: 12.5, weight: isSelected ? .semibold : .medium))
-                                        }
-                                        .foregroundStyle(isSelected ? p.accentText : p.textPrimary)
-                                        .padding(.horizontal, 12)
-                                        .frame(height: 32)
-                                        .background(isSelected ? p.accent : p.bgSurface2)
-                                        .clipShape(Capsule())
-                                        .overlay(
-                                            Capsule().stroke(isSelected ? Color.clear : p.borderSubtle, lineWidth: 0.75)
-                                        )
-                                    }
-                                    .buttonStyle(.plain)
-                                }
-                            }
-                            .padding(.vertical, 2)
+                            Spacer()
                         }
 
                         if showInstructionsField {

@@ -89,6 +89,82 @@ export function getActiveLang(mode: LocaleMode): Lang {
   return resolveLanguage(mode);
 }
 
+export type InlineRichSegmentKind = 'text' | 'bold' | 'italic' | 'code' | 'strike';
+
+export interface InlineRichSegment {
+  kind: InlineRichSegmentKind;
+  text: string;
+}
+
+/**
+ * Normalizes block-level Markdown & truncated markers for single-line Bot list previews
+ * while preserving inline formatting (`**bold**`, `*italic*`, `` `code` ``, `~~strike~~`).
+ */
+export function normalizeInlineRichPreview(raw: string | null | undefined): string {
+  if (!raw) return '';
+  let text = raw
+    .replace(/```[\s\S]*?```/g, (block) => block.replace(/```[^\n]*\n?|```/g, ' '))
+    .replace(/```[^\n]*\n?/g, ' ')
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/(^|\n)\s{0,3}(?:#{1,6}\s+|>\s?|[-*+]\s+|\d+[.)]\s+)/g, '$1')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  // Handle server-truncated trailing markers so raw `**` never leaks into previews
+  const balanceToken = (input: string, marker: string) => {
+    const escaped = marker.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const count = (input.match(new RegExp(escaped, 'g')) || []).length;
+    if (count % 2 === 1) {
+      if (input.endsWith(marker)) {
+        return input.slice(0, -marker.length).trimEnd();
+      }
+      return `${input}${marker}`;
+    }
+    return input;
+  };
+  text = balanceToken(text, '`');
+  text = balanceToken(text, '**');
+  text = balanceToken(text, '__');
+  text = balanceToken(text, '~~');
+  return text.trim();
+}
+
+/** Parses normalized single-line Markdown into inline styled segments for Bot list previews. */
+export function parseInlineRichSegments(raw: string | null | undefined): InlineRichSegment[] {
+  const clean = normalizeInlineRichPreview(raw);
+  if (!clean) return [];
+  const out: InlineRichSegment[] = [];
+  const re = /(`[^`\n]+`|\*\*[^*\n]+?\*\*|__[^_\n]+?__|~~[^~\n]+?~~|\*[^*\n]+?\*)/g;
+  let last = 0;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(clean)) !== null) {
+    if (m.index > last) {
+      out.push({ kind: 'text', text: clean.slice(last, m.index) });
+    }
+    const token = m[0];
+    if (token.startsWith('`') && token.endsWith('`') && token.length >= 2) {
+      out.push({ kind: 'code', text: token.slice(1, -1) });
+    } else if (
+      (token.startsWith('**') && token.endsWith('**')) ||
+      (token.startsWith('__') && token.endsWith('__'))
+    ) {
+      out.push({ kind: 'bold', text: token.slice(2, -2) });
+    } else if (token.startsWith('~~') && token.endsWith('~~')) {
+      out.push({ kind: 'strike', text: token.slice(2, -2) });
+    } else if (token.startsWith('*') && token.endsWith('*')) {
+      out.push({ kind: 'italic', text: token.slice(1, -1) });
+    } else {
+      out.push({ kind: 'text', text: token });
+    }
+    last = m.index + token.length;
+  }
+  if (last < clean.length) {
+    out.push({ kind: 'text', text: clean.slice(last) });
+  }
+  return out;
+}
+
 /** Strips common Markdown delimiters from message previews for crisp single/multi-line snippets. */
 export function stripMarkdownForPreview(raw: string | null | undefined): string {
   if (!raw) return '';

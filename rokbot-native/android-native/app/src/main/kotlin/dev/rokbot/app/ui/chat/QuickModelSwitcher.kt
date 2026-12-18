@@ -77,6 +77,8 @@ import dev.rokbot.app.data.model.RouteInfo
 import dev.rokbot.app.data.model.SetBotModelRouteResponse
 import dev.rokbot.app.ui.components.SquircleSheetShape
 import dev.rokbot.app.ui.components.rememberRokBotHaptics
+import dev.rokbot.app.ui.connectors.ConnectorBrandTile
+import dev.rokbot.app.ui.connectors.resolveModelBrandKey
 import dev.rokbot.app.ui.theme.LocalIsChinese
 import dev.rokbot.app.ui.theme.RokBotPalette
 import dev.rokbot.app.ui.theme.RokBotSandTokens
@@ -893,6 +895,13 @@ fun QuickModelSwitcherSheet(
                                         .padding(horizontal = 14.dp, vertical = 8.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
+                                    val firstModel = itemsForProvider.firstOrNull()?.model.orEmpty()
+                                    ConnectorBrandTile(
+                                        id = resolveModelBrandKey(providerLabel, extra = firstModel),
+                                        name = providerLabel,
+                                        size = 20.dp
+                                    )
+                                    Spacer(Modifier.width(8.dp))
                                     Text(
                                         text = providerLabel,
                                         color = colors.textSecondary,

@@ -13,6 +13,7 @@ import {
 import { clampLightboxPan, LightboxModal } from '@/components/chat/LightboxModal';
 import { MarkdownContent } from '@/components/chat/MarkdownContent';
 import { TranscriptList } from '@/components/chat/TranscriptList';
+import { parseInlineRichSegments } from '@/lib/i18n';
 import { VoiceCallOverlay } from '@/components/chat/VoiceCallOverlay';
 import { CloudComputerModal } from '@/components/computer/CloudComputerModal';
 import { useChatStore } from '@/stores/chat-store';
@@ -221,12 +222,27 @@ describe('Milestone M3c — Deep R3 UX Alignment', () => {
     expect(dateDivider.className).toContain('top-[54px]');
     expect(screen.getByTestId('chat-unread-divider')).toHaveTextContent('NEW');
 
-    // Simulate user scrolling up manually on the scroller element
+    // Small upward scroll (< 340px) pauses auto-follow without showing Jump pill prematurely
     const scroller = screen.getByTestId('mock-virtuoso');
     Object.defineProperty(scroller, 'scrollHeight', { value: 1200, configurable: true });
     Object.defineProperty(scroller, 'clientHeight', { value: 500, configurable: true });
-    Object.defineProperty(scroller, 'scrollTop', { value: 200, writable: true, configurable: true });
+    const scrollTopSpy = vi.fn(() => 580); // distFromBottom = 120 < 340
+    let mockScrollTop = 580;
+    Object.defineProperty(scroller, 'scrollTop', {
+      get: () => mockScrollTop,
+      set: (v: number) => {
+        mockScrollTop = v;
+        scrollTopSpy();
+      },
+      configurable: true,
+    });
 
+    fireEvent.wheel(scroller, { deltaY: -40 });
+    fireEvent.scroll(scroller);
+    expect(screen.queryByTestId('chat-jump-to-bottom')).not.toBeInTheDocument();
+
+    // Further upward scroll (>= 340px) shows Jump pill
+    mockScrollTop = 200; // distFromBottom = 500 >= 340
     fireEvent.wheel(scroller, { deltaY: -80 });
     fireEvent.scroll(scroller);
 
@@ -623,5 +639,19 @@ describe('Milestone M3c — Deep R3 UX Alignment', () => {
     } finally {
       api.transport.resolveVncUrl = origResolve;
     }
+  });
+
+  it('7. parseInlineRichSegments preserves bold/code/italic inline formatting and closes truncated markers cleanly', () => {
+    expect(parseInlineRichSegments('- **杭州** `3~6°C` *小雨* [详情](https://example.com)')).toEqual([
+      { kind: 'bold', text: '杭州' },
+      { kind: 'text', text: ' ' },
+      { kind: 'code', text: '3~6°C' },
+      { kind: 'text', text: ' ' },
+      { kind: 'italic', text: '小雨' },
+      { kind: 'text', text: ' 详情' },
+    ]);
+    expect(parseInlineRichSegments('**杭州今天阴有雨')).toEqual([
+      { kind: 'bold', text: '杭州今天阴有雨' },
+    ]);
   });
 });

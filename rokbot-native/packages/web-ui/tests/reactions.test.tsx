@@ -249,10 +249,12 @@ describe('NewBotDialog flagship', () => {
     expect(screen.getByTestId('new-bot-shapes').querySelectorAll('button')).toHaveLength(6);
     expect(screen.getByTestId('new-bot-colors').querySelectorAll('button')).toHaveLength(7);
     expect(screen.getByTestId('new-bot-styles').querySelectorAll('button')).toHaveLength(5);
-    expect(screen.getByTestId('new-bot-templates').querySelectorAll('button')).toHaveLength(4);
+    expect(screen.queryByTestId('new-bot-templates')).not.toBeInTheDocument();
     expect(screen.getByTestId('new-bot-style-orb')).toHaveAttribute('aria-pressed', 'true');
 
-    fireEvent.click(screen.getByTestId('new-bot-template-code-review'));
+    fireEvent.change(screen.getByTestId('new-bot-name-input'), {
+      target: { value: '代码审查' },
+    });
     expect(screen.getByTestId('new-bot-name-input')).toHaveValue('代码审查');
     fireEvent.click(screen.getByTestId('new-bot-shape-heart'));
     fireEvent.click(screen.getByTestId('new-bot-color-DB2777'));

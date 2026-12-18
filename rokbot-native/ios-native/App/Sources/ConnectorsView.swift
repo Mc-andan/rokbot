@@ -679,10 +679,10 @@ struct UnifiedMarketplaceView: View {
             .padding(.horizontal, 4)
 
             ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(spacing: 12) {
+                LazyHStack(spacing: 10) {
                     ForEach(previewRows) { entry in
                         marketplaceShelfCard(entry, palette: p, accent: accent)
-                            .frame(width: 288)
+                            .frame(width: 236)
                     }
                 }
                 .scrollTargetLayout()
@@ -875,12 +875,7 @@ private struct MarketplaceConnectorRow: View {
                 onTap()
             } label: {
                 HStack(spacing: 10) {
-                    Image(systemName: resolvedConnectorSymbol(iconName: item.iconName, id: item.id, category: item.category))
-                        .font(.system(size: 15))
-                        .foregroundStyle(palette.textPrimary)
-                        .frame(width: 34, height: 34)
-                        .background(palette.bgSurface2)
-                        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    BrandLogoTile(id: item.id, name: item.name, size: 36)
 
                     VStack(alignment: .leading, spacing: 1.5) {
                         HStack(spacing: 5) {
@@ -947,9 +942,9 @@ private struct MarketplaceConnectorRow: View {
             .buttonStyle(.plain)
             .disabled(busy)
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .frame(minHeight: 58)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .frame(minHeight: 54)
     }
 }
 
@@ -964,12 +959,7 @@ private struct MarketplacePluginRow: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            Image(systemName: PluginVisualHelper.sfSymbol(for: plugin.icon))
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(accent)
-                .frame(width: 34, height: 34)
-                .background(accent.opacity(palette.isDark ? 0.2 : 0.12))
-                .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+            BrandLogoTile(id: plugin.id, name: plugin.name.localized, size: 36)
 
             VStack(alignment: .leading, spacing: 1.5) {
                 HStack(spacing: 5) {
@@ -1026,9 +1016,9 @@ private struct MarketplacePluginRow: View {
                 .disabled(busy)
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .frame(minHeight: 58)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .frame(minHeight: 54)
     }
 }
 
@@ -1159,12 +1149,7 @@ private struct PluginsYoursView: View {
                 yoursHeader(L10n.t("设备与桌面 CUA", "Device & Desktop CUA"), count: vm.desktopComputers.count, palette: p)
                 RokBotCardGroup {
                     HStack(spacing: 12) {
-                        Image(systemName: "desktopcomputer.and.arrow.down")
-                            .font(.system(size: 18, weight: .semibold))
-                            .foregroundStyle(Color(rokHex: "#06B6D4"))
-                            .frame(width: 40, height: 40)
-                            .background(Color(rokHex: "#06B6D4").opacity(0.14))
-                            .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+                        BrandLogoTile(id: "cua-driver", name: "CUA", size: 40)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(L10n.t("CUA 图形驱动", "CUA GUI Driver"))
                                 .font(.system(size: 15.5, weight: .semibold))
@@ -1357,12 +1342,7 @@ private struct PluginsYoursView: View {
             onOpenConnector(conn)
         } label: {
             HStack(spacing: 12) {
-                Image(systemName: resolvedConnectorSymbol(iconName: nil, id: conn.catalogId ?? conn.id, category: conn.category))
-                    .font(.system(size: 16))
-                    .foregroundStyle(p.textPrimary)
-                    .frame(width: 38, height: 38)
-                    .background(p.bgSurface2)
-                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                BrandLogoTile(id: conn.catalogId ?? conn.id, name: conn.name, size: 38)
 
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {
@@ -1397,12 +1377,7 @@ private struct PluginsYoursView: View {
 
     private func pluginYoursRow(_ plugin: MarketplacePlugin, accent: Color, palette p: RokBotPalette) -> some View {
         HStack(spacing: 12) {
-            Image(systemName: PluginVisualHelper.sfSymbol(for: plugin.icon))
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(accent)
-                .frame(width: 38, height: 38)
-                .background(accent.opacity(0.14))
-                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            BrandLogoTile(id: plugin.id, name: plugin.name.localized, size: 38)
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(plugin.name.localized)

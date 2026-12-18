@@ -196,6 +196,7 @@ export class HostServer {
     this.connectors = new ConnectorsManager(this.db, { fetchImpl: opts.fetchImpl });
     this.cuaRelay = new CuaRelay(this.db);
     this.attachments = new AttachmentService(this.db);
+    this.push = new PushDispatcher(this.db, opts.fetchImpl);
     this.kernel = new AgentKernel(
       this.db,
       this.bus,
@@ -205,6 +206,7 @@ export class HostServer {
       this.cuaRelay,
       this.attachments,
       opts.fetchImpl,
+      this.push,
     );
     this.scheduler = new AutomationScheduler(this.db, this.bus);
     this.kernel.setScheduler(this.scheduler);
@@ -240,7 +242,6 @@ export class HostServer {
     this.vnc = new VncProxy(this.boxManager);
     this.teach = new TeachRecordingService(this.db, this.bus, this.boxManager);
     this.localExec = new LocalExecBridge();
-    this.push = new PushDispatcher(this.db, opts.fetchImpl);
     this.oauth = new OAuthPkceManager(this.db, this.connectors, opts.fetchImpl);
     this.linkPreview = new LinkPreviewService(this.db.linkPreviewCacheDir, {
       lookupFn: opts.linkPreviewLookupFn,
@@ -1302,6 +1303,7 @@ export class HostServer {
             modelOAuth: this.modelOAuth,
             linkPreview: this.linkPreview,
             rpc: this.rpc,
+            push: this.push,
             fetchImpl: this.fetchImpl,
           },
           publicOrigin,
@@ -1368,12 +1370,17 @@ export class HostServer {
           )
           .run(notificationId, auth.user.id, agentId, 'test', notif.title, notif.body, deepLink, createdAt, Date.now());
         this.bus.publishNotification(auth.user.id, notif);
-        const pushResult = suppressed
-          ? null
-          : await this.push.dispatchToDeviceConfig(
-              auth.device?.pushConfig as Record<string, unknown> | undefined,
-              notif,
-            );
+        const pushResults = suppressed
+          ? []
+          : await this.push.dispatchToUserDevices(auth.user.id, notif);
+        const pushResult =
+          suppressed
+            ? null
+            : pushResults[0] ??
+              (await this.push.dispatchToDeviceConfig(
+                auth.device?.pushConfig as Record<string, unknown> | undefined,
+                notif,
+              ));
         sendJson(res, 200, {
           ok: true,
           delivered: !suppressed,
@@ -1381,6 +1388,7 @@ export class HostServer {
           ...(suppressed ? { reason: 'foreground' } : {}),
           provider: String(auth.device?.pushConfig?.provider ?? 'sse'),
           ...(pushResult ? { pushResult } : {}),
+          ...(pushResults.length > 0 ? { pushResults } : {}),
           notificationId,
         });
         return;

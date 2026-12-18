@@ -174,40 +174,35 @@ describe('Round 3 Track B Parity (B1–B3)', () => {
     expect(useRosterStore.getState().selectedAgentId).toBe('bot-1-copy');
   });
 
-  it('B3a: NewBotDialog loads Host templates and creates bot via createAgentFromTemplate while keeping 5 avatar styles', async () => {
-    vi.spyOn(api, 'listTemplates').mockResolvedValue({
-      templates: [
-        {
-          id: 'tpl-sql',
-          name: 'SQL Helper',
-          title: 'Query Tuner',
-          instructions: 'Optimize Postgres queries',
-          avatarStyle: 'solid',
-          avatarShape: 'pill',
-          avatarColor: '#34C759',
-        } as never,
-      ],
-    } as never);
-    const createTplSpy = vi.spyOn(api, 'createAgentFromTemplate').mockResolvedValue({
-      agent: makeAgent('bot-tpl-1', 'SQL Helper'),
+  it('B3a: NewBotDialog shows full living bot avatars in shape cells and omits smart persona suggestions near name', async () => {
+    const createBotSpy = vi.spyOn(api, 'createAgent').mockResolvedValue({
+      agent: makeAgent('bot-custom-1', 'SQL Helper'),
+      transcript: [],
     });
 
     useUiStore.setState({ newBotOpen: true });
     render(<NewBotDialog />);
 
     expect(screen.getByTestId('new-bot-styles').querySelectorAll('button')).toHaveLength(5);
+    expect(screen.queryByTestId('new-bot-templates')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('new-bot-host-templates')).not.toBeInTheDocument();
+    // Shape buttons display full RokBotLivingAvatar widgets rather than bare outlines
+    expect(screen.getByTestId('new-bot-shapes').querySelectorAll('[data-living-state]').length).toBeGreaterThanOrEqual(6);
 
-    const tplChip = await screen.findByTestId('new-bot-host-template-tpl-sql');
-    fireEvent.click(tplChip);
-
+    fireEvent.click(screen.getByTestId('new-bot-style-chassis'));
+    fireEvent.change(screen.getByTestId('new-bot-name-input'), {
+      target: { value: 'SQL Helper' },
+    });
     expect((screen.getByTestId('new-bot-name-input') as HTMLInputElement).value).toBe('SQL Helper');
     fireEvent.click(screen.getByTestId('new-bot-submit-btn'));
 
     await waitFor(() => {
-      expect(createTplSpy).toHaveBeenCalledWith({
-        templateId: 'tpl-sql',
-        name: 'SQL Helper',
-      });
+      expect(createBotSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          name: 'SQL Helper',
+          avatarStyle: 'chassis',
+        }),
+      );
     });
   });
 

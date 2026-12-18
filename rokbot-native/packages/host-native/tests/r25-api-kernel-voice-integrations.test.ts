@@ -349,6 +349,44 @@ describe('Round 25 Waves 3, 4 & 5: ConnectRPC/Teach/Invites, Kernel Resilience, 
     expect(ssrfRes.delivered).toBe(false);
     expect(ssrfRes.error).toBeTruthy();
 
+    // PushDispatcher delivers unifiedpush & fans out across push-capable user devices
+    const adminUidPush = server.db.getUserByUsername('admin')!.id;
+    const deliveredEndpoints: Array<{ url: string; body: Record<string, unknown> }> = [];
+    const mockPushDispatcher = new PushDispatcher(server.db, async (input, init) => {
+      deliveredEndpoints.push({
+        url: String(input),
+        body: JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>,
+      });
+      return new Response('{}', { status: 200 });
+    });
+    server.db.upsertDevice({
+      id: 'dev-up-test',
+      userId: adminUidPush,
+      platform: 'android',
+      clientKind: 'android-native',
+      clientDeviceId: 'android-up-1',
+      deviceName: 'Pixel Test',
+      tokenHash: 'tok-hash-up-test',
+      pushCapable: true,
+      pushConfig: { provider: 'unifiedpush', endpoint: 'https://push.example.com/up/abc' },
+      adminTrusted: false,
+      bundleId: 'dev.rokbot.app',
+      appVersion: '0.1.32',
+      createdAtMs: Date.now(),
+      lastSeenAtMs: Date.now(),
+    });
+    const fanout = await mockPushDispatcher.dispatchToUserDevices(adminUidPush, {
+      title: 'RokBot',
+      body: 'Reply ready',
+      agentId: 'main',
+      deepLink: 'rokbot-local://agent/main',
+      notificationId: 'notif-up-1',
+      type: 'reply',
+    });
+    expect(fanout.some((r) => r.provider === 'unifiedpush' && r.delivered)).toBe(true);
+    expect(deliveredEndpoints[0]?.url).toBe('https://push.example.com/up/abc');
+    expect(deliveredEndpoints[0]?.body.notificationId).toBe('notif-up-1');
+
     // OAuth 2.1 PKCE S256 flow
     const pkce = generatePkcePair();
     expect(pkce.codeVerifier.length).toBeGreaterThanOrEqual(40);

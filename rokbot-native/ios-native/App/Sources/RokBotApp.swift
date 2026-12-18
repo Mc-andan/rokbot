@@ -1,9 +1,30 @@
 import RokBotCore
 import SwiftUI
 import UIKit
+import UserNotifications
+
+final class RokBotAppDelegate: NSObject, UIApplicationDelegate {
+    func application(
+        _ application: UIApplication,
+        didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
+    ) -> Bool {
+        UNUserNotificationCenter.current().delegate = LocalNotificationManager.shared
+        return true
+    }
+
+    func application(
+        _ application: UIApplication,
+        didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data
+    ) {
+        Task { @MainActor in
+            LocalNotificationManager.shared.handleDeviceToken(deviceToken)
+        }
+    }
+}
 
 @main
 struct RokBotApp: App {
+    @UIApplicationDelegateAdaptor(RokBotAppDelegate.self) private var appDelegate
     @State private var session = AppSessionViewModel()
     @Environment(\.scenePhase) private var scenePhase
 
@@ -176,6 +197,19 @@ private struct RootContentView: View {
         }
         .onAppear {
             syncWindowAppearance(scheme: scheme, appearance: session.appearance)
+            LocalNotificationManager.shared.bindSession(session)
+            session.onIncomingNotification = { notif in
+                LocalNotificationManager.shared.deliverLocal(
+                    id: notif.id,
+                    title: notif.title,
+                    body: notif.body,
+                    agentId: notif.agentId ?? "main",
+                    type: notif.type
+                )
+            }
+            if session.isPaired {
+                Task { await LocalNotificationManager.shared.requestAuthorizationIfNeeded() }
+            }
 #if DEBUG
             if let rawUri = ProcessInfo.processInfo.environment["ROKBOT_DEEP_LINK_URI"],
                !rawUri.isEmpty,
@@ -191,6 +225,17 @@ private struct RootContentView: View {
         }
         .onChange(of: session.appearance) { _, next in
             syncWindowAppearance(scheme: scheme, appearance: next)
+        }
+        .onChange(of: session.isPaired) { _, paired in
+            if paired {
+                LocalNotificationManager.shared.bindSession(session)
+                Task { await LocalNotificationManager.shared.requestAuthorizationIfNeeded() }
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .rokBotOpenAgentFromNotification)) { note in
+            if let agentId = note.userInfo?["agentId"] as? String, !agentId.isEmpty {
+                session.activeChatAgentId = agentId
+            }
         }
         .animation(.easeInOut(duration: RokBotMotion.durBase), value: session.toastMessage)
         .animation(.easeInOut(duration: RokBotMotion.durFast), value: session.isAutoPairing)

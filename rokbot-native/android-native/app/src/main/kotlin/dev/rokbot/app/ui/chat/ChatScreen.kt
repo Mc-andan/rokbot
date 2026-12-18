@@ -832,10 +832,22 @@ private fun ChatJumpToBottomFab(
 ) {
     val isScrolledPastThreshold by remember(listState, jumpThresholdPx) {
         derivedStateOf {
-            if (!listState.canScrollBackward) false
-            else if (listState.firstVisibleItemIndex > 1) true
-            else if (listState.firstVisibleItemIndex == 1) true
-            else listState.firstVisibleItemScrollOffset > jumpThresholdPx
+            if (!listState.canScrollBackward) {
+                false
+            } else if (listState.firstVisibleItemIndex >= 3) {
+                true
+            } else if (listState.firstVisibleItemIndex == 0) {
+                listState.firstVisibleItemScrollOffset > jumpThresholdPx
+            } else {
+                val layout = listState.layoutInfo
+                val avgItemHeight = if (layout.visibleItemsInfo.isNotEmpty()) {
+                    layout.visibleItemsInfo.sumOf { it.size }.toFloat() / layout.visibleItemsInfo.size
+                } else {
+                    0f
+                }
+                val estimatedOffsetPx = (listState.firstVisibleItemIndex * avgItemHeight) + listState.firstVisibleItemScrollOffset
+                estimatedOffsetPx >= jumpThresholdPx
+            }
         }
     }
     val visible = (isScrolledPastThreshold || arrivalCount > 0) && !isMultiSelect
@@ -2453,7 +2465,7 @@ fun ChatScreen(
         }
     }
 
-    val jumpThresholdPx = with(density) { 80.dp.toPx() }
+    val jumpThresholdPx = with(density) { 320.dp.toPx() }
 
     // Auto-scroll synchronously whenever pinned to bottom (IME pinning is isolated in ImePinToBottomEffect below)
     val bottomStreamingLength = (displayRowsReversed.firstOrNull() as? ChatRowModel.EntryRow)?.item?.let { bottomItem ->

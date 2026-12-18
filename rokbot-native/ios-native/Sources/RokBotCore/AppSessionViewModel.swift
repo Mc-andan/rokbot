@@ -218,6 +218,8 @@ public final class AppSessionViewModel {
     public var globalAvatarStyle: BotAvatarStyle = .orb
     public var botColorInChat: Bool = false
     public var hapticsEnabled: Bool = true
+    public private(set) var isForegroundScene: Bool = true
+    public var onIncomingNotification: (@MainActor @Sendable (HostNotification) -> Void)?
     public var activeChatAgentId: String? {
         didSet {
             if let agentId = activeChatAgentId, !agentId.isEmpty {
@@ -739,6 +741,7 @@ public final class AppSessionViewModel {
         guard isPaired else { return }
         switch phase {
         case .active:
+            isForegroundScene = true
             Task {
                 try? await http.setWindowFocused(true)
                 await mainSSE?.resume()
@@ -747,6 +750,7 @@ public final class AppSessionViewModel {
                 await refreshAll()
             }
         case .background:
+            isForegroundScene = false
             Task {
                 try? await http.setWindowFocused(false)
                 // Pause main SSE in background, keep notification stream active with foreground=0 (API_CONTRACT §7.1).
@@ -1586,11 +1590,14 @@ public final class AppSessionViewModel {
             if !notifications.contains(where: { $0.id == notif.id }) {
                 notifications.insert(notif, at: 0)
             }
-            if activeChatAgentId == notif.agentId {
+            if activeChatAgentId == notif.agentId && notif.type != "test" {
                 recordNotificationReadWatermark(ids: [notif.id], maxTimestampMs: notif.createdAtMs)
             } else if !isNotificationWatermarked(notif) {
                 unreadNotificationIds.insert(notif.id)
                 hasUnreadNotification = true
+            }
+            if notif.type == "test" || activeChatAgentId != notif.agentId || !isForegroundScene {
+                onIncomingNotification?(notif)
             }
         }
     }

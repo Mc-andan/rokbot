@@ -43,6 +43,10 @@ import {
   type DesktopRuntimePreferences,
 } from '@/transport/desktop-bridge';
 import { Avatar } from '@/components/common/Avatar';
+import {
+  ConnectorIconTile,
+  resolveModelBrandKey,
+} from '@/components/workspace/ConnectorIconTile';
 import { RokBotLivingAvatar, resolveAvatarStyle } from '@/components/common/LivingAvatar';
 import { Modal } from '@/components/common/Modal';
 import { RokBotSwitch } from '@/components/common/RokBotSwitch';
@@ -1373,21 +1377,6 @@ export const AccountSettingsPanel: React.FC = () => {
   );
 };
 
-function getProviderBrandBadge(name: string, baseUrl = ''): { bg: string; glyphs: string } {
-  const hay = `${name} ${baseUrl}`.toLowerCase();
-  if (hay.includes('openai') || hay.includes('gpt')) return { bg: '#10A37F', glyphs: 'OA' };
-  if (hay.includes('anthropic') || hay.includes('claude')) return { bg: '#D97757', glyphs: 'CL' };
-  if (hay.includes('deepseek') || hay.includes('ds')) return { bg: '#4D6BFE', glyphs: 'DS' };
-  if (hay.includes('gemini') || hay.includes('google')) return { bg: '#2563EB', glyphs: 'GM' };
-  if (hay.includes('groq')) return { bg: '#F55036', glyphs: 'GQ' };
-  if (hay.includes('openrouter')) return { bg: '#6366F1', glyphs: 'OR' };
-  if (hay.includes('silicon')) return { bg: '#7C3AED', glyphs: 'SF' };
-  if (hay.includes('ollama') || hay.includes('11434')) return { bg: '#18181B', glyphs: 'OL' };
-  if (hay.includes('lm studio') || hay.includes('1234')) return { bg: '#0284C7', glyphs: 'LM' };
-  if (hay.includes('demo')) return { bg: '#0EA5E9', glyphs: 'DM' };
-  return { bg: '#3F3F46', glyphs: (name.trim().slice(0, 2) || 'AI').toUpperCase() };
-}
-
 export const ModelsSettingsPanel: React.FC = () => {
   const lang = useSessionStore((s) => s.lang);
   const activeAccount = useSessionStore((s) => s.activeAccount);
@@ -1666,9 +1655,10 @@ export const ModelsSettingsPanel: React.FC = () => {
   const defaultProvider = defaultProfile
     ? providerById.get(defaultProfile.providerId) ?? null
     : null;
-  const heroBrand = getProviderBrandBadge(
+  const heroBrandId = resolveModelBrandKey(
     defaultProvider?.name ?? defaultProfile?.providerName ?? defaultProfile?.name ?? 'AI',
     defaultProvider?.baseUrl,
+    defaultProfile?.model,
   );
   const activeEffort = (effectiveDefaultRoute?.effort ?? 'default') as EffortLevel;
   const scenarioOverrideCount = config
@@ -1771,12 +1761,11 @@ export const ModelsSettingsPanel: React.FC = () => {
       >
         <div className="flex items-start justify-between gap-3 flex-wrap">
           <div className="flex items-start gap-3 min-w-0 flex-1">
-            <div
-              style={{ backgroundColor: heroBrand.bg }}
-              className="w-10 h-10 rounded-[12px] text-white font-bold text-[13px] flex items-center justify-center shrink-0 shadow-xs"
-            >
-              {heroBrand.glyphs}
-            </div>
+            <ConnectorIconTile
+              id={heroBrandId}
+              name={defaultProvider?.name ?? defaultProfile?.name ?? 'AI'}
+              size="md"
+            />
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-2 flex-wrap">
                 <span className="text-[11.5px] font-medium text-[var(--rok-text-muted)]">
@@ -1959,6 +1948,57 @@ export const ModelsSettingsPanel: React.FC = () => {
         )}
       </div>
 
+      {/* 1.5 Compact OAuth Quick-Connect Brand Cards (Magpie Style) */}
+      {isAdmin && adminPortalUrl && (
+        <div
+          data-testid="models-oauth-compact-cards"
+          className="p-3.5 rounded-[16px] bg-[var(--rok-bg-paper)] border border-[var(--rok-border-subtle)] space-y-2.5"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[12.5px] font-semibold text-[var(--rok-text-primary)]">
+              {bi('OAuth 模型账号一键接入', 'OAuth Model Quick-Connect', lang)}
+            </span>
+            <button
+              type="button"
+              onClick={() => openHostAdminUrl(`${adminPortalUrl}#models`)}
+              className="text-[11px] font-semibold text-[var(--rok-blue-accent)] hover:underline inline-flex items-center gap-0.5 cursor-pointer"
+            >
+              <span>{bi('管理全部', 'Manage all', lang)}</span>
+              <ExternalLink className="w-3 h-3" />
+            </button>
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+            {(
+              [
+                { id: 'openai', name: 'OpenAI / Codex', flow: 'PKCE' },
+                { id: 'anthropic', name: 'Claude', flow: 'PKCE' },
+                { id: 'google', name: 'Gemini CLI', flow: 'PKCE' },
+                { id: 'github-copilot', name: 'GitHub Copilot', flow: 'Device' },
+                { id: 'qwen', name: 'Qwen Portal', flow: 'OAuth' },
+                { id: 'custom-oauth', name: bi('自定义 OAuth', 'Custom OAuth', lang), flow: 'OAuth' },
+              ] as const
+            ).map((oauth) => (
+              <button
+                key={oauth.id}
+                type="button"
+                onClick={() => openHostAdminUrl(`${adminPortalUrl}#models`)}
+                className="p-2 rounded-[12px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] hover:border-[var(--rok-border)] flex items-center gap-2 text-left cursor-pointer transition"
+              >
+                <ConnectorIconTile id={oauth.id} name={oauth.name} size="sm" />
+                <div className="min-w-0 flex-1">
+                  <div className="text-[12px] font-semibold text-[var(--rok-text-primary)] truncate">
+                    {oauth.name}
+                  </div>
+                  <div className="text-[10px] text-[var(--rok-text-muted)]">
+                    {oauth.flow}
+                  </div>
+                </div>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* 2. Provider-Grouped Interactive Model Cards + Synced Quick Selector */}
       <div className="space-y-2.5">
         <div className="flex items-center justify-between gap-2 flex-wrap px-0.5">
@@ -2003,7 +2043,7 @@ export const ModelsSettingsPanel: React.FC = () => {
 
         <div className="space-y-2.5">
           {providerGroups.map((prov) => {
-            const brand = getProviderBrandBadge(prov.name, prov.baseUrl);
+            const brandId = resolveModelBrandKey(prov.name, prov.baseUrl);
             return (
               <div
                 key={prov.id}
@@ -2011,12 +2051,7 @@ export const ModelsSettingsPanel: React.FC = () => {
               >
                 <div className="px-3.5 py-2.5 bg-[var(--rok-bg-paper)] border-b border-[var(--rok-border-subtle)] flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2.5 min-w-0">
-                    <div
-                      style={{ backgroundColor: brand.bg }}
-                      className="w-6 h-6 rounded-[7px] text-white font-bold text-[10px] flex items-center justify-center shrink-0"
-                    >
-                      {brand.glyphs}
-                    </div>
+                    <ConnectorIconTile id={brandId} name={prov.name} size="sm" />
                     <span className="text-[12.5px] font-semibold text-[var(--rok-text-primary)] truncate">
                       {prov.name}
                     </span>

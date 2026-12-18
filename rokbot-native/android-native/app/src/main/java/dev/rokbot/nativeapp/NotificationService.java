@@ -438,8 +438,9 @@ public class NotificationService extends Service {
         // A new reply of this Bot: its suggestions are out of date (only this Bot's generation moves).
         ComposerSuggestionsOverlay.onAgentReplied(agentId);
         TaskProgressOverlay.onProgressSignal(agentId);
+        boolean isTest = "test".equalsIgnoreCase(type);
         boolean viewing = AppContextHolder.isForeground() && agentId.equals(AppContextHolder.getViewingAgentId());
-        if (!viewing) {
+        if (!viewing || isTest) {
             showNotification(context, item);
         }
     }

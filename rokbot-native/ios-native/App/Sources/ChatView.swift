@@ -404,7 +404,7 @@ private struct ChatContentView: View {
 
             // Transcript + Floating Frosted Header over Top Scroll Fade
             ZStack(alignment: .top) {
-                ZStack(alignment: .bottomTrailing) {
+                ZStack(alignment: .bottom) {
                     ScrollViewReader { proxy in
                         ScrollView {
                             LazyVStack(spacing: 0) {
@@ -593,54 +593,54 @@ private struct ChatContentView: View {
                             }
                         }
 
-                        // "N 条新消息" New Arrivals Pill OR Jump-to-Bottom Button
-                        if !isPinnedToBottom && (vm.unreadBelowCount > 0 || distanceFromBottom > 80) {
-                            if vm.unreadBelowCount > 0 {
-                                Button {
-                                    RokBotHaptics.lightClick()
-                                    if let firstId = vm.firstArrivalEntryId {
-                                        jumpTargetId = firstId
-                                        vm.resetUnreadBelow()
-                                    } else {
-                                        forceScrollTrigger += 1
+                        // "N 条新消息" New Arrivals Pill OR Centered Jump-to-Bottom Button (only after >= 320pt scroll)
+                        if !isPinnedToBottom && (vm.unreadBelowCount > 0 || distanceFromBottom > 320) {
+                            HStack(spacing: 8) {
+                                if vm.unreadBelowCount > 0 {
+                                    Button {
+                                        RokBotHaptics.lightClick()
+                                        if let firstId = vm.firstArrivalEntryId {
+                                            jumpTargetId = firstId
+                                            vm.resetUnreadBelow()
+                                        } else {
+                                            forceScrollTrigger += 1
+                                        }
+                                    } label: {
+                                        HStack(spacing: 5) {
+                                            Image(systemName: "arrow.down")
+                                                .font(.system(size: 12, weight: .bold))
+                                            Text(L10n.t("\(vm.unreadBelowCount) 条新消息", "\(vm.unreadBelowCount) new"))
+                                                .font(.system(size: 12, weight: .semibold))
+                                                .monospacedDigit()
+                                        }
+                                        .foregroundStyle(p.accentText)
+                                        .padding(.horizontal, 12)
+                                        .frame(height: 30)
+                                        .background(p.blueAccent)
+                                        .clipShape(Capsule())
+                                        .shadow(color: Color.black.opacity(0.14), radius: 6, y: 2)
                                     }
-                                } label: {
-                                    HStack(spacing: 5) {
-                                        Image(systemName: "arrow.down")
-                                            .font(.system(size: 11.5, weight: .bold))
-                                        Text(L10n.t("\(vm.unreadBelowCount) 条新消息", "\(vm.unreadBelowCount) new"))
-                                            .font(.system(size: 12, weight: .semibold))
-                                            .monospacedDigit()
-                                    }
-                                    .foregroundStyle(p.accentText)
-                                    .padding(.horizontal, 12)
-                                    .frame(height: 30)
-                                    .background(p.accent)
-                                    .clipShape(Capsule())
-                                    .shadow(color: Color.black.opacity(0.14), radius: 5, y: 2)
+                                    .buttonStyle(RokBotTactileButtonStyle())
+                                    .transition(.scale(scale: 0.9).combined(with: .opacity))
                                 }
-                                .buttonStyle(RokBotTactileButtonStyle())
-                                .padding(.trailing, 14)
-                                .padding(.bottom, 6)
-                                .transition(.scale(scale: 0.9).combined(with: .opacity))
-                            } else {
+
                                 Button {
                                     RokBotHaptics.lightClick()
                                     forceScrollTrigger += 1
                                 } label: {
                                     Image(systemName: "arrow.down")
-                                        .font(.system(size: 14.5, weight: .semibold))
+                                        .font(.system(size: 16.5, weight: .medium))
                                         .foregroundStyle(p.textPrimary)
                                         .frame(width: 34, height: 34)
                                         .background(p.bgCard)
                                         .clipShape(Circle())
-                                        .overlay(Circle().stroke(p.border, lineWidth: 1))
-                                        .shadow(color: Color.black.opacity(0.10), radius: 4, y: 2)
+                                        .overlay(Circle().stroke(p.borderSubtle, lineWidth: 0.8))
+                                        .shadow(color: Color.black.opacity(p.isDark ? 0.28 : 0.10), radius: 6, y: 2)
                                 }
                                 .buttonStyle(RokBotTactileButtonStyle())
-                                .padding(.trailing, 14)
-                                .padding(.bottom, 6)
                             }
+                            .padding(.bottom, 8)
+                            .transition(.scale(scale: 0.9).combined(with: .opacity))
                         }
                     }
 
@@ -667,18 +667,19 @@ private struct ChatContentView: View {
                         ZStack(alignment: .top) {
                             GeometryReader { geo in
                                 LinearGradient(
-                                    colors: [
-                                        p.bgPaper.opacity(0.96),
-                                        p.bgPaper.opacity(0.78),
-                                        p.bgPaper.opacity(0.0)
-                                    ],
+                                    gradient: Gradient(stops: [
+                                        .init(color: p.bgPaper, location: 0.0),
+                                        .init(color: p.bgPaper.opacity(0.94), location: 0.45),
+                                        .init(color: p.bgPaper.opacity(0.55), location: 0.78),
+                                        .init(color: p.bgPaper.opacity(0.0), location: 1.0)
+                                    ]),
                                     startPoint: .top,
                                     endPoint: .bottom
                                 )
-                                .frame(width: geo.size.width, height: geo.safeAreaInsets.top + 68)
+                                .frame(width: geo.size.width, height: geo.safeAreaInsets.top + 104)
                                 .offset(y: -geo.safeAreaInsets.top)
                             }
-                            .frame(height: 68)
+                            .frame(height: 104)
                             .allowsHitTesting(false)
 
                             chatHeader(palette: p)

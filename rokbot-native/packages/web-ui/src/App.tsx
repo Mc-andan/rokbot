@@ -83,6 +83,15 @@ export const App: React.FC = () => {
         useRosterStore.getState().selectAgent(link.agentId);
       } else if (link.kind === 'settings') {
         openSettings(mapDeepLinkAnchor(link.anchor));
+      } else if (link.kind === 'oauth-callback') {
+        window.dispatchEvent(new CustomEvent('rokbot:oauth-callback', { detail: link }));
+        if (link.error) {
+          useUiStore.getState().pushToast(link.error, 'danger');
+        } else {
+          useUiStore.getState().pushToast('OAuth connected', 'success');
+        }
+      } else if (link.kind === 'template-import') {
+        window.dispatchEvent(new CustomEvent('rokbot:template-import', { detail: link }));
       }
     };
 

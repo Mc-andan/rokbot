@@ -122,6 +122,55 @@ export function parseDeepLink(raw: string): DesktopDeepLink | null {
       const query = parseQuery(parsed);
       return { kind: 'settings', anchor, query };
     }
+    if ((host === 'oauth' && (segments[0] ?? '').toLowerCase() === 'callback') || host === 'oauth-callback') {
+      const state = parsed.searchParams.get('state')?.trim() ?? '';
+      const code = parsed.searchParams.get('code')?.trim() || undefined;
+      const error =
+        parsed.searchParams.get('error_description')?.trim() ||
+        parsed.searchParams.get('error')?.trim() ||
+        undefined;
+      const provider = parsed.searchParams.get('provider')?.trim() || undefined;
+      const connectorId =
+        parsed.searchParams.get('connectorId')?.trim() ||
+        parsed.searchParams.get('connector')?.trim() ||
+        undefined;
+      const status = parsed.searchParams.get('status')?.trim() || undefined;
+      if (!state && !code && !error && !status) return null;
+      return {
+        kind: 'oauth-callback',
+        state,
+        ...(code ? { code } : {}),
+        ...(error ? { error } : {}),
+        ...(provider ? { provider } : {}),
+        ...(connectorId ? { connectorId } : {}),
+        ...(status ? { status } : {}),
+      };
+    }
+    if ((host === 'template' && (segments[0] ?? '').toLowerCase() === 'import') || host === 'template-import') {
+      const id = parsed.searchParams.get('id')?.trim() || segments[1]?.trim() || undefined;
+      const token = parsed.searchParams.get('token')?.trim() || undefined;
+      const rawUrl = parsed.searchParams.get('url')?.trim() || undefined;
+      let validUrl: string | undefined;
+      if (rawUrl) {
+        try {
+          const parsedTemplateUrl = new URL(rawUrl);
+          if (parsedTemplateUrl.protocol === 'http:' || parsedTemplateUrl.protocol === 'https:') {
+            validUrl = rawUrl;
+          } else {
+            return null;
+          }
+        } catch {
+          return null;
+        }
+      }
+      if (!id && !token && !validUrl) return null;
+      return {
+        kind: 'template-import',
+        ...(id ? { id } : {}),
+        ...(validUrl ? { url: validUrl } : {}),
+        ...(token ? { token } : {}),
+      };
+    }
   }
 
   if (scheme === 'rokbot:' || scheme === 'grokbot:' || scheme === 'sand:') {

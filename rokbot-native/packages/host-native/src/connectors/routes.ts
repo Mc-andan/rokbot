@@ -2,6 +2,13 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { CuaRelay } from '../kernel/cua-relay.js';
 import { badRequest, notFound, readJson, sendJson } from '../util/http.js';
 import type { ConnectorsManager } from './manager.js';
+import type { OAuthPkceManager } from './oauth.js';
+
+export interface ConnectorRouteContext {
+  oauth?: OAuthPkceManager;
+  userId?: string;
+  origin?: string;
+}
 
 export async function handleConnectorRoutes(
   req: IncomingMessage,
@@ -10,6 +17,7 @@ export async function handleConnectorRoutes(
   subPath: string,
   connectors: ConnectorsManager,
   cuaRelay: CuaRelay,
+  ctx: ConnectorRouteContext = {},
 ): Promise<boolean> {
   const method = (req.method ?? 'GET').toUpperCase();
 
@@ -54,6 +62,65 @@ export async function handleConnectorRoutes(
   if (subPath === '/import' && method === 'POST') {
     const body = await readJson(req, 512 * 1024);
     sendJson(res, 200, connectors.importPackage(body));
+    return true;
+  }
+
+  // /:id/authorize
+  const authorizeMatch = /^\/([^/]+)\/authorize$/.exec(subPath);
+  if (authorizeMatch && method === 'POST') {
+    const connId = decodeURIComponent(authorizeMatch[1]!);
+    const body = (await readJson(req, 32 * 1024)) as Record<string, unknown>;
+    let connector = connectors.getConnector(connId);
+    if (!connector) {
+      const cat = connectors.listCatalog().find((c) => c.id === connId || c.slug === connId);
+      if (!cat) throw notFound(`connector not found: ${connId}`);
+      connector = connectors.installConnector({ catalogId: cat.id });
+    }
+    if (body.mode === 'demo') {
+      const account = connectors.addAccount(connector.id, {
+        label: typeof body.label === 'string' ? body.label : undefined,
+        demo: true,
+        setDefault: true,
+      });
+      sendJson(res, 200, { ok: true, connectorId: connector.id, account });
+      return true;
+    }
+    if (!ctx.oauth || !ctx.userId) {
+      throw badRequest('OAuth PKCE manager is unavailable on this host');
+    }
+    const envPrefix = `ROKBOT_OAUTH_${connector.id.toUpperCase().replace(/[^A-Z0-9]+/g, '_')}`;
+    const authorizeUrl = String(body.authorizeUrl ?? process.env[`${envPrefix}_AUTHORIZE_URL`] ?? '').trim();
+    const clientId = String(body.clientId ?? process.env[`${envPrefix}_CLIENT_ID`] ?? '').trim();
+    const tokenUrlRaw = String(body.tokenUrl ?? process.env[`${envPrefix}_TOKEN_URL`] ?? '').trim();
+    const origin = ctx.origin?.replace(/\/+$/, '') || `http://${url.host}`;
+    const redirectUri = String(body.redirectUri ?? `${origin}/oauth/callback`).trim();
+    const scopes = Array.isArray(body.scopes)
+      ? body.scopes.map(String)
+      : Array.isArray(connector.scopes) && connector.scopes.length > 0
+        ? connector.scopes.map(String)
+        : undefined;
+    if (!authorizeUrl || !clientId) {
+      throw badRequest('authorizeUrl and clientId are required to start OAuth authorization');
+    }
+    const started = ctx.oauth.startAuthorization({
+      userId: ctx.userId,
+      connectorId: connector.id,
+      authorizeUrl,
+      ...(tokenUrlRaw ? { tokenUrl: tokenUrlRaw } : {}),
+      clientId,
+      redirectUri,
+      scopes,
+    });
+    sendJson(res, 200, {
+      ok: true,
+      connectorId: connector.id,
+      state: started.state,
+      codeChallenge: started.codeChallenge,
+      codeChallengeMethod: started.codeChallengeMethod,
+      authorizeUrl: started.authorizeUrl,
+      authUrl: started.authorizeUrl,
+      url: started.authorizeUrl,
+    });
     return true;
   }
 

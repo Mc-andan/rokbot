@@ -3592,7 +3592,11 @@ export async function handleLocalRoute(
   /* ---------------------- Connectors ---------------------- */
   if (pathname === '/local/connectors' || pathname.startsWith('/local/connectors/')) {
     const sub = pathname.slice('/local/connectors'.length);
-    const handled = await handleConnectorRoutes(req, res, url, sub, deps.connectors, deps.cuaRelay);
+    const handled = await handleConnectorRoutes(req, res, url, sub, deps.connectors, deps.cuaRelay, {
+      oauth: deps.oauth,
+      userId: auth.user.id,
+      origin,
+    });
     if (handled) return true;
   }
 

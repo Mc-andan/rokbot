@@ -1285,7 +1285,17 @@ class HostApiService(
         }.isSuccess
     }
 
-    suspend fun getModelSummary(): ModelSummaryResponse = getJson("/local/model/summary")
+    suspend fun getModelSummary(): ModelSummaryResponse {
+        return try {
+            getJson("/local/model/summary")
+        } catch (e: HostHttpException) {
+            if (e.statusCode == 404 || e.statusCode == 405 || e.statusCode == 501) {
+                ModelSummaryResponse(ok = false)
+            } else {
+                throw e
+            }
+        }
+    }
 
     suspend fun refreshModelOAuth(
         profileId: String?,
@@ -1384,7 +1394,17 @@ class HostApiService(
         return postJson("/local/context/${encodeSegment(agentId)}/compact", buildJsonObject { put("force", true) })
     }
 
-    suspend fun getModelConfig(): ModelGetResponse = getJson("/local/model")
+    suspend fun getModelConfig(): ModelGetResponse {
+        return try {
+            getJson("/local/model")
+        } catch (e: HostHttpException) {
+            if (e.statusCode == 404 || e.statusCode == 405 || e.statusCode == 501) {
+                ModelGetResponse(ok = false)
+            } else {
+                throw e
+            }
+        }
+    }
 
     suspend fun getProfile(): ProfileResponse {
         val raw = getRaw("/local/profile")

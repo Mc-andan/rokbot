@@ -298,4 +298,60 @@ describe('Connectors Engine, Local MCPs, Remote SSE MCP, OAuth Accounts & Permis
     const audit = server.connectors.listAutoApproveAudit('main', 20);
     expect(audit.some((a) => a.toolName === 'fs_list_dir' && a.decision === 'ask')).toBe(true);
   });
+
+  it('supports POST /local/connectors/:id/authorize and GET /oauth/callback HTML postMessage + Accept JSON negotiation', async () => {
+    const authRes = await fetch(`${server.url}/local/connectors/notion/authorize`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        authorizeUrl: 'https://oauth.example.com/authorize',
+        clientId: 'client-notion-123',
+        scopes: ['read'],
+      }),
+    });
+    expect(authRes.status).toBe(200);
+    const authJson = (await authRes.json()) as {
+      ok: boolean;
+      connectorId: string;
+      state: string;
+      authorizeUrl: string;
+      authUrl: string;
+      codeChallengeMethod: string;
+    };
+    expect(authJson.ok).toBe(true);
+    expect(authJson.connectorId).toBe('notion');
+    expect(authJson.codeChallengeMethod).toBe('S256');
+    expect(authJson.authorizeUrl).toBe(authJson.authUrl);
+    expect(authJson.authorizeUrl).toContain('state=');
+
+    const cbHtmlRes = await fetch(
+      `${server.url}/oauth/callback?state=${encodeURIComponent(authJson.state)}&code=notion-auth-code`,
+      { headers: { Accept: 'text/html' } },
+    );
+    expect(cbHtmlRes.status).toBe(200);
+    expect(cbHtmlRes.headers.get('content-type')).toContain('text/html');
+    const html = await cbHtmlRes.text();
+    expect(html).toContain('rokbot-oauth-callback');
+    expect(html).toContain('rokbot://oauth/callback?');
+    expect(html).toContain('notion');
+
+    const authRes2 = await fetch(`${server.url}/local/connectors/notion/authorize`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        authorizeUrl: 'https://oauth.example.com/authorize',
+        clientId: 'client-notion-123',
+      }),
+    });
+    const authJson2 = (await authRes2.json()) as { state: string };
+    const cbJsonRes = await fetch(
+      `${server.url}/oauth/callback?state=${encodeURIComponent(authJson2.state)}&code=notion-json-code`,
+      { headers: { Accept: 'application/json' } },
+    );
+    expect(cbJsonRes.status).toBe(200);
+    const cbJson = (await cbJsonRes.json()) as { ok: boolean; connectorId: string; accountId: string };
+    expect(cbJson.ok).toBe(true);
+    expect(cbJson.connectorId).toBe('notion');
+    expect(cbJson.accountId).toBeTruthy();
+  });
 });

@@ -83,7 +83,19 @@ import type {
 import { getDesktopBridge } from './desktop-bridge';
 import { BrowserTransport } from './browser-transport';
 import { DesktopTransport } from './desktop-transport';
-import type { RokBotTransport } from './transport';
+import { TransportError, type RokBotTransport } from './transport';
+
+function isLegacyNotFoundError(err: unknown): boolean {
+  if (err instanceof TransportError) {
+    return err.status === 404 || err.status === 405 || err.status === 501;
+  }
+  if (err && typeof err === 'object' && 'status' in err) {
+    const s = Number((err as { status?: unknown }).status);
+    return s === 404 || s === 405 || s === 501;
+  }
+  const msg = err instanceof Error ? err.message : String(err ?? '');
+  return /\b404\b|\b501\b|unknown method|not found/i.test(msg);
+}
 
 export type ActivityInboxStatus = 'unread' | 'read' | 'resolved';
 
@@ -764,7 +776,25 @@ export class RokBotApi {
             ...(params.cursor ? { cursor: params.cursor } : {}),
             ...(params.includeBots !== undefined ? { includeBots: params.includeBots } : {}),
           };
-    const raw = await this.transport.rpc<Partial<SearchMessagesResponse>>('searchMessages', payload);
+    let raw: Partial<SearchMessagesResponse>;
+    try {
+      raw = await this.transport.rpc<Partial<SearchMessagesResponse>>('searchMessages', payload);
+    } catch (err) {
+      if (!isLegacyNotFoundError(err)) throw err;
+      try {
+        const legacy = await this.searchAgents(payload.query, payload.limit ?? 50);
+        return {
+          ok: true,
+          query: payload.query,
+          bots: legacy.bots ?? [],
+          matches: [],
+          items: [],
+        };
+      } catch (innerErr) {
+        if (!isLegacyNotFoundError(innerErr)) throw innerErr;
+        return { ok: false, query: payload.query, bots: [], matches: [], items: [] };
+      }
+    }
     const matches = Array.isArray(raw?.matches)
       ? raw.matches
       : Array.isArray(raw?.items)
@@ -782,14 +812,19 @@ export class RokBotApi {
     };
   }
 
-  searchMedia(params: {
+  async searchMedia(params: {
     query?: string;
     agentId?: string;
     kinds?: string[];
     limit?: number;
     cursor?: string;
   }): Promise<{ items: SearchMediaItem[]; nextCursor?: string }> {
-    return this.transport.rpc('searchMedia', params);
+    try {
+      return await this.transport.rpc('searchMedia', params);
+    } catch (err) {
+      if (isLegacyNotFoundError(err)) return { items: [] };
+      throw err;
+    }
   }
 
   async searchConversation(
@@ -1169,11 +1204,23 @@ export class RokBotApi {
 
   // Models
   async getModelSummary(): Promise<ModelSummaryResponse> {
-    const r = await this.transport.request<ModelSummaryResponse>({
-      method: 'GET',
-      path: '/local/model/summary',
-    });
-    return r.data;
+    try {
+      const r = await this.transport.request<ModelSummaryResponse>({
+        method: 'GET',
+        path: '/local/model/summary',
+      });
+      return r.data;
+    } catch (err) {
+      if (!isLegacyNotFoundError(err)) throw err;
+      return {
+        ok: false,
+        revision: '0',
+        defaultRoute: null,
+        botRoutes: {},
+        profiles: [],
+        canEditDefaultRoute: false,
+      };
+    }
   }
 
   async setBotModelRoute(
@@ -1198,8 +1245,32 @@ export class RokBotApi {
   }
 
   async getModelConfig(): Promise<LocalModelResponse> {
-    const r = await this.transport.request<LocalModelResponse>({ method: 'GET', path: '/local/model' });
-    return r.data;
+    try {
+      const r = await this.transport.request<LocalModelResponse>({ method: 'GET', path: '/local/model' });
+      return r.data;
+    } catch (err) {
+      if (!isLegacyNotFoundError(err)) throw err;
+      return {
+        ok: false,
+        config: {
+          version: 1,
+          providers: [],
+          profiles: [],
+          defaultRoute: null,
+          botRoutes: {},
+          scenarioRoutes: {},
+        },
+        configured: false,
+        needsModel: false,
+        reload: {
+          revision: '0',
+          status: 'applied',
+          error: null,
+          updatedAt: new Date(0).toISOString(),
+        },
+        canConfigureModel: false,
+      };
+    }
   }
 
   async updateModelConfig(config: ModelRoutingConfig & { migrateLegacyRouting?: boolean }): Promise<LocalModelResponse> {

@@ -178,4 +178,22 @@ struct TrackDRound6Tests {
         engine.finishCurrentMP3ChunkForTesting()
         #expect(engine.state == .listening)
     }
+
+    @Test("R11: legacy host 404 fallbacks on getModelSummary and getModelConfig return structured defaults")
+    @MainActor
+    func legacyHostModelEndpoints404Fallback() async throws {
+        let (_, client) = try makeSession { req in
+            switch req.url?.path {
+            case "/local/model/summary", "/local/model":
+                return (404, [:], Data(#"{"error":"not found"}"#.utf8))
+            default:
+                return (200, [:], Data(#"{"ok":true}"#.utf8))
+            }
+        }
+        let summary = try await client.getModelSummary()
+        #expect(summary.ok == false)
+        #expect(summary.profiles.isEmpty)
+        let cfg = try await client.getModelConfig()
+        #expect(cfg["ok"] == .bool(false))
+    }
 }

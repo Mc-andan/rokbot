@@ -312,4 +312,22 @@ describe('Desktop Hardening & Parity Fixes', () => {
     expect(html).toContain('color-scheme:dark');
     expect(reqPaths).toContain('/local/canvases/My_Canvas.v2');
   });
+
+  it('parses rokbot:// oauth/callback and template/import deep links safely', () => {
+    expect(
+      parseDeepLink('rokbot://oauth/callback?state=st-1&code=cd-2&connectorId=notion&status=success'),
+    ).toEqual({
+      kind: 'oauth-callback',
+      state: 'st-1',
+      code: 'cd-2',
+      connectorId: 'notion',
+      status: 'success',
+    });
+    expect(parseDeepLink('rokbot-local://template/import?id=tpl-9&token=tok-xyz')).toEqual({
+      kind: 'template-import',
+      id: 'tpl-9',
+      token: 'tok-xyz',
+    });
+    expect(parseDeepLink('rokbot://template/import?url=javascript:alert(1)')).toBeNull();
+  });
 });

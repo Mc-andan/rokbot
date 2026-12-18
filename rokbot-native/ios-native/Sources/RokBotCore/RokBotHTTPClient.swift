@@ -1006,8 +1006,12 @@ public actor RokBotHTTPClient {
     public func getLocalStatus() async throws -> JSONValue { try await getJSON("/local/status") }
 
     public func getModelSummary() async throws -> ModelSummaryResponse {
-        let json = try await getJSON("/local/model/summary")
-        return ModelSummaryResponse(json: json)
+        do {
+            let json = try await getJSON("/local/model/summary")
+            return ModelSummaryResponse(json: json)
+        } catch let err as RokBotError where err.statusCode == 404 || err.statusCode == 405 || err.statusCode == 501 {
+            return ModelSummaryResponse(ok: false, canEditDefaultRoute: false)
+        }
     }
 
     public func setBotModelRoute(
@@ -1193,7 +1197,13 @@ public actor RokBotHTTPClient {
         )
     }
 
-    public func getModelConfig() async throws -> JSONValue { try await getJSON("/local/model", includeAdmin: true) }
+    public func getModelConfig() async throws -> JSONValue {
+        do {
+            return try await getJSON("/local/model", includeAdmin: true)
+        } catch let err as RokBotError where err.statusCode == 404 || err.statusCode == 405 || err.statusCode == 501 {
+            return .object(["ok": .bool(false), "configured": .bool(false), "canConfigureModel": .bool(false)])
+        }
+    }
     public func putModelConfig(_ config: JSONValue) async throws -> JSONValue { try await sendJSON("PUT", path: "/local/model", body: config, includeAdmin: true) }
     public func fetchModelCatalog(providerId: String? = nil) async throws -> JSONValue {
         var body: [String: JSONValue] = [:]

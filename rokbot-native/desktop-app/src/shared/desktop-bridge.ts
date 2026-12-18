@@ -116,6 +116,21 @@ export type DesktopDeepLink =
   | { kind: 'agent'; agentId: string }
   | { kind: 'settings'; anchor: string; query: Record<string, string> }
   | {
+      kind: 'oauth-callback';
+      state: string;
+      code?: string;
+      error?: string;
+      provider?: string;
+      connectorId?: string;
+      status?: string;
+    }
+  | {
+      kind: 'template-import';
+      id?: string;
+      url?: string;
+      token?: string;
+    }
+  | {
       kind: 'connect';
       url: string;
       username?: string;

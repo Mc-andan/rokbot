@@ -426,4 +426,28 @@ describe('Round 6 Track B Polish (B1, B2)', () => {
 
     useUiStore.setState({ voiceCallAgentId: null, notificationsOpen: false });
   });
+
+  it('R11: legacy host 404 fallbacks for getModelSummary, getModelConfig, searchMessages, searchMedia', async () => {
+    const { TransportError } = await import('@/transport/transport');
+    const reqSpy = vi.spyOn(api.transport, 'request').mockRejectedValue(new TransportError('Not Found', 404));
+    const rpcSpy = vi.spyOn(api.transport, 'rpc').mockRejectedValue(new TransportError('Not Found', 404));
+
+    const summary = await api.getModelSummary();
+    expect(summary.ok).toBe(false);
+    expect(summary.profiles).toEqual([]);
+
+    const cfg = await api.getModelConfig();
+    expect(cfg.ok).toBe(false);
+    expect(cfg.configured).toBe(false);
+
+    const msgs = await api.searchMessages('hello');
+    expect(msgs.ok).toBe(false);
+    expect(msgs.items).toEqual([]);
+
+    const media = await api.searchMedia({ query: 'chart' });
+    expect(media.items).toEqual([]);
+
+    reqSpy.mockRestore();
+    rpcSpy.mockRestore();
+  });
 });

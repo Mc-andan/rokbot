@@ -101,3 +101,8 @@ Each round appends exact file changes, build/test verification results, and scre
 - **Web & Desktop**: Built `@rokbot/web-ui` and `@rokbot/desktop-app`, synced `web-dist/` to `rokbot-host-native`, and verified password-only Account Switcher (`web_account_switcher_r22.png`), `Settings -> Model` 9-model catalog (`web_settings_model_r22.png`), no composer model pill (`composerHasModelPill: false`), and clean Light layout (`web_showcase_r22.png`).
 - **Android (`emulator-5554`)**: Verified centered compact jump-to-bottom button while scrolled up (`android_chat_scroll_r22.png`), `Bot Detail` (`android_bot_detail_r22.png`), and instant unread clear + zero spurious `0 MB` banner upon returning Home (`android_home_clean_r22.png`).
 - **iOS (`iPhone 18 Pro`)**: Verified clean Light Home (`ios_home_clean_r22.png`), deduplicated Marketplace shelves (`ios_connectors_r22.png`), and 5 Living Styles selector (`ios_avatar_style_r22.png`).
+
+
+## Round 23 — Host Admin & Runtime Health Final Sweep (20:16–20:19 +08:00)
+- **Web Runtime**: Scrolled center transcript viewport (`812px`), verified embedded Canvas preview card (`全国天气速览 · 2026-12-17`) + Markdown weather table rendering cleanly (`web_chat_jump_pill_r23.png`) with `consoleErrors: []`.
+- **Host `/admin/` & Endpoints**: Verified `/admin/` Models/OAuth layout (`admin_models_zh_r23.png`) and restored Chinese default UI (`admin_overview_zh_r23.png`); confirmed `/healthz`, `/admin/`, `/web/` HTTP `200` and clean `emulator-5554` logcat (`android_logcat=CLEAN`).

@@ -306,6 +306,7 @@ def generate_pbxproj() -> None:
 \t\t\tbuildSettings = {{
 \t\t\t\tASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 \t\t\t\tCODE_SIGN_STYLE = Automatic;
+\t\t\t\tDEVELOPMENT_TEAM = 33R6USA42W;
 \t\t\t\tCURRENT_PROJECT_VERSION = 32;
 \t\t\t\tGENERATE_INFOPLIST_FILE = NO;
 \t\t\t\tINFOPLIST_FILE = App/Info.plist;
@@ -328,6 +329,7 @@ def generate_pbxproj() -> None:
 \t\t\tbuildSettings = {{
 \t\t\t\tASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 \t\t\t\tCODE_SIGN_STYLE = Automatic;
+\t\t\t\tDEVELOPMENT_TEAM = 33R6USA42W;
 \t\t\t\tCURRENT_PROJECT_VERSION = 32;
 \t\t\t\tGENERATE_INFOPLIST_FILE = NO;
 \t\t\t\tINFOPLIST_FILE = App/Info.plist;

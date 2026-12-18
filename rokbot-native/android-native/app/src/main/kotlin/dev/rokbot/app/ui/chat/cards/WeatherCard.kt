@@ -67,7 +67,14 @@ fun WeatherCard(
     val location = data.str("location") ?: item.title ?: "Weather"
     val condition = data.str("condition") ?: item.subtitle ?: ""
     val tempObj = data.obj("temperature") ?: data.obj("temp")
-    val temp = data.num("temp") ?: data.num("temperature") ?: tempObj?.num("current") ?: tempObj?.num("value") ?: tempObj?.num("temp")
+    val temp = data.num("temp")
+        ?: data.num("temperature")
+        ?: data.num("tempC")
+        ?: data.num("currentTemp")
+        ?: tempObj?.num("current")
+        ?: tempObj?.num("value")
+        ?: tempObj?.num("temp")
+        ?: tempObj?.num("tempC")
     val rawUnit = (data.str("unit") ?: tempObj?.str("unit")?.replace("°", "") ?: "C").uppercase()
     val baseIsF = rawUnit.startsWith("F")
     var useFahrenheit by remember(rawUnit) { mutableStateOf(baseIsF) }
@@ -127,10 +134,18 @@ fun WeatherCard(
                     tint = if (isClearIcon) colors.semanticAmber else colors.blueAccent,
                     modifier = Modifier.size(24.dp)
                 )
+                val tempHeadline = when {
+                    temp != null -> "${convertWeatherTemp(temp, baseIsF, useFahrenheit)}°$unitLabel"
+                    low != null && high != null ->
+                        "${convertWeatherTemp(low, baseIsF, useFahrenheit)}~${convertWeatherTemp(high, baseIsF, useFahrenheit)}°$unitLabel"
+                    high != null -> "${convertWeatherTemp(high, baseIsF, useFahrenheit)}°$unitLabel"
+                    low != null -> "${convertWeatherTemp(low, baseIsF, useFahrenheit)}°$unitLabel"
+                    else -> "—"
+                }
                 Text(
-                    text = temp?.let { "${convertWeatherTemp(it, baseIsF, useFahrenheit)}°$unitLabel" } ?: "—",
+                    text = tempHeadline,
                     color = colors.textPrimary,
-                    fontSize = 26.sp,
+                    fontSize = if (temp == null && low != null && high != null) 20.sp else 26.sp,
                     fontWeight = FontWeight.Bold
                 )
             }

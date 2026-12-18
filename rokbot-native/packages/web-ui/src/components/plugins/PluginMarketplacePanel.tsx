@@ -434,8 +434,8 @@ export const PluginMarketplacePanel: React.FC = () => {
         </div>
 
         {viewMode === 'discover' && (
-          <div className="flex flex-col sm:flex-row gap-2">
-            <div className="relative flex-1">
+          <div className="space-y-2">
+            <div className="relative w-full">
               <Search className="w-3.5 h-3.5 text-[var(--rok-text-muted)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="search"
@@ -443,7 +443,7 @@ export const PluginMarketplacePanel: React.FC = () => {
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
                 placeholder={bi('搜索官方与自定义插件…', 'Search plugins…', lang)}
-                className="w-full h-9 pl-8 pr-3 rounded-[10px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] text-xs outline-none"
+                className="w-full h-9 pl-8 pr-3 rounded-[10px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] text-[var(--rok-text-primary)] placeholder:text-[var(--rok-text-muted)] text-xs outline-none"
               />
             </div>
             <div className="flex items-center gap-1 overflow-x-auto rok-no-scrollbar">

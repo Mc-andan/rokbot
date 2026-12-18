@@ -93,11 +93,16 @@ export const WeatherCard: React.FC<{
     return String(convertTemp(n, baseUnit, displayUnit));
   };
 
-  const temp = formatTemp(tempSource);
+  const hasDirectTemp = tempSource !== undefined && tempSource !== null && formatTemp(tempSource, '') !== '';
   const highRaw = data.high ?? tempRecord?.high;
   const lowRaw = data.low ?? tempRecord?.low;
   const highText = highRaw !== undefined ? formatTemp(highRaw, '') : '';
   const lowText = lowRaw !== undefined ? formatTemp(lowRaw, '') : '';
+  const temp = hasDirectTemp
+    ? formatTemp(tempSource)
+    : lowText && highText
+      ? `${lowText}~${highText}`
+      : highText || lowText || '--';
   const humidityText = data.humidity !== undefined ? toScalarText(data.humidity) : '';
   const windText = toScalarText(data.wind);
   const cond = toScalarText(data.condition) || toScalarText(data.summary) || subtitle || '';
@@ -142,7 +147,7 @@ export const WeatherCard: React.FC<{
             type="button"
             data-testid="weather-unit-toggle"
             onClick={() => setDisplayUnit((u) => (u === 'C' ? 'F' : 'C'))}
-            className="h-6 px-2 rounded-full bg-[var(--rok-bg-surface-2)] hover:opacity-80 text-[11px] font-semibold tabular-nums cursor-pointer"
+            className="h-6 px-2 rounded-full bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-primary)] hover:opacity-80 text-[11px] font-semibold tabular-nums cursor-pointer"
           >
             °{displayUnit}
           </button>

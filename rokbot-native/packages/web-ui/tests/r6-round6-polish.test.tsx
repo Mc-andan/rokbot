@@ -450,4 +450,20 @@ describe('Round 6 Track B Polish (B1, B2)', () => {
     reqSpy.mockRestore();
     rpcSpy.mockRestore();
   });
+
+  it('R12: WeatherCard renders low~high headline temperature instead of -- when currentTemp is omitted', async () => {
+    const { WeatherCard } = await import('@/components/chat/cards/WeatherCard');
+    render(
+      React.createElement(WeatherCard, {
+        data: {
+          location: 'Hangzhou',
+          condition: 'Light Rain',
+          high: 6,
+          low: 3,
+          unit: 'C',
+        },
+      }),
+    );
+    expect(screen.getByTestId('rich-card-weather')).toHaveTextContent('3~6°C');
+  });
 });

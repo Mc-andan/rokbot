@@ -910,6 +910,10 @@ struct WeatherCardView: View {
                     Text("\(displayCurrent)\(activeUnitLabel)")
                         .font(.system(size: 32, weight: .bold, design: .rounded))
                         .foregroundStyle(palette.textPrimary)
+                } else if let high = convert(data.highTemp), let low = convert(data.lowTemp) {
+                    Text("\(low)~\(high)\(activeUnitLabel)")
+                        .font(.system(size: 24, weight: .bold, design: .rounded))
+                        .foregroundStyle(palette.textPrimary)
                 }
                 Spacer()
                 VStack(alignment: .trailing, spacing: 2) {

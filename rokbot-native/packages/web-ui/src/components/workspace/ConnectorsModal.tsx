@@ -1175,7 +1175,7 @@ export const ConnectorsModal: React.FC = () => {
               </div>
 
               {/* Icon-first App Catalog Grid */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 {filteredCatalog.map((item) => {
                   const isInstalled = installed.some(
                     (c) => c.catalogId === item.id || c.id === item.id,
@@ -1202,7 +1202,7 @@ export const ConnectorsModal: React.FC = () => {
                             data-testid={`connector-connect-${item.id}`}
                             disabled={busyConnId === item.id}
                             onClick={() => void handleConnectOAuthAccount(item.id, item.name)}
-                            className="h-7 px-2.5 rounded-full bg-[var(--rok-bg-surface-2)] hover:bg-[var(--rok-border)] text-[11.5px] font-medium inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 transition"
+                            className="h-7 px-2.5 rounded-full bg-[var(--rok-bg-surface-2)] hover:bg-[var(--rok-border)] text-[var(--rok-text-primary)] text-[11.5px] font-medium inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 transition"
                           >
                             {busyConnId === item.id && <Loader2 className="w-3 h-3 animate-spin" />}
                             <span>{bi('授权', 'Connect', lang)}</span>

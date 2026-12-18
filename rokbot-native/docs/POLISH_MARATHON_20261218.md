@@ -54,3 +54,8 @@ Each round appends exact file changes, build/test verification results, and scre
 ## Round 14 — Bot Detail Subtabs, Reasoning Effort Wrapping & Webhook Credentials Polish (18:26–18:33 +08:00)
 - **Web BotDetail (`BotDetailPanel.tsx`, `BotDetailSubTabs.tsx`)**: Fixed horizontal overflow and 2-line `"默认"` character wrap on the 7/8-item Reasoning Effort pill strip inside the 300px Bot Detail drawer by converting it to a stacked `flex-wrap` pill group with `whitespace-nowrap`; ensured explicit secondary foreground color on Webhook reveal toggles; verified Skills, Memory, Tools & Permissions, and Routines subtabs via live screenshots.
 - **Verification**: `@rokbot/web-ui` 29 files / 192 PASS (`vite build` PASS + hot-deployed); Android `emulator-5554` verified Bot Model & Effort sheet + lower Bot Detail list; screenshots inspected in `polish_rounds/round_14/`.
+
+
+## Round 15 — Voice Call Minimized Pill Callee Avatar, Cross-Mode Image Lightbox & Media Verification (18:33–19:13 +08:00)
+- **Android Chat Header (`ChatScreen.kt`)**: Passed `agent = activeCallee` into `MinimizedCallTopBarButton` at the chat top bar call pill so active minimized voice calls display the callee `AgentAvatar` consistently across `HomeScreen`, `ChatScreen`, and floating pills (`android_voice_minimized_fixed_r15.png`).
+- **Verification**: Android `./gradlew :app:testDebugUnitTest :app:assembleDebug` PASS & installed on `emulator-5554`; verified Web Dark Voice Call Overlay, Web Light/Dark Image Lightbox, Web cross-bot `HiddenCallButton`, Android Fullscreen Lightbox & Dark Mode Chat/Weather, and iOS Light/Dark Chat/Weather/Voice Call Receipt (`polish_rounds/round_15/`).

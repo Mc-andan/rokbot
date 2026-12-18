@@ -4789,11 +4789,15 @@ private fun ChatTopBar(
         // Right control: compact green call-duration pill when minimized, else frosted 40dp handset in 1:1 chats
         if (voiceCallController != null && voiceCallController.shouldShowMinimizedButton()) {
             Spacer(Modifier.width(6.dp))
+            val activeCallee = allAgents.firstOrNull { it.id == voiceCallController.activeAgent?.id }
+                ?: voiceCallController.activeAgent
+                ?: agent
             MinimizedCallTopBarButton(
                 elapsedSec = voiceCallController.elapsedSec,
                 phase = voiceCallController.phase,
                 isMuted = voiceCallController.isMuted,
-                onClick = onOpenMinimizedCall
+                onClick = onOpenMinimizedCall,
+                agent = activeCallee
             )
         } else if (!agent.isGroup) {
             Spacer(Modifier.width(6.dp))

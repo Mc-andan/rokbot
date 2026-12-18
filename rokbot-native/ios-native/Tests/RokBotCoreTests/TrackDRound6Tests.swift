@@ -196,4 +196,12 @@ struct TrackDRound6Tests {
         let cfg = try await client.getModelConfig()
         #expect(cfg["ok"] == .bool(false))
     }
+
+    @Test("R18: strippedMarkdownPreview strips bold, code ticks, and list bullets for Home/Notification snippets")
+    func markdownPreviewStripping() {
+        let sample = "**杭州今天**：\n- `晴` 10~18°C [详情](https://example.com)"
+        #expect(sample.strippedMarkdownPreview == "杭州今天： 晴 10~18°C 详情")
+        let codeBlock = "```\nSECRET=OK\n```"
+        #expect(codeBlock.strippedMarkdownPreview == "SECRET=OK")
+    }
 }

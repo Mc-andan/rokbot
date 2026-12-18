@@ -269,12 +269,17 @@ public struct AgentSummary: Sendable, Hashable, Identifiable, Codable {
 
     /// Plain text for a Home row preview (UX_SPEC §3.3).
     public var previewText: String {
-        if let t = lastEntryText, !t.isEmpty { return t.singleLine }
+        if let t = lastEntryText, !t.isEmpty {
+            let clean = t.strippedMarkdownPreview
+            return clean.isEmpty ? t.singleLine : clean
+        }
         if lastEntryAttachmentCount > 0 {
             let label = AttachmentKindLabel.label(for: lastEntryAttachmentKind)
             return lastEntryAttachmentCount > 1 ? "\(label) ×\(lastEntryAttachmentCount)" : label
         }
-        return (lastMessagePreview ?? "").singleLine
+        let raw = lastMessagePreview ?? ""
+        let clean = raw.strippedMarkdownPreview
+        return clean.isEmpty ? raw.singleLine : clean
     }
 
     /// The timestamp used for ordering and the row time label.
@@ -316,6 +321,19 @@ extension String {
     public var singleLine: String {
         split(whereSeparator: { $0.isNewline }).joined(separator: " ")
             .trimmingCharacters(in: .whitespaces)
+    }
+
+    public var strippedMarkdownPreview: String {
+        if isEmpty { return "" }
+        var text = self
+        text = text.replacingOccurrences(of: #"```[^\n]*\n?|```"#, with: " ", options: .regularExpression)
+        text = text.replacingOccurrences(of: #"`([^`]*)`"#, with: "$1", options: .regularExpression)
+        text = text.replacingOccurrences(of: #"!\[([^\]]*)\]\([^)]*\)"#, with: "$1", options: .regularExpression)
+        text = text.replacingOccurrences(of: #"\[([^\]]+)\]\([^)]*\)"#, with: "$1", options: .regularExpression)
+        text = text.replacingOccurrences(of: #"(?:^|\s)[>#*-]+(?=\s)"#, with: " ", options: .regularExpression)
+        text = text.replacingOccurrences(of: #"(\*\*|__|\*|~~)"#, with: "", options: .regularExpression)
+        text = text.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+        return text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }
 

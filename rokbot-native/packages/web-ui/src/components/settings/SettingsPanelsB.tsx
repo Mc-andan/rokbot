@@ -1214,8 +1214,8 @@ export const UpdatesAboutSettingsPanel: React.FC = () => {
         </div>
         <p className="text-xs text-[var(--rok-text-secondary)] mt-3 max-w-sm">
           {bi(
-            'Cleanroom 多端原生工作区 · Apache-2.0 开源协议',
-            'Cleanroom multi-platform workspace · Apache-2.0 License',
+            '私有部署多端原生工作区 · Apache-2.0 开源协议',
+            'Self-hosted multi-platform workspace · Apache-2.0 License',
             lang,
           )}
         </p>

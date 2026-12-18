@@ -4113,7 +4113,8 @@ private struct NotificationsCenterSheet: View {
                                                 .font(.system(size: 15, weight: unread ? .bold : .semibold))
                                                 .foregroundStyle(p.textPrimary)
                                             if !item.body.isEmpty {
-                                                Text(item.body)
+                                                let cleanBody = item.body.strippedMarkdownPreview
+                                                Text(cleanBody.isEmpty ? item.body : cleanBody)
                                                     .font(.system(size: 13))
                                                     .foregroundStyle(p.textSecondary)
                                                     .lineLimit(3)
@@ -4183,7 +4184,8 @@ private struct NotificationsCenterSheet: View {
                                                     .clipShape(Capsule())
                                             }
                                             if !item.body.isEmpty {
-                                                Text(item.body)
+                                                let cleanBody = item.body.strippedMarkdownPreview
+                                                Text(cleanBody.isEmpty ? item.body : cleanBody)
                                                     .font(.system(size: 13))
                                                     .foregroundStyle(p.textSecondary)
                                                     .lineLimit(3)

@@ -4251,7 +4251,7 @@ struct AboutSettingsView: View {
                 LabeledContent(L10n.t("应用", "App"), value: "RokBot Native (iOS)")
                 LabeledContent("Bundle ID", value: "dev.rokbot.app")
                 LabeledContent(L10n.t("版本", "Version"), value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0")
-                LabeledContent(L10n.t("架构", "Architecture"), value: "Cleanroom Swift 6 + SwiftUI")
+                LabeledContent(L10n.t("架构", "Architecture"), value: "Native Swift 6 + SwiftUI")
             }
 
             if session.isPaired {

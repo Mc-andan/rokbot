@@ -77,3 +77,9 @@ Each round appends exact file changes, build/test verification results, and scre
 - **iOS (`Models.swift`, `HomeView.swift`, `SettingsView.swift`, `TrackDRound6Tests.swift`)**: Added `String.strippedMarkdownPreview` with unit test coverage and applied it across `AgentSummary.previewText` + Notification/Activity body previews so Home rows no longer show raw list bullets (`ios_home_clean_preview_r18.png`); replaced internal `"Cleanroom"` architecture label in `AboutSettingsView`.
 - **Web (`SettingsPanelsB.tsx`)**: Replaced internal `"Cleanroom"` description in About settings with `"私有部署多端原生工作区"` / `"Self-hosted multi-platform workspace"` (`web_settings_about_fixed_r18.png`), verified `prefers-reduced-motion` rules across `app.css` & `LoginPage.tsx`, and inspected remaining `/admin/` tabs (`overview`, `bots`, `audit`, `members`, `backup`), Settings Usage (`1,560,870 tokens`), and `390×844` mobile Web view.
 - **Verification**: `@rokbot/web-ui` 29 files / 192 PASS + hot-deployed; `@rokbot/desktop-app` 18 files / 70 PASS + build PASS; iOS `swift test` 31 suites / 134 PASS + `RokBotNative` Simulator build verified on `iPhone 18 Pro`.
+
+
+## Round 19 — Host EN Mode, Web Dark Settings Subpanels & Mobile Dark Mode Sweep (19:47–19:56 +08:00)
+- **Host `/admin/` EN Mode**: Verified complete bilingual coverage and dark contrast across `Overview`, `Models & Routing`, `Connectors & CUA`, and `Backup & Diagnostics` (`round_19/`).
+- **Web Dark & EN Settings**: Verified `Auto Review + Vault Secrets`, `Diagnostics`, and `Account & Appearance` (EN Dark Mode) render cleanly with proper contrast and restored Light/ZH defaults.
+- **Android & iOS Dark Mode**: Captured and inspected `android_settings_dark_r19.png`, `android_marketplace_ext_dark_r19.png`, `ios_settings_dark_r19.png`, and `ios_avatar_style_dark_r19.png` (`5` Bot Living Styles & shapes), restoring Light Mode after verification.

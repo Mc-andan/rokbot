@@ -510,6 +510,41 @@ export const CloudComputerModal: React.FC = () => {
     return () => window.removeEventListener('message', onMessage);
   }, [computerModal, triggerWatchHalo, pushToast, lang]);
 
+  // Forward Escape from same-origin VNC iframe back to parent when not in interactive control mode
+  useEffect(() => {
+    if (!computerModal) return;
+    let attachedWin: Window | null = null;
+    const onIframeKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (!interactiveRef.current) {
+        e.preventDefault();
+        e.stopPropagation();
+        handleMinimize();
+      }
+    };
+    const attach = () => {
+      try {
+        const cw = iframeRef.current?.contentWindow;
+        if (!cw || cw === attachedWin) return;
+        attachedWin?.removeEventListener('keydown', onIframeKeyDown, true);
+        attachedWin = cw;
+        cw.addEventListener('keydown', onIframeKeyDown, true);
+      } catch {
+        // cross-origin iframe
+      }
+    };
+    attach();
+    const t = window.setInterval(attach, 400);
+    return () => {
+      window.clearInterval(t);
+      try {
+        attachedWin?.removeEventListener('keydown', onIframeKeyDown, true);
+      } catch {
+        // ignore detached frame
+      }
+    };
+  }, [computerModal, handleMinimize]);
+
   // Escape closes popovers/help first, or minimizes stage when NOT in interactive control mode
   useEffect(() => {
     if (!computerModal) return;
@@ -776,8 +811,14 @@ export const CloudComputerModal: React.FC = () => {
   return (
     <div
       ref={(node) => {
-        if (node) node.dataset.state = interactive ? 'control' : 'watch';
+        if (node) {
+          node.dataset.state = interactive ? 'control' : 'watch';
+          if (!interactive && document.activeElement === document.body) {
+            node.focus({ preventScroll: true });
+          }
+        }
       }}
+      tabIndex={-1}
       role="dialog"
       aria-modal="true"
       aria-label={bi(`${agent?.name ?? 'Bot'} 的云电脑`, `${agent?.name ?? 'Bot'}'s Cloud Computer`, lang)}
@@ -823,7 +864,7 @@ export const CloudComputerModal: React.FC = () => {
             onClick={handleMinimize}
             title={bi('退出全屏', 'Exit fullscreen', lang)}
             aria-label={bi('退出全屏', 'Exit fullscreen', lang)}
-            className="w-8 h-8 rounded-full text-white/85 hover:text-white hover:bg-white/10 flex items-center justify-center cursor-pointer transition"
+            className="w-8 h-8 rounded-full bg-white/10 text-white/90 hover:text-white hover:bg-white/20 flex items-center justify-center cursor-pointer transition"
           >
             <Minimize2 className="w-4 h-4" />
           </button>
@@ -910,6 +951,14 @@ export const CloudComputerModal: React.FC = () => {
                     });
                     if (wantInteractive) {
                       focusRemoteCanvas();
+                    } else {
+                      try {
+                        iframeRef.current?.blur();
+                      } catch {
+                        // ignore
+                      }
+                      const dlg = document.querySelector<HTMLElement>('[data-testid="cloud-computer-modal"]');
+                      dlg?.focus({ preventScroll: true });
                     }
                   }}
                   className="w-full h-full border-0"

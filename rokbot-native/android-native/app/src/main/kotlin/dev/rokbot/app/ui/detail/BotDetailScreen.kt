@@ -461,6 +461,8 @@ fun BotDetailScreen(
                         progress = { ratio },
                         color = if (ratio > 0.85f) colors.warning else colors.blueAccent,
                         trackColor = colors.bgSurface2,
+                        gapSize = 0.dp,
+                        drawStopIndicator = {},
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(start = 16.dp, end = 16.dp, bottom = 10.dp)

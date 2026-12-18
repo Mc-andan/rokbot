@@ -765,7 +765,7 @@ export const RoutinesSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
                       type="button"
                       data-testid="routine-webhook-toggle-secret"
                       onClick={() => setShowSecret((v) => !v)}
-                      className="w-6 h-6 rounded hover:bg-[var(--rok-bg-card)] flex items-center justify-center shrink-0 cursor-pointer"
+                      className="w-6 h-6 rounded hover:bg-[var(--rok-bg-card)] text-[var(--rok-text-secondary)] flex items-center justify-center shrink-0 cursor-pointer"
                       aria-label={showSecret ? bi('隐藏密钥', 'Hide secret', lang) : bi('显示密钥', 'Show secret', lang)}
                     >
                       {showSecret ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
@@ -812,7 +812,7 @@ export const RoutinesSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
                       type="button"
                       data-testid="routine-webhook-toggle-header"
                       onClick={() => setShowHeader((v) => !v)}
-                      className="w-6 h-6 rounded hover:bg-[var(--rok-bg-card)] flex items-center justify-center shrink-0 cursor-pointer"
+                      className="w-6 h-6 rounded hover:bg-[var(--rok-bg-card)] text-[var(--rok-text-secondary)] flex items-center justify-center shrink-0 cursor-pointer"
                       aria-label={showHeader ? bi('隐藏标头', 'Hide header', lang) : bi('显示标头', 'Show header', lang)}
                     >
                       {showHeader ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}

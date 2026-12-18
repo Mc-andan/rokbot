@@ -1215,11 +1215,11 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
               </div>
 
               {(botProfileId || summaryDefaultProfileId) && (
-                <div className="pt-2.5 border-t border-[var(--rok-border-subtle)] flex items-center justify-between gap-2 flex-wrap">
-                  <span className="text-[12px] font-medium text-[var(--rok-text-secondary)]">
+                <div className="pt-2.5 border-t border-[var(--rok-border-subtle)] space-y-1.5">
+                  <div className="text-[12px] font-medium text-[var(--rok-text-secondary)]">
                     {bi('推理强度', 'Effort', lang)}
-                  </span>
-                  <div className="inline-flex items-center gap-0.5 p-0.5 rounded-full bg-[var(--rok-bg-surface-2)]">
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1 p-1 rounded-[14px] bg-[var(--rok-bg-surface-2)] w-full">
                     {(
                       activeProfile?.efforts && activeProfile.efforts.length > 0
                         ? (activeProfile.efforts.includes('default')
@@ -1235,7 +1235,7 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
                         onClick={() =>
                           void handleRouteChange(botProfileId || summaryDefaultProfileId, ef)
                         }
-                        className={`h-6 px-2.5 rounded-full text-[11px] font-semibold transition cursor-pointer ${
+                        className={`h-6 px-2.5 rounded-full text-[11px] font-semibold whitespace-nowrap shrink-0 transition cursor-pointer ${
                           botEffort === ef
                             ? 'bg-[var(--rok-bg-card)] text-[var(--rok-text-primary)] shadow-xs'
                             : 'text-[var(--rok-text-muted)] hover:text-[var(--rok-text-primary)]'

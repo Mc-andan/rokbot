@@ -95,3 +95,9 @@ Each round appends exact file changes, build/test verification results, and scre
 - **iOS (`VoiceCallView.swift`, `SettingsViewModel.swift`)**: Ignored redundant English `"Voice call (N turns)"` summary strings in `VoiceCallReceiptCard.previewLine` so Chinese receipt cards surface the first real call turn (`ios_chat_clean_r21.png`), and updated `loadUsage` to select active period `buckets` + `start` labels.
 - **Host & Web (`packages/host-native/src/auth/service.ts`)**: Replaced default seeded `"Cleanroom RokBot assistant"` bio with `"RokBot personal AI assistant"`, rebuilt and deployed to `rokbot-host-native`, updated `/data/host.db`, verified live Web streaming auto-scroll (`web_live_stream_r21.png`) and Light/Dark 20-city Canvas Stage (`web_canvas_light_r21.png`, `web_canvas_dark_r21.png`).
 - **Verification**: `@rokbot/host-native` 38/173 PASS; Android `:app:testDebugUnitTest :app:assembleDebug` PASS; iOS `swift test` 31/134 PASS + Simulator build verified.
+
+
+## Round 22 — 5-Surface Pre-Release Parity & UX Sweep (20:15–20:21 +08:00)
+- **Web & Desktop**: Built `@rokbot/web-ui` and `@rokbot/desktop-app`, synced `web-dist/` to `rokbot-host-native`, and verified password-only Account Switcher (`web_account_switcher_r22.png`), `Settings -> Model` 9-model catalog (`web_settings_model_r22.png`), no composer model pill (`composerHasModelPill: false`), and clean Light layout (`web_showcase_r22.png`).
+- **Android (`emulator-5554`)**: Verified centered compact jump-to-bottom button while scrolled up (`android_chat_scroll_r22.png`), `Bot Detail` (`android_bot_detail_r22.png`), and instant unread clear + zero spurious `0 MB` banner upon returning Home (`android_home_clean_r22.png`).
+- **iOS (`iPhone 18 Pro`)**: Verified clean Light Home (`ios_home_clean_r22.png`), deduplicated Marketplace shelves (`ios_connectors_r22.png`), and 5 Living Styles selector (`ios_avatar_style_r22.png`).

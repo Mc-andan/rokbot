@@ -191,23 +191,25 @@ struct UnifiedMarketplaceView: View {
         let localCatalog = vm.catalog.filter { $0.category == .local }
         var shelves: [MarketplaceShelf] = []
 
-        // 1. For You
+        // 1. For You: mix top official apps and featured plugins
         var forYou: [MarketplaceShelfEntry] = appCatalog.prefix(4).map { .connector($0) }
-        if forYou.count < 4 {
-            forYou.append(contentsOf: visiblePlugins.prefix(4 - forYou.count).map { .plugin($0) })
+        if !visiblePlugins.isEmpty {
+            forYou.append(contentsOf: visiblePlugins.prefix(2).map { .plugin($0) })
         }
+        let forYouConnectorIds = Set(appCatalog.prefix(3).map(\.id))
         if !forYou.isEmpty {
             shelves.append(MarketplaceShelf(
                 id: "for-you",
                 title: L10n.t("为你推荐", "For You"),
                 subtitle: L10n.t("常用应用与效率工具", "Recommended apps & tools"),
-                entries: Array(appCatalog.prefix(6)).map { .connector($0) }
-                    + Array(visiblePlugins.prefix(2)).map { .plugin($0) }
+                entries: forYou
             ))
         }
 
-        // 2. Team / Collaboration
-        let teamApps = appCatalog.filter { $0.category == .comm || $0.category == .office }
+        // 2. Team / Collaboration: prioritize communication connectors before office tools
+        let commTeam = appCatalog.filter { $0.category == .comm }
+        let officeTeam = appCatalog.filter { $0.category == .office }
+        let teamApps = commTeam + officeTeam
         if !teamApps.isEmpty {
             shelves.append(MarketplaceShelf(
                 id: "team",
@@ -217,8 +219,10 @@ struct UnifiedMarketplaceView: View {
             ))
         }
 
-        // 3. Featured
-        let featuredApps = appCatalog.filter(\.official)
+        // 3. Featured: diversify beyond For You top items when enough official apps exist
+        let allOfficial = appCatalog.filter(\.official)
+        let distinctFeatured = allOfficial.filter { !forYouConnectorIds.contains($0.id) }
+        let featuredApps = distinctFeatured.isEmpty ? allOfficial : (distinctFeatured + allOfficial.filter { forYouConnectorIds.contains($0.id) })
         if !featuredApps.isEmpty {
             shelves.append(MarketplaceShelf(
                 id: "featured",
@@ -228,8 +232,11 @@ struct UnifiedMarketplaceView: View {
             ))
         }
 
-        // 4. Popular
-        let popularEntries: [MarketplaceShelfEntry] = appCatalog.dropFirst(2).prefix(6).map { .connector($0) }
+        // 4. Popular: start after Featured/For You overlap
+        let popularCandidates = Array(appCatalog.dropFirst(4))
+        let popularEntries: [MarketplaceShelfEntry] = (popularCandidates.isEmpty ? appCatalog : popularCandidates)
+            .prefix(6)
+            .map { .connector($0) }
         if !popularEntries.isEmpty {
             shelves.append(MarketplaceShelf(
                 id: "popular",
@@ -675,7 +682,7 @@ struct UnifiedMarketplaceView: View {
                 LazyHStack(spacing: 12) {
                     ForEach(previewRows) { entry in
                         marketplaceShelfCard(entry, palette: p, accent: accent)
-                            .frame(width: 256)
+                            .frame(width: 288)
                     }
                 }
                 .scrollTargetLayout()
@@ -881,9 +888,11 @@ private struct MarketplaceConnectorRow: View {
                                 .font(.system(size: 14, weight: .semibold))
                                 .foregroundStyle(palette.textPrimary)
                                 .lineLimit(1)
+                                .layoutPriority(1)
                             Text(item.category.title)
                                 .font(.system(size: 9.5, weight: .medium))
                                 .foregroundStyle(palette.textSecondary)
+                                .lineLimit(1)
                                 .padding(.horizontal, 5)
                                 .padding(.vertical, 1.5)
                                 .background(palette.bgSurface2)
@@ -968,9 +977,12 @@ private struct MarketplacePluginRow: View {
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(palette.textPrimary)
                         .lineLimit(1)
+                        .layoutPriority(1)
                     Text("v\(plugin.version)")
                         .font(.system(size: 9.5, design: .monospaced))
                         .foregroundStyle(palette.textMuted)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                 }
                 Text(plugin.description.localized)
                     .font(.system(size: 11.5))

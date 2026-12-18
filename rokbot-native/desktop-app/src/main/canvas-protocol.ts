@@ -8,6 +8,7 @@ export interface ResolvedCanvasTarget {
   agentId: string;
   canvasId: string;
   assetPath: string;
+  theme?: 'light' | 'dark';
 }
 
 export function buildCanvasUrl(agentId: string, canvasId: string): string {
@@ -44,7 +45,27 @@ export function parseCanvasUrl(rawUrl: string): ResolvedCanvasTarget | null {
     return null;
   }
 
-  return { agentId, canvasId, assetPath: normalized };
+  const rawTheme = parsed.searchParams.get('theme')?.trim().toLowerCase();
+  const theme = rawTheme === 'dark' || rawTheme === 'light' ? rawTheme : undefined;
+
+  return { agentId, canvasId, assetPath: normalized, ...(theme ? { theme } : {}) };
+}
+
+function injectCanvasThemeHint(html: string, theme?: 'light' | 'dark'): string {
+  if (!theme) return html;
+  const styleTag = `<style id="rokbot-canvas-theme">:root{color-scheme:${theme};}</style>`;
+  if (/<html\b([^>]*)>/i.test(html)) {
+    const withAttr = html.replace(/<html\b([^>]*)>/i, (_m, attrs: string) => {
+      if (/\bdata-theme\s*=/i.test(attrs)) {
+        return `<html${attrs.replace(/\bdata-theme\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/i, `data-theme="${theme}"`)}>`;
+      }
+      return `<html${attrs} data-theme="${theme}">`;
+    });
+    return /<head\b/i.test(withAttr)
+      ? withAttr.replace(/<head\b([^>]*)>/i, `<head$1>${styleTag}`)
+      : `${styleTag}${withAttr}`;
+  }
+  return `<!doctype html><html data-theme="${theme}"><head><meta charset="utf-8">${styleTag}</head><body>${html}</body></html>`;
 }
 
 export function mimeTypeForPath(filePath: string): string {
@@ -110,8 +131,9 @@ export async function handleCanvasProtocolRequest(
           ? (bodyObj.canvas as Record<string, unknown>)
           : bodyObj;
       const html = typeof canvasObj?.html === 'string' ? canvasObj.html : null;
-      if (html && target.assetPath === 'index.html') {
-        return new Response(html, {
+      const isEntryDocument = target.assetPath === 'index.html' || target.assetPath === 'frame';
+      if (html && isEntryDocument) {
+        return new Response(injectCanvasThemeHint(html, target.theme), {
           status: 200,
           headers: {
             'Content-Type': 'text/html; charset=utf-8',
@@ -132,22 +154,30 @@ export async function handleCanvasProtocolRequest(
           }
         }
         const trimmedBase = baseRelPath.replace(/\/+$/, '');
-        const reqPath =
-          target.assetPath === 'index.html' && /\.(?:html?|htm)$/i.test(trimmedBase)
-            ? trimmedBase
-            : target.assetPath === 'index.html'
-              ? `${trimmedBase}/frame`
-              : `${trimmedBase}/${target.assetPath}`;
+        let reqPath: string;
+        if (isEntryDocument && /\.(?:html?|htm)$/i.test(trimmedBase)) {
+          reqPath = trimmedBase;
+        } else if (isEntryDocument) {
+          reqPath = trimmedBase.endsWith('/frame') ? trimmedBase : `${trimmedBase}/frame`;
+        } else {
+          reqPath = `${trimmedBase}/${target.assetPath}`;
+        }
+        const themeQuery = isEntryDocument && target.theme ? `?theme=${target.theme}` : '';
         const assetResp = await options.hostBridge.request({
           method: 'GET',
-          path: reqPath.startsWith('/') ? reqPath : `/${reqPath}`,
+          path: `${reqPath.startsWith('/') ? reqPath : `/${reqPath}`}${themeQuery}`,
           responseType: 'base64',
         });
         if (assetResp.status >= 200 && assetResp.status < 300 && typeof assetResp.body === 'string') {
-          return new Response(Buffer.from(assetResp.body, 'base64'), {
+          const buf = Buffer.from(assetResp.body, 'base64');
+          const contentType = target.assetPath === 'frame' ? 'text/html; charset=utf-8' : mimeTypeForPath(target.assetPath);
+          const payload = contentType.startsWith('text/html') && target.theme
+            ? injectCanvasThemeHint(buf.toString('utf8'), target.theme)
+            : buf;
+          return new Response(payload, {
             status: 200,
             headers: {
-              'Content-Type': mimeTypeForPath(target.assetPath),
+              'Content-Type': contentType,
               'Content-Security-Policy': CANVAS_CSP,
               'X-Content-Type-Options': 'nosniff',
             },

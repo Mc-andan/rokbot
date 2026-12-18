@@ -357,6 +357,11 @@ fun AudioWaveformBubble(
     var playerInstance by remember { mutableStateOf<ExoPlayer?>(null) }
     var isScrubbing by remember { mutableStateOf(false) }
     var scrubFraction by remember { mutableFloatStateOf(0f) }
+    var inlineKaraokeOpen by remember { mutableStateOf(false) }
+    val karaokeSegments = remember(transcript) {
+        val raw = transcript?.trim().orEmpty()
+        if (raw.isEmpty()) emptyList() else segmentTranscriptForKaraoke(raw)
+    }
     val memoKey = remember(agentId, ref, transcript, estimatedFallbackMs) {
         buildVoiceMemoKey(agentId, ref, transcript, estimatedFallbackMs)
     }
@@ -718,6 +723,65 @@ fun AudioWaveformBubble(
                         maxLines = 1,
                         overflow = TextOverflow.Clip
                     )
+                }
+
+                if (karaokeSegments.isNotEmpty()) {
+                    Surface(
+                        onClick = {
+                            haptics.tick()
+                            inlineKaraokeOpen = !inlineKaraokeOpen
+                        },
+                        shape = CircleShape,
+                        color = if (inlineKaraokeOpen) colors.blueAccent.copy(alpha = 0.14f) else sand.quaternaryFill
+                    ) {
+                        Text(
+                            text = "CC",
+                            color = if (inlineKaraokeOpen) colors.blueAccent else colors.textSecondary,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+            }
+
+            if (inlineKaraokeOpen && karaokeSegments.isNotEmpty()) {
+                val activeKaraokeIdx = resolveActiveKaraokeIndex(karaokeSegments, displayProgress)
+                androidx.compose.material3.HorizontalDivider(color = colors.borderSubtle)
+                @OptIn(ExperimentalLayoutApi::class)
+                FlowRow(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    karaokeSegments.forEachIndexed { idx, seg ->
+                        val spoken = idx <= activeKaraokeIdx && (isActivePlayback || displayProgress > 0f)
+                        val targetMs = if (durationMs > 0L) {
+                            (seg.midpointFraction * durationMs).toLong()
+                        } else 0L
+                        Text(
+                            text = seg.text,
+                            color = if (spoken) colors.textPrimary else colors.textSecondary,
+                            fontSize = 12.5.sp,
+                            fontWeight = if (spoken) FontWeight.SemiBold else FontWeight.Normal,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .clickable {
+                                    haptics.tick()
+                                    val p = playerInstance
+                                    if (p != null) {
+                                        p.seekTo(targetMs)
+                                        positionMs = targetMs
+                                    } else {
+                                        scrubFraction = seg.midpointFraction
+                                        VoiceMemoPlaybackRegistry.seekTo(memoKey, targetMs)
+                                    }
+                                }
+                                .padding(horizontal = 2.dp, vertical = 1.dp)
+                        )
+                    }
                 }
             }
         }

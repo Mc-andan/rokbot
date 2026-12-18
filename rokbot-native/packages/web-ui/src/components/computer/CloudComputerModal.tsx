@@ -34,10 +34,12 @@ import { RokBotLivingAvatar } from '@/components/common/LivingAvatar';
 import {
   clampVncZoom,
   formatVncZoomPercent,
+  hasFivePointFirstPaint,
   pickWindowVncUrl,
   readLocalPointerMode,
   resolveBoxVncBaseUrl,
   saveLocalPointerMode,
+  VNC_FIVE_POINT_PROBE_RATIOS,
   withVncQueryParams,
   type VncPointerMode,
   type VncStickyModifiers,
@@ -194,6 +196,8 @@ export const CloudComputerModal: React.FC = () => {
   const [computerNodes, setComputerNodes] = useState<ComputerNodeInfo[]>([]);
   const [selectedNodeId, setSelectedNodeId] = useState('default');
   const [awayPaused, setAwayPaused] = useState(false);
+  const [firstPaintReady, setFirstPaintReady] = useState(false);
+  const [teachRecording, setTeachRecording] = useState(false);
 
   useEffect(() => {
     if (!computerModal) return;
@@ -325,6 +329,8 @@ export const CloudComputerModal: React.FC = () => {
     setHoldFrameUrl(null);
     setLatencyMs(null);
     setWatchHintActive(false);
+    setFirstPaintReady(false);
+    setTeachRecording(false);
     setMoreOpen(false);
     setClipboardOpen(false);
     setKeysOpen(false);
@@ -413,6 +419,21 @@ export const CloudComputerModal: React.FC = () => {
       if (data.event === 'watchClick') {
         triggerWatchHalo();
         return;
+      }
+
+      if (data.event === 'firstPaint' || data.firstPaint === true) {
+        setFirstPaintReady(true);
+      } else if (Array.isArray(data.firstPaintSamples)) {
+        const samples = data.firstPaintSamples
+          .filter((pt): pt is [number, number, number, number] => Array.isArray(pt) && pt.length >= 4)
+          .map((pt) => [Number(pt[0]), Number(pt[1]), Number(pt[2]), Number(pt[3])] as const);
+        if (hasFivePointFirstPaint(samples)) {
+          setFirstPaintReady(true);
+        }
+      }
+
+      if (typeof data.teachRecording === 'boolean') {
+        setTeachRecording(data.teachRecording);
       }
 
       if (typeof data.holdFrame === 'string' && data.holdFrame.length > 0) {
@@ -883,6 +904,10 @@ export const CloudComputerModal: React.FC = () => {
                     if (zoom > 1.0) {
                       postVncCmd({ rokbotVncCmd: 'setZoom', scale: zoom });
                     }
+                    postVncCmd({
+                      rokbotVncCmd: 'probeFirstPaint',
+                      points: VNC_FIVE_POINT_PROBE_RATIOS,
+                    });
                     if (wantInteractive) {
                       focusRemoteCanvas();
                     }
@@ -1164,6 +1189,43 @@ export const CloudComputerModal: React.FC = () => {
                     className="h-[36px] w-[36px] rounded-full bg-[#222226]/92 hover:bg-white/[0.18] text-white border border-white/[0.13] backdrop-blur-md shadow-[0_8px_24px_rgba(0,0,0,0.45)] flex items-center justify-center cursor-pointer transition"
                   >
                     <Crosshair className="w-4 h-4" />
+                  </button>
+
+                  <button
+                    type="button"
+                    data-testid="computer-teach-record-btn"
+                    data-first-paint={firstPaintReady ? 'ready' : 'pending'}
+                    aria-pressed={teachRecording}
+                    onClick={() => {
+                      clearFocusProbeTimer();
+                      setTeachRecording((prev) => {
+                        const next = !prev;
+                        postVncCmd({ rokbotVncCmd: 'setTeachRecording', enabled: next });
+                        pushToast(
+                          next
+                            ? bi('已开启操作示教录制', 'Teach recording started', lang)
+                            : bi('已停止操作示教录制', 'Teach recording stopped', lang),
+                          next ? 'info' : 'success',
+                        );
+                        return next;
+                      });
+                    }}
+                    title={bi('示教录制（记录操作步骤教给 Bot）', 'Teach Recording', lang)}
+                    aria-label={bi('示教录制', 'Teach Recording', lang)}
+                    className={`h-[36px] px-2.5 rounded-full border backdrop-blur-md shadow-[0_8px_24px_rgba(0,0,0,0.45)] inline-flex items-center gap-1.5 text-[12px] font-medium cursor-pointer transition ${
+                      teachRecording
+                        ? 'bg-rose-500/90 text-white border-rose-300'
+                        : 'bg-[#222226]/92 hover:bg-white/[0.18] text-white border-white/[0.13]'
+                    }`}
+                  >
+                    <span
+                      className={`w-2 h-2 rounded-full ${
+                        teachRecording ? 'bg-white animate-pulse' : 'bg-rose-400'
+                      }`}
+                    />
+                    <span className="hidden lg:inline">
+                      {teachRecording ? bi('录制中', 'Recording', lang) : bi('示教', 'Teach', lang)}
+                    </span>
                   </button>
 
                   <button

@@ -1,13 +1,17 @@
 package dev.rokbot.app.ui.chat.cards
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -19,6 +23,73 @@ import dev.rokbot.app.data.repo.NormalizedChatItem
 import dev.rokbot.app.ui.theme.RokBotPalette
 import dev.rokbot.app.ui.theme.tr
 import java.util.Locale
+import kotlin.math.abs
+
+private val donutPalette = listOf(
+    Color(0xFF2563EB),
+    Color(0xFF10B981),
+    Color(0xFFF59E0B),
+    Color(0xFF8B5CF6),
+    Color(0xFFEC4899),
+    Color(0xFF06B6D4),
+)
+
+@Composable
+private fun FinanceSpendingDonut(slices: List<Pair<String, Double>>) {
+    val colors = RokBotPalette
+    val valid = slices.filter { it.second > 0.0 }.take(6)
+    val total = valid.sumOf { it.second }
+    if (valid.size < 2 || total <= 0.0) return
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Canvas(modifier = Modifier.size(54.dp)) {
+            var startAngle = -90f
+            val stroke = Stroke(width = 9.dp.toPx(), cap = StrokeCap.Butt)
+            valid.forEachIndexed { idx, (_, value) ->
+                val sweep = ((value / total) * 360.0).toFloat()
+                drawArc(
+                    color = donutPalette[idx % donutPalette.size],
+                    startAngle = startAngle,
+                    sweepAngle = (sweep - 2f).coerceAtLeast(2f),
+                    useCenter = false,
+                    style = stroke
+                )
+                startAngle += sweep
+            }
+        }
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            valid.forEachIndexed { idx, (label, value) ->
+                val pct = ((value / total) * 100.0).toInt()
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(donutPalette[idx % donutPalette.size])
+                    )
+                    Text(
+                        text = label,
+                        color = colors.textSecondary,
+                        fontSize = 11.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(
+                        text = "$pct%",
+                        color = colors.textMuted,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+            }
+        }
+    }
+}
 
 @Composable
 fun FinanceCards(
@@ -130,6 +201,14 @@ fun FinanceCards(
         }
 
         if (holdings.isNotEmpty()) {
+            val slices = holdings.mapNotNull { h ->
+                val v = h.num("value") ?: return@mapNotNull null
+                val lbl = h.str("symbol") ?: return@mapNotNull null
+                lbl to abs(v)
+            }
+            if (slices.size >= 2) {
+                FinanceSpendingDonut(slices = slices)
+            }
             HorizontalDivider(color = colors.borderSubtle)
             Text(tr("持仓", "Holdings"), color = colors.textMuted, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
             holdings.take(6).forEach { h ->

@@ -1,10 +1,64 @@
 import { build } from 'esbuild';
+import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+
+const execFileAsync = promisify(execFile);
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const isRelease = process.argv.includes('--release');
+
+async function ensureMacIcns(logoDir) {
+  const icnsPath = path.join(logoDir, 'rokbot-icon-mac.icns');
+  try {
+    const st = await fs.stat(icnsPath);
+    if (st.size > 0) return;
+  } catch {
+    // Missing: generate on macOS from 1024px source icon
+  }
+  if (process.platform !== 'darwin') return;
+  const candidates = [
+    path.join(logoDir, 'rokbot-icon-mac-1024.png'),
+    path.join(logoDir, 'rokbot-icon-1024.png'),
+  ];
+  let sourcePng = null;
+  for (const c of candidates) {
+    try {
+      await fs.stat(c);
+      sourcePng = c;
+      break;
+    } catch {
+      // continue
+    }
+  }
+  if (!sourcePng) return;
+  const iconsetDir = path.join('/tmp', `rokbot-build-icon-${process.pid}.iconset`);
+  await fs.rm(iconsetDir, { recursive: true, force: true });
+  await fs.mkdir(iconsetDir, { recursive: true });
+  const sizes = [
+    [16, 'icon_16x16.png'],
+    [32, 'icon_16x16@2x.png'],
+    [32, 'icon_32x32.png'],
+    [64, 'icon_32x32@2x.png'],
+    [128, 'icon_128x128.png'],
+    [256, 'icon_128x128@2x.png'],
+    [256, 'icon_256x256.png'],
+    [512, 'icon_256x256@2x.png'],
+    [512, 'icon_512x512.png'],
+    [1024, 'icon_512x512@2x.png'],
+  ];
+  try {
+    for (const [px, name] of sizes) {
+      await execFileAsync('sips', ['-z', String(px), String(px), sourcePng, '--out', path.join(iconsetDir, name)]);
+    }
+    await execFileAsync('iconutil', ['-c', 'icns', iconsetDir, '-o', icnsPath]);
+    console.log('Generated desktop-app/assets/logo/rokbot-icon-mac.icns');
+  } finally {
+    await fs.rm(iconsetDir, { recursive: true, force: true }).catch(() => {});
+  }
+}
 
 async function copyDir(src, dst) {
   await fs.mkdir(dst, { recursive: true });
@@ -54,6 +108,7 @@ async function run() {
   const tokensAssets = path.resolve(root, '..', 'packages', 'design-tokens', 'assets');
   const localAssets = path.join(root, 'assets');
   await copyDir(tokensAssets, localAssets);
+  await ensureMacIcns(path.join(localAssets, 'logo'));
 
   // Copy built web-ui dist when available; otherwise fall back to stub-web.
   const webUiDist = path.resolve(root, '..', 'packages', 'web-ui', 'dist');

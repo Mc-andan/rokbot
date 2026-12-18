@@ -272,4 +272,44 @@ describe('Desktop Hardening & Parity Fixes', () => {
     const reloaded = new DesktopRuntimeSettingsStore(settingsPath);
     expect(reloaded.getThemeSource()).toBe('dark');
   });
+
+  it('serves /frame canvases with ?theme=dark hint and strict CSP', async () => {
+    const parsedFrame = parseCanvasUrl('rokbot-canvas://app/My_Canvas.v2/frame?theme=dark');
+    expect(parsedFrame).toEqual({
+      agentId: 'app',
+      canvasId: 'My_Canvas.v2',
+      assetPath: 'frame',
+      theme: 'dark',
+    });
+
+    const store = await makeCredStore();
+    const bridge = new HostBridge({
+      store,
+      platform: 'darwin',
+      clientDeviceId: 'dev-1',
+    });
+    const reqPaths: string[] = [];
+    (bridge as unknown as { request: (opts: { path: string }) => Promise<{ status: number; body: unknown }> }).request =
+      async (opts) => {
+        reqPaths.push(opts.path);
+        if (opts.path.startsWith('/local/canvases/')) {
+          return {
+            status: 200,
+            body: { canvas: { id: 'My_Canvas.v2', html: '<html><body><h1>Hello</h1></body></html>' } },
+          };
+        }
+        return { status: 404, body: null };
+      };
+
+    const res = await handleCanvasProtocolRequest('rokbot-canvas://app/My_Canvas.v2/frame?theme=dark', {
+      hostBridge: bridge,
+    });
+    expect(res.status).toBe(200);
+    expect(res.headers.get('Content-Security-Policy')).toContain("connect-src 'none'");
+    expect(res.headers.get('X-Content-Type-Options')).toBe('nosniff');
+    const html = await res.text();
+    expect(html).toContain('data-theme="dark"');
+    expect(html).toContain('color-scheme:dark');
+    expect(reqPaths).toContain('/local/canvases/My_Canvas.v2');
+  });
 });

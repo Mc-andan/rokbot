@@ -277,6 +277,10 @@ struct StockQuoteCardView: View {
                 }
             }
 
+            if data.sparkline.count >= 2 {
+                PortfolioPriceChart(values: data.sparkline, color: trendColor)
+            }
+
             if data.high != nil || data.low != nil || data.volume != nil {
                 RokBotDivider()
                 HStack(spacing: 12) {
@@ -312,6 +316,11 @@ struct PortfolioCardView: View {
     let palette: RokBotPalette
 
     var body: some View {
+        let donutSlices: [(String, Double)] = data.items.compactMap { row in
+            let cleaned = row.value.filter { "0123456789.".contains($0) }
+            guard let v = Double(cleaned), v > 0 else { return nil }
+            return (row.symbol, v)
+        }
         RichCardShell(palette: palette) {
             HStack(alignment: .firstTextBaseline) {
                 Text(data.title)
@@ -329,6 +338,9 @@ struct PortfolioCardView: View {
                 Text(dayChange)
                     .font(.system(size: 12, weight: .semibold).monospacedDigit())
                     .foregroundStyle(color)
+            }
+            if donutSlices.count >= 2 {
+                FinanceSpendingDonut(slices: donutSlices, palette: palette)
             }
             if !data.items.isEmpty {
                 RokBotDivider()
@@ -600,6 +612,44 @@ struct XPostCardView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
+            if !data.mediaUrls.isEmpty {
+                HStack(spacing: 6) {
+                    ForEach(data.mediaUrls.prefix(3), id: \.self) { urlStr in
+                        if let url = URL(string: urlStr) {
+                            AsyncImage(url: url) { phase in
+                                if case .success(let img) = phase {
+                                    img.resizable().scaledToFill()
+                                } else {
+                                    palette.bgSurface2
+                                }
+                            }
+                            .frame(height: 96)
+                            .frame(maxWidth: .infinity)
+                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        }
+                    }
+                }
+            }
+
+            if let qContent = data.quotedContent, !qContent.isEmpty {
+                VStack(alignment: .leading, spacing: 3) {
+                    if data.quotedAuthor != nil || data.quotedHandle != nil {
+                        Text([data.quotedAuthor, data.quotedHandle].compactMap { $0 }.joined(separator: " "))
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(palette.textSecondary)
+                            .lineLimit(1)
+                    }
+                    Text(qContent)
+                        .font(.system(size: 12))
+                        .foregroundStyle(palette.textPrimary)
+                        .lineLimit(3)
+                }
+                .padding(9)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(palette.bgSurface2)
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            }
+
             if data.timestamp != nil || data.replies != nil || data.reposts != nil || data.likes != nil {
                 HStack(spacing: 12) {
                     if let replies = data.replies {
@@ -700,11 +750,125 @@ struct McpAppCardView: View {
     }
 }
 
+struct PortfolioPriceChart: View {
+    let values: [Double]
+    let color: Color
+
+    var body: some View {
+        GeometryReader { geo in
+            let minV = values.min() ?? 0
+            let maxV = values.max() ?? (minV + 1)
+            let span = max(0.0001, maxV - minV)
+            let w = geo.size.width
+            let h = geo.size.height
+            Path { path in
+                for (i, v) in values.enumerated() {
+                    let x = values.count > 1 ? CGFloat(i) / CGFloat(values.count - 1) * w : 0
+                    let y = h - CGFloat((v - minV) / span) * (h - 6) - 3
+                    if i == 0 { path.move(to: CGPoint(x: x, y: y)) }
+                    else { path.addLine(to: CGPoint(x: x, y: y)) }
+                }
+            }
+            .stroke(color, style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
+        }
+        .frame(height: 36)
+    }
+}
+
+struct FinanceSpendingDonut: View {
+    let slices: [(String, Double)]
+    let palette: RokBotPalette
+
+    private static let ringColors: [Color] = [
+        Color(red: 0.145, green: 0.388, blue: 0.922),
+        Color(red: 0.063, green: 0.725, blue: 0.506),
+        Color(red: 0.961, green: 0.620, blue: 0.043),
+        Color(red: 0.545, green: 0.361, blue: 0.965),
+        Color(red: 0.925, green: 0.282, blue: 0.600),
+        Color(red: 0.024, green: 0.714, blue: 0.831),
+    ]
+
+    var body: some View {
+        let valid = Array(slices.filter { $0.1 > 0 }.prefix(6))
+        let total = valid.reduce(0.0) { $0 + $1.1 }
+        if valid.count >= 2, total > 0 {
+            let segments: [(start: Double, end: Double, label: String, pct: Int, color: Color)] = {
+                var acc = 0.0
+                return valid.enumerated().map { idx, item in
+                    let frac = item.1 / total
+                    let start = acc
+                    acc += frac
+                    return (
+                        start: start,
+                        end: max(start + 0.01, acc - 0.008),
+                        label: item.0,
+                        pct: Int((frac * 100).rounded()),
+                        color: Self.ringColors[idx % Self.ringColors.count]
+                    )
+                }
+            }()
+            HStack(spacing: 12) {
+                ZStack {
+                    ForEach(Array(segments.enumerated()), id: \.offset) { _, seg in
+                        Circle()
+                            .trim(from: seg.start, to: seg.end)
+                            .stroke(seg.color, style: StrokeStyle(lineWidth: 7, lineCap: .butt))
+                            .rotationEffect(.degrees(-90))
+                    }
+                }
+                .frame(width: 46, height: 46)
+
+                VStack(alignment: .leading, spacing: 3) {
+                    ForEach(Array(segments.enumerated()), id: \.offset) { _, seg in
+                        HStack(spacing: 5) {
+                            Circle().fill(seg.color).frame(width: 6, height: 6)
+                            Text(seg.label)
+                                .font(.system(size: 11))
+                                .foregroundStyle(palette.textSecondary)
+                                .lineLimit(1)
+                            Spacer()
+                            Text("\(seg.pct)%")
+                                .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                                .foregroundStyle(palette.textMuted)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 struct WeatherCardView: View {
     let data: WeatherCardData
     let palette: RokBotPalette
+    @State private var useFahrenheit: Bool = false
+    @State private var selectedDayIndex: Int = 0
+
+    private var baseIsFahrenheit: Bool {
+        data.unit.uppercased().contains("F")
+    }
+
+    private var activeUnitLabel: String {
+        useFahrenheit ? "°F" : "°C"
+    }
+
+    private func convert(_ raw: String?) -> String? {
+        guard let raw, !raw.isEmpty else { return nil }
+        guard let val = Double(raw.trimmingCharacters(in: .whitespacesAndNewlines)) else { return raw }
+        if baseIsFahrenheit == useFahrenheit {
+            return "\(Int(val.rounded()))"
+        }
+        let converted = useFahrenheit ? (val * 9.0 / 5.0 + 32.0) : ((val - 32.0) * 5.0 / 9.0)
+        return "\(Int(converted.rounded()))"
+    }
 
     var body: some View {
+        let lowNums = data.forecast.compactMap { $0.low.flatMap { Double($0) } }
+        let highNums = data.forecast.compactMap { $0.high.flatMap { Double($0) } }
+        let minWeek = lowNums.min() ?? 0
+        let maxWeek = highNums.max() ?? (minWeek + 1)
+        let spanWeek = max(1.0, maxWeek - minWeek)
+
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .top, spacing: 12) {
                 VStack(alignment: .leading, spacing: 3) {
@@ -720,21 +884,37 @@ struct WeatherCardView: View {
                     }
                 }
                 Spacer(minLength: 8)
-                Image(systemName: weatherSymbol(for: data.condition))
-                    .font(.system(size: 26, weight: .medium))
-                    .foregroundStyle(palette.blueAccent)
+                HStack(spacing: 6) {
+                    Button {
+                        RokBotHaptics.tick()
+                        useFahrenheit.toggle()
+                    } label: {
+                        Text(activeUnitLabel)
+                            .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(palette.textSecondary)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .background(palette.bgSurface2)
+                            .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+
+                    Image(systemName: weatherSymbol(for: data.condition))
+                        .font(.system(size: 24, weight: .medium))
+                        .foregroundStyle(palette.blueAccent)
+                }
             }
 
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                if !data.currentTemp.isEmpty {
-                    Text("\(data.currentTemp)\(data.unit)")
+                if let displayCurrent = convert(data.currentTemp), !displayCurrent.isEmpty {
+                    Text("\(displayCurrent)\(activeUnitLabel)")
                         .font(.system(size: 32, weight: .bold, design: .rounded))
                         .foregroundStyle(palette.textPrimary)
                 }
                 Spacer()
                 VStack(alignment: .trailing, spacing: 2) {
-                    if let high = data.highTemp, let low = data.lowTemp {
-                        Text("H \(high)\(data.unit) · L \(low)\(data.unit)")
+                    if let high = convert(data.highTemp), let low = convert(data.lowTemp) {
+                        Text("H \(high)\(activeUnitLabel) · L \(low)\(activeUnitLabel)")
                             .font(.system(size: 12.5, weight: .medium))
                             .foregroundStyle(palette.textSecondary)
                     }
@@ -751,30 +931,69 @@ struct WeatherCardView: View {
 
             if !data.forecast.isEmpty {
                 RokBotDivider()
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(data.forecast) { day in
-                            VStack(spacing: 4) {
+                VStack(spacing: 5) {
+                    ForEach(Array(data.forecast.prefix(5).enumerated()), id: \.offset) { idx, day in
+                        let loD = day.low.flatMap { Double($0) }
+                        let hiD = day.high.flatMap { Double($0) }
+                        let startFrac = loD.map { max(0.0, min(0.85, ($0 - minWeek) / spanWeek)) } ?? 0.1
+                        let endFrac = hiD.map { max(startFrac + 0.12, min(1.0, ($0 - minWeek) / spanWeek)) } ?? 0.9
+                        let isSelected = idx == selectedDayIndex
+                        Button {
+                            RokBotHaptics.tick()
+                            selectedDayIndex = idx
+                        } label: {
+                            HStack(spacing: 8) {
                                 Text(day.day)
-                                    .font(.system(size: 11, weight: .semibold))
-                                    .foregroundStyle(palette.textSecondary)
-                                Image(systemName: weatherSymbol(for: day.condition))
-                                    .font(.system(size: 14))
+                                    .font(.system(size: 12, weight: isSelected ? .semibold : .regular))
+                                    .foregroundStyle(palette.textPrimary)
+                                    .frame(width: 44, alignment: .leading)
+                                    .lineLimit(1)
+                                Image(systemName: weatherSymbol(for: day.condition.isEmpty ? data.condition : day.condition))
+                                    .font(.system(size: 13))
                                     .foregroundStyle(palette.blueAccent)
-                                if let h = day.high, let l = day.low {
-                                    Text("\(h)/\(l)")
-                                        .font(.system(size: 11, design: .monospaced))
-                                        .foregroundStyle(palette.textPrimary)
+                                    .frame(width: 18)
+                                Text(convert(day.low).map { "\($0)°" } ?? "—")
+                                    .font(.system(size: 11.5, design: .monospaced))
+                                    .foregroundStyle(palette.textMuted)
+                                    .frame(width: 28, alignment: .trailing)
+                                GeometryReader { geo in
+                                    let w = geo.size.width
+                                    ZStack(alignment: .leading) {
+                                        Capsule().fill(palette.bgSurface2)
+                                        Capsule()
+                                            .fill(LinearGradient(colors: [palette.blueAccent, .orange], startPoint: .leading, endPoint: .trailing))
+                                            .frame(width: max(8, w * CGFloat(endFrac - startFrac)))
+                                            .offset(x: w * CGFloat(startFrac))
+                                    }
                                 }
+                                .frame(height: 5)
+                                Text(convert(day.high).map { "\($0)°" } ?? "—")
+                                    .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                                    .foregroundStyle(palette.textPrimary)
+                                    .frame(width: 28, alignment: .trailing)
                             }
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 7)
-                            .background(palette.bgSurface2)
-                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 4)
+                            .background(isSelected ? palette.bgSurface2 : Color.clear)
+                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    if selectedDayIndex < data.forecast.count {
+                        let sel = data.forecast[selectedDayIndex]
+                        if !sel.condition.isEmpty {
+                            Text("\(sel.day): \(sel.condition)")
+                                .font(.system(size: 11))
+                                .foregroundStyle(palette.textMuted)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.horizontal, 6)
                         }
                     }
                 }
             }
+        }
+        .onAppear {
+            useFahrenheit = baseIsFahrenheit
         }
         .padding(14)
         .frame(maxWidth: 320, alignment: .leading)

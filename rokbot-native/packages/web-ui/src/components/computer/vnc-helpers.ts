@@ -107,3 +107,33 @@ export function saveLocalPointerMode(mode: VncPointerMode): void {
     // ignore storage failures in restricted contexts
   }
 }
+
+/** Canonical 5-point relative canvas liveness sample coordinates (center + 4 quadrants). */
+export const VNC_FIVE_POINT_PROBE_RATIOS: ReadonlyArray<readonly [number, number]> = [
+  [0.5, 0.5],
+  [0.2, 0.25],
+  [0.8, 0.25],
+  [0.2, 0.75],
+  [0.8, 0.75],
+];
+
+/** Returns true when 5-point RGB pixel samples contain non-empty painted frame variance. */
+export function hasFivePointFirstPaint(
+  rgbaSamples: ReadonlyArray<readonly [number, number, number, number]>,
+): boolean {
+  if (rgbaSamples.length < VNC_FIVE_POINT_PROBE_RATIOS.length) return false;
+  let nonZeroAlpha = false;
+  let firstSignature: string | null = null;
+  let hasVariance = false;
+  for (const [r, g, b, a] of rgbaSamples) {
+    if (a > 0) nonZeroAlpha = true;
+    const sig = `${r},${g},${b},${a}`;
+    if (firstSignature === null) {
+      firstSignature = sig;
+    } else if (sig !== firstSignature) {
+      hasVariance = true;
+    }
+    if (r + g + b > 24 && a > 0 && hasVariance) return true;
+  }
+  return nonZeroAlpha && (hasVariance || rgbaSamples.some(([r, g, b, a]) => a > 0 && r + g + b > 0));
+}

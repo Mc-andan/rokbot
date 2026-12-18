@@ -14,11 +14,14 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil3.compose.AsyncImage
 import dev.rokbot.app.data.repo.NormalizedChatItem
 import dev.rokbot.app.ui.theme.RokBotPalette
 import dev.rokbot.app.ui.theme.tr
@@ -58,6 +61,68 @@ fun XCards(
 
         if (text.isNotBlank()) {
             Text(text, color = colors.textPrimary, fontSize = 14.sp, lineHeight = 20.sp)
+        }
+
+        val mediaUrls = buildList {
+            data.arr("media").forEach { m ->
+                m.str("url")?.takeIf { it.isNotBlank() }?.let(::add)
+            }
+            data.strList("images").forEach { u ->
+                if (u.isNotBlank()) add(u)
+            }
+        }.distinct().take(4)
+        if (mediaUrls.isNotEmpty()) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                mediaUrls.forEach { imgUrl ->
+                    AsyncImage(
+                        model = imgUrl,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(110.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                    )
+                }
+            }
+        }
+
+        val quoted = data.obj("quotedPost") ?: data.obj("quote")
+        if (quoted != null) {
+            val qAuthor = quoted.str("authorName")
+            val qHandle = quoted.str("authorHandle") ?: quoted.str("handle")
+            val qText = quoted.str("text") ?: quoted.str("body")
+            if (!qText.isNullOrBlank() || !qAuthor.isNullOrBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = colors.bgSurface2
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        if (!qAuthor.isNullOrBlank() || !qHandle.isNullOrBlank()) {
+                            Text(
+                                text = listOfNotNull(qAuthor, qHandle?.let { if (it.startsWith("@")) it else "@$it" }).joinToString(" "),
+                                color = colors.textSecondary,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (!qText.isNullOrBlank()) {
+                            Text(
+                                text = qText,
+                                color = colors.textPrimary,
+                                fontSize = 12.5.sp,
+                                maxLines = 3,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
         }
 
         if (messages.isNotEmpty()) {

@@ -202,6 +202,8 @@ final class VNCWebController: ObservableObject {
     @Published var holdFrameImage: UIImage? = nil
     @Published var isReconnectingHoldFrame: Bool = false
     @Published var lastCopySelectionToken: Int = 0
+    @Published var isFirstPaintReady: Bool = false
+    @Published var isTeachRecording: Bool = false
 
     weak var webView: WKWebView?
     private var syncedOnConnect: Bool = false
@@ -395,6 +397,7 @@ final class VNCWebController: ObservableObject {
                     RokBotHaptics.confirm()
                 }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+                    self?.probeFivePointFirstPaint()
                     self?.captureLiveSnapshotIfReady()
                 }
             } else if newPhase == "reconnecting" || newPhase == "disconnected" {
@@ -477,6 +480,36 @@ final class VNCWebController: ObservableObject {
                 self.holdFrameImage = img
             }
         }
+    }
+
+    func probeFivePointFirstPaint() {
+        let js = """
+        (function(){
+          var c = document.querySelector('canvas');
+          if (!c || !c.width || !c.height) return false;
+          var ctx = c.getContext('2d');
+          if (!ctx) return true;
+          var pts = [[0.5,0.5],[0.2,0.25],[0.8,0.25],[0.2,0.75],[0.8,0.75]];
+          var sigs = [];
+          for (var i = 0; i < pts.length; i++) {
+            var px = ctx.getImageData(Math.floor(c.width*pts[i][0]), Math.floor(c.height*pts[i][1]), 1, 1).data;
+            sigs.push(px[0]+','+px[1]+','+px[2]+','+px[3]);
+          }
+          return new Set(sigs).size > 1;
+        })();
+        """
+        webView?.evaluateJavaScript(js) { [weak self] res, _ in
+            if let ok = res as? Bool, ok {
+                Task { @MainActor [weak self] in
+                    self?.isFirstPaintReady = true
+                }
+            }
+        }
+    }
+
+    func toggleTeachRecording() {
+        isTeachRecording.toggle()
+        execCommand(["rokbotVncCmd": "setTeachRecording", "enabled": isTeachRecording])
     }
 
     private func execCommand(_ payload: [String: Any]) {
@@ -922,12 +955,31 @@ struct VNCWebViewSheet: View {
                                 )
                             }
                         }
+
+                        Divider()
+
+                        Button {
+                            RokBotHaptics.tick()
+                            controller.toggleTeachRecording()
+                            showToast(
+                                controller.isTeachRecording
+                                    ? L10n.t("已开启示教录制", "Teach recording started")
+                                    : L10n.t("已停止示教录制", "Teach recording stopped")
+                            )
+                        } label: {
+                            Label(
+                                controller.isTeachRecording
+                                    ? L10n.t("停止示教录制", "Stop teach recording")
+                                    : L10n.t("开启示教录制", "Start teach recording"),
+                                systemImage: controller.isTeachRecording ? "record.circle.fill" : "record.circle"
+                            )
+                        }
                     } label: {
                         Image(systemName: "ellipsis")
                             .font(.system(size: 15, weight: .bold))
                             .foregroundStyle(.white)
                             .frame(width: 38, height: 38)
-                            .background(Color.white.opacity(0.15))
+                            .background(controller.isTeachRecording ? Color.red.opacity(0.65) : Color.white.opacity(0.15))
                             .clipShape(Circle())
                             .overlay(Circle().stroke(Color.white.opacity(0.18), lineWidth: 0.75))
                     }

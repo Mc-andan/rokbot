@@ -875,7 +875,10 @@ async function main(): Promise<void> {
               sandbox: true,
             },
           });
-          void canvasWin.loadURL(`rokbot-canvas://app/${encodeURIComponent(canvasMatch[1])}/frame`);
+          const canvasTheme = nativeTheme.shouldUseDarkColors ? 'dark' : 'light';
+          void canvasWin.loadURL(
+            `rokbot-canvas://app/${encodeURIComponent(canvasMatch[1])}/frame?theme=${canvasTheme}`,
+          );
           return { action: 'deny' };
         }
       } catch {

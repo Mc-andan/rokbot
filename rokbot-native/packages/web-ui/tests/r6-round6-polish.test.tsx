@@ -1,5 +1,5 @@
 import React from 'react';
-import { act, cleanup, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentSummary, TolerantTranscriptEntry } from '@rokbot/protocol';
@@ -280,5 +280,94 @@ describe('Round 6 Track B Polish (B1, B2)', () => {
     });
     await useChatStore.getState().openChat('bot-read');
     expect(useChatStore.getState().unreadDividerEntryIdByAgent['bot-read']).toBeNull();
+  });
+
+  it('Round 9: WeatherCard toggles °C/°F, FinanceHoldingsCard renders donut, XPostCard renders quote/media, StageViewerPane renders Mermaid SVG, and 5-point VNC probe validates pixels', async () => {
+    const { WeatherCard } = await import('@/components/chat/cards/WeatherCard');
+    const { FinanceHoldingsCard } = await import('@/components/chat/cards/FinanceCards');
+    const { XPostCard } = await import('@/components/chat/cards/XPostCard');
+    const { StageViewerPane } = await import('@/components/stage/StageViewers');
+    const { hasFivePointFirstPaint } = await import('@/components/computer/vnc-helpers');
+
+    const { rerender } = render(
+      React.createElement(WeatherCard, {
+        title: 'Hangzhou',
+        data: {
+          location: 'Hangzhou',
+          condition: '中雨',
+          temp: 5,
+          high: 6,
+          low: 3,
+          unit: 'C',
+          forecast: [
+            { day: 'Sat', condition: 'Rain', high: 7, low: 2 },
+            { day: 'Sun', condition: 'Clear', high: 10, low: 4 },
+          ],
+        },
+      }),
+    );
+    expect(screen.getByTestId('weather-unit-toggle')).toHaveTextContent('°C');
+    fireEvent.click(screen.getByTestId('weather-unit-toggle'));
+    expect(screen.getByTestId('weather-unit-toggle')).toHaveTextContent('°F');
+    expect(screen.getByTestId('rich-card-weather')).toHaveTextContent('41');
+
+    rerender(
+      React.createElement(FinanceHoldingsCard, {
+        cardType: 'finance-holdings',
+        title: 'Core Portfolio',
+        data: {
+          holdings: [
+            { symbol: 'NVDA', value: 6000 },
+            { symbol: 'AAPL', value: 4000 },
+          ],
+        },
+      }),
+    );
+    expect(screen.getByTestId('finance-spending-donut')).toBeInTheDocument();
+
+    rerender(
+      React.createElement(XPostCard, {
+        cardType: 'x-post',
+        data: {
+          authorName: 'RokBot',
+          handle: '@rokbot',
+          text: 'Hello world',
+          quotedPost: { authorName: 'Origin', handle: 'origin', text: 'Quoted content' },
+          media: [{ url: 'https://example.com/a.png' }],
+        },
+      }),
+    );
+    expect(screen.getByTestId('rich-card-x-post')).toHaveTextContent('Quoted content');
+
+    rerender(
+      React.createElement(StageViewerPane, {
+        item: {
+          id: 'm1',
+          kind: 'mermaid',
+          title: 'Arch Flow',
+          content: 'flowchart LR\nA[Host] --> B[Client]',
+        },
+      }),
+    );
+    expect(screen.getByTestId('stage-mermaid-svg').innerHTML).toContain('<svg');
+
+    expect(
+      hasFivePointFirstPaint([
+        [0, 0, 0, 0],
+        [0, 0, 0, 0],
+        [0, 0, 0, 0],
+        [0, 0, 0, 0],
+        [0, 0, 0, 0],
+      ]),
+    ).toBe(false);
+    expect(
+      hasFivePointFirstPaint([
+        [20, 40, 80, 255],
+        [200, 210, 220, 255],
+        [20, 40, 80, 255],
+        [20, 40, 80, 255],
+        [255, 255, 255, 255],
+      ]),
+    ).toBe(true);
   });
 });

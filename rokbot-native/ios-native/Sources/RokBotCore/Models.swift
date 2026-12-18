@@ -1463,6 +1463,7 @@ public struct StockQuoteCardData: Sendable, Equatable {
     public var high: String?
     public var low: String?
     public var volume: String?
+    public var sparkline: [Double]
 
     public init(
         symbol: String,
@@ -1475,7 +1476,8 @@ public struct StockQuoteCardData: Sendable, Equatable {
         marketStatus: String? = nil,
         high: String? = nil,
         low: String? = nil,
-        volume: String? = nil
+        volume: String? = nil,
+        sparkline: [Double] = []
     ) {
         self.symbol = symbol
         self.companyName = companyName
@@ -1488,6 +1490,7 @@ public struct StockQuoteCardData: Sendable, Equatable {
         self.high = high
         self.low = low
         self.volume = volume
+        self.sparkline = sparkline
     }
 
     public static func extract(from text: String, raw: JSONValue) -> StockQuoteCardData? {
@@ -1500,6 +1503,7 @@ public struct StockQuoteCardData: Sendable, Equatable {
         let changeStr = RichCardAliasHelper.stringValue(data["change"])
         let pctStr = RichCardAliasHelper.stringValue(data["changePercent"] ?? data["changePct"]).map { $0.contains("%") ? $0 : "\($0)%" }
         let pos: Bool? = changeNum.map { $0 >= 0 } ?? pctNum.map { $0 >= 0 } ?? changeStr.map { !$0.hasPrefix("-") }
+        let spark = (data["sparkline"]?.array ?? data["history"]?.array ?? []).compactMap(\.double)
         return StockQuoteCardData(
             symbol: symbol,
             companyName: data["name"]?.text ?? data["companyName"]?.text ?? data["company"]?.text ?? "",
@@ -1511,7 +1515,8 @@ public struct StockQuoteCardData: Sendable, Equatable {
             marketStatus: data["marketStatus"]?.text ?? data["exchange"]?.text,
             high: RichCardAliasHelper.stringValue(data["high"]),
             low: RichCardAliasHelper.stringValue(data["low"]),
-            volume: RichCardAliasHelper.stringValue(data["volume"])
+            volume: RichCardAliasHelper.stringValue(data["volume"]),
+            sparkline: spark
         )
     }
 }
@@ -1759,6 +1764,10 @@ public struct XPostCardData: Sendable, Equatable {
     public var replies: String?
     public var url: String?
     public var verified: Bool
+    public var quotedAuthor: String?
+    public var quotedHandle: String?
+    public var quotedContent: String?
+    public var mediaUrls: [String]
 
     public init(
         cardType: String = "x-post",
@@ -1770,7 +1779,11 @@ public struct XPostCardData: Sendable, Equatable {
         reposts: String? = nil,
         replies: String? = nil,
         url: String? = nil,
-        verified: Bool = false
+        verified: Bool = false,
+        quotedAuthor: String? = nil,
+        quotedHandle: String? = nil,
+        quotedContent: String? = nil,
+        mediaUrls: [String] = []
     ) {
         self.cardType = cardType
         self.authorName = authorName
@@ -1782,6 +1795,10 @@ public struct XPostCardData: Sendable, Equatable {
         self.replies = replies
         self.url = url
         self.verified = verified
+        self.quotedAuthor = quotedAuthor
+        self.quotedHandle = quotedHandle
+        self.quotedContent = quotedContent
+        self.mediaUrls = mediaUrls
     }
 
     public static func extract(from text: String, raw: JSONValue) -> XPostCardData? {
@@ -1792,6 +1809,14 @@ public struct XPostCardData: Sendable, Equatable {
         let handle = handleRaw.isEmpty ? "" : (handleRaw.hasPrefix("@") ? handleRaw : "@\(handleRaw)")
         let content = data["text"]?.text ?? data["content"]?.text ?? data["bio"]?.text ?? data["summary"]?.text ?? ""
         guard !author.isEmpty || !content.isEmpty else { return nil }
+        let quoted = data["quotedPost"] ?? data["quote"]
+        let qAuthor = quoted?["authorName"]?.text ?? quoted?["author"]?.text
+        let qHandleRaw = quoted?["handle"]?.text ?? quoted?["authorHandle"]?.text
+        let qHandle = qHandleRaw.map { $0.hasPrefix("@") ? $0 : "@\($0)" }
+        let qContent = quoted?["text"]?.text ?? quoted?["body"]?.text ?? quoted?["content"]?.text
+        let media = ((data["media"]?.array ?? []).compactMap { $0["url"]?.text ?? $0.text }
+            + (data["images"]?.array ?? []).compactMap(\.text))
+            .filter { !$0.isEmpty }
         return XPostCardData(
             cardType: type,
             authorName: author,
@@ -1802,7 +1827,11 @@ public struct XPostCardData: Sendable, Equatable {
             reposts: RichCardAliasHelper.stringValue(data["reposts"] ?? data["repostCount"]),
             replies: RichCardAliasHelper.stringValue(data["replies"] ?? data["replyCount"]),
             url: data["url"]?.text,
-            verified: data["verified"]?.bool ?? false
+            verified: data["verified"]?.bool ?? false,
+            quotedAuthor: qAuthor,
+            quotedHandle: qHandle,
+            quotedContent: qContent,
+            mediaUrls: Array(media.prefix(4))
         )
     }
 }

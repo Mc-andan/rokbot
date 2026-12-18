@@ -793,17 +793,27 @@ export const AudioWaveformBubble: React.FC<AudioWaveformBubbleProps> = ({
               {karaokeWords.map((seg, idx) => {
                 const tokenIdx = nonSpaceIndices.map[idx]!;
                 if (tokenIdx < 0) return <React.Fragment key={idx}>{seg}</React.Fragment>;
+                const isSpoken = tokenIdx < activeWordCount;
+                const wordRatio =
+                  nonSpaceIndices.total > 0
+                    ? Math.min(1, Math.max(0, (tokenIdx + 0.25) / nonSpaceIndices.total))
+                    : 0;
                 return (
-                  <span
+                  <button
                     key={idx}
-                    className={
-                      tokenIdx < activeWordCount
-                        ? 'font-semibold text-[var(--rok-text-primary)]'
-                        : 'text-[var(--rok-text-secondary)]'
-                    }
+                    type="button"
+                    data-testid={`karaoke-word-${tokenIdx}`}
+                    onClick={() => {
+                      if (src) seekByRatio(wordRatio);
+                    }}
+                    className={`inline p-0 m-0 border-0 bg-transparent text-left cursor-pointer rounded-[4px] transition ${
+                      isSpoken
+                        ? 'font-semibold text-[var(--rok-text-primary)] bg-[var(--rok-blue-accent)]/12'
+                        : 'text-[var(--rok-text-secondary)] hover:text-[var(--rok-text-primary)]'
+                    }`}
                   >
                     {seg}
-                  </span>
+                  </button>
                 );
               })}
             </div>

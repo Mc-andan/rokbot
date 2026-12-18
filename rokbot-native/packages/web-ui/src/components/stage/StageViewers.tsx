@@ -17,10 +17,11 @@ import {
 } from 'lucide-react';
 import type { CanvasMetadata } from '@rokbot/protocol';
 import { bi } from '@/lib/i18n';
+import { resolveEffectiveTheme } from '@/lib/theme';
 import { useSessionStore } from '@/stores/session-store';
 import { useUiStore, type StageItem } from '@/stores/ui-store';
 import { api } from '@/transport';
-import { MarkdownContent } from '@/components/chat/MarkdownContent';
+import { MarkdownContent, renderMermaidSvgMarkup } from '@/components/chat/MarkdownContent';
 
 function base64ToUint8Array(base64: string): Uint8Array {
   const clean = base64.includes(',') ? base64.split(',').pop() || '' : base64;
@@ -161,13 +162,20 @@ function stripDangerousMarkup(markup: string): string {
     );
 }
 
-function buildSandboxedHtmlSrcDoc(rawHtml: string): string {
+function buildSandboxedHtmlSrcDoc(rawHtml: string, theme: 'light' | 'dark' = 'light'): string {
   const safeHtml = stripDangerousMarkup(rawHtml);
   const cspTag = `<meta http-equiv="Content-Security-Policy" content="${STAGE_SANDBOX_CSP}">`;
+  const themeStyle =
+    theme === 'dark'
+      ? '<style>:root{color-scheme:dark;}html,body{background:#141414;color:#f5f5f7;}</style>'
+      : '<style>:root{color-scheme:light;}</style>';
   if (/<head[\s>]/i.test(safeHtml)) {
-    return safeHtml.replace(/<head([^>]*)>/i, `<head$1>${cspTag}`);
+    const withThemeRoot = /<html[\s>]/i.test(safeHtml)
+      ? safeHtml.replace(/<html([^>]*)>/i, `<html$1 data-theme="${theme}">`)
+      : safeHtml;
+    return withThemeRoot.replace(/<head([^>]*)>/i, `<head$1>${cspTag}${themeStyle}`);
   }
-  return `<!doctype html><html><head><meta charset="utf-8">${cspTag}</head><body style="margin:0;padding:16px;font-family:system-ui,-apple-system,sans-serif;">${safeHtml}</body></html>`;
+  return `<!doctype html><html data-theme="${theme}"><head><meta charset="utf-8">${cspTag}${themeStyle}</head><body style="margin:0;padding:16px;font-family:system-ui,-apple-system,sans-serif;">${safeHtml}</body></html>`;
 }
 
 function buildSandboxedSvgSrcDoc(rawSvg: string): string {
@@ -195,6 +203,9 @@ export const StageViewerPane: React.FC<{
   onClose?: () => void;
 }> = ({ item, onClose }) => {
   const lang = useSessionStore((s) => s.lang);
+  const appearance = useSessionStore((s) => s.appearance);
+  const stageTheme = resolveEffectiveTheme(appearance);
+  const isDarkTheme = stageTheme === 'dark';
   const activeAccount = useSessionStore((s) => s.activeAccount);
   const setPendingComposerQuote = useUiStore((s) => s.setPendingComposerQuote);
   const pushToast = useUiStore((s) => s.pushToast);
@@ -590,8 +601,8 @@ export const StageViewerPane: React.FC<{
                 data-testid="stage-html-sandbox-iframe"
                 title={item.title}
                 sandbox=""
-                srcDoc={buildSandboxedHtmlSrcDoc(item.content ?? '')}
-                className="w-full h-[420px] border-0 bg-white"
+                srcDoc={buildSandboxedHtmlSrcDoc(item.content ?? '', stageTheme)}
+                className="w-full h-[420px] border-0 bg-white dark:bg-[#141414]"
               />
             ) : (() => {
               const resolvedCanvasHtml = fetchedCanvasHtml ?? item.content ?? null;
@@ -607,14 +618,22 @@ export const StageViewerPane: React.FC<{
                   </div>
                 );
               }
+              const themedSrc =
+                stageCanvasId || resolvedCanvasHtml !== null || !item.url
+                  ? undefined
+                  : `${item.url}${item.url.includes('?') ? '&' : '?'}theme=${stageTheme}`;
               return (
                 <iframe
-                  key={reloadNonce}
+                  key={`${reloadNonce}-${stageTheme}`}
                   data-testid="stage-canvas-iframe"
                   title={item.title}
                   sandbox="allow-scripts"
-                  src={stageCanvasId || resolvedCanvasHtml !== null ? undefined : item.url}
-                  srcDoc={resolvedCanvasHtml ?? undefined}
+                  src={themedSrc}
+                  srcDoc={
+                    resolvedCanvasHtml !== null
+                      ? buildSandboxedHtmlSrcDoc(resolvedCanvasHtml, stageTheme)
+                      : undefined
+                  }
                   className="w-full h-[420px] border-0"
                 />
               );
@@ -627,9 +646,19 @@ export const StageViewerPane: React.FC<{
             <div className="text-[11px] font-semibold uppercase tracking-wide text-[var(--rok-text-muted)]">
               Mermaid Diagram
             </div>
-            <pre className="text-[12px] font-mono bg-[var(--rok-bg-surface-2)] rounded-[10px] p-3 overflow-x-auto whitespace-pre">
-              {item.content ?? ''}
-            </pre>
+            {showSource ? (
+              <pre className="text-[12px] font-mono bg-[var(--rok-bg-surface-2)] rounded-[10px] p-3 overflow-x-auto whitespace-pre">
+                {item.content ?? ''}
+              </pre>
+            ) : (
+              <div
+                data-testid="stage-mermaid-svg"
+                className="overflow-x-auto rounded-[10px] border border-[var(--rok-border-subtle)] bg-[var(--rok-bg-surface-2)]/40 p-2"
+                dangerouslySetInnerHTML={{
+                  __html: renderMermaidSvgMarkup(item.content ?? '', isDarkTheme),
+                }}
+              />
+            )}
           </div>
         )}
 

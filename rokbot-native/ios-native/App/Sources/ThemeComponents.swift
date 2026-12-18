@@ -1705,6 +1705,7 @@ struct VoiceMemoPellet: View {
     @State private var isScrubbing = false
     @State private var scrubFraction: Double = 0
     @State private var showTranscriptSheet = false
+    @State private var inlineKaraokeOpen = false
     @State private var cachedTranscript: String? = nil
     @State private var tempSynthURL: URL? = nil
     @State private var livePlayback = VoiceMemoLivePlaybackState()
@@ -1863,11 +1864,30 @@ struct VoiceMemoPellet: View {
                         .monospacedDigit()
                         .foregroundStyle(palette.textSecondary)
                 }
+
+                if let transcript = resolvedPresetTranscript, !transcript.isEmpty {
+                    Button {
+                        RokBotHaptics.tick()
+                        withAnimation(.spring(response: 0.22, dampingFraction: 0.85)) {
+                            inlineKaraokeOpen.toggle()
+                        }
+                    } label: {
+                        Text("CC")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(inlineKaraokeOpen ? palette.blueAccent : palette.textSecondary)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 3)
+                            .background(inlineKaraokeOpen ? palette.blueAccent.opacity(0.14) : palette.bgSurface2.opacity(0.85))
+                            .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(L10n.t("切换内嵌字幕", "Toggle inline transcript"))
+                }
             }
             .padding(.leading, 9)
             .padding(.trailing, 13)
             .padding(.vertical, 9)
-            .frame(maxWidth: 288)
+            .frame(maxWidth: 304)
             .background(palette.bgCard)
             .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
             .overlay(
@@ -1880,6 +1900,10 @@ struct VoiceMemoPellet: View {
                     RokBotHaptics.longPressTrigger()
                     onLongPress()
                 }
+            }
+
+            if inlineKaraokeOpen, let transcript = resolvedPresetTranscript, !transcript.isEmpty {
+                inlineKaraokeStrip(transcript: transcript, displayProgress: displayProgress)
             }
 
             if isPlaying || coordinator.activeMemoId == memoId {
@@ -1985,6 +2009,44 @@ struct VoiceMemoPellet: View {
         .onDisappear {
             coordinator.unregister(id: memoId)
             cleanupPlayer()
+        }
+    }
+
+    @ViewBuilder
+    private func inlineKaraokeStrip(transcript: String, displayProgress: Double) -> some View {
+        let segments = KaraokeTranscriptSegmenter.segment(transcript)
+        if !segments.isEmpty {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 4) {
+                    ForEach(segments) { seg in
+                        let spoken = displayProgress >= seg.startRatio && (isPlaying || displayProgress > 0.0)
+                        let midpoint = (seg.startRatio + seg.endRatio) * 0.5
+                        Button {
+                            RokBotHaptics.tick()
+                            Task { await seek(fraction: midpoint) }
+                        } label: {
+                            Text(seg.text)
+                                .font(.system(size: 12.5, weight: spoken ? .semibold : .regular))
+                                .foregroundStyle(spoken ? palette.textPrimary : palette.textSecondary)
+                                .padding(.horizontal, 3)
+                                .padding(.vertical, 2)
+                                .background(spoken ? palette.blueAccent.opacity(0.12) : Color.clear)
+                                .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+            }
+            .frame(maxWidth: 304)
+            .background(palette.bgCard.opacity(0.92))
+            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .stroke(palette.border, lineWidth: 0.6)
+            )
+            .transition(.opacity)
         }
     }
 
@@ -2419,6 +2481,7 @@ struct AudioNowPlayingSheet: View {
     @State private var isScrubbing = false
     @State private var scrubTime: Double = 0
     @State private var showTranscriptSheet = false
+    @State private var inlineKaraokeOpen = false
     @State private var cachedTranscript: String? = nil
 
     private var displayTitle: String {

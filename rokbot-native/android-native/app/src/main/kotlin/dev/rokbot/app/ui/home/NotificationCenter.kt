@@ -33,6 +33,7 @@ import dev.rokbot.app.data.model.ActivityInboxItem
 import dev.rokbot.app.data.model.AgentSummary
 import dev.rokbot.app.data.model.NotificationItem
 import dev.rokbot.app.data.repo.ChatRepository
+import dev.rokbot.app.data.repo.TranscriptNormalizer
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import dev.rokbot.app.ui.components.AgentAvatar
@@ -713,8 +714,11 @@ private fun ActivityInboxRow(
                     }
                     if (item.body.isNotBlank()) {
                         Spacer(Modifier.height(3.dp))
+                        val cleanBody = remember(item.body) {
+                            TranscriptNormalizer.stripMarkdownForPreview(item.body).ifBlank { item.body }
+                        }
                         Text(
-                            text = item.body,
+                            text = cleanBody,
                             color = colors.textSecondary,
                             fontSize = 13.sp,
                             maxLines = 3,
@@ -853,8 +857,11 @@ private fun NotificationRow(
                 }
                 if (item.body.isNotBlank()) {
                     Spacer(Modifier.height(3.dp))
+                    val cleanBody = remember(item.body) {
+                        TranscriptNormalizer.stripMarkdownForPreview(item.body).ifBlank { item.body }
+                    }
                     Text(
-                        text = item.body,
+                        text = cleanBody,
                         color = colors.textSecondary,
                         fontSize = 14.sp,
                         maxLines = 3,

@@ -10,7 +10,7 @@ import {
   Send,
   Trash2,
 } from 'lucide-react';
-import { bi, formatListTime } from '@/lib/i18n';
+import { bi, formatListTime, stripMarkdownForPreview } from '@/lib/i18n';
 import { api, type ActivityInboxItem } from '@/transport';
 import { useRosterStore } from '@/stores/roster-store';
 import { useSessionStore } from '@/stores/session-store';
@@ -250,7 +250,7 @@ export const NotificationsDrawer: React.FC = () => {
                         </span>
                       </span>
                       <span className="block text-[13.5px] text-[var(--rok-text-secondary)] mt-0.5 line-clamp-2">
-                        {n.body}
+                        {stripMarkdownForPreview(n.body) || n.body}
                       </span>
                     </span>
                   </button>
@@ -351,7 +351,7 @@ export const NotificationsDrawer: React.FC = () => {
                       </div>
                       {item.body && (
                         <p className="text-[13px] text-[var(--rok-text-secondary)] line-clamp-2">
-                          {item.body}
+                          {stripMarkdownForPreview(item.body) || item.body}
                         </p>
                       )}
                       <div className="flex flex-wrap items-center gap-1.5 pt-0.5">

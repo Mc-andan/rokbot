@@ -88,3 +88,17 @@ export function formatBytes(bytes: number): string {
 export function getActiveLang(mode: LocaleMode): Lang {
   return resolveLanguage(mode);
 }
+
+/** Strips common Markdown delimiters from message previews for crisp single/multi-line snippets. */
+export function stripMarkdownForPreview(raw: string | null | undefined): string {
+  if (!raw) return '';
+  return raw
+    .replace(/```[\s\S]*?```/g, (block) => block.replace(/```[^\n]*\n?|```/g, ' '))
+    .replace(/`([^`]*)`/g, '$1')
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/(^|\s)[>#*-]+(?=\s)/g, '$1')
+    .replace(/(\*\*|__|\*|~~)/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}

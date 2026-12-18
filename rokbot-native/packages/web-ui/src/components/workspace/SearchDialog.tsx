@@ -17,7 +17,7 @@ import {
   X,
 } from 'lucide-react';
 import type { AgentSummary, AutomationSummary } from '@rokbot/protocol';
-import { bi, formatListTime } from '@/lib/i18n';
+import { bi, formatListTime, stripMarkdownForPreview } from '@/lib/i18n';
 import { useRosterStore } from '@/stores/roster-store';
 import { useSessionStore } from '@/stores/session-store';
 import { useUiStore } from '@/stores/ui-store';
@@ -672,7 +672,7 @@ export const SearchDialog: React.FC = () => {
           </div>
           <div className="text-[12px] text-[#8e8e93] truncate">
             {highlightText(
-              bot.lastMessagePreview || bot.title || (bot.isGroup ? bi('群聊', 'Group', lang) : 'Bot'),
+              stripMarkdownForPreview(bot.lastMessagePreview) || bot.title || (bot.isGroup ? bi('群聊', 'Group', lang) : 'Bot'),
               query,
             )}
           </div>

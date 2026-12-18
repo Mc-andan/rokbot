@@ -12,7 +12,7 @@ interface ShortcutRow {
 
 const SHORTCUT_GROUPS: Array<{ titleZh: string; titleEn: string; rows: ShortcutRow[] }> = [
   {
-    titleZh: '全局导航 (Sand Shortcuts)',
+    titleZh: '全局导航',
     titleEn: 'Global Navigation',
     rows: [
       { keys: ['⌘/Ctrl', 'K'], labelZh: '命令面板与全局搜索', labelEn: 'Command Palette & Search' },
@@ -32,7 +32,7 @@ const SHORTCUT_GROUPS: Array<{ titleZh: string; titleEn: string; rows: ShortcutR
     titleZh: '会话、运行控制与视图',
     titleEn: 'Chat, Run Control & View',
     rows: [
-      { keys: ['⌘/Ctrl', 'F'], labelZh: '会话内高亮查找 (CSS Highlight)', labelEn: 'In-Chat Find Highlight' },
+      { keys: ['⌘/Ctrl', 'F'], labelZh: '会话内高亮查找', labelEn: 'In-Chat Find Highlight' },
       { keys: ['⌘/Ctrl', '.'], labelZh: '停止当前运行', labelEn: 'Stop Run' },
       { keys: ['⌘/Ctrl', 'Shift', '.'], labelZh: 'CUA 紧急停止', labelEn: 'CUA Emergency Stop' },
       { keys: ['⌘/Ctrl', '0'], labelZh: '重置缩放', labelEn: 'Reset Zoom' },

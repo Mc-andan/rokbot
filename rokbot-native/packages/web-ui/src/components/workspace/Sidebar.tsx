@@ -38,7 +38,7 @@ import {
 } from 'lucide-react';
 import type { AgentSummary, SidebarSection } from '@rokbot/protocol';
 import { getDesktopBridge, isMacDesktopFrameless } from '@/transport/desktop-bridge';
-import { bi } from '@/lib/i18n';
+import { bi, stripMarkdownForPreview } from '@/lib/i18n';
 import {
   buildOfficialBotSections,
   classifyAgentGroup,
@@ -161,13 +161,14 @@ function renderPreviewText(
     body = agent.lastMessagePreview || agent.title || bi('开始新对话', 'Start a conversation', lang);
   }
 
+  const cleanBody = stripMarkdownForPreview(body) || body;
   if (agent.isGroup && agent.lastMessageAuthorId) {
     const author = agentMap.get(agent.lastMessageAuthorId);
     if (author) {
-      return { prefix: `${author.name}: `, text: body };
+      return { prefix: `${author.name}: `, text: cleanBody };
     }
   }
-  return { text: body };
+  return { text: cleanBody };
 }
 
 export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }) => {

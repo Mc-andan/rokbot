@@ -83,3 +83,8 @@ Each round appends exact file changes, build/test verification results, and scre
 - **Host `/admin/` EN Mode**: Verified complete bilingual coverage and dark contrast across `Overview`, `Models & Routing`, `Connectors & CUA`, and `Backup & Diagnostics` (`round_19/`).
 - **Web Dark & EN Settings**: Verified `Auto Review + Vault Secrets`, `Diagnostics`, and `Account & Appearance` (EN Dark Mode) render cleanly with proper contrast and restored Light/ZH defaults.
 - **Android & iOS Dark Mode**: Captured and inspected `android_settings_dark_r19.png`, `android_marketplace_ext_dark_r19.png`, `ios_settings_dark_r19.png`, and `ios_avatar_style_dark_r19.png` (`5` Bot Living Styles & shapes), restoring Light Mode after verification.
+
+
+## Round 20 — Web Live SSE Stream & Host/Android Runtime Check (19:50–19:58 +08:00)
+- **Reconnect Banner Root Cause**: Identified stale `http://192.168.31.169:18990` account entry in `rb:global:accounts` returning `401` on `/events` and `/notifications`; switched active profile to `http://127.0.0.1:18990` (`SSE: open`, `Last-Event-ID` live, zero reconnect banner).
+- **Verification**: Captured `web_live_connected_r20.png`, `web_diagnostics_live_r20.png` (`orderedReplicasV1`, `sendAcceptanceV1`, `windowedTranscript`), `web_bot_skills_live_dark_r20.png`, and `web_mobile_live_r20.png`; confirmed Host `/healthz`, `/admin/`, `/web/` all return HTTP `200` and Android `emulator-5554` logcat has no fatal errors.

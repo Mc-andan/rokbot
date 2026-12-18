@@ -169,9 +169,9 @@ class HomeSearchAndSectionTest {
     }
 
     @Test
-    fun `CreateBotSheet uses 12 spectrum-ordered named colors and 13 organic shapes`() {
+    fun `CreateBotSheet uses 12 spectrum-ordered named colors and 20 organic shapes`() {
         assertEquals(12, CreateBotSwatches.size)
-        assertEquals(13, CreateBotShapes.size)
+        assertEquals(20, CreateBotShapes.size)
         assertEquals(
             listOf("black", "brown", "red", "orange", "yellow", "lemon", "green", "cyan", "blue", "violet", "magenta", "gray"),
             CreateBotSwatches.map { it.id }

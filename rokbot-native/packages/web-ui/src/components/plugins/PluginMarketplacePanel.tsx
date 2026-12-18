@@ -426,10 +426,10 @@ export const PluginMarketplacePanel: React.FC = () => {
               type="button"
               data-testid="open-plugin-studio-btn"
               onClick={() => setPluginStudioOpen(true)}
-              className="h-8 px-3.5 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+              className="h-7 px-2.5 rounded-full border border-[var(--rok-border)] bg-[var(--rok-bg-surface-2)] hover:bg-[var(--rok-bg-card)] text-[var(--rok-text-primary)] text-[11.5px] font-medium inline-flex items-center gap-1 cursor-pointer shrink-0 transition"
             >
-              <Plus className="w-3.5 h-3.5" />
-              <span>{bi('创建自定义插件', 'Plugin Studio', lang)}</span>
+              <Plus className="w-3 h-3" />
+              <span>{bi('新建', 'New', lang)}</span>
             </button>
           </div>
         </div>

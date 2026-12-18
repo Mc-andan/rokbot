@@ -31,7 +31,7 @@ import type {
   UsageReportResponse,
   WorkflowSummary,
 } from '@rokbot/protocol';
-import { AVATAR_SHAPES } from '@/lib/avatar-shapes';
+import { CANONICAL_SWATCH_LIST, PICKER_AVATAR_SHAPES, resolveAvatarShape } from '@/lib/avatar-shapes';
 import { bi } from '@/lib/i18n';
 import { useRosterStore } from '@/stores/roster-store';
 import { useSessionStore } from '@/stores/session-store';
@@ -97,88 +97,7 @@ export function resolveBotVoiceProfile(agent: AgentSummary | null | undefined): 
   return { voiceId: rawVoiceId, voiceSpeed: clampedSpeed };
 }
 
-interface StudioShapeItem {
-  id: string;
-  zh: string;
-  en: string;
-  path: string;
-}
-
-/**
- * Unified 14 organic Bot avatar shapes matching ref-desktop-1.11/05b-tap-avatar-edit.png.
- * Extends canonical 6 AVATAR_SHAPES seamlessly (or uses AVATAR_SHAPES directly if already 14).
- */
-const EXTRA_ORGANIC_SHAPES: ReadonlyArray<StudioShapeItem> = [
-  {
-    id: 'squircle',
-    zh: '鹅卵方',
-    en: 'Squircle',
-    path: 'M50 6 C78 6 94 22 94 50 C94 78 78 94 50 94 C22 94 6 78 6 50 C6 22 22 6 50 6 Z',
-  },
-  {
-    id: 'clover',
-    zh: '四叶花',
-    en: 'Clover',
-    path: 'M50 8 C63 8 71 17 69 29 C81 27 92 36 92 50 C92 64 81 73 69 71 C71 83 63 92 50 92 C37 92 29 83 31 71 C19 73 8 64 8 50 C8 36 19 27 31 29 C29 17 37 8 50 8 Z',
-  },
-  {
-    id: 'puffy',
-    zh: '软云瓣',
-    en: 'Puffy',
-    path: 'M34 14 C46 9 60 12 68 21 C82 22 93 34 92 49 C92 63 82 75 68 77 C61 88 46 92 33 87 C19 84 9 72 10 57 C6 43 13 28 26 21 Z',
-  },
-  {
-    id: 'drop',
-    zh: '水滴',
-    en: 'Drop',
-    path: 'M50 6 C66 24 88 44 88 62 C88 81 71 94 50 94 C29 94 12 81 12 62 C12 44 34 24 50 6 Z',
-  },
-  {
-    id: 'pebble',
-    zh: '鹅卵石',
-    en: 'Pebble',
-    path: 'M46 12 C72 10 92 26 92 48 C92 72 74 88 48 88 C23 88 8 72 8 52 C8 30 22 14 46 12 Z',
-  },
-  {
-    id: 'triangle',
-    zh: '圆润三角',
-    en: 'Tri',
-    path: 'M50 10 C58 10 64 16 70 28 L88 64 C93 74 87 88 74 88 L26 88 C13 88 7 74 12 64 L30 28 C36 16 42 10 50 10 Z',
-  },
-  {
-    id: 'pentagon',
-    zh: '五边形',
-    en: 'Pentagon',
-    path: 'M50 8 C56 8 62 11 68 16 L86 32 C92 38 94 45 91 53 L83 78 C80 86 73 91 65 91 L35 91 C27 91 20 86 17 78 L9 53 C6 45 8 38 14 32 L32 16 C38 11 44 8 50 8 Z',
-  },
-  {
-    id: 'shield',
-    zh: '盾牌',
-    en: 'Shield',
-    path: 'M50 8 C66 8 80 14 88 22 C90 48 82 74 50 94 C18 74 10 48 12 22 C20 14 34 8 50 8 Z',
-  },
-];
-
-const UNIFIED_AVATAR_SHAPES: ReadonlyArray<StudioShapeItem> =
-  AVATAR_SHAPES.length >= 14
-    ? AVATAR_SHAPES
-    : [...AVATAR_SHAPES, ...EXTRA_ORGANIC_SHAPES].slice(0, 14);
-
-/** 12 canonical color swatches matching ref-desktop-1.11/05b-tap-avatar-edit.png */
-const CANONICAL_AVATAR_SWATCHES = [
-  '#111827',
-  '#936439',
-  '#FF263C',
-  '#F97316',
-  '#F59E0B',
-  '#FACC15',
-  '#10B981',
-  '#00BCA6',
-  '#2563EB',
-  '#7C3AED',
-  '#DB2777',
-  '#777777',
-] as const;
+const CANONICAL_AVATAR_SWATCHES = CANONICAL_SWATCH_LIST;
 
 function resolveCanonicalStyle(raw?: string | null): BotAvatarStyleId {
   if (raw === 'official') return 'orb';
@@ -459,7 +378,7 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
 
   const currentAvatarShape = (agent as { avatarShape?: string }).avatarShape ?? 'blob';
   const currentAvatarColor =
-    (agent as { avatarColor?: string }).avatarColor ?? CANONICAL_AVATAR_SWATCHES[8];
+    (agent as { avatarColor?: string }).avatarColor ?? CANONICAL_AVATAR_SWATCHES[8] ?? '#2563EB';
   const hasCustomAvatarImage = Boolean(agent.avatarUrl || agent.avatarDataUrl);
   const avatarBusy = avatarUploading || avatarGenerating;
 
@@ -1113,11 +1032,11 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
                   data-testid="detail-compact-context-btn"
                   disabled={compacting}
                   onClick={() => void handleCompactContext()}
-                  className="w-full h-10 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-[13.5px] font-semibold hover:opacity-90 disabled:opacity-50 cursor-pointer transition"
+                  className="h-7 px-3 rounded-full border border-[var(--rok-border)] bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-primary)] text-[12px] font-medium hover:bg-[var(--rok-bg-card)] disabled:opacity-50 cursor-pointer transition"
                 >
                   {compacting
-                    ? bi('正在压缩上下文…', 'Compacting context…', lang)
-                    : bi('强制压缩上下文', 'Force Compact Context', lang)}
+                    ? bi('正在压缩…', 'Compacting…', lang)
+                    : bi('压缩上下文', 'Compact', lang)}
                 </button>
               </section>
             )}
@@ -1632,29 +1551,30 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
             />
           )}
 
-          {/* Tab 1: Unified 14 Organic Shapes, 12 Canonical Color Swatches & 5 Styles (Bot only) */}
+          {/* Tab 1: Unified 20 Organic Shapes, 12 Canonical Color Swatches & 5 Styles (Bot only) */}
           {!agent.isGroup && studioTab === 'custom' && (
             <div data-testid="avatar-studio-custom" className="space-y-3.5">
               <div className="flex items-center justify-between">
                 <span className="text-xs font-bold text-[var(--rok-text-secondary)] uppercase">
-                  {bi('有机轮廓（14 种）', 'Organic Shapes (14)', lang)}
+                  {bi('形状', 'Shape', lang)}
                 </span>
                 <span className="text-[11px] text-[var(--rok-text-muted)]">
                   {bi('流体光球 · 官方默认', 'Fluid Orb · Official Default', lang)}
                 </span>
               </div>
 
-              {/* 14 Organic Shapes in 5-column grid matching ref-desktop-1.11/05b */}
+              {/* 20 Icon-only Organic Shapes in 4x5 grid */}
               <div data-testid="avatar-studio-shapes-grid" className="grid grid-cols-5 gap-2">
-                {UNIFIED_AVATAR_SHAPES.map((sh) => {
-                  const selected = currentAvatarShape.toLowerCase() === sh.id;
+                {PICKER_AVATAR_SHAPES.map((sh) => {
+                  const normCur = resolveAvatarShape(currentAvatarShape)?.id ?? 'blob';
+                  const selected = normCur === sh.id || (normCur === 'tile' && sh.id === 'square');
                   return (
                     <button
                       key={sh.id}
                       type="button"
                       data-testid={`avatar-studio-shape-${sh.id}`}
                       aria-pressed={selected}
-                      title={lang === 'zh' ? sh.zh : sh.en}
+                      aria-label={lang === 'zh' ? sh.zh : sh.en}
                       onClick={() => void handleShapeChange(sh.id)}
                       className={`h-12 rounded-[14px] border flex items-center justify-center cursor-pointer transition ${
                         selected
@@ -1662,15 +1582,14 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
                           : 'border-[var(--rok-border-subtle)] hover:border-[var(--rok-text-muted)] hover:bg-[var(--rok-bg-surface-2)]/50'
                       }`}
                     >
-                      <svg width="30" height="30" viewBox="0 0 100 100" aria-hidden="true">
-                        <path d={sh.path} fill={currentAvatarColor} />
-                        <g transform="translate(41 52) rotate(-18)">
-                          <rect x="-4" y="-9" width="8" height="18" rx="4" fill="#FFFFFF" />
-                        </g>
-                        <g transform="translate(59 48) rotate(-18)">
-                          <rect x="-4" y="-7.5" width="8" height="15" rx="4" fill="#FFFFFF" />
-                        </g>
-                      </svg>
+                      <RokBotLivingAvatar
+                        id={`studio-shape-${sh.id}`}
+                        name={agent.name}
+                        avatarStyle={currentAvatarStyle}
+                        avatarShape={sh.id}
+                        avatarColor={currentAvatarColor}
+                        size={32}
+                      />
                     </button>
                   );
                 })}

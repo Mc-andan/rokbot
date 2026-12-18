@@ -6,6 +6,23 @@ Apple Developer Team ID: `33R6USA42W` (`Developer ID Application: hongfa qiu (33
 
 Ordered newest-first; each round records exact file changes, build/test verification results, and screenshot capture status below.
 
+## Round 25 — Compact Action Buttons & 20 Icon-Only Organic Bot Shapes Across All Clients
+- **Compact Small Buttons**:
+  - **Host `/admin/` (`admin-ui-styles.ts`, `admin-ui-scripts.ts`, `admin-ui.test.ts`)**: Added `.btn-xs` (`26px` compact pill), replaced oversized white `OAuth 授权接入` buttons and verbose `OAuth 账号一键授权接入 (Magpie Style)` header with concise `授权` (`Connect`) small buttons, simplified Preset/Connector/Plugin/Device/Audit/User/Diagnostic action labels (`接入`, `+ MCP`, `测试`, `配置`, `安装`, `撤销`, `复制`), and fixed a TypeScript single-quoted regex slash escape bug in `cleanOAuthDisplayName`.
+  - **Web / Desktop (`SettingsPanelsA.tsx`, `BotDetailPanel.tsx`, `PluginMarketplacePanel.tsx`, `ConnectorsModal.tsx`)**: Replaced heavy black pills (`测试默认模型`, `强制压缩上下文`, `+ 创建自定义插件`, `+ 自定义 MCP`) with compact tonal small buttons (`测试`, `压缩上下文`, `+ 新建`, `+ MCP`), and trimmed OAuth headers/labels.
+  - **Android & iOS (`SettingsSubpages.kt`, `ConnectorsView.swift`)**: Switched Android Models hero `Test` button to a compact subtle tonal pill and shortened iOS Connector sheet `通过浏览器 OAuth 授权` to a compact `授权` (`Authorize`) button.
+- **20 Icon-Only Organic Bot Shapes (4×5 Grid)**:
+  - Unified Web (`avatar-shapes.ts`, `LivingAvatar.tsx`, `NewBotDialog.tsx`, `BotDetailPanel.tsx`), Android (`RokBotAvatarShapes.java`, `RokBotLivingAvatar.kt`, `CreateBotSheet.kt`), and iOS (`RokBotInteractionHelpers.swift`, `LivingBrandViews.swift`, `HomeView.swift`, `AvatarStyleView.swift`) on **20 distinct organic shapes** (`blob`, `cloud`, `square`, `sparkle`, `clover`, `heart`, `flower`, `teardrop`, `tablet`, `wedge`, `house`, `star`, `hex`, `squircle`, `pebble`, `shield`, `gem`, `dome`, `leaf`, `egg`, preserving `tile` as backward-compatible alias) with zero visible shape text labels and 12 canonical color swatches.
+- **Verification (0 Failures, 0 Skips After Final Code Edit)**: `@rokbot/protocol` (27/27), `@rokbot/design-tokens` (check PASS), `@rokbot/host-native` (173/173, hot-deployed `/healthz=200`), `@rokbot/web-ui` (193/193), `@rokbot/desktop-app` (70/70), `android-native` (177/177, verified on `emulator-5554`), `ios-native` (`swift test` 135/135 + Simulator Debug `BUILD SUCCEEDED`) — **775 automated tests passing**.
+
+![Round 25 - Host Admin Models & OAuth Compact Connect Buttons](/Users/hongfaqiu/.gemini/antigravity/brain/683ce164-0a61-4ef2-9fde-0d1df0e375e0/polish_rounds/round_25/admin_models_oauth_r25.png)
+![Round 25 - Host Admin Connectors & CUA Compact Buttons](/Users/hongfaqiu/.gemini/antigravity/brain/683ce164-0a61-4ef2-9fde-0d1df0e375e0/polish_rounds/round_25/admin_connectors_r25.png)
+![Round 25 - Web Create Bot 20 Icon-Only Shapes & 12 Colors](/Users/hongfaqiu/.gemini/antigravity/brain/683ce164-0a61-4ef2-9fde-0d1df0e375e0/polish_rounds/round_25/web_createbot_20shapes_r25.png)
+![Round 25 - Web Default Model Settings Compact Test Button & OAuth](/Users/hongfaqiu/.gemini/antigravity/brain/683ce164-0a61-4ef2-9fde-0d1df0e375e0/polish_rounds/round_25/web_models_compact_r25.png)
+![Round 25 - Web Plugins Compact New Button](/Users/hongfaqiu/.gemini/antigravity/brain/683ce164-0a61-4ef2-9fde-0d1df0e375e0/polish_rounds/round_25/web_plugins_compact_r25.png)
+![Round 25 - Android Create Bot 20 Icon-Only Shapes in 4x5 Grid](/Users/hongfaqiu/.gemini/antigravity/brain/683ce164-0a61-4ef2-9fde-0d1df0e375e0/polish_rounds/round_25/android_createbot_20shapes_r25.png)
+![Round 25 - Android Models Compact Test Button](/Users/hongfaqiu/.gemini/antigravity/brain/683ce164-0a61-4ef2-9fde-0d1df0e375e0/polish_rounds/round_25/android_models_compact_r25.png)
+
 ## Round 24 — Official Brand Cards, Rich Bot Previews, Jump Threshold, CreateBot & Mobile Push End-to-End
 - **Official Brand Logo Compact Cards**: Added full-color official SVG/Compose/SwiftUI brand logos (`OpenAI`, `Claude/Anthropic`, `Google Gemini`, `GitHub Copilot`, `Qwen Portal`, `DeepSeek`, `xAI`, `OpenRouter`, `Groq`, `Ollama`, `Moonshot`, `Zhipu`, `MiniMax`, `SiliconFlow`, connectors & plugins) across Host `/admin/`, Web/Desktop, Android, and iOS (`BrandLogoTile.swift`), tightening marketplace & OAuth card density.
 - **Jump-to-Bottom Threshold**: Raised scroll-up activation threshold across Web (`distFromBottom >= 340`), Android (`320.dp`), and iOS (`distanceFromBottom > 320`, centered `34pt` FAB) so slight scrolls do not prematurely reveal the jump button.

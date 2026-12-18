@@ -16,31 +16,40 @@ public extension RokBotPalette {
 public enum RokBotAvatarShapeCatalog {
     public static let defaultShape = "blob"
 
-    /// Canonical 14 organic avatar silhouette IDs matching Android & Web.
+    /// Canonical 20 distinct organic avatar silhouette IDs + legacy tile alias matching Android & Web.
     public static let canonicalShapeIds: [String] = [
         "blob", "cloud", "square", "sparkle", "clover", "heart", "flower",
-        "teardrop", "tablet", "wedge", "house", "star", "hex", "tile"
+        "teardrop", "tablet", "wedge", "house", "star", "hex",
+        "squircle", "pebble", "shield", "gem", "dome", "leaf", "egg",
+        "tile"
     ]
 
-    /// Normalizes legacy/alias shape keys into one of the 14 canonical shape IDs.
-    /// Maps `"circle"` -> `"blob"`, `"squircle"` / `"rounded"` -> `"tile"`, `"hexagon"` / `"octagon"` -> `"hex"`.
+    /// Normalizes legacy/alias shape keys into one of the canonical shape IDs.
+    /// Maps `"circle"` -> `"blob"`, `"rounded"` -> `"tile"`, `"hexagon"` / `"octagon"` -> `"hex"`.
     public static func normalizeShapeKey(_ raw: String?) -> String {
         guard let raw else { return defaultShape }
         switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-        case "blob", "circle", "pebble": return "blob"
+        case "blob", "circle": return "blob"
         case "cloud": return "cloud"
         case "square": return "square"
         case "sparkle": return "sparkle"
         case "clover": return "clover"
         case "heart": return "heart"
         case "flower": return "flower"
-        case "teardrop": return "teardrop"
-        case "tablet": return "tablet"
-        case "wedge": return "wedge"
-        case "house": return "house"
+        case "teardrop", "drop": return "teardrop"
+        case "tablet", "pill": return "tablet"
+        case "wedge", "triangle": return "wedge"
+        case "house", "home": return "house"
         case "star": return "star"
         case "hex", "hexagon", "octagon": return "hex"
-        case "tile", "squircle", "rounded": return "tile"
+        case "squircle": return "squircle"
+        case "pebble": return "pebble"
+        case "shield": return "shield"
+        case "gem", "crystal": return "gem"
+        case "dome", "arch": return "dome"
+        case "leaf": return "leaf"
+        case "egg": return "egg"
+        case "tile", "rounded": return "tile"
         default: return defaultShape
         }
     }
@@ -74,6 +83,13 @@ public enum RokBotAvatarShapeCatalog {
         "house": "M10.49 50.91L10.61 48.7L11 46.55L11.69 44.45L12.92 41.66L24.19 21.17L25.41 19.32L30.75 13.31L32.25 12.03L33.07 11.53L35.66 10.2L37.49 9.7L39.51 9.58L41.7 9.83L44.61 10.6L46.95 11.38L71.14 21L73.41 22.14L75.5 23.44L77.43 24.92L79.2 26.57L81.55 29.36L82.91 31.44L83.89 33.23L98.1 62.95L99.05 65.29L99.57 67.41L99.66 68.39L99.53 70.16L98.71 72.99L97.9 74.45L92.68 80.32L91.2 81.43L88.14 82.95L86.03 83.69L40.49 96.12L38.24 96.56L37.17 96.63L35.13 96.49L33.24 95.97L31.49 95.05L30.67 94.45L29.14 92.96L27.75 91.08L27.1 89.99L12.35 59.08L11.46 56.68L10.86 54.33L10.49 50.91Z",
         "star": "M20.98 20.87L20.98 16.41L21.15 15.17L22.58 11.79L23.16 10.82L28.96 4.35L29.86 3.7L32.67 2.3L33.77 2L34.95 1.88L36.17 1.95L37.41 2.2L40.59 3.28L41.76 3.91L42.88 4.74L43.94 5.78L51.92 14.78L52.98 15.81L54.15 16.66L55.39 17.31L56.68 17.75L57.98 17.98L59.53 17.87L60.73 17.39L69.95 12.56L71.16 12.08L72.4 11.84L73.67 11.83L74.93 12.03L76.17 12.42L77.36 12.98L78.48 13.71L79.51 14.56L80.43 15.54L81.21 16.62L81.83 17.77L82.28 18.99L82.52 20.26L82.54 21.55L82.31 22.85L79.5 33.02L79.34 33.98L79.36 34.73L79.63 36.01L80.11 37.26L80.8 38.46L81.67 39.57L82.72 40.56L83.92 41.42L94.17 47.59L95.38 48.44L96.41 49.39L97.24 50.43L97.9 51.53L99.26 54.46L99.57 55.67L99.69 56.86L99.62 58.02L99.36 59.12L98.66 60.97L98.21 62L97.58 62.91L92.54 68.57L91.73 69.35L88.58 71.31L87.42 71.72L82.99 72.49L78.01 72.81L78.84 78.95L78.84 83.41L78.68 84.65L77.24 88.03L76.66 89L70.86 95.47L69.97 96.12L67.15 97.52L66.05 97.82L64.88 97.94L63.66 97.88L62.41 97.62L59.23 96.54L58.06 95.92L56.94 95.08L55.88 94.04L47.91 85.04L46.85 84.01L45.68 83.17L44.43 82.52L43.14 82.07L41.84 81.84L40.29 81.95L39.09 82.43L29.87 87.26L28.66 87.75L27.42 87.99L26.15 88L24.9 87.8L23.66 87.4L22.47 86.84L21.34 86.12L20.31 85.26L19.39 84.28L18.61 83.2L17.99 82.05L17.54 80.83L17.3 79.56L17.28 78.27L17.51 76.98L20.32 66.81L20.48 65.84L20.46 65.09L20.19 63.81L19.71 62.56L19.02 61.37L18.15 60.25L17.1 59.26L15.9 58.41L5.66 52.23L4.44 51.39L3.42 50.43L2.58 49.39L1.06 46.55L0.56 45.36L0.25 44.15L0.14 42.96L0.2 41.8L0.46 40.7L1.61 37.83L2.24 36.92L7.28 31.25L8.1 30.48L11.24 28.52L12.4 28.1L16.83 27.34L21.81 27.01L20.98 20.87Z",
         "hex": "M1.65 43.87L1.93 41.52L2.26 40.39L3.55 37.19L4.17 36.11L21.59 14.29L27.84 7.26L29.73 5.73L32.79 4.11L33.86 3.68L36.19 3.18L38.76 3.19L41.57 3.71L72.81 11.94L75.45 13.07L76.66 13.78L78.92 15.5L79.85 16.42L81.52 18.53L83.08 21.25L96.53 49.46L97.59 52.16L97.92 53.46L98.11 54.72L98.1 57.14L97.56 59.43L96.75 61.53L96.27 62.63L94.9 64.75L78.24 85.53L71.98 92.56L70.1 94.09L67.03 95.71L65.96 96.15L63.63 96.64L61.06 96.63L58.25 96.12L27.01 87.88L25.66 87.36L23.16 86.04L20.91 84.32L19.97 83.4L18.31 81.29L16.75 78.58L3.97 51.78L2.7 49L2.24 47.66L1.71 45.1L1.65 43.87Z",
+        "squircle": "M50 6C82 6 94 18 94 50C94 82 82 94 50 94C18 94 6 82 6 50C6 18 18 6 50 6Z",
+        "pebble": "M46 10C74 8 92 24 91 50C90 76 72 91 46 90C20 89 8 73 9 50C10 26 20 12 46 10Z",
+        "shield": "M50 6C68 6 83 12 90 21C92 48 84 74 50 95C16 74 8 48 10 21C17 12 32 6 50 6Z",
+        "gem": "M50 4C56 4 62 7 66 12L89 39C94 45 94 55 89 61L66 88C62 93 56 96 50 96C44 96 38 93 34 88L11 61C6 55 6 45 11 39L34 12C38 7 44 4 50 4Z",
+        "dome": "M50 8C77 8 92 26 92 54L92 75C92 86 84 92 72 92L28 92C16 92 8 86 8 75L8 54C8 26 23 8 50 8Z",
+        "leaf": "M16 78C10 48 22 20 52 10C68 5 84 6 90 12C94 28 92 54 78 72C62 92 32 94 16 78Z",
+        "egg": "M50 6C70 6 88 30 89 56C90 80 73 94 50 94C27 94 10 80 11 56C12 30 30 6 50 6Z",
         "tile": "M50 8C82 8 92 18 92 50C92 82 82 92 50 92C18 92 8 82 8 50C8 18 18 8 50 8Z",
     ]
 }

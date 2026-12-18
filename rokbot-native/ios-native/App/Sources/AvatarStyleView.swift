@@ -20,12 +20,10 @@ struct AvatarStyleView: View {
         (.heart, "#FF309B"),
     ]
 
-    // 14 canonical organic shapes in 4 + 5 + 5 layout
-    private static let shapeRows: [[BotAvatarShapeKind]] = [
-        [.blob, .cloud, .square, .sparkle],
-        [.clover, .heart, .flower, .teardrop, .tablet],
-        [.wedge, .house, .star, .hex, .tile],
-    ]
+    // 20 canonical organic shapes in 4 x 5 layout
+    private static let shapeRows: [[BotAvatarShapeKind]] = stride(from: 0, to: BotAvatarShapeKind.pickerShapes.count, by: 5).map {
+        Array(BotAvatarShapeKind.pickerShapes[$0..<min($0 + 5, BotAvatarShapeKind.pickerShapes.count)])
+    }
 
     // 12 canonical color swatches in 2 x 6 layout
     private static let colorRows: [[AvatarColorSwatch]] = [

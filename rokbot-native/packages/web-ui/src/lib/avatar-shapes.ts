@@ -18,6 +18,13 @@ export type OrganicAvatarShapeId =
   | 'house'
   | 'star'
   | 'hex'
+  | 'squircle'
+  | 'pebble'
+  | 'shield'
+  | 'gem'
+  | 'dome'
+  | 'leaf'
+  | 'egg'
   | 'tile';
 
 export type AvatarShapeId = 'circle' | OrganicAvatarShapeId;
@@ -58,11 +65,25 @@ export const AVATAR_SHAPE_PATHS: Record<OrganicAvatarShapeId, string> = {
     'M20.98 20.87L20.98 16.41L21.15 15.17L22.58 11.79L23.16 10.82L28.96 4.35L29.86 3.7L32.67 2.3L33.77 2L34.95 1.88L36.17 1.95L37.41 2.2L40.59 3.28L41.76 3.91L42.88 4.74L43.94 5.78L51.92 14.78L52.98 15.81L54.15 16.66L55.39 17.31L56.68 17.75L57.98 17.98L59.53 17.87L60.73 17.39L69.95 12.56L71.16 12.08L72.4 11.84L73.67 11.83L74.93 12.03L76.17 12.42L77.36 12.98L78.48 13.71L79.51 14.56L80.43 15.54L81.21 16.62L81.83 17.77L82.28 18.99L82.52 20.26L82.54 21.55L82.31 22.85L79.5 33.02L79.34 33.98L79.36 34.73L79.63 36.01L80.11 37.26L80.8 38.46L81.67 39.57L82.72 40.56L83.92 41.42L94.17 47.59L95.38 48.44L96.41 49.39L97.24 50.43L97.9 51.53L99.26 54.46L99.57 55.67L99.69 56.86L99.62 58.02L99.36 59.12L98.66 60.97L98.21 62L97.58 62.91L92.54 68.57L91.73 69.35L88.58 71.31L87.42 71.72L82.99 72.49L78.01 72.81L78.84 78.95L78.84 83.41L78.68 84.65L77.24 88.03L76.66 89L70.86 95.47L69.97 96.12L67.15 97.52L66.05 97.82L64.88 97.94L63.66 97.88L62.41 97.62L59.23 96.54L58.06 95.92L56.94 95.08L55.88 94.04L47.91 85.04L46.85 84.01L45.68 83.17L44.43 82.52L43.14 82.07L41.84 81.84L40.29 81.95L39.09 82.43L29.87 87.26L28.66 87.75L27.42 87.99L26.15 88L24.9 87.8L23.66 87.4L22.47 86.84L21.34 86.12L20.31 85.26L19.39 84.28L18.61 83.2L17.99 82.05L17.54 80.83L17.3 79.56L17.28 78.27L17.51 76.98L20.32 66.81L20.48 65.84L20.46 65.09L20.19 63.81L19.71 62.56L19.02 61.37L18.15 60.25L17.1 59.26L15.9 58.41L5.66 52.23L4.44 51.39L3.42 50.43L2.58 49.39L1.06 46.55L0.56 45.36L0.25 44.15L0.14 42.96L0.2 41.8L0.46 40.7L1.61 37.83L2.24 36.92L7.28 31.25L8.1 30.48L11.24 28.52L12.4 28.1L16.83 27.34L21.81 27.01L20.98 20.87Z',
   hex:
     'M1.65 43.87L1.93 41.52L2.26 40.39L3.55 37.19L4.17 36.11L21.59 14.29L27.84 7.26L29.73 5.73L32.79 4.11L33.86 3.68L36.19 3.18L38.76 3.19L41.57 3.71L72.81 11.94L75.45 13.07L76.66 13.78L78.92 15.5L79.85 16.42L81.52 18.53L83.08 21.25L96.53 49.46L97.59 52.16L97.92 53.46L98.11 54.72L98.1 57.14L97.56 59.43L96.75 61.53L96.27 62.63L94.9 64.75L78.24 85.53L71.98 92.56L70.1 94.09L67.03 95.71L65.96 96.15L63.63 96.64L61.06 96.63L58.25 96.12L27.01 87.88L25.66 87.36L23.16 86.04L20.91 84.32L19.97 83.4L18.31 81.29L16.75 78.58L3.97 51.78L2.7 49L2.24 47.66L1.71 45.1L1.65 43.87Z',
+  squircle:
+    'M50 6C82 6 94 18 94 50C94 82 82 94 50 94C18 94 6 82 6 50C6 18 18 6 50 6Z',
+  pebble:
+    'M46 10C74 8 92 24 91 50C90 76 72 91 46 90C20 89 8 73 9 50C10 26 20 12 46 10Z',
+  shield:
+    'M50 6C68 6 83 12 90 21C92 48 84 74 50 95C16 74 8 48 10 21C17 12 32 6 50 6Z',
+  gem:
+    'M50 4C56 4 62 7 66 12L89 39C94 45 94 55 89 61L66 88C62 93 56 96 50 96C44 96 38 93 34 88L11 61C6 55 6 45 11 39L34 12C38 7 44 4 50 4Z',
+  dome:
+    'M50 8C77 8 92 26 92 54L92 75C92 86 84 92 72 92L28 92C16 92 8 86 8 75L8 54C8 26 23 8 50 8Z',
+  leaf:
+    'M16 78C10 48 22 20 52 10C68 5 84 6 90 12C94 28 92 54 78 72C62 92 32 94 16 78Z',
+  egg:
+    'M50 6C70 6 88 30 89 56C90 80 73 94 50 94C27 94 10 80 11 56C12 30 30 6 50 6Z',
   tile: SQUARE_TILE_PATH,
 };
 
-/** Full catalog of all 14 organic avatar silhouettes. */
-export const ALL_AVATAR_SHAPES: ReadonlyArray<AvatarShapeSpec> = [
+/** 20 distinct organic avatar shapes for pickers (4 rows x 5 columns). */
+export const PICKER_AVATAR_SHAPES: ReadonlyArray<AvatarShapeSpec> = [
   { id: 'blob', zh: '流体团', en: 'Blob', path: AVATAR_SHAPE_PATHS.blob },
   { id: 'cloud', zh: '云朵', en: 'Cloud', path: AVATAR_SHAPE_PATHS.cloud },
   { id: 'square', zh: '方糖', en: 'Square', path: AVATAR_SHAPE_PATHS.square },
@@ -76,28 +97,32 @@ export const ALL_AVATAR_SHAPES: ReadonlyArray<AvatarShapeSpec> = [
   { id: 'house', zh: '小屋', en: 'House', path: AVATAR_SHAPE_PATHS.house },
   { id: 'star', zh: '星耀', en: 'Star', path: AVATAR_SHAPE_PATHS.star },
   { id: 'hex', zh: '六边形', en: 'Hex', path: AVATAR_SHAPE_PATHS.hex },
+  { id: 'squircle', zh: '鹅卵方', en: 'Squircle', path: AVATAR_SHAPE_PATHS.squircle },
+  { id: 'pebble', zh: '鹅卵石', en: 'Pebble', path: AVATAR_SHAPE_PATHS.pebble },
+  { id: 'shield', zh: '盾牌', en: 'Shield', path: AVATAR_SHAPE_PATHS.shield },
+  { id: 'gem', zh: '晶石', en: 'Gem', path: AVATAR_SHAPE_PATHS.gem },
+  { id: 'dome', zh: '穹顶', en: 'Dome', path: AVATAR_SHAPE_PATHS.dome },
+  { id: 'leaf', zh: '嫩叶', en: 'Leaf', path: AVATAR_SHAPE_PATHS.leaf },
+  { id: 'egg', zh: '蛋形', en: 'Egg', path: AVATAR_SHAPE_PATHS.egg },
+];
+
+/** Full catalog including legacy 'tile' alias. */
+export const ALL_AVATAR_SHAPES: ReadonlyArray<AvatarShapeSpec> = [
+  ...PICKER_AVATAR_SHAPES,
   { id: 'tile', zh: '圆角方', en: 'Tile', path: AVATAR_SHAPE_PATHS.tile },
 ];
 
-/** Curated 6 quick-picker silhouettes preserved for compact creation dialogs. */
-export const AVATAR_SHAPES: ReadonlyArray<AvatarShapeSpec> = [
-  { id: 'blob', zh: '流体团', en: 'Blob', path: AVATAR_SHAPE_PATHS.blob },
-  { id: 'cloud', zh: '云朵', en: 'Cloud', path: AVATAR_SHAPE_PATHS.cloud },
-  { id: 'hex', zh: '六边形', en: 'Hex', path: AVATAR_SHAPE_PATHS.hex },
-  { id: 'heart', zh: '爱心', en: 'Heart', path: AVATAR_SHAPE_PATHS.heart },
-  { id: 'star', zh: '星芒', en: 'Star', path: AVATAR_SHAPE_PATHS.star },
-  { id: 'tile', zh: '圆角方', en: 'Tile', path: AVATAR_SHAPE_PATHS.tile },
-];
+export const AVATAR_SHAPES: ReadonlyArray<AvatarShapeSpec> = PICKER_AVATAR_SHAPES;
 
 const BY_ID = new Map(ALL_AVATAR_SHAPES.map((s) => [s.id, s]));
 
 const SHAPE_ALIASES: Record<string, OrganicAvatarShapeId> = {
   blob: 'blob',
   circle: 'blob',
-  pebble: 'blob',
+  pebble: 'pebble',
   cloud: 'cloud',
   square: 'square',
-  squircle: 'square',
+  squircle: 'squircle',
   sparkle: 'sparkle',
   clover: 'clover',
   heart: 'heart',
@@ -113,6 +138,13 @@ const SHAPE_ALIASES: Record<string, OrganicAvatarShapeId> = {
   star: 'star',
   hex: 'hex',
   hexagon: 'hex',
+  shield: 'shield',
+  gem: 'gem',
+  crystal: 'gem',
+  dome: 'dome',
+  arch: 'dome',
+  leaf: 'leaf',
+  egg: 'egg',
   tile: 'tile',
   rounded: 'tile',
 };
@@ -181,6 +213,22 @@ export function resolveAvatarColorHex(raw?: string | null, fallbackId = 'rokbot'
   }
   return avatarColorFor(fallbackId);
 }
+
+/** 12 canonical color swatches matching Desktop 1.11 & mobile pickers. */
+export const CANONICAL_SWATCH_LIST = [
+  CANONICAL_AVATAR_COLORS.black,
+  CANONICAL_AVATAR_COLORS.brown,
+  CANONICAL_AVATAR_COLORS.red,
+  CANONICAL_AVATAR_COLORS.orange,
+  CANONICAL_AVATAR_COLORS.yellow,
+  '#FACC15',
+  '#10B981',
+  CANONICAL_AVATAR_COLORS.teal,
+  '#2563EB',
+  '#7C3AED',
+  '#DB2777',
+  CANONICAL_AVATAR_COLORS.gray,
+] as const;
 
 /** 7 vibrant swatches for quick Bot avatar creation. */
 export const AVATAR_SWATCHES = [

@@ -300,7 +300,7 @@ class Round7CoreContractsTest {
         assertEquals("blob", normalizeShapeKey("circle"))
         assertEquals("blob", normalizeShapeKey("blob"))
         assertEquals("tile", normalizeShapeKey("square"))
-        assertEquals("tile", normalizeShapeKey("squircle"))
+        assertEquals("squircle", normalizeShapeKey("squircle"))
         assertEquals("tile", normalizeShapeKey("rounded"))
         assertEquals("tile", normalizeShapeKey("tile"))
         assertEquals("hex", normalizeShapeKey("hexagon"))

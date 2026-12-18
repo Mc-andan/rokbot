@@ -70,11 +70,11 @@ import dev.rokbot.design.tokens.RokBotRadius
 import dev.rokbot.design.tokens.RokBotSize
 import kotlinx.coroutines.launch
 
-/** 13 canonical organic silhouettes (5/row, 60×60.dp cell, 40.dp mark, Fluid Orb #1 official). */
+/** 20 canonical organic silhouettes (4 rows x 5 per row, 60×60.dp icon-only cell, Fluid Orb #1 official). */
 internal val CreateBotShapes: List<Triple<String, String, String>> = listOf(
     Triple("blob", "流体", "Blob"),
     Triple("cloud", "云朵", "Cloud"),
-    Triple("tile", "圆角", "Tile"),
+    Triple("square", "方糖", "Square"),
     Triple("sparkle", "星芒", "Sparkle"),
     Triple("clover", "四叶", "Clover"),
     Triple("heart", "心形", "Heart"),
@@ -84,7 +84,14 @@ internal val CreateBotShapes: List<Triple<String, String, String>> = listOf(
     Triple("wedge", "三角", "Wedge"),
     Triple("house", "小屋", "House"),
     Triple("star", "星形", "Star"),
-    Triple("hex", "六边形", "Hex")
+    Triple("hex", "六边形", "Hex"),
+    Triple("squircle", "鹅卵方", "Squircle"),
+    Triple("pebble", "鹅卵石", "Pebble"),
+    Triple("shield", "盾牌", "Shield"),
+    Triple("gem", "晶石", "Gem"),
+    Triple("dome", "穹顶", "Dome"),
+    Triple("leaf", "嫩叶", "Leaf"),
+    Triple("egg", "蛋形", "Egg")
 )
 
 /** 2×6 spectrum-ordered 12 GROK_BOT_COLORS. */

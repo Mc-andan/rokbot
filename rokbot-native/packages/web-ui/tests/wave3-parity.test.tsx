@@ -527,7 +527,7 @@ describe('Wave 3 Deep Parity & Redlines', () => {
     const installSpy = vi.spyOn(api, 'installConnector').mockResolvedValue({ id: 'c1', name: 'My MCP', kind: 'mcp-http', enabled: true } as never);
 
     render(<ConnectorsModal />);
-    await userEvent.click(screen.getByText('自定义 MCP'));
+    await userEvent.click(screen.getByText('MCP'));
     expect(screen.getByTestId('custom-mcp-editor')).toBeInTheDocument();
     await userEvent.click(screen.getByTestId('custom-mcp-mode-json'));
     const jsonBox = screen.getByTestId('custom-mcp-json-input') as HTMLTextAreaElement;

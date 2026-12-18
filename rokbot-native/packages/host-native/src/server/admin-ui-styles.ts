@@ -652,9 +652,19 @@ button, input, select, textarea {
 }
 
 .btn-sm {
-  padding: 5px 11px;
+  height: 30px;
+  padding: 0 12px;
   font-size: 12px;
   border-radius: 8px;
+}
+
+.btn-xs {
+  height: 26px;
+  padding: 0 10px;
+  font-size: 11.5px;
+  border-radius: 999px;
+  font-weight: 500;
+  gap: 4px;
 }
 
 .btn-pill {

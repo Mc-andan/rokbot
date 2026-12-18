@@ -2622,14 +2622,15 @@ fun ModelSettingsSubpage(
                             Surface(
                                 onClick = { if (!isHeroTesting) { haptics.tick(); runProfileTest(defaultProfile.id, fromHero = true) } },
                                 shape = RoundedCornerShape(RokBotRadius.pill),
-                                color = colors.textPrimary
+                                color = colors.bgSurface2,
+                                border = BorderStroke(RokBotSize.border, colors.border)
                             ) {
                                 Text(
-                                    text = if (isHeroTesting) tr("测试中…", "Testing…") else tr("测试模型", "Test"),
-                                    color = colors.bgCard,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                                    text = if (isHeroTesting) tr("测试中…", "Testing…") else tr("测试", "Test"),
+                                    color = colors.textPrimary,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)
                                 )
                             }
                         }

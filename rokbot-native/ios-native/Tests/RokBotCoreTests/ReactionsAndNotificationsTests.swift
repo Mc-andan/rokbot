@@ -300,20 +300,24 @@ struct Round7SearchAndHomeTests {
 
 @Suite("Round 7 Shapes, Colors, BotHueTokens, Avatar Generate & Haptics")
 struct Round7AvatarAndHapticsTests {
-    @Test("14 canonical organic shapes + legacy aliases + orb #1 default")
+    @Test("20 canonical organic shapes + legacy aliases + orb #1 default")
     func fourteenShapesAndAliases() {
         #expect(BotAvatarStyle.defaultStyle == .orb)
-        #expect(RokBotAvatarShapeCatalog.canonicalShapeIds.count == 14)
-        #expect(RokBotAvatarShapeCatalog.svgPaths.count == 14)
+        #expect(RokBotAvatarShapeCatalog.canonicalShapeIds.count == 21)
+        #expect(RokBotAvatarShapeCatalog.svgPaths.count == 21)
         for id in RokBotAvatarShapeCatalog.canonicalShapeIds {
             #expect(RokBotAvatarShapeCatalog.normalizeShapeKey(id) == id)
             #expect(RokBotAvatarShapeCatalog.svgPaths[id]?.isEmpty == false)
         }
         #expect(RokBotAvatarShapeCatalog.normalizeShapeKey("circle") == "blob")
-        #expect(RokBotAvatarShapeCatalog.normalizeShapeKey("squircle") == "tile")
+        #expect(RokBotAvatarShapeCatalog.normalizeShapeKey("squircle") == "squircle")
+        #expect(RokBotAvatarShapeCatalog.normalizeShapeKey("pebble") == "pebble")
         #expect(RokBotAvatarShapeCatalog.normalizeShapeKey("rounded") == "tile")
         #expect(RokBotAvatarShapeCatalog.normalizeShapeKey("hexagon") == "hex")
         #expect(RokBotAvatarShapeCatalog.normalizeShapeKey("octagon") == "hex")
+        for added in ["squircle", "pebble", "shield", "gem", "dome", "leaf", "egg"] {
+            #expect(RokBotAvatarShapeCatalog.svgPaths[added]?.isEmpty == false)
+        }
     }
 
     @Test("12 canonical named colors + Tailwind hex compatibility + 10-hue BotHueTokens + crop math")

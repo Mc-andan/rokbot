@@ -2868,8 +2868,8 @@ private struct CreateBotSheet: View {
 
     private var trimmedName: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
 
-    // 13 canonical organic shapes (5 per row) + Fluid Orb #1
-    private static let creationShapes: [BotAvatarShapeKind] = BotAvatarShapeKind.allCases.filter { $0 != .tile }
+    // 20 canonical organic shapes (4 rows x 5) + Fluid Orb #1
+    private static let creationShapes: [BotAvatarShapeKind] = BotAvatarShapeKind.pickerShapes
     private static let shapeRows: [[BotAvatarShapeKind]] = stride(from: 0, to: creationShapes.count, by: 5).map {
         Array(creationShapes[$0..<min($0 + 5, creationShapes.count)])
     }

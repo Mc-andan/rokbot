@@ -560,14 +560,14 @@ export const ConnectorsModal: React.FC = () => {
             <button
               type="button"
               onClick={() => setCustomOpen((o) => !o)}
-              className={`h-8 px-3 rounded-full text-[12px] font-semibold inline-flex items-center gap-1 cursor-pointer transition ${
+              className={`h-7 px-2.5 rounded-full text-[11.5px] font-medium inline-flex items-center gap-1 cursor-pointer transition ${
                 customOpen
                   ? 'bg-[var(--rok-accent)] text-[var(--rok-accent-text)]'
-                  : 'bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-primary)] hover:bg-[var(--rok-border)]'
+                  : 'border border-[var(--rok-border)] bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-primary)] hover:bg-[var(--rok-border)]'
               }`}
             >
-              <Plus className="w-3.5 h-3.5" />
-              <span>{bi('自定义 MCP', 'Custom MCP', lang)}</span>
+              <Plus className="w-3 h-3" />
+              <span>MCP</span>
             </button>
             <button
               type="button"

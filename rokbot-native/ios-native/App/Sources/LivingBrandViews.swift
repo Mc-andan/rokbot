@@ -193,9 +193,24 @@ enum BotAvatarShapeKind: String, CaseIterable, Identifiable, Sendable {
     case house
     case star
     case hex
+    case squircle
+    case pebble
+    case shield
+    case gem
+    case dome
+    case leaf
+    case egg
     case tile
 
     var id: String { rawValue }
+
+    /// 20 distinct organic shapes for pickers (excluding legacy `.tile` alias).
+    static let pickerShapes: [BotAvatarShapeKind] = [
+        .blob, .cloud, .square, .sparkle, .clover,
+        .heart, .flower, .teardrop, .tablet, .wedge,
+        .house, .star, .hex, .squircle, .pebble,
+        .shield, .gem, .dome, .leaf, .egg
+    ]
 
     var label: String {
         switch self {
@@ -212,6 +227,13 @@ enum BotAvatarShapeKind: String, CaseIterable, Identifiable, Sendable {
         case .house: return L10n.t("小屋", "House")
         case .star: return L10n.t("星芒", "Star")
         case .hex: return L10n.t("六边形", "Hex")
+        case .squircle: return L10n.t("鹅卵方", "Squircle")
+        case .pebble: return L10n.t("鹅卵石", "Pebble")
+        case .shield: return L10n.t("盾牌", "Shield")
+        case .gem: return L10n.t("晶石", "Gem")
+        case .dome: return L10n.t("穹顶", "Dome")
+        case .leaf: return L10n.t("嫩叶", "Leaf")
+        case .egg: return L10n.t("蛋形", "Egg")
         case .tile: return L10n.t("圆角方", "Tile")
         }
     }
@@ -438,6 +460,13 @@ struct RokBotLivingAvatar: View {
         case .house:    return EyeCalibration(cxOffset: 2.0,  cy: 54.0, spread: 10.0, scale: 0.92)
         case .star:     return EyeCalibration(cxOffset: 0.0,  cy: 51.0, spread: 8.8,  scale: 0.84)
         case .hex:      return EyeCalibration(cxOffset: 0.0,  cy: 50.0, spread: 10.2, scale: 0.96)
+        case .squircle: return EyeCalibration(cxOffset: 0.0,  cy: 50.0, spread: 10.5, scale: 0.98)
+        case .pebble:   return EyeCalibration(cxOffset: -1.0, cy: 50.0, spread: 10.0, scale: 0.95)
+        case .shield:   return EyeCalibration(cxOffset: 0.0,  cy: 46.0, spread: 9.8,  scale: 0.92)
+        case .gem:      return EyeCalibration(cxOffset: 0.0,  cy: 50.0, spread: 9.4,  scale: 0.90)
+        case .dome:     return EyeCalibration(cxOffset: 0.0,  cy: 53.0, spread: 10.0, scale: 0.95)
+        case .leaf:     return EyeCalibration(cxOffset: 1.5,  cy: 50.0, spread: 9.4,  scale: 0.88)
+        case .egg:      return EyeCalibration(cxOffset: 0.0,  cy: 54.0, spread: 9.8,  scale: 0.92)
         case .tile:     return EyeCalibration(cxOffset: 0.0,  cy: 50.0, spread: 10.5, scale: 1.00)
         }
     }

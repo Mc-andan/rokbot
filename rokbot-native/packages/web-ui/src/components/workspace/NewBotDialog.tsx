@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { BOT_AVATAR_STYLES, DEFAULT_BOT_AVATAR_STYLE } from '@rokbot/design-tokens';
 import { bi } from '@/lib/i18n';
-import { AVATAR_SHAPES, AVATAR_SWATCHES, type AvatarShapeId } from '@/lib/avatar-shapes';
+import { CANONICAL_SWATCH_LIST, PICKER_AVATAR_SHAPES, type AvatarShapeId } from '@/lib/avatar-shapes';
 import { useRosterStore } from '@/stores/roster-store';
 import { useSessionStore } from '@/stores/session-store';
 import { useUiStore } from '@/stores/ui-store';
@@ -71,7 +71,7 @@ export const NewBotDialog: React.FC = () => {
   const [description, setDescription] = useState('');
   const [avatarStyle, setAvatarStyle] = useState<string>(DEFAULT_BOT_AVATAR_STYLE);
   const [avatarShape, setAvatarShape] = useState<AvatarShapeId>('blob');
-  const [avatarColor, setAvatarColor] = useState<string>(AVATAR_SWATCHES[0]);
+  const [avatarColor, setAvatarColor] = useState<string>('#2563EB');
   const [saving, setSaving] = useState(false);
 
   const reset = () => {
@@ -80,7 +80,7 @@ export const NewBotDialog: React.FC = () => {
     setDescription('');
     setAvatarStyle(DEFAULT_BOT_AVATAR_STYLE);
     setAvatarShape('blob');
-    setAvatarColor(AVATAR_SWATCHES[0]);
+    setAvatarColor('#2563EB');
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -155,11 +155,11 @@ export const NewBotDialog: React.FC = () => {
           />
         </div>
 
-        {/* Shape chips displaying full Bot style avatars */}
+        {/* Icon-only 20 organic shapes (4x5 grid, no visible text names) */}
         <div>
           <label className={labelCls}>{bi('形状', 'Shape', lang)}</label>
-          <div className="flex flex-wrap gap-2" data-testid="new-bot-shapes">
-            {AVATAR_SHAPES.map((sh) => (
+          <div className="grid grid-cols-5 gap-2" data-testid="new-bot-shapes">
+            {PICKER_AVATAR_SHAPES.map((sh) => (
               <button
                 key={sh.id}
                 type="button"
@@ -167,9 +167,9 @@ export const NewBotDialog: React.FC = () => {
                 aria-pressed={avatarShape === sh.id}
                 aria-label={lang === 'zh' ? sh.zh : sh.en}
                 onClick={() => setAvatarShape(sh.id)}
-                className={`h-12 px-2.5 rounded-[14px] border flex items-center gap-2 cursor-pointer transition-all duration-150 ${
+                className={`h-12 rounded-[14px] border flex items-center justify-center cursor-pointer transition-all duration-150 ${
                   avatarShape === sh.id
-                    ? 'border-[var(--rok-text-primary)] bg-[var(--rok-bg-surface-2)]'
+                    ? 'border-[var(--rok-text-primary)] bg-[var(--rok-bg-surface-2)] ring-1 ring-[var(--rok-text-primary)]'
                     : 'border-[var(--rok-border)] hover:border-[var(--rok-text-muted)]'
                 }`}
               >
@@ -179,21 +179,18 @@ export const NewBotDialog: React.FC = () => {
                   avatarStyle={avatarStyle}
                   avatarShape={sh.id}
                   avatarColor={avatarColor}
-                  size={30}
+                  size={32}
                 />
-                <span className="text-[12px] text-[var(--rok-text-secondary)]">
-                  {lang === 'zh' ? sh.zh : sh.en}
-                </span>
               </button>
             ))}
           </div>
         </div>
 
-        {/* Color swatches */}
+        {/* 12 Color swatches (6x2 grid) */}
         <div>
           <label className={labelCls}>{bi('颜色', 'Color', lang)}</label>
-          <div className="flex gap-2.5" data-testid="new-bot-colors">
-            {AVATAR_SWATCHES.map((c) => (
+          <div className="grid grid-cols-6 gap-2.5 justify-items-center" data-testid="new-bot-colors">
+            {CANONICAL_SWATCH_LIST.map((c) => (
               <button
                 key={c}
                 type="button"

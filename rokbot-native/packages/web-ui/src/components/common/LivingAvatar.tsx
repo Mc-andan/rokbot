@@ -75,6 +75,13 @@ const SHAPE_EYE_CALIBRATION: Record<
   house: { cx: 52, cy: 54, gap: 17.5, scale: 0.9 },
   star: { cx: 50, cy: 50, gap: 16, scale: 0.82 },
   hex: { cx: 50, cy: 50, gap: 18, scale: 0.94 },
+  squircle: { cx: 50, cy: 50, gap: 19, scale: 0.98 },
+  pebble: { cx: 49, cy: 50, gap: 18.5, scale: 0.95 },
+  shield: { cx: 50, cy: 46, gap: 18, scale: 0.92 },
+  gem: { cx: 50, cy: 50, gap: 17.5, scale: 0.9 },
+  dome: { cx: 50, cy: 53, gap: 18.5, scale: 0.95 },
+  leaf: { cx: 52, cy: 50, gap: 17.5, scale: 0.88 },
+  egg: { cx: 50, cy: 54, gap: 18, scale: 0.92 },
   tile: { cx: 50, cy: 50, gap: 18.5, scale: 0.95 },
 };
 

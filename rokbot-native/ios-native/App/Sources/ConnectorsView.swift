@@ -1656,13 +1656,14 @@ private struct ConnectorSheet: View {
                                                     } else {
                                                         Image(systemName: "safari")
                                                     }
-                                                    Text(L10n.t("通过浏览器 OAuth 授权", "Authorize via Browser OAuth"))
-                                                        .font(.system(size: 14, weight: .semibold))
+                                                    Text(L10n.t("授权", "Authorize"))
+                                                        .font(.system(size: 13, weight: .semibold))
                                                 }
-                                                .foregroundStyle(p.accentText)
-                                                .frame(maxWidth: .infinity)
-                                                .frame(height: 40)
-                                                .background(p.blueAccent)
+                                                .foregroundStyle(p.textPrimary)
+                                                .padding(.horizontal, 16)
+                                                .frame(height: 32)
+                                                .background(p.bgSurface2)
+                                                .overlay(Capsule().stroke(p.border, lineWidth: 1))
                                                 .clipShape(Capsule())
                                             }
                                             .buttonStyle(.plain)

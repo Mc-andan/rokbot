@@ -7,6 +7,7 @@ import {
   AVATAR_SHAPE_PATHS,
   CANONICAL_AVATAR_COLORS,
   getAvatarShapePath,
+  PICKER_AVATAR_SHAPES,
   resolveAvatarColorHex,
   resolveAvatarShape,
   type OrganicAvatarShapeId,
@@ -222,12 +223,12 @@ describe('RokBotApi R7 endpoints and suggestion updatedAt normalization', () => 
 });
 
 describe('LivingAvatar & avatar-shapes R7 parity', () => {
-  it('maps official style alias to orb and supports all 14 organic shapes + 12 canonical colors', () => {
+  it('maps official style alias to orb and supports all 20 picker shapes + 12 canonical colors', () => {
     expect(resolveAvatarStyle('official')).toBe('orb');
     expect(resolveAvatarStyle('OFFICIAL')).toBe('orb');
     expect(resolveAvatarStyle('chassis')).toBe('chassis');
 
-    const expected14: OrganicAvatarShapeId[] = [
+    const expected20: OrganicAvatarShapeId[] = [
       'blob',
       'cloud',
       'square',
@@ -241,14 +242,26 @@ describe('LivingAvatar & avatar-shapes R7 parity', () => {
       'house',
       'star',
       'hex',
-      'tile',
+      'squircle',
+      'pebble',
+      'shield',
+      'gem',
+      'dome',
+      'leaf',
+      'egg',
     ];
-    expect(ALL_AVATAR_SHAPES).toHaveLength(14);
-    for (const id of expected14) {
+    expect(PICKER_AVATAR_SHAPES).toHaveLength(20);
+    expect(ALL_AVATAR_SHAPES).toHaveLength(21);
+    const pickerPaths = new Set(PICKER_AVATAR_SHAPES.map((s) => s.path));
+    expect(pickerPaths.size).toBe(20);
+    for (const id of [...expected20, 'tile' as OrganicAvatarShapeId]) {
       const resolved = resolveAvatarShape(id);
       expect(resolved?.id).toBe(id);
       expect(getAvatarShapePath(id)).toBe(AVATAR_SHAPE_PATHS[id]);
     }
+    expect(resolveAvatarShape('squircle')?.id).toBe('squircle');
+    expect(resolveAvatarShape('pebble')?.id).toBe('pebble');
+    expect(resolveAvatarShape('rounded')?.id).toBe('tile');
     // Distinct silhouettes for previously collapsed shapes
     expect(AVATAR_SHAPE_PATHS.clover).not.toBe(AVATAR_SHAPE_PATHS.cloud);
     expect(AVATAR_SHAPE_PATHS.sparkle).not.toBe(AVATAR_SHAPE_PATHS.star);

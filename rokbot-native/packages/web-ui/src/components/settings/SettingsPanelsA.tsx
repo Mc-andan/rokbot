@@ -1875,10 +1875,10 @@ export const ModelsSettingsPanel: React.FC = () => {
                 data-testid="models-test-default-btn"
                 disabled={testing || !defaultProfile}
                 onClick={() => void handleTestDefaultModel(defaultProfile?.id)}
-                className="h-8 px-3.5 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-40"
+                className="h-7 px-2.5 rounded-full border border-[var(--rok-border)] bg-[var(--rok-bg-surface-2)] hover:bg-[var(--rok-bg-card)] text-[var(--rok-text-primary)] text-[11.5px] font-medium flex items-center gap-1 cursor-pointer disabled:opacity-40 transition"
               >
-                {testing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Play className="w-3 h-3" />}
-                <span>{testing ? bi('测试中…', 'Testing…', lang) : bi('测试默认模型', 'Test Default Model', lang)}</span>
+                {testing ? <Loader2 className="w-3 h-3 animate-spin" /> : <Play className="w-3 h-3" />}
+                <span>{testing ? bi('测试中…', 'Testing…', lang) : bi('测试', 'Test', lang)}</span>
               </button>
               <button
                 type="button"
@@ -1956,26 +1956,26 @@ export const ModelsSettingsPanel: React.FC = () => {
         >
           <div className="flex items-center justify-between gap-2">
             <span className="text-[12.5px] font-semibold text-[var(--rok-text-primary)]">
-              {bi('OAuth 模型账号一键接入', 'OAuth Model Quick-Connect', lang)}
+              OAuth
             </span>
             <button
               type="button"
               onClick={() => openHostAdminUrl(`${adminPortalUrl}#models`)}
               className="text-[11px] font-semibold text-[var(--rok-blue-accent)] hover:underline inline-flex items-center gap-0.5 cursor-pointer"
             >
-              <span>{bi('管理全部', 'Manage all', lang)}</span>
+              <span>{bi('管理', 'Manage', lang)}</span>
               <ExternalLink className="w-3 h-3" />
             </button>
           </div>
           <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
             {(
               [
-                { id: 'openai', name: 'OpenAI / Codex', flow: 'PKCE' },
+                { id: 'openai', name: 'OpenAI', flow: 'PKCE' },
                 { id: 'anthropic', name: 'Claude', flow: 'PKCE' },
-                { id: 'google', name: 'Gemini CLI', flow: 'PKCE' },
+                { id: 'google', name: 'Gemini', flow: 'PKCE' },
                 { id: 'github-copilot', name: 'GitHub Copilot', flow: 'Device' },
-                { id: 'qwen', name: 'Qwen Portal', flow: 'OAuth' },
-                { id: 'custom-oauth', name: bi('自定义 OAuth', 'Custom OAuth', lang), flow: 'OAuth' },
+                { id: 'qwen', name: 'Qwen', flow: 'OAuth' },
+                { id: 'custom-oauth', name: bi('自定义', 'Custom', lang), flow: 'OAuth' },
               ] as const
             ).map((oauth) => (
               <button

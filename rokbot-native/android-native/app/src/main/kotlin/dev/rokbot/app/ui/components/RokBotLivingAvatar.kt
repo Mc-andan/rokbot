@@ -87,6 +87,11 @@ private fun eyeMetricsForShape(shapeKey: String): EyeMetrics = when (shapeKey) {
     "wedge" -> EyeMetrics(scale = 0.86f, cx = 50f, cy = 52f)
     "house" -> EyeMetrics(scale = 0.90f, cx = 50f, cy = 52f)
     "teardrop" -> EyeMetrics(scale = 0.86f, cx = 50f, cy = 56f)
+    "shield" -> EyeMetrics(scale = 0.90f, cx = 50f, cy = 44f)
+    "gem" -> EyeMetrics(scale = 0.88f, cx = 50f, cy = 48f)
+    "dome" -> EyeMetrics(scale = 0.92f, cx = 50f, cy = 52f)
+    "leaf" -> EyeMetrics(scale = 0.86f, cx = 52f, cy = 48f)
+    "egg" -> EyeMetrics(scale = 0.90f, cx = 50f, cy = 52f)
     else -> EyeMetrics(scale = 1.0f, cx = 50f, cy = 44f)
 }
 
@@ -348,15 +353,21 @@ fun normalizeShapeKey(raw: String?): String = when (raw?.trim()?.lowercase()) {
     "hex", "hexagon", "octagon" -> "hex"
     "heart" -> "heart"
     "star" -> "star"
-    "square", "squircle", "rounded", "tile" -> "tile"
+    "square", "rounded", "tile" -> "tile"
+    "squircle" -> "squircle"
     "pebble" -> "pebble"
-    "tablet" -> "tablet"
-    "wedge" -> "wedge"
-    "house" -> "house"
+    "tablet", "pill" -> "tablet"
+    "wedge", "triangle" -> "wedge"
+    "house", "home" -> "house"
     "sparkle" -> "sparkle"
     "flower" -> "flower"
     "clover" -> "clover"
-    "teardrop" -> "teardrop"
+    "teardrop", "drop" -> "teardrop"
+    "shield" -> "shield"
+    "gem", "crystal" -> "gem"
+    "dome", "arch" -> "dome"
+    "leaf" -> "leaf"
+    "egg" -> "egg"
     else -> "blob"
 }
 

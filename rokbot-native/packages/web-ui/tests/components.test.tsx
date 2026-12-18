@@ -484,7 +484,7 @@ describe('UI components', () => {
     expect(screen.getByText('还没有简介，点编辑补充这个 Bot 的用途。')).toBeInTheDocument();
     expect(screen.getByTestId('detail-nav-model')).toBeInTheDocument();
     expect(screen.getByTestId('detail-nav-usage')).toBeInTheDocument();
-    expect(screen.getByTestId('detail-compact-context-btn')).toHaveTextContent('强制压缩上下文');
+    expect(screen.getByTestId('detail-compact-context-btn')).toHaveTextContent('压缩上下文');
     expect(screen.getByTestId('detail-tab-files')).toBeInTheDocument();
     expect(screen.getByTestId('detail-tab-tools')).toBeInTheDocument();
     expect(screen.getByTestId('detail-tab-skills')).toBeInTheDocument();

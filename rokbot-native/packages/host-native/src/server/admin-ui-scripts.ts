@@ -792,7 +792,7 @@ export const ADMIN_SCRIPTS = `
         '<td>' + (b.isGroup ? '<span class="badge badge-info">' + t('群聊', 'Group') + '</span>' : '<span class="badge">Bot</span>') + '</td>' +
         '<td style="font-size:12.5px">' + esc(profileName(route && route.profileId)) + '</td>' +
         '<td>' + lvlBadge + '</td>' +
-        '<td><button type="button" class="btn btn-secondary btn-sm" data-select-bot="' + esc(b.id) + '">' + t('管理权限', 'Permissions') + '</button></td>' +
+        '<td><button type="button" class="btn btn-secondary btn-xs" data-select-bot="' + esc(b.id) + '">' + t('权限', 'Policy') + '</button></td>' +
         '</tr>'
       );
     }).join('');
@@ -864,7 +864,7 @@ export const ADMIN_SCRIPTS = `
         '<form id="newBotWebhookForm" data-bot-webhook-agent="' + esc(selected.id) + '" class="row" style="margin-bottom:12px">' +
         '<input class="input" id="botWhName" style="width:180px" placeholder="' + t('Webhook 名称', 'Webhook name') + '" required />' +
         '<input class="input" id="botWhUrl" style="flex:1;min-width:220px" placeholder="https://example.com/hooks/rokbot (' + t('可选，留空为入站触发', 'optional for inbound-only') + ')" />' +
-        '<button type="submit" class="btn btn-sm">' + t('添加 Bot Webhook', 'Add Bot Webhook') + '</button>' +
+        '<button type="submit" class="btn btn-sm">' + t('添加 Webhook', 'Add') + '</button>' +
         '</form>' +
         '<div class="table-wrap"><table><thead><tr><th>' + t('名称', 'Name') + '</th><th>Target URL</th><th>' + t('启用', 'Enabled') + '</th><th>' + t('状态', 'Status') + '</th><th></th></tr></thead><tbody>' +
         (botWhRows || '<tr><td colspan="5" style="color:var(--text-muted)">' + t('该 Bot 暂无任务 Webhook', 'No webhooks for this Bot') + '</td></tr>') +
@@ -1046,7 +1046,7 @@ export const ADMIN_SCRIPTS = `
       RokBotSvg.icon('devices', 16) +
       '<strong>' + t('已登录设备与会话', 'Devices & Active Sessions') + '</strong>' +
       '<span class="spacer"></span>' +
-      '<button type="button" class="btn btn-secondary btn-sm" id="ovGoDevices">' + t('管理会话', 'Manage') + '</button>' +
+      '<button type="button" class="btn btn-secondary btn-xs" id="ovGoDevices">' + t('会话', 'Sessions') + '</button>' +
       '</div>' +
       '<div style="font-size:28px;font-weight:700;margin:6px 0">' + activeDevicesCount + '</div>' +
       '<div style="font-size:13px;color:var(--text-secondary)">' +
@@ -1358,7 +1358,7 @@ export const ADMIN_SCRIPTS = `
       '</div>' +
       '<div class="row" style="gap:8px">' +
       '<div class="effort-pills" title="' + t('推理强度', 'Reasoning effort') + '">' + effortPillsHtml + '</div>' +
-      (defProfile ? '<button type="button" class="btn btn-sm" id="testDefaultModelBtn">' + t('测试主模型', 'Test Primary') + '</button>' : '') +
+      (defProfile ? '<button type="button" class="btn btn-secondary btn-sm" id="testDefaultModelBtn">' + t('测试', 'Test') + '</button>' : '') +
       '</div>' +
       '</div>' +
       heroTestHtml +
@@ -1437,10 +1437,10 @@ export const ADMIN_SCRIPTS = `
           '</div>' +
           '</div>' +
           '<div class="row" style="gap:6px">' +
-          '<button type="button" class="btn btn-secondary btn-sm" data-add-profile-for="' + esc(p.id) + '">+ ' + t('添加模型', 'Add Model') + '</button>' +
-          '<button type="button" class="btn btn-secondary btn-sm" data-sync-provider="' + esc(p.id) + '">' + t('同步目录', 'Sync') + '</button>' +
-          '<button type="button" class="btn btn-ghost btn-sm" data-edit-provider="' + esc(p.id) + '">' + t('编辑', 'Edit') + '</button>' +
-          (providers.length > 1 ? '<button type="button" class="btn btn-danger btn-sm" data-del-provider="' + esc(p.id) + '">' + t('删除', 'Delete') + '</button>' : '') +
+          '<button type="button" class="btn btn-secondary btn-xs" data-add-profile-for="' + esc(p.id) + '">+ ' + t('模型', 'Model') + '</button>' +
+          '<button type="button" class="btn btn-secondary btn-xs" data-sync-provider="' + esc(p.id) + '">' + t('同步', 'Sync') + '</button>' +
+          '<button type="button" class="btn btn-ghost btn-xs" data-edit-provider="' + esc(p.id) + '">' + t('编辑', 'Edit') + '</button>' +
+          (providers.length > 1 ? '<button type="button" class="btn btn-danger btn-xs" data-del-provider="' + esc(p.id) + '">' + t('删除', 'Delete') + '</button>' : '') +
           '</div>' +
           '</div>' +
           (provProfiles.length > 0
@@ -1459,6 +1459,14 @@ export const ADMIN_SCRIPTS = `
 
       var oauthCatalog = state.oauthCatalog || [];
       var oauthAccounts = state.oauthAccounts || [];
+      var cleanOAuthDisplayName = function (rawName, pid) {
+        var cleaned = String(rawName || pid || '').split(' (OAuth)').join('').split(' / ChatGPT').join(' / Codex').trim();
+        if (cleaned.indexOf('Google Gemini') === 0) return 'Gemini';
+        if (cleaned.indexOf('Qwen Portal') === 0) return 'Qwen Portal';
+        if (cleaned.indexOf('Anthropic / Claude') === 0) return 'Claude';
+        if (cleaned.indexOf('Custom OAuth') === 0) return t('自定义 OAuth', 'Custom');
+        return cleaned;
+      };
       var oauthCardsHtml = oauthCatalog.map(function (tpl) {
         var linked = oauthAccounts.filter(function (a) { return a.oauthProviderId === tpl.oauthProviderId; });
         var activeAcc = linked[0] || null;
@@ -1478,19 +1486,20 @@ export const ADMIN_SCRIPTS = `
           ? (activeAcc.status === 'connected' || activeAcc.status === 'expiring'
               ? '<span class="badge badge-success">' + esc(activeAcc.accountLabel || t('已连接', 'Connected')) + '</span>' + expiryBadge
               : '<span class="badge badge-warning">' + esc(activeAcc.status) + '</span>' + expiryBadge)
-          : '<span class="badge" style="white-space:nowrap;flex-shrink:0">' + esc(tpl.flowType === 'device' ? 'Device Code' : (tpl.flowType === 'custom' ? 'Custom OAuth' : 'PKCE')) + '</span>';
+          : '<span class="badge" style="white-space:nowrap;flex-shrink:0">' + esc(tpl.flowType === 'device' ? 'Device' : (tpl.flowType === 'custom' ? 'OAuth' : 'PKCE')) + '</span>';
         var actionsHtml = activeAcc
-          ? '<button type="button" class="btn btn-secondary btn-sm" data-oauth-refresh="' + esc(activeAcc.id) + '">' + t('刷新', 'Refresh') + '</button>' +
-            '<button type="button" class="btn btn-danger btn-sm" data-oauth-disconnect="' + esc(activeAcc.id) + '">' + t('断开', 'Disconnect') + '</button>' +
-            '<button type="button" class="btn btn-sm" data-oauth-start="' + esc(tpl.oauthProviderId) + '">' + t('重新授权', 'Reconnect') + '</button>'
-          : '<button type="button" class="btn btn-sm" data-oauth-start="' + esc(tpl.oauthProviderId) + '">' + t('OAuth 授权接入', 'Connect OAuth') + '</button>';
+          ? '<button type="button" class="btn btn-secondary btn-xs" data-oauth-refresh="' + esc(activeAcc.id) + '">' + t('刷新', 'Refresh') + '</button>' +
+            '<button type="button" class="btn btn-danger btn-xs" data-oauth-disconnect="' + esc(activeAcc.id) + '">' + t('断开', 'Disconnect') + '</button>' +
+            '<button type="button" class="btn btn-secondary btn-xs" data-oauth-start="' + esc(tpl.oauthProviderId) + '">' + t('重连', 'Reconnect') + '</button>'
+          : '<button type="button" class="btn btn-secondary btn-xs" data-oauth-start="' + esc(tpl.oauthProviderId) + '">' + t('授权', 'Connect') + '</button>';
         var oauthBrandKey = resolveModelBrandKey(tpl.displayName, tpl.defaultBaseUrl, tpl.oauthProviderId);
+        var oauthLabel = cleanOAuthDisplayName(tpl.displayName, tpl.oauthProviderId);
         return (
           '<div class="connector-card">' +
           '<div class="row" style="gap:10px;align-items:center;flex-wrap:nowrap">' +
-          renderBrandLogoTile(oauthBrandKey, tpl.displayName, 'sm') +
+          renderBrandLogoTile(oauthBrandKey, oauthLabel, 'sm') +
           '<div style="min-width:0;flex:1">' +
-          '<div class="row" style="justify-content:space-between;gap:6px;flex-wrap:nowrap"><strong style="font-size:13.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + esc(tpl.displayName) + '</strong>' + badgeHtml + '</div>' +
+          '<div class="row" style="justify-content:space-between;gap:6px;flex-wrap:nowrap"><strong style="font-size:13.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + esc(oauthLabel) + '</strong>' + badgeHtml + '</div>' +
           '<div class="mono" style="font-size:11px;color:var(--text-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-top:2px">' + esc(tpl.defaultBaseUrl || 'Custom endpoint') + '</div>' +
           '</div>' +
           '</div>' +
@@ -1503,11 +1512,10 @@ export const ADMIN_SCRIPTS = `
       var oauthPanelHtml =
         '<div class="card" style="margin-bottom:14px" id="oauthOnboardingPanel">' +
         '<div class="row" style="justify-content:space-between;margin-bottom:10px">' +
-        '<div><strong style="font-size:14.5px">' + t('OAuth 账号一键授权接入 (Magpie Style)', 'OAuth Account Onboarding') + '</strong>' +
-        '<div style="font-size:12px;color:var(--text-secondary)">' + t('支持 OpenAI/Codex、Claude、Gemini、GitHub Copilot、Qwen Portal 与自定义 OAuth，自动刷新令牌与回退', 'PKCE & Device Code flows with encrypted token storage, live polling & auto-refresh') + '</div></div>' +
+        '<strong style="font-size:14.5px">' + t('OAuth 账号', 'OAuth Accounts') + '</strong>' +
         '<div class="row" style="gap:8px">' +
         '<span class="badge badge-info">' + oauthAccounts.length + t(' 个已连账号', ' connected') + '</span>' +
-        (oauthAccounts.length > 0 ? '<button class="btn btn-sm" type="button" id="oauthRefreshAllBtn">' + t('全部刷新', 'Refresh All') + '</button>' : '') +
+        (oauthAccounts.length > 0 ? '<button class="btn btn-secondary btn-xs" type="button" id="oauthRefreshAllBtn">' + t('刷新', 'Refresh') + '</button>' : '') +
         '</div>' +
         '</div>' +
         '<div class="grid-3">' + oauthCardsHtml + '</div>' +
@@ -1601,7 +1609,7 @@ export const ADMIN_SCRIPTS = `
           '<div style="font-size:12px;color:var(--text-secondary)">' + esc(t(pr.descriptionZh || pr.description || '', pr.description || '')) + '</div>' +
           (modelChips ? '<div class="tool-chips">' + modelChips + '</div>' : '') +
           '<div class="row" style="margin-top:auto;padding-top:6px;justify-content:flex-end">' +
-          '<button type="button" class="btn btn-sm" data-quick-connect-preset="' + esc(pr.id) + '">' + (connected ? t('更新 / 添加模型', 'Configure') : t('一键接入', 'Quick Connect')) + '</button>' +
+          '<button type="button" class="btn btn-secondary btn-xs" data-quick-connect-preset="' + esc(pr.id) + '">' + (connected ? t('配置', 'Edit') : t('接入', 'Connect')) + '</button>' +
           '</div>' +
           '</div>'
         );
@@ -1616,8 +1624,8 @@ export const ADMIN_SCRIPTS = `
       '<div class="page-header">' +
       '<div><h1 class="page-title">' + t('模型配置', 'Models & Routing') + '</h1><p class="page-sub">' + t('统一管理服务商通道、模型档案、测试连通性与场景路由', 'Manage providers, model profiles, connectivity tests & scenario routing') + '</p></div>' +
       '<div class="row" style="gap:8px">' +
-      '<button type="button" class="btn btn-secondary btn-sm" id="reloadModelsBtn">' + t('重载配置', 'Reload') + '</button>' +
-      '<button type="button" class="btn btn-sm" id="addProviderBtn">+ ' + t('添加服务商', 'Add Provider') + '</button>' +
+      '<button type="button" class="btn btn-secondary btn-sm" id="reloadModelsBtn">' + t('重载', 'Reload') + '</button>' +
+      '<button type="button" class="btn btn-sm" id="addProviderBtn">+ ' + t('添加', 'Add') + '</button>' +
       '</div>' +
       '</div>' +
       heroHtml +
@@ -1747,10 +1755,10 @@ export const ADMIN_SCRIPTS = `
         '</div>' +
         (chipsHtml ? '<div class="tool-chips">' + chipsHtml + '</div>' : '') +
         '<div class="row" style="margin-top:auto;padding-top:4px;gap:6px">' +
-        '<button type="button" class="btn btn-secondary btn-sm" data-conn-test="' + esc(inst ? inst.id : item.id) + '">' + t('测试连接', 'Test') + '</button>' +
-        '<button type="button" class="btn btn-secondary btn-sm" data-conn-cfg="' + esc(item.id) + '">' + t('配置 / 账号', 'Configure') + '</button>' +
+        '<button type="button" class="btn btn-secondary btn-xs" data-conn-test="' + esc(inst ? inst.id : item.id) + '">' + t('测试', 'Test') + '</button>' +
+        '<button type="button" class="btn btn-secondary btn-xs" data-conn-cfg="' + esc(item.id) + '">' + (item.authType === 'oauth' || item.kind === 'oauth' ? t('授权', 'Auth') : t('配置', 'Config')) + '</button>' +
         (inst && (item.category === 'custom' || !BUILTIN_CONNECTOR_CATALOG.some(function (b) { return b.id === item.id; }))
-          ? '<button type="button" class="btn btn-danger btn-sm" data-conn-del="' + esc(inst.id) + '">' + t('删除', 'Delete') + '</button>'
+          ? '<button type="button" class="btn btn-danger btn-xs" data-conn-del="' + esc(inst.id) + '">' + t('删除', 'Delete') + '</button>'
           : '') +
         '</div>' +
         '</div>'
@@ -1762,9 +1770,9 @@ export const ADMIN_SCRIPTS = `
       '<div class="page-header">' +
       '<div><h1 class="page-title">' + t('连接器与 CUA', 'Connectors & CUA') + '</h1><p class="page-sub">' + t('连接器 (Connectors/MCP) 专注外部服务 OAuth/API、MCP 工具与桌面 CUA 驱动；UI 槽位与功能扩展请使用「插件扩展平台」。', 'Connectors/MCP handle external OAuth/API integrations, MCP servers & Desktop CUA; UI slots & extensions live in Plugins Platform.') + '</p></div>' +
       '<div class="row">' +
-      '<button type="button" class="btn btn-secondary" id="connGoPluginsBtn">' + t('前往插件扩展平台', 'Open Plugins Platform') + '</button>' +
-      '<button type="button" class="btn btn-secondary" id="importRokAppBtn">' + t('导入 rokbot-app', 'Import rokbot-app') + '</button>' +
-      '<button type="button" class="btn" id="addCustomMcpBtn">+ ' + t('添加自定义 MCP', 'Add Custom MCP') + '</button>' +
+      '<button type="button" class="btn btn-secondary btn-sm" id="connGoPluginsBtn">' + t('插件', 'Plugins') + '</button>' +
+      '<button type="button" class="btn btn-secondary btn-sm" id="importRokAppBtn">' + t('导入', 'Import') + '</button>' +
+      '<button type="button" class="btn btn-sm" id="addCustomMcpBtn">+ MCP</button>' +
       '</div>' +
       '</div>' +
 
@@ -1790,7 +1798,7 @@ export const ADMIN_SCRIPTS = `
       '</div>' +
       '<div class="row" style="gap:8px">' +
       switchHtml('cuaDriverSwitch', cuaEnabled) +
-      '<button type="button" class="btn btn-secondary btn-sm" id="testCuaBtn">' + t('测试 CUA', 'Test CUA') + '</button>' +
+      '<button type="button" class="btn btn-secondary btn-xs" id="testCuaBtn">' + t('测试', 'Test') + '</button>' +
       '</div>' +
       '</div>' +
       '</div>' +
@@ -1872,8 +1880,8 @@ export const ADMIN_SCRIPTS = `
         (slotChips ? '<div class="tool-chips">' + slotChips + '</div>' : '') +
         '<div class="row" style="margin-top:auto;padding-top:4px;justify-content:flex-end">' +
         (item.installed
-          ? '<span style="font-size:12px;color:var(--text-muted)">' + t('已在上方启用管理', 'Manage above') + '</span>'
-          : '<button type="button" class="btn btn-sm" data-plugin-install="' + esc(item.id) + '">' + t('安装插件', 'Install') + '</button>') +
+          ? '<span style="font-size:12px;color:var(--text-muted)">' + t('已安装', 'Installed') + '</span>'
+          : '<button type="button" class="btn btn-secondary btn-xs" data-plugin-install="' + esc(item.id) + '">' + t('安装', 'Install') + '</button>') +
         '</div>' +
         '</div>'
       );
@@ -1884,14 +1892,9 @@ export const ADMIN_SCRIPTS = `
       '<div class="page-header">' +
       '<div><h1 class="page-title">' + t('插件扩展平台 (Plugins & UI Slots)', 'Plugins & UI Extensions') + '</h1><p class="page-sub">' + t('支持声明式 UI 槽位、主题 Token、斜杠命令与自定义插件 JSON 安装（不包含重复 MCP 连接器）', 'Declarative UI slots, theme tokens, slash commands & custom plugin JSON installer (distinct from Connectors/MCP)') + '</p></div>' +
       '<div class="row">' +
-      '<button type="button" class="btn btn-secondary" id="pluginsGoConnectorsBtn">' + t('前往连接器 (Connectors/MCP)', 'Connectors/MCP') + '</button>' +
-      '<button type="button" class="btn" id="installCustomPluginBtn">+ ' + t('安装自定义插件 JSON', 'Install Custom Plugin JSON') + '</button>' +
+      '<button type="button" class="btn btn-secondary btn-sm" id="pluginsGoConnectorsBtn">' + t('连接器', 'Connectors') + '</button>' +
+      '<button type="button" class="btn btn-sm" id="installCustomPluginBtn">+ ' + t('导入插件', 'Import') + '</button>' +
       '</div>' +
-      '</div>' +
-
-      '<div class="grid-2" style="margin-bottom:16px">' +
-      '<div class="card"><div style="font-weight:600;margin-bottom:4px">' + t('连接器 (Connectors/MCP)', 'Connectors / MCP') + '</div><div style="font-size:12.5px;color:var(--text-secondary)">' + t('负责 Gmail、GitHub、Notion、Filesystem/SQLite MCP 等外部服务授权与桌面 CUA 驱动，已归口至「连接器与 CUA」页管理。', 'External OAuth/API integrations, MCP stdio/HTTP servers & Desktop CUA live cleanly in Connectors & CUA.') + '</div></div>' +
-      '<div class="card"><div style="font-weight:600;margin-bottom:4px">' + t('插件扩展平台 (Plugins & UI Slots)', 'Plugins & UI Slots') + '</div><div style="font-size:12.5px;color:var(--text-secondary)">' + t('通过 Manifest 扩展首页/聊天 UI 槽位、主题色、斜杠命令与内置 AI 工具，支持导入自定义插件 JSON（自动清洗 XSS）。', 'Extends home/chat UI slots, theme tokens, slash commands & LLM tools via sanitized JSON manifests.') + '</div></div>' +
       '</div>' +
 
       '<div class="section-head"><span class="section-title">' + t('已安装插件', 'Installed Plugins') + '</span></div>' +
@@ -1931,7 +1934,7 @@ export const ADMIN_SCRIPTS = `
         '<td>' + esc(d.clientKind) + '</td>' +
         '<td>' + esc(fmtTime(d.lastSeenAtMs)) + '</td>' +
         '<td>' + (active ? '<span class="badge badge-success">' + t('活跃', 'Active') + '</span>' : '<span class="badge badge-danger">' + t('已吊销', 'Revoked') + '</span>') + '</td>' +
-        '<td>' + (active ? '<button type="button" class="btn btn-danger btn-sm" data-revoke-dev="' + esc(d.id) + '">' + t('撤销会话', 'Revoke Session') + '</button>' : '') + '</td>' +
+        '<td>' + (active ? '<button type="button" class="btn btn-danger btn-xs" data-revoke-dev="' + esc(d.id) + '">' + t('撤销', 'Revoke') + '</button>' : '') + '</td>' +
         '</tr>'
       );
     }).join('');
@@ -1962,21 +1965,21 @@ export const ADMIN_SCRIPTS = `
       '<div class="card" style="margin-bottom:16px">' +
       '<div class="row" style="justify-content:space-between;align-items:center;margin-bottom:8px">' +
       '<h2 style="margin:0;font-size:16px">' + t('客户端连接地址', 'Client Host Address') + '</h2>' +
-      '<button type="button" class="btn btn-secondary btn-sm" id="devGoUsersBtn">' + t('管理成员账号', 'Manage Users') + '</button>' +
+      '<button type="button" class="btn btn-secondary btn-xs" id="devGoUsersBtn">' + t('成员', 'Users') + '</button>' +
       '</div>' +
       '<p style="margin:0 0 14px;font-size:13px;color:var(--text-secondary)">' + t('客户端请使用管理员或成员账号密码登录', 'Clients should sign in with an admin or member username and password.') + '</p>' +
       '<div class="field-group">' +
       '<label class="field-label">' + t('Host 服务地址', 'Host URL') + '</label>' +
       '<div class="row" style="gap:8px">' +
       '<input class="input mono" style="flex:1;font-size:12.5px" readonly value="' + esc(hostOrigin) + '" id="clientHostUrlInput" />' +
-      '<button type="button" class="btn btn-secondary btn-sm" id="copyHostUrlBtn">' + t('复制地址', 'Copy URL') + '</button>' +
+      '<button type="button" class="btn btn-secondary btn-xs" id="copyHostUrlBtn">' + t('复制', 'Copy') + '</button>' +
       '</div>' +
       '</div>' +
       '<div class="field-group" style="margin-bottom:0">' +
       '<label class="field-label">' + t('客户端唤起链接', 'Client Deep Link') + '</label>' +
       '<div class="row" style="gap:8px">' +
       '<input class="input mono" style="flex:1;font-size:12.5px" readonly value="' + esc(deepLink) + '" id="clientDeepLinkInput" />' +
-      '<button type="button" class="btn btn-secondary btn-sm" id="copyDeepLinkBtn">' + t('复制链接', 'Copy Link') + '</button>' +
+      '<button type="button" class="btn btn-secondary btn-xs" id="copyDeepLinkBtn">' + t('复制', 'Copy') + '</button>' +
       '</div>' +
       '</div>' +
       '</div>' +
@@ -2039,8 +2042,8 @@ export const ADMIN_SCRIPTS = `
       '<input class="input" id="ruleName" style="width:160px" placeholder="' + t('规则名称', 'Rule name') + '" required />' +
       '<select class="select" id="ruleAction" style="width:120px"><option value="allow">' + t('允许 (Allow)', 'Allow') + '</option><option value="block">' + t('拦截 (Block)', 'Block') + '</option></select>' +
       '<input class="input" id="ruleInstruction" style="flex:1;min-width:220px" placeholder="' + t('例如：允许只读 git status 与 ls 命令', 'e.g. Allow read-only git status & ls commands') + '" required />' +
-      '<button type="button" class="btn btn-secondary" id="refreshAuditBtn">' + t('刷新日志', 'Refresh') + '</button>' +
-      '<button type="submit" class="btn">' + t('添加规则', 'Add Rule') + '</button>' +
+      '<button type="button" class="btn btn-secondary btn-sm" id="refreshAuditBtn">' + t('刷新', 'Refresh') + '</button>' +
+      '<button type="submit" class="btn btn-sm">' + t('添加', 'Add') + '</button>' +
       '</form>' +
       '</div>' +
 
@@ -2067,8 +2070,8 @@ export const ADMIN_SCRIPTS = `
         '<td>' + roleBadge + '</td>' +
         '<td>' + esc(fmtTime(u.createdAtMs)) + '</td>' +
         '<td class="row" style="gap:6px">' +
-        '<button type="button" class="btn btn-secondary btn-sm" data-edit-user="' + esc(u.id) + '">' + t('编辑角色', 'Edit') + '</button>' +
-        '<button type="button" class="btn btn-secondary btn-sm" data-reset-pw="' + esc(u.id) + '">' + t('重置密码', 'Reset Password') + '</button>' +
+        '<button type="button" class="btn btn-secondary btn-xs" data-edit-user="' + esc(u.id) + '">' + t('编辑', 'Edit') + '</button>' +
+        '<button type="button" class="btn btn-secondary btn-xs" data-reset-pw="' + esc(u.id) + '">' + t('改密', 'Reset') + '</button>' +
         (u.id !== meId ? '<button type="button" class="btn btn-danger btn-sm" data-del-user="' + esc(u.id) + '">' + t('删除', 'Delete') + '</button>' : '') +
         '</td>' +
         '</tr>'
@@ -2088,7 +2091,7 @@ export const ADMIN_SCRIPTS = `
       '<input class="input" id="newUserDisplay" style="width:160px" placeholder="' + t('显示名称', 'Display name') + '" />' +
       '<input class="input" id="newUserPassword" type="password" style="width:180px" placeholder="' + t('初始密码', 'Password') + '" required />' +
       '<select class="select" id="newUserRole" style="width:120px"><option value="member">member</option><option value="admin">admin</option></select>' +
-      '<button type="submit" class="btn">' + t('创建成员', 'Create') + '</button>' +
+      '<button type="submit" class="btn btn-sm">' + t('创建', 'Create') + '</button>' +
       '</form>' +
       '</div>' +
 
@@ -2110,7 +2113,7 @@ export const ADMIN_SCRIPTS = `
       '<section data-page="diagnostics">' +
       '<div class="page-header">' +
       '<div><h1 class="page-title">' + t('备份与诊断', 'Backup & Diagnostics') + '</h1><p class="page-sub">' + t('系统运行状态监控、热重载、租户默认设置与配置 JSON 备份恢复', 'Host diagnostics, in-process hot-reload, tenant settings & JSON backup/restore') + '</p></div>' +
-      '<button type="button" class="btn btn-secondary" id="diagHotReloadBtn">' + t('热重载配置', 'Hot-Reload All') + '</button>' +
+      '<button type="button" class="btn btn-secondary btn-sm" id="diagHotReloadBtn">' + t('重载', 'Reload') + '</button>' +
       '</div>' +
 
       '<div class="grid-3" style="margin-bottom:16px">' +
@@ -2122,7 +2125,7 @@ export const ADMIN_SCRIPTS = `
       '<div class="card" style="margin-bottom:18px" id="tenantSettingsCard">' +
       '<div class="row" style="justify-content:space-between;margin-bottom:12px">' +
       '<div><div style="font-weight:600">' + t('租户与主机默认设置', 'Tenant Settings') + '</div><div style="font-size:12.5px;color:var(--text-secondary)">' + t('配置默认时区、本地工具权限上限、通知与输入建议策略', 'Configure host timezone, local tool permission ceiling, notifications & suggestions defaults') + '</div></div>' +
-      '<button type="button" class="btn" id="saveTenantSettingsBtn">' + t('保存租户设置', 'Save Tenant Settings') + '</button>' +
+      '<button type="button" class="btn btn-sm" id="saveTenantSettingsBtn">' + t('保存', 'Save') + '</button>' +
       '</div>' +
       '<div class="grid-2">' +
       '<div class="field-group"><label class="field-label">' + t('默认时区 (IANA)', 'Default Timezone') + '</label><input class="input" id="tsTimeZone" value="' + esc(ts.timeZone || 'UTC') + '" placeholder="Asia/Shanghai / UTC" /></div>' +
@@ -2148,7 +2151,7 @@ export const ADMIN_SCRIPTS = `
       '<p style="font-size:13px;color:var(--text-secondary);margin:0 0 12px">' + t('将 Bot、模型路由、连接器、技能、定时任务、自动审批规则、Webhook 与系统设置导出为完整 JSON 快照。默认脱敏凭据，仅勾选下方开关时包含 API Key / Webhook Secret。', 'Download Bots, model routing, connectors, skills, automations, auto-approve rules, webhooks & settings. Credentials are redacted unless explicitly included below.') + '</p>' +
       '<div class="row" style="justify-content:space-between">' +
       '<div class="row">' + switchHtml('exportIncludeCreds', false) + '<span style="font-size:12.5px">' + t('显式包含 API Key 与 Webhook Secret', 'Explicitly include API keys & secrets') + '</span></div>' +
-      '<button type="button" class="btn" id="exportBackupBtn">' + t('导出配置备份', 'Export JSON') + '</button>' +
+      '<button type="button" class="btn btn-sm" id="exportBackupBtn">' + t('导出', 'Export') + '</button>' +
       '</div>' +
       '</div>' +
 
@@ -2157,7 +2160,7 @@ export const ADMIN_SCRIPTS = `
       '<p style="font-size:13px;color:var(--text-secondary);margin:0 0 12px">' + t('选择之前导出的 RokBot Host JSON 备份文件并立即恢复全部配置项。', 'Upload a previously exported RokBot Host JSON backup file to restore settings, models, bots, rules & webhooks.') + '</p>' +
       '<div class="row">' +
       '<input type="file" id="restoreFileInput" accept=".json,application/json" style="flex:1;font-size:12.5px" />' +
-      '<button type="button" class="btn btn-secondary" id="restoreBackupBtn">' + t('恢复配置', 'Restore JSON') + '</button>' +
+      '<button type="button" class="btn btn-secondary btn-sm" id="restoreBackupBtn">' + t('恢复', 'Restore') + '</button>' +
       '</div>' +
       '</div>' +
       '</div>' +

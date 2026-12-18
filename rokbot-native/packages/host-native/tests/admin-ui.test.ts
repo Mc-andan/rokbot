@@ -97,10 +97,10 @@ describe('Admin UI (/admin/) cleanroom console', () => {
     expect(ADMIN_HTML).toContain('/connectors');
     expect(ADMIN_HTML).toContain('rokbot-local://connect');
     expect(ADMIN_HTML).toContain('设备与会话');
-    expect(ADMIN_HTML).toContain('管理成员账号');
+    expect(ADMIN_HTML).toContain('devGoUsersBtn');
     expect(ADMIN_HTML).toContain('客户端连接地址');
     expect(ADMIN_HTML).toContain('客户端请使用管理员或成员账号密码登录');
-    expect(ADMIN_HTML).toContain('撤销会话');
+    expect(ADMIN_HTML).toContain('data-revoke-dev');
     expect(ADMIN_HTML).not.toContain('/pairing-keys');
     expect(ADMIN_HTML).not.toContain('genPairingBtn');
     expect(ADMIN_HTML).not.toContain('ovGenCodeBtn');

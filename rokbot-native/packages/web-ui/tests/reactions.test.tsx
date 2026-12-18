@@ -246,8 +246,8 @@ describe('NewBotDialog flagship', () => {
     useRosterStore.setState({ agents: [] });
     render(<NewBotDialog />);
     expect(screen.getByTestId('new-bot-avatar-preview')).toBeInTheDocument();
-    expect(screen.getByTestId('new-bot-shapes').querySelectorAll('button')).toHaveLength(6);
-    expect(screen.getByTestId('new-bot-colors').querySelectorAll('button')).toHaveLength(7);
+    expect(screen.getByTestId('new-bot-shapes').querySelectorAll('button')).toHaveLength(20);
+    expect(screen.getByTestId('new-bot-colors').querySelectorAll('button')).toHaveLength(12);
     expect(screen.getByTestId('new-bot-styles').querySelectorAll('button')).toHaveLength(5);
     expect(screen.queryByTestId('new-bot-templates')).not.toBeInTheDocument();
     expect(screen.getByTestId('new-bot-style-orb')).toHaveAttribute('aria-pressed', 'true');

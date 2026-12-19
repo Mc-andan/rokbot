@@ -1015,7 +1015,10 @@ export class HostBridge {
     if (resolved.origin !== gatewayOrigin) {
       throw buildRpcError(400, { error: 'Invalid VNC path' }, 'Invalid VNC path');
     }
-    return resolved.toString();
+    const effective = this.resolveEffectiveBaseUrl(creds.account);
+    return effective.viaTailcat
+      ? `${effective.url}${resolved.pathname}${resolved.search}`
+      : resolved.toString();
   }
 }
 

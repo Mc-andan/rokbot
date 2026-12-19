@@ -666,17 +666,10 @@ describe('Phase C Parity (Domain 6: Voice Call & Cloud Computer Box)', () => {
       useUiStore.getState().openComputerModal('bot-box', { initialInteractive: false });
       render(<CloudComputerModal />);
 
-      // Stopped placeholder shows BoxScreensaver + Start button
+      // Round 30: auto-ensures stopped box on open -> transitions directly to live Watch mode
       await waitFor(() => expect(statusSpy).toHaveBeenCalledWith('bot-box'));
-      expect(screen.getByTestId('box-screensaver')).toBeInTheDocument();
-      expect(screen.getByTestId('computer-modal-start-btn')).toBeInTheDocument();
-
-      // Standalone BoxScreensaver check
-      expect(BoxScreensaver).toBeDefined();
-
-      // Start box -> transitions to live Watch mode
-      await userEvent.click(screen.getByTestId('computer-modal-start-btn'));
       await waitFor(() => expect(ensureSpy).toHaveBeenCalledWith('bot-box'));
+      expect(BoxScreensaver).toBeDefined();
 
       const iframe = (await screen.findByTestId('novnc-iframe')) as HTMLIFrameElement;
       const postMessageMock = vi.fn();
@@ -696,9 +689,9 @@ describe('Phase C Parity (Domain 6: Voice Call & Cloud Computer Box)', () => {
       await userEvent.click(screen.getByTestId('computer-take-control-btn'));
       postMessageMock.mockClear();
 
-      // Copy Selection -> copySelection bridge command + writes remote response to local clipboard
-      await userEvent.click(screen.getByTestId('computer-copy-selection-btn'));
-      expect(postMessageMock).toHaveBeenCalledWith({ rokbotVncCmd: 'copySelection' }, '*');
+      // Round 30: auto-sync clipboard without manual Copy/Paste buttons on primary bar
+      expect(screen.queryByTestId('computer-copy-selection-btn')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('computer-paste-text-btn')).not.toBeInTheDocument();
       act(() => {
         window.dispatchEvent(
           new MessageEvent('message', {
@@ -708,8 +701,14 @@ describe('Phase C Parity (Domain 6: Voice Call & Cloud Computer Box)', () => {
       });
       await waitFor(() => expect(writeText).toHaveBeenCalledWith('copied remote text'));
 
-      // Paste Text -> reads local clipboard & posts pasteText (Ctrl+V)
-      await userEvent.click(screen.getByTestId('computer-paste-text-btn'));
+      // Paste event automatically forwards text to remote (Ctrl+V)
+      const pasteEvent = new Event('paste', { bubbles: true, cancelable: true }) as ClipboardEvent;
+      Object.defineProperty(pasteEvent, 'clipboardData', {
+        value: { getData: (t: string) => (t === 'text/plain' ? 'pasted from host' : '') },
+      });
+      act(() => {
+        window.dispatchEvent(pasteEvent);
+      });
       await waitFor(() =>
         expect(postMessageMock).toHaveBeenCalledWith(
           { rokbotVncCmd: 'pasteText', text: 'pasted from host', autoPaste: true },

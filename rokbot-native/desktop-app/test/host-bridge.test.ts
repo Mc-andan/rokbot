@@ -215,6 +215,16 @@ describe('HostBridge', () => {
     const forkResolved = await bridge.resolveVncUrl('/vnc/fork/vnc.html?ticket=fork-99');
     expect(forkResolved).toBe('https://host.example.com:8443/vnc/fork/vnc.html?ticket=fork-99');
 
+    // When Tailcat local proxy is active, resolveVncUrl routes through the Tailcat base URL
+    const tailcatBridge = new HostBridge({
+      store,
+      platform: 'darwin',
+      clientDeviceId: 'cli-1',
+      getTailcatBaseUrl: () => 'http://127.0.0.1:45678',
+    });
+    const tailcatVnc = await tailcatBridge.resolveVncUrl('/vnc/fork/vnc.html?ticket=fork-tc&token=11');
+    expect(tailcatVnc).toBe('http://127.0.0.1:45678/vnc/fork/vnc.html?ticket=fork-tc&token=11');
+
     await expect(bridge.resolveVncUrl('/api/listAgents')).rejects.toThrow(/Invalid VNC path/);
     await expect(bridge.resolveVncUrl('/vnc/desktop/../../etc/passwd')).rejects.toThrow(/Invalid VNC path/);
     await expect(bridge.resolveVncUrl('/vnc/desktop/%2e%2e/secret')).rejects.toThrow(/Invalid VNC path/);

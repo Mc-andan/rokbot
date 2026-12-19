@@ -779,6 +779,34 @@ const VNC_EMBED_SCRIPT = `<script id="rokbot-vnc-embed-bridge">
     };
   }
 
+  var lastLocalClipboardSync = null;
+
+  function tryAutoWriteLocalClipboard(val) {
+    if (!val || typeof navigator === 'undefined' || !navigator.clipboard || typeof navigator.clipboard.writeText !== 'function') {
+      return;
+    }
+    try {
+      Promise.resolve(navigator.clipboard.writeText(val)).catch(function () {});
+    } catch (_e) {}
+  }
+
+  function tryAutoPullLocalClipboard() {
+    if (getViewOnly() || !isConnected()) return;
+    if (typeof navigator === 'undefined' || !navigator.clipboard || typeof navigator.clipboard.readText !== 'function') {
+      return;
+    }
+    try {
+      Promise.resolve(navigator.clipboard.readText())
+        .then(function (text) {
+          if (typeof text !== 'string' || !text) return;
+          if (text === lastLocalClipboardSync || text === lastRemoteClipboard) return;
+          lastLocalClipboardSync = text;
+          writeClientClipboard(text);
+        })
+        .catch(function () {});
+    } catch (_e) {}
+  }
+
   function syncRemoteClipboardValue() {
     var cb = getClipboardInput();
     if (!cb) return false;
@@ -790,6 +818,11 @@ const VNC_EMBED_SCRIPT = `<script id="rokbot-vnc-embed-bridge">
         return false;
       }
       lastRemoteClipboard = val;
+      if (val) {
+        lastLocalClipboardSync = val;
+        tryAutoWriteLocalClipboard(val);
+        postBridgeEvent({ rokbotVnc: 1, event: 'clipboard', remoteClipboard: val }, 'onClipboard');
+      }
       return true;
     }
     return false;
@@ -1868,6 +1901,17 @@ const VNC_EMBED_SCRIPT = `<script id="rokbot-vnc-embed-bridge">
       if (e.code === 'Space' && !e.ctrlKey && !e.altKey && !e.metaKey && zoomScale > 1.01) {
         spacePanHeld = true;
       }
+      if (!getViewOnly()) {
+        var keyLower = typeof e.key === 'string' ? e.key.toLowerCase() : '';
+        if ((e.metaKey || e.ctrlKey) && !e.altKey) {
+          if (keyLower === 'c' || keyLower === 'x') {
+            setTimeout(function () { if (syncRemoteClipboardValue()) emitState(); }, 120);
+            setTimeout(function () { if (syncRemoteClipboardValue()) emitState(); }, 300);
+          } else if (keyLower === 'v') {
+            tryAutoPullLocalClipboard();
+          }
+        }
+      }
       if (isMacClient && e.metaKey && !e.ctrlKey && !e.altKey && !getViewOnly()) {
         var lowerKey = typeof e.key === 'string' ? e.key.toLowerCase() : '';
         if (CMD_CTRL_MAP[lowerKey]) {
@@ -1875,6 +1919,10 @@ const VNC_EMBED_SCRIPT = `<script id="rokbot-vnc-embed-bridge">
           e.stopImmediatePropagation();
           var mods = e.shiftKey ? ['Control_L', 'Shift_L', lowerKey] : ['Control_L', lowerKey];
           sendCombo(mods);
+          if (lowerKey === 'c' || lowerKey === 'x') {
+            setTimeout(function () { if (syncRemoteClipboardValue()) emitState(); }, 120);
+            setTimeout(function () { if (syncRemoteClipboardValue()) emitState(); }, 300);
+          }
         }
       }
     }, { capture: true });
@@ -1885,6 +1933,9 @@ const VNC_EMBED_SCRIPT = `<script id="rokbot-vnc-embed-bridge">
 
     document.addEventListener('mousedown', function (e) {
       if (!e || e.button !== 0 || !isStageEvent(e)) return;
+      if (!getViewOnly() && isConnected()) {
+        tryAutoPullLocalClipboard();
+      }
       if (zoomScale > 1.01 && (getViewOnly() || spacePanHeld)) {
         mousePanState = { startX: e.clientX, startY: e.clientY, startPanX: panX, startPanY: panY };
         e.preventDefault();
@@ -2206,13 +2257,19 @@ const VNC_EMBED_SCRIPT = `<script id="rokbot-vnc-embed-bridge">
     document.addEventListener('visibilitychange', function () {
       if (document.visibilityState === 'visible') {
         if (!isConnected() && hasConnectedOnce) triggerReconnect();
-        if (isConnected()) syncRemoteClipboardValue();
+        if (isConnected()) {
+          syncRemoteClipboardValue();
+          tryAutoPullLocalClipboard();
+        }
       }
     });
   }
   if (typeof window.addEventListener === 'function') {
     window.addEventListener('focus', function () {
-      if (isConnected()) syncRemoteClipboardValue();
+      if (isConnected()) {
+        syncRemoteClipboardValue();
+        tryAutoPullLocalClipboard();
+      }
     });
   }
 

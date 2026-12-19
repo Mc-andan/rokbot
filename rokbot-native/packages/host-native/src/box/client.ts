@@ -354,6 +354,23 @@ export class BoxManager {
   private readonly vncTickets = new Map<string, VncTicketEntry>();
   private readonly vncViewers = new Map<string, VncViewerRecord>();
   private readonly screenSeats = new Map<string, ScreenSeatMode>();
+  private readonly bootstrappedForks = new Set<number>();
+
+  private async bootstrapForkDesktop(forkId: number, forkClient: BoxdClient): Promise<void> {
+    if (this.bootstrappedForks.has(forkId)) return;
+    this.bootstrappedForks.add(forkId);
+    const script = [
+      'D="${DISPLAY:-:1}"',
+      '(feh --no-fehbg --bg-scale /usr/share/rokbot/wallpaper.png 2>/dev/null || xsetroot -solid "#1e293b" 2>/dev/null || true)',
+      'has_tint2=0; for p in /proc/[0-9]*; do if [ "$(cat "$p/comm" 2>/dev/null)" = "tint2" ] && tr "\\0" "\\n" <"$p/environ" 2>/dev/null | grep -qx "DISPLAY=${D}"; then has_tint2=1; break; fi; done',
+      'if [ "$has_tint2" = "0" ]; then nohup tint2 -c /etc/xdg/tint2/tint2rc >/tmp/tint2-"${D#:}".log 2>&1 </dev/null & fi',
+    ].join('; ');
+    try {
+      await forkClient.exec({ cmd: ['sh', '-lc', script], timeoutMs: 4000 });
+    } catch {
+      this.bootstrappedForks.delete(forkId);
+    }
+  }
 
   constructor(
     private readonly db: HostDatabase,
@@ -524,6 +541,9 @@ export class BoxManager {
       try {
         const h = await client.health(false, 2500);
         state = h.ready ? 'running' : 'starting';
+        if (state === 'running' && row?.fork_id) {
+          void this.bootstrapForkDesktop(Number(row.fork_id), client);
+        }
       } catch {
         state = row?.state === 'running' ? 'error' : 'stopped';
       }
@@ -564,14 +584,17 @@ export class BoxManager {
           const existingForkExec = String(existing.exec_url);
           const existingForkGui = String(existing.gui_url || existingForkExec);
           try {
-            await new BoxdClient({
+            const forkClient = new BoxdClient({
               execBaseUrl: existingForkExec,
               windowBaseUrl: existingForkGui,
               token: def.token,
-            }).health(false, 1500);
+            });
+            await forkClient.health(false, 1500);
             execUrl = existingForkExec;
             guiUrl = existingForkGui;
+            await this.bootstrapForkDesktop(forkId, forkClient);
           } catch {
+            this.bootstrappedForks.delete(forkId);
             forkId = null;
             forkPort = null;
             vncToken = '1';
@@ -585,16 +608,18 @@ export class BoxManager {
             u.port = String(fork.port);
             const forkExecUrl = u.toString().replace(/\/+$/, '');
             try {
-              await new BoxdClient({
+              const newForkClient = new BoxdClient({
                 execBaseUrl: forkExecUrl,
                 windowBaseUrl: forkExecUrl,
                 token: def.token,
-              }).health(false, 1500);
+              });
+              await newForkClient.health(false, 1500);
               forkId = fork.id;
               forkPort = fork.port;
               vncToken = fork.vncToken ?? String(10 + fork.id);
               execUrl = forkExecUrl;
               guiUrl = forkExecUrl;
+              await this.bootstrapForkDesktop(fork.id, newForkClient);
             } catch {
               // Fork port (e.g. 14001) isn't published to Host — fall back cleanly to desktop slot
               try {

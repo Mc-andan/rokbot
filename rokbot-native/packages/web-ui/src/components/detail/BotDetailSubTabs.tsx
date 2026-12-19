@@ -12,7 +12,6 @@ import {
   EyeOff,
   Globe,
   Hand,
-  HardDrive,
   Loader2,
   Lock,
   Monitor,
@@ -47,7 +46,6 @@ import {
   api,
   TransportError,
   type AutomationWebhookCredentialResponse,
-  type ComputerNodeInfo,
   type ContextOverviewItem,
   type RoutineRunRecord,
   type WebhookDeliveryLog,
@@ -1996,47 +1994,6 @@ export const ComputerSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
   const [box, setBox] = useState<ForeverBoxStatusResponse | null>(null);
   const [vncSrc, setVncSrc] = useState<string>('');
   const [starting, setStarting] = useState(false);
-  const [computers, setComputers] = useState<ComputerNodeInfo[]>([]);
-  const [selectedComputerId, setSelectedComputerId] = useState<string>('default');
-  const [awayPaused, setAwayPaused] = useState(false);
-  const [clipboardText, setClipboardText] = useState('');
-
-  useEffect(() => {
-    void api
-      .getComputers()
-      .then((res) => {
-        const list = Array.isArray(res?.computers) ? res.computers : [];
-        setComputers(list);
-        if (list[0]?.id) setSelectedComputerId(list[0].id);
-      })
-      .catch(() => setComputers([]));
-  }, [agentId]);
-
-  const handleSyncClipboardToComputer = async () => {
-    if (!clipboardText.trim()) return;
-    try {
-      await api.sendComputerCuaCommand(agentId, 'clipboard_write', { text: clipboardText });
-      pushToast(bi('已同步剪贴板到云电脑', 'Synced clipboard to Computer', lang), 'success');
-    } catch (err) {
-      pushToast(err instanceof Error ? err.message : 'Clipboard sync failed', 'danger');
-    }
-  };
-
-  const handleReadClipboardFromComputer = async () => {
-    try {
-      const res = await api.sendComputerCuaCommand(agentId, 'clipboard_read', {});
-      const text = String((res as { text?: string; output?: string })?.text ?? (res as { output?: string })?.output ?? '');
-      if (text) {
-        setClipboardText(text);
-        if (typeof navigator !== 'undefined' && navigator.clipboard) {
-          void navigator.clipboard.writeText(text).catch(() => undefined);
-        }
-        pushToast(bi('已读取云电脑剪贴板', 'Pulled clipboard from Computer', lang), 'success');
-      }
-    } catch (err) {
-      pushToast(err instanceof Error ? err.message : 'Clipboard read failed', 'danger');
-    }
-  };
 
   const handleStatusChange = useCallback(
     (nextBox: ForeverBoxStatusResponse | null, resolvedUrl: string) => {
@@ -2083,189 +2040,116 @@ export const ComputerSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
 
   return (
     <div data-testid="detail-computer-tab" className="space-y-3">
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2 text-[13.5px] min-w-0">
-          <HardDrive className="w-4 h-4 text-[var(--rok-text-secondary)] shrink-0" />
-          <span
-            className={`w-2 h-2 rounded-full shrink-0 ${
-              isRunning
-                ? 'bg-[var(--rok-success)]'
-                : box?.state === 'starting'
-                  ? 'bg-[var(--rok-warning)] animate-pulse'
-                  : box?.state === 'error'
-                    ? 'bg-[var(--rok-danger)]'
-                    : 'bg-[var(--rok-text-muted)]/50'
-            }`}
-          />
-          <span className="font-semibold truncate">
-            {isRunning
-              ? bi('运行中', 'Running', lang)
-              : box?.state === 'starting'
-                ? bi('启动中…', 'Starting…', lang)
-                : box?.state === 'stopped'
-                  ? bi('已停止', 'Stopped', lang)
-                  : box?.state === 'error'
-                    ? bi('连接异常', 'Error', lang)
-                    : bi('空闲', 'Idle', lang)}
-          </span>
-        </div>
-
-        <button
-          type="button"
-          data-testid="computer-refresh-btn"
-          onClick={handleRefresh}
-          className="w-8 h-8 rounded-full bg-[var(--rok-bg-surface-2)] hover:bg-[var(--rok-border)] flex items-center justify-center cursor-pointer shrink-0"
-          aria-label={bi('刷新状态', 'Refresh status', lang)}
-          title={bi('刷新状态', 'Refresh status', lang)}
-        >
-          <RefreshCw className="w-3.5 h-3.5" />
-        </button>
-      </div>
-
       <BotScreenPreviewCard
         agentId={agentId}
         agentName={agent?.name ?? 'Bot'}
         onStatusChange={handleStatusChange}
       />
 
-      {/* Multi-computer node switcher + Away-Pause + Bidirectional Clipboard */}
-      {computers.length > 0 && (
-        <div className="flex items-center justify-between gap-2 text-xs">
-          <span className="text-[var(--rok-text-muted)]">{bi('主机节点', 'Node', lang)}</span>
-          <select
-            data-testid="computer-node-switcher"
-            value={selectedComputerId}
-            onChange={(e) => setSelectedComputerId(e.target.value)}
-            className="h-7 px-2.5 rounded-lg bg-[var(--rok-bg-surface-2)] outline-none"
-          >
-            {computers.map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.label || c.hostname || c.id} ({c.platform})
-              </option>
-            ))}
-          </select>
-        </div>
-      )}
+      <div className="rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] p-3 space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-[13px] min-w-0">
+            <span
+              className={`w-2 h-2 rounded-full shrink-0 ${
+                isRunning
+                  ? 'bg-[var(--rok-success)]'
+                  : box?.state === 'starting'
+                    ? 'bg-[var(--rok-warning)] animate-pulse'
+                    : box?.state === 'error'
+                      ? 'bg-[var(--rok-danger)]'
+                      : 'bg-[var(--rok-text-muted)]/50'
+              }`}
+            />
+            <span className="font-semibold text-[var(--rok-text-primary)] truncate">
+              {isRunning
+                ? bi('运行中', 'Running', lang)
+                : box?.state === 'starting'
+                  ? bi('启动中…', 'Starting…', lang)
+                  : box?.state === 'stopped'
+                    ? bi('已停止', 'Stopped', lang)
+                    : box?.state === 'error'
+                      ? bi('连接异常', 'Error', lang)
+                      : bi('空闲', 'Idle', lang)}
+            </span>
+            <span
+              data-testid="computer-clipboard-auto-badge"
+              className="px-2 py-0.5 rounded-full bg-[var(--rok-bg-surface-2)] text-[10.5px] font-medium text-[var(--rok-text-secondary)] whitespace-nowrap shrink-0"
+            >
+              {bi('剪贴板自动同步', 'Auto clipboard sync', lang)}
+            </span>
+          </div>
 
-      {awayPaused && (
-        <div
-          data-testid="computer-away-pause-banner"
-          className="p-2.5 rounded-[12px] bg-amber-500/12 border border-amber-500/30 text-xs flex items-center justify-between gap-2"
-        >
-          <span>{bi('已开启离开暂停：自动操控已挂起', 'Away-Pause active: autonomous actions paused', lang)}</span>
           <button
             type="button"
-            onClick={() => setAwayPaused(false)}
-            className="h-6 px-2.5 rounded-full bg-amber-500 text-white font-semibold cursor-pointer"
+            data-testid="computer-refresh-btn"
+            onClick={handleRefresh}
+            className="w-7 h-7 rounded-full hover:bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-secondary)] flex items-center justify-center cursor-pointer shrink-0 transition"
+            aria-label={bi('刷新状态', 'Refresh status', lang)}
+            title={bi('刷新状态', 'Refresh status', lang)}
           >
-            {bi('恢复', 'Resume', lang)}
+            <RefreshCw className="w-3.5 h-3.5" />
           </button>
         </div>
-      )}
 
-      <div
-        data-testid="computer-clipboard-sync"
-        className="p-2.5 rounded-[12px] border border-[var(--rok-border-subtle)] bg-[var(--rok-bg-card)] space-y-2"
-      >
-        <div className="flex items-center justify-between text-[11.5px]">
-          <span className="font-semibold text-[var(--rok-text-secondary)]">
-            {bi('双向剪贴板同步', 'Bidirectional Clipboard Sync', lang)}
-          </span>
-          <button
-            type="button"
-            data-testid="computer-away-pause-btn"
-            onClick={() => setAwayPaused((v) => !v)}
-            className="text-[11px] font-medium text-[var(--rok-text-primary)] cursor-pointer"
-          >
-            {awayPaused ? bi('取消离开暂停', 'Disable Away-Pause', lang) : bi('离开时暂停', 'Away-Pause', lang)}
-          </button>
-        </div>
-        <div className="flex items-center gap-1.5">
-          <input
-            type="text"
-            data-testid="computer-clipboard-input"
-            value={clipboardText}
-            onChange={(e) => setClipboardText(e.target.value)}
-            placeholder={bi('粘贴文本以发送到云电脑…', 'Clipboard text…', lang)}
-            className="flex-1 min-w-0 h-7 px-2.5 rounded-lg bg-[var(--rok-bg-surface-2)] text-[12px] outline-none"
-          />
-          <button
-            type="button"
-            data-testid="computer-clipboard-push-btn"
-            onClick={() => void handleSyncClipboardToComputer()}
-            className="h-7 px-2 rounded-lg bg-[var(--rok-bg-surface-2)] text-[11px] font-medium cursor-pointer"
-          >
-            {bi('发送', 'Push', lang)}
-          </button>
-          <button
-            type="button"
-            data-testid="computer-clipboard-pull-btn"
-            onClick={() => void handleReadClipboardFromComputer()}
-            className="h-7 px-2 rounded-lg bg-[var(--rok-bg-surface-2)] text-[11px] font-medium cursor-pointer"
-          >
-            {bi('拉取', 'Pull', lang)}
-          </button>
-        </div>
-      </div>
+        <div className="flex flex-wrap items-center gap-2">
+          {isRunning ? (
+            <>
+              <button
+                type="button"
+                data-testid="computer-open-modal-btn"
+                onClick={() => openComputerModal(agentId, { initialInteractive: false })}
+                className="h-8 px-3.5 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer hover:opacity-90 transition"
+              >
+                <Monitor className="w-3.5 h-3.5" />
+                <span>{bi('打开云电脑', 'Open Computer', lang)}</span>
+              </button>
 
-      <div className="flex flex-wrap items-center gap-2 pt-1">
-        <button
-          type="button"
-          data-testid="computer-open-modal-btn"
-          onClick={() => openComputerModal(agentId, { initialInteractive: false })}
-          className="h-8 px-3 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
-        >
-          <Monitor className="w-3.5 h-3.5" />
-          <span>{bi('打开独立云电脑', 'Open Cloud Computer', lang)}</span>
-        </button>
+              <button
+                type="button"
+                data-testid="computer-tab-takeover-btn"
+                onClick={() => openComputerModal(agentId, { initialInteractive: true })}
+                className="h-8 px-3 rounded-full bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-primary)] hover:bg-[var(--rok-border)] text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer transition"
+              >
+                <Hand className="w-3.5 h-3.5" />
+                <span>{bi('接管控制', 'Take Control', lang)}</span>
+              </button>
 
-        {isRunning ? (
-          <>
+              <button
+                type="button"
+                data-testid="computer-handback-btn"
+                onClick={() => void handleHandBack()}
+                className="h-8 px-3 rounded-full bg-[var(--rok-bg-surface-2)] hover:bg-[var(--rok-border)] text-[12px] font-medium inline-flex items-center gap-1.5 cursor-pointer transition"
+              >
+                <Undo2 className="w-3.5 h-3.5" />
+                <span>{bi('交还给 Bot', 'Hand back', lang)}</span>
+              </button>
+
+              {isLiveVnc && (
+                <button
+                  type="button"
+                  data-testid="computer-popout-btn"
+                  onClick={handlePopOut}
+                  aria-label={bi('在新窗口打开', 'Open in new window', lang)}
+                  title={bi('在新窗口打开', 'Open in new window', lang)}
+                  className="ml-auto w-8 h-8 rounded-full bg-[var(--rok-bg-surface-2)] hover:bg-[var(--rok-border)] flex items-center justify-center cursor-pointer transition"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </>
+          ) : (
             <button
               type="button"
-              data-testid="computer-tab-takeover-btn"
-              onClick={() => openComputerModal(agentId, { initialInteractive: true })}
-              className="h-8 px-3 rounded-full bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-primary)] hover:bg-[var(--rok-border)] text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+              data-testid="computer-open-vnc-btn"
+              disabled={starting}
+              onClick={() => void handleStart()}
+              className="w-full h-9 px-4 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-[13px] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer hover:opacity-90 transition disabled:opacity-50"
             >
-              <Hand className="w-3.5 h-3.5" />
-              <span>{bi('接管控制', 'Take Control', lang)}</span>
+              <Play className="w-3.5 h-3.5 fill-current" />
+              <span>{starting ? bi('启动中…', 'Starting…', lang) : bi('启动云电脑', 'Start Computer', lang)}</span>
             </button>
-
-            <button
-              type="button"
-              data-testid="computer-handback-btn"
-              onClick={() => void handleHandBack()}
-              className="h-8 px-3 rounded-full bg-[var(--rok-bg-surface-2)] hover:bg-[var(--rok-border)] text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
-            >
-              <Undo2 className="w-3.5 h-3.5" />
-              <span>{bi('交还给 Bot', 'Hand back to Bot', lang)}</span>
-            </button>
-          </>
-        ) : (
-          <button
-            type="button"
-            data-testid="computer-open-vnc-btn"
-            disabled={starting}
-            onClick={() => void handleStart()}
-            className="h-8 px-3 rounded-full bg-[var(--rok-bg-surface-2)] hover:bg-[var(--rok-border)] text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-          >
-            <Play className="w-3.5 h-3.5" />
-            <span>{starting ? bi('启动中…', 'Starting…', lang) : bi('启动云电脑', 'Start Computer', lang)}</span>
-          </button>
-        )}
-
-        {isLiveVnc && (
-          <button
-            type="button"
-            data-testid="computer-popout-btn"
-            onClick={handlePopOut}
-            title={bi('在新窗口打开', 'Open in new window', lang)}
-            className="h-8 px-3 rounded-full bg-[var(--rok-bg-surface-2)] hover:bg-[var(--rok-border)] text-[12px] font-medium inline-flex items-center gap-1.5 cursor-pointer"
-          >
-            <ExternalLink className="w-3.5 h-3.5" />
-            <span>{bi('在新窗口打开', 'Open in new window', lang)}</span>
-          </button>
-        )}
+          )}
+        </div>
       </div>
     </div>
   );

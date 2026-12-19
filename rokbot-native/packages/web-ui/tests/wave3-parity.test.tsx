@@ -574,16 +574,13 @@ describe('Wave 3 Deep Parity & Redlines', () => {
     render(<TemplatesModal />);
     await waitFor(() => expect(screen.getByTestId('template-item-tpl-1')).toBeInTheDocument());
 
-    // Computer SubTab Away-Pause & Clipboard
-    vi.spyOn(api, 'getComputers').mockResolvedValue({
-      available: true,
-      computers: [{ id: 'node-1', label: 'Mac Studio', connected: true, platform: 'darwin' }],
-    });
+    // Computer SubTab shows clean official UI without manual node switcher/away-pause clutter
     vi.spyOn(api, 'getForeverBoxStatus').mockResolvedValue({ agentId: 'bot-main', state: 'stopped' });
     render(<ComputerSubTab agentId="bot-main" />);
-    await waitFor(() => expect(screen.getByTestId('computer-node-switcher')).toBeInTheDocument());
-    await userEvent.click(screen.getByTestId('computer-away-pause-btn'));
-    expect(screen.getByTestId('computer-away-pause-banner')).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByTestId('computer-open-vnc-btn')).toBeInTheDocument());
+    expect(screen.getByTestId('computer-clipboard-auto-badge')).toHaveTextContent('剪贴板自动同步');
+    expect(screen.queryByTestId('computer-node-switcher')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('computer-clipboard-input')).not.toBeInTheDocument();
 
     // Voice Call Transfer
     vi.spyOn(api, 'getVoiceOptions').mockResolvedValue({ automatic: false, voices: [], speeds: [1.0], defaults: { voiceId: 'alloy', speed: 1.0 } });

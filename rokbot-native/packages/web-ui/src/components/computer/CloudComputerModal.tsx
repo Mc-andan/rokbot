@@ -5,7 +5,6 @@ import {
   ArrowRight,
   ArrowUp,
   Clipboard,
-  ClipboardPaste,
   Copy,
   Crosshair,
   Eye,
@@ -34,7 +33,6 @@ import { RokBotLivingAvatar } from '@/components/common/LivingAvatar';
 import {
   clampVncZoom,
   formatVncZoomPercent,
-  hasFivePointFirstPaint,
   pickWindowVncUrl,
   readLocalPointerMode,
   resolveBoxVncBaseUrl,
@@ -196,8 +194,6 @@ export const CloudComputerModal: React.FC = () => {
   const [computerNodes, setComputerNodes] = useState<ComputerNodeInfo[]>([]);
   const [selectedNodeId, setSelectedNodeId] = useState('default');
   const [awayPaused, setAwayPaused] = useState(false);
-  const [firstPaintReady, setFirstPaintReady] = useState(false);
-  const [teachRecording, setTeachRecording] = useState(false);
 
   useEffect(() => {
     if (!computerModal) return;
@@ -224,6 +220,9 @@ export const CloudComputerModal: React.FC = () => {
   const initialPointerModeRef = useRef<VncPointerMode>(pointerMode);
   const interactiveRef = useRef(false);
   const pendingCopyToLocalRef = useRef(false);
+  const lastSyncedClipboardRef = useRef('');
+  const pendingRemoteToLocalRef = useRef<string | null>(null);
+  const ignoreRevisionCountRef = useRef(0);
   const watchHintTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const focusProbeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -268,6 +267,33 @@ export const CloudComputerModal: React.FC = () => {
     }, 32);
   }, [postVncCmd, clearFocusProbeTimer]);
 
+  const syncLocalClipboardToRemote = useCallback(async () => {
+    if (typeof navigator === 'undefined' || !navigator.clipboard?.readText) return;
+    try {
+      const text = await navigator.clipboard.readText();
+      if (!text || text === lastSyncedClipboardRef.current) return;
+      lastSyncedClipboardRef.current = text;
+      postVncCmd({ rokbotVncCmd: 'sendClipboard', text });
+    } catch {
+      // Silently ignore when browser denies clipboard read permission
+    }
+  }, [postVncCmd]);
+
+  const flushPendingRemoteToLocal = useCallback(() => {
+    const pending = pendingRemoteToLocalRef.current;
+    if (!pending || typeof navigator === 'undefined' || !navigator.clipboard?.writeText) return;
+    void navigator.clipboard
+      .writeText(pending)
+      .then(() => {
+        if (pendingRemoteToLocalRef.current === pending) {
+          pendingRemoteToLocalRef.current = null;
+        }
+      })
+      .catch(() => {
+        // Retry on next focus/pointer interaction
+      });
+  }, []);
+
   const clearWatchHintTimer = useCallback(() => {
     if (watchHintTimerRef.current) {
       clearTimeout(watchHintTimerRef.current);
@@ -304,6 +330,7 @@ export const CloudComputerModal: React.FC = () => {
           setStarting(true);
           try {
             status = await api.ensureForeverBox(agentId);
+            ignoreRevisionCountRef.current += 1;
             bumpForeverBoxRevision(agentId);
           } finally {
             setStarting(false);
@@ -329,14 +356,14 @@ export const CloudComputerModal: React.FC = () => {
     setHoldFrameUrl(null);
     setLatencyMs(null);
     setWatchHintActive(false);
-    setFirstPaintReady(false);
-    setTeachRecording(false);
     setMoreOpen(false);
     setClipboardOpen(false);
     setKeysOpen(false);
     setHelpOpen(false);
     setClipboardText('');
     setRemoteClipboard('');
+    lastSyncedClipboardRef.current = '';
+    pendingRemoteToLocalRef.current = null;
     setZoom(1.0);
     const nextPtr = readLocalPointerMode();
     initialPointerModeRef.current = nextPtr;
@@ -344,7 +371,7 @@ export const CloudComputerModal: React.FC = () => {
     setStickyModifiers({ ctrl: false, alt: false, meta: false });
     setBox(null);
     setResolvedBaseUrl('');
-    void loadStatus(initInteractive);
+    void loadStatus(true);
     return () => {
       clearWatchHintTimer();
       if (focusProbeTimerRef.current) {
@@ -357,6 +384,10 @@ export const CloudComputerModal: React.FC = () => {
   // Reload status when SSE forever-box signal arrives
   useEffect(() => {
     if (!computerModal || boxRevision === 0) return;
+    if (ignoreRevisionCountRef.current > 0) {
+      ignoreRevisionCountRef.current -= 1;
+      return;
+    }
     void loadStatus(false);
   }, [computerModal, boxRevision, loadStatus]);
 
@@ -421,21 +452,6 @@ export const CloudComputerModal: React.FC = () => {
         return;
       }
 
-      if (data.event === 'firstPaint' || data.firstPaint === true) {
-        setFirstPaintReady(true);
-      } else if (Array.isArray(data.firstPaintSamples)) {
-        const samples = data.firstPaintSamples
-          .filter((pt): pt is [number, number, number, number] => Array.isArray(pt) && pt.length >= 4)
-          .map((pt) => [Number(pt[0]), Number(pt[1]), Number(pt[2]), Number(pt[3])] as const);
-        if (hasFivePointFirstPaint(samples)) {
-          setFirstPaintReady(true);
-        }
-      }
-
-      if (typeof data.teachRecording === 'boolean') {
-        setTeachRecording(data.teachRecording);
-      }
-
       if (typeof data.holdFrame === 'string' && data.holdFrame.length > 0) {
         setHoldFrameUrl(data.holdFrame);
       }
@@ -491,17 +507,23 @@ export const CloudComputerModal: React.FC = () => {
             : null;
       if (copiedText !== null) {
         setRemoteClipboard(copiedText);
-        if (pendingCopyToLocalRef.current && copiedText) {
+        if (copiedText && (pendingCopyToLocalRef.current || copiedText !== lastSyncedClipboardRef.current)) {
           pendingCopyToLocalRef.current = false;
-          void navigator.clipboard
-            ?.writeText(copiedText)
-            .then(() => {
-              pushToast(bi('已复制远程选中内容到本机', 'Copied remote selection to clipboard', lang), 'success');
-            })
-            .catch(() => {
-              setClipboardText(copiedText);
-              setClipboardOpen(true);
-            });
+          lastSyncedClipboardRef.current = copiedText;
+          if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+            void navigator.clipboard
+              .writeText(copiedText)
+              .then(() => {
+                if (pendingRemoteToLocalRef.current === copiedText) {
+                  pendingRemoteToLocalRef.current = null;
+                }
+              })
+              .catch(() => {
+                pendingRemoteToLocalRef.current = copiedText;
+              });
+          } else {
+            pendingRemoteToLocalRef.current = copiedText;
+          }
         }
       }
     };
@@ -509,6 +531,45 @@ export const CloudComputerModal: React.FC = () => {
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
   }, [computerModal, triggerWatchHalo, pushToast, lang]);
+
+  // Always-on automatic bidirectional clipboard sync on connect, focus, visibility, pointer, and paste
+  useEffect(() => {
+    if (!computerModal) return;
+    if (vncPhase === 'connected') {
+      void syncLocalClipboardToRemote();
+    }
+    const onFocusOrPointer = () => {
+      flushPendingRemoteToLocal();
+      if (vncPhase === 'connected') {
+        void syncLocalClipboardToRemote();
+      }
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        onFocusOrPointer();
+      }
+    };
+    const onPaste = (e: ClipboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) {
+        return;
+      }
+      const text = e.clipboardData?.getData('text/plain');
+      if (!text) return;
+      lastSyncedClipboardRef.current = text;
+      postVncCmd({ rokbotVncCmd: 'pasteText', text, autoPaste: interactiveRef.current });
+    };
+    window.addEventListener('focus', onFocusOrPointer);
+    window.addEventListener('pointerdown', onFocusOrPointer, true);
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('paste', onPaste);
+    return () => {
+      window.removeEventListener('focus', onFocusOrPointer);
+      window.removeEventListener('pointerdown', onFocusOrPointer, true);
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('paste', onPaste);
+    };
+  }, [computerModal, vncPhase, syncLocalClipboardToRemote, flushPendingRemoteToLocal, postVncCmd]);
 
   // Forward Escape from same-origin VNC iframe back to parent when not in interactive control mode
   useEffect(() => {
@@ -589,6 +650,7 @@ export const CloudComputerModal: React.FC = () => {
     setInteractive(true);
     initialViewOnlyRef.current = false;
     postVncCmd({ rokbotVncCmd: 'setViewOnly', value: false });
+    void syncLocalClipboardToRemote();
     focusRemoteCanvas();
   };
 
@@ -922,6 +984,11 @@ export const CloudComputerModal: React.FC = () => {
           {/* 16:10 Stage Frame (1280/800) reserving 52px vertically below for control bar */}
           <div
             data-testid="computer-stage-frame"
+            onPointerEnter={() => {
+              if (interactiveRef.current && vncPhase === 'connected') {
+                void syncLocalClipboardToRemote();
+              }
+            }}
             className="relative rounded-[10px] overflow-hidden bg-[#f5f5f5]/[0.04] ring-1 ring-white/[0.10] max-w-full max-h-full"
             style={{
               aspectRatio: '1280 / 800',
@@ -1158,33 +1225,9 @@ export const CloudComputerModal: React.FC = () => {
                 )}
               </div>
 
-              {/* Control-mode quick toolbar: Copy, Paste, Quick Keys strip, Trackpad, Recenter, [⋯] */}
+              {/* Control-mode quick toolbar: Quick Keys, Trackpad, Recenter, [⋯] (Clipboard sync is always-on automatically) */}
               {interactive && (
                 <div ref={controlToolbarRef} className="relative flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    data-testid="computer-copy-selection-btn"
-                    onClick={handleCopySelection}
-                    title={bi('复制选中内容 (Ctrl+C)', 'Copy selection (Ctrl+C)', lang)}
-                    aria-label={bi('复制选中内容', 'Copy selection', lang)}
-                    className="h-[36px] px-2.5 rounded-full bg-[#222226]/92 hover:bg-white/[0.18] text-white border border-white/[0.13] backdrop-blur-md shadow-[0_8px_24px_rgba(0,0,0,0.45)] inline-flex items-center gap-1.5 text-[12px] font-medium cursor-pointer transition"
-                  >
-                    <Copy className="w-3.5 h-3.5" />
-                    <span className="hidden md:inline">{bi('复制', 'Copy', lang)}</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    data-testid="computer-paste-text-btn"
-                    onClick={() => void handlePasteToRemote()}
-                    title={bi('粘贴到云电脑 (Ctrl+V)', 'Paste to remote (Ctrl+V)', lang)}
-                    aria-label={bi('粘贴到云电脑', 'Paste to remote', lang)}
-                    className="h-[36px] px-2.5 rounded-full bg-[#222226]/92 hover:bg-white/[0.18] text-white border border-white/[0.13] backdrop-blur-md shadow-[0_8px_24px_rgba(0,0,0,0.45)] inline-flex items-center gap-1.5 text-[12px] font-medium cursor-pointer transition"
-                  >
-                    <ClipboardPaste className="w-3.5 h-3.5" />
-                    <span className="hidden md:inline">{bi('粘贴', 'Paste', lang)}</span>
-                  </button>
-
                   <button
                     type="button"
                     data-testid="computer-quick-keys-toggle-btn"
@@ -1242,43 +1285,6 @@ export const CloudComputerModal: React.FC = () => {
 
                   <button
                     type="button"
-                    data-testid="computer-teach-record-btn"
-                    data-first-paint={firstPaintReady ? 'ready' : 'pending'}
-                    aria-pressed={teachRecording}
-                    onClick={() => {
-                      clearFocusProbeTimer();
-                      setTeachRecording((prev) => {
-                        const next = !prev;
-                        postVncCmd({ rokbotVncCmd: 'setTeachRecording', enabled: next });
-                        pushToast(
-                          next
-                            ? bi('已开启操作示教录制', 'Teach recording started', lang)
-                            : bi('已停止操作示教录制', 'Teach recording stopped', lang),
-                          next ? 'info' : 'success',
-                        );
-                        return next;
-                      });
-                    }}
-                    title={bi('示教录制（记录操作步骤教给 Bot）', 'Teach Recording', lang)}
-                    aria-label={bi('示教录制', 'Teach Recording', lang)}
-                    className={`h-[36px] px-2.5 rounded-full border backdrop-blur-md shadow-[0_8px_24px_rgba(0,0,0,0.45)] inline-flex items-center gap-1.5 text-[12px] font-medium cursor-pointer transition ${
-                      teachRecording
-                        ? 'bg-rose-500/90 text-white border-rose-300'
-                        : 'bg-[#222226]/92 hover:bg-white/[0.18] text-white border-white/[0.13]'
-                    }`}
-                  >
-                    <span
-                      className={`w-2 h-2 rounded-full ${
-                        teachRecording ? 'bg-white animate-pulse' : 'bg-rose-400'
-                      }`}
-                    />
-                    <span className="hidden lg:inline">
-                      {teachRecording ? bi('录制中', 'Recording', lang) : bi('示教', 'Teach', lang)}
-                    </span>
-                  </button>
-
-                  <button
-                    type="button"
                     data-testid="computer-more-btn"
                     onClick={() => {
                       clearFocusProbeTimer();
@@ -1298,6 +1304,19 @@ export const CloudComputerModal: React.FC = () => {
                       data-testid="computer-more-menu"
                       className="rok-pop-spring absolute bottom-11 right-0 w-56 p-1.5 rounded-[14px] bg-[#1f1f23] border border-white/12 text-[#fcfcfc] shadow-2xl space-y-0.5"
                     >
+                      <div
+                        data-testid="computer-auto-clipboard-status"
+                        className="px-2.5 py-1.5 flex items-center justify-between gap-2 text-[11.5px] text-white/75 border-b border-white/10 mb-0.5"
+                      >
+                        <span className="flex items-center gap-1.5">
+                          <Clipboard className="w-3.5 h-3.5 text-emerald-400" />
+                          <span>{bi('剪贴板自动同步', 'Auto clipboard sync', lang)}</span>
+                        </span>
+                        <span className="text-[10.5px] font-semibold text-emerald-400">
+                          {bi('已开启', 'On', lang)}
+                        </span>
+                      </div>
+
                       <button
                         type="button"
                         data-testid="cloud-away-pause-btn"

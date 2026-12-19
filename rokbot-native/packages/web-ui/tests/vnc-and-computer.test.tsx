@@ -354,10 +354,14 @@ describe('VNC resolution & Cloud Computer 1:1 UX', () => {
       expect(await screen.findByTestId('detail-computer-tab')).toBeInTheDocument();
       expect(screen.getByTestId('bot-screen-preview-card')).toBeInTheDocument();
       expect(screen.getByTestId('computer-preview-caption')).toHaveTextContent('沙盒架构师 的屏幕');
-      expect(screen.getByTestId('detail-canvas-tab')).toHaveTextContent('交互式画布');
+      // Round 30: Interactive Canvas & manual clipboard/node clutter removed from Computer tab
+      expect(screen.queryByTestId('detail-canvas-tab')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('computer-clipboard-input')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('computer-node-switcher')).not.toBeInTheDocument();
+      expect(screen.getByTestId('computer-clipboard-auto-badge')).toHaveTextContent('剪贴板自动同步');
 
       await screen.findByTestId('computer-preview-iframe');
-      expect(screen.getByTestId('computer-open-modal-btn')).toHaveTextContent('打开独立云电脑');
+      expect(screen.getByTestId('computer-open-modal-btn')).toHaveTextContent('打开云电脑');
       expect(screen.getByTestId('computer-tab-takeover-btn')).toHaveTextContent('接管控制');
 
       await userEvent.click(screen.getByTestId('computer-popout-btn'));

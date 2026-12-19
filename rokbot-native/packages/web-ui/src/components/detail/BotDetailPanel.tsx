@@ -68,7 +68,6 @@ import { AvatarPhotoCropperModal } from './AvatarPhotoCropperModal';
 import { SkillsPanel } from './SkillsPanel';
 import {
   BotToolsSubTab,
-  CanvasSubTab,
   ComputerSubTab,
   ContextSubTab,
   LibrarySubTab,
@@ -1931,12 +1930,7 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
 
         {normalizedTab === 'memory' && <ContextSubTab agentId={agent.id} />}
 
-        {normalizedTab === 'computer' && (
-          <div className="space-y-4">
-            <ComputerSubTab agentId={agent.id} />
-            <CanvasSubTab agentId={agent.id} />
-          </div>
-        )}
+        {normalizedTab === 'computer' && <ComputerSubTab agentId={agent.id} />}
       </div>
 
       {/* Edit name / title / persona modal */}

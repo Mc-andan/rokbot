@@ -249,6 +249,7 @@ export const IPC_ARG_SCHEMAS = {
     })
     .optional(),
   [IPC.CUA_EMERGENCY_STOP]: z.string().max(512).optional(),
+  [IPC.TAILCAT_SET_ENABLED]: z.boolean(),
 } as const;
 
 export interface IpcRegistrar {

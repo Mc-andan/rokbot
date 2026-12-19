@@ -322,6 +322,10 @@ async function main(): Promise<void> {
   const tailcat = new TailcatManager({
     binaryPath: process.env.ROKBOT_TAILCAT_BIN,
     stateDir: path.join(userDataDir, 'tailcat'),
+    enabled: runtimeSettingsStore.getTailcatEnabled(),
+    extraCandidatePaths: [
+      path.join(assetsDir, 'bin', 'rokbot-tailcat'),
+    ],
   });
 
   const activeNotifications = new Set<Notification>();
@@ -442,6 +446,8 @@ async function main(): Promise<void> {
     platform: desktopPlatform(),
     clientDeviceId,
     clientVersion: app.getVersion(),
+    getTailcatBaseUrl: () => tailcat.getLocalBaseUrl(),
+    getTailcatStatus: () => tailcat.getStatus(),
     requiredEventChannels: [
       'agents',
       'agent-upserted',
@@ -1171,6 +1177,18 @@ async function main(): Promise<void> {
     async (_event, req) => {
       try {
         const account = await hostBridge.pair(req);
+        if (!account.tailcatLink) {
+          void hostBridge
+            .discoverTailcatLink()
+            .then(async (discovered) => {
+              if (discovered) {
+                const refreshed = await credentialStore.getActiveAccount();
+                await tailcat.syncAccount(refreshed);
+              }
+            })
+            .catch(() => undefined);
+        }
+        await tailcat.syncAccount(account).catch(() => undefined);
         resetAccountTrayState();
         broadcastToAllRenderers(IPC.ACCOUNTS_CHANGED, account);
         if ((await localPermissions.getPermission()) !== 'never') {
@@ -1189,6 +1207,7 @@ async function main(): Promise<void> {
     IPC_ARG_SCHEMAS[IPC.ACCOUNTS_SWITCH],
     async (_event, id) => {
       const account = await credentialStore.switchActive(id);
+      await tailcat.syncAccount(account).catch(() => undefined);
       resetAccountTrayState();
       hostBridge.restartStreams();
       broadcastToAllRenderers(IPC.ACCOUNTS_CHANGED, account);
@@ -1205,6 +1224,7 @@ async function main(): Promise<void> {
     IPC_ARG_SCHEMAS[IPC.ACCOUNTS_REMOVE],
     async (_event, id) => {
       const nextActive = await credentialStore.removeAccount(id);
+      await tailcat.syncAccount(nextActive).catch(() => undefined);
       resetAccountTrayState();
       hostBridge.restartStreams();
       broadcastToAllRenderers(IPC.ACCOUNTS_CHANGED, nextActive);
@@ -1515,9 +1535,28 @@ async function main(): Promise<void> {
   secureIpc.handle(IPC.CUA_RESET_EMERGENCY_STOP, () => cuaDriver.resetEmergencyStop());
 
   secureIpc.handle(IPC.CODEX_STATUS, () => probeCodexCli());
+  secureIpc.handle(IPC.TAILCAT_STATUS, () => tailcat.getStatus());
+  secureIpc.handleValidated(
+    IPC.TAILCAT_SET_ENABLED,
+    IPC_ARG_SCHEMAS[IPC.TAILCAT_SET_ENABLED],
+    async (_event, enabled: boolean) => {
+      await runtimeSettingsStore.setTailcatEnabled(enabled);
+      const next = await tailcat.setEnabled(enabled);
+      if (enabled) {
+        const active = await credentialStore.getActiveAccount();
+        await tailcat.syncAccount(active).catch(() => undefined);
+      }
+      hostBridge.restartStreams();
+      return tailcat.getStatus() ?? next;
+    },
+  );
 
   await pluginHost.reload();
   await tailcat.start();
+  void credentialStore
+    .getActiveAccount()
+    .then((active) => tailcat.syncAccount(active))
+    .catch(() => undefined);
 
   // Multi-display bounds clamping via screen.getAllDisplays() on restore.
   const savedThemeSource = runtimeSettingsStore.getThemeSource();

@@ -4,6 +4,7 @@ copyright: Copyright © 2026 RokBot Contributors
 asar: true
 asarUnpack:
   - assets/sounds/**
+  - assets/bin/**
 
 directories:
   output: release

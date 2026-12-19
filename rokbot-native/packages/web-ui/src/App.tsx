@@ -6,6 +6,7 @@ import { useUiStore, type SettingsAnchor } from '@/stores/ui-store';
 import { computeHostId, HostLocalCache } from '@/storage/local-cache';
 import { getBootSnapshot, getDesktopBridge } from '@/transport/desktop-bridge';
 import { ToastHost } from '@/components/common/ToastHost';
+import { GlobalCanvasViewerHost } from '@/components/canvas/CanvasViewerModal';
 import { RokBotLivingLogo } from '@/components/common/LivingLogo';
 import { LoginPage, parseConnectDeepLink } from '@/components/login/LoginPage';
 import { PopoutChatShell } from '@/components/workspace/PopoutChatShell';
@@ -203,6 +204,7 @@ export const App: React.FC = () => {
       ) : (
         <WorkspacePage />
       )}
+      <GlobalCanvasViewerHost />
       <ToastHost />
     </>
   );

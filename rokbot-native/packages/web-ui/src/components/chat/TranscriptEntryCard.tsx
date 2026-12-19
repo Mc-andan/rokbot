@@ -49,6 +49,7 @@ import { useUiStore, type LightboxImageItem, type RightPanelTab } from '@/stores
 import { api } from '@/transport';
 import { RokBotLivingAvatar } from '@/components/common/LivingAvatar';
 import { RichDomainCard } from './cards/RichDomainCard';
+import { CanvasViewerModal } from '@/components/canvas/CanvasViewerModal';
 import { Modal } from '@/components/common/Modal';
 import { ApprovalCard, ApprovalStackCard } from './ApprovalCard';
 import {
@@ -325,7 +326,7 @@ const CanvasPreviewCard: React.FC<{ target: CanvasPreviewTarget }> = ({ target }
         type="button"
         data-testid="canvas-preview-card"
         onClick={() => setModalOpen(true)}
-        className="mt-2 block w-full max-w-md rounded-[24px] rok-squircle border border-[var(--rok-border-subtle)] bg-[var(--rok-bg-card)] overflow-hidden text-left shadow-[0_4px_22px_rgba(0,0,0,0.035)] dark:shadow-none hover:border-[var(--rok-blue-accent)]/45 transition cursor-pointer group/canvas"
+        className="mt-2 block w-full max-w-md rounded-[24px] rok-squircle border border-[var(--rok-border-subtle)] bg-[var(--rok-bg-card)] overflow-hidden text-left shadow-[0_4px_22px_rgba(0,0,0,0.035)] dark:shadow-none hover:border-[var(--rok-text-primary)]/35 transition cursor-pointer group/canvas"
       >
         <div className="relative aspect-[708/372] w-full overflow-hidden bg-[var(--rok-bg-surface-2)]">
           {srcDoc ? (
@@ -367,31 +368,14 @@ const CanvasPreviewCard: React.FC<{ target: CanvasPreviewTarget }> = ({ target }
         </div>
       </button>
 
-      <Modal
+      <CanvasViewerModal
         open={modalOpen}
+        canvasId={target.id}
+        initialTitle={effectiveTitle}
+        initialHtml={effectiveHtml}
+        initialUrl={target.url}
         onClose={() => setModalOpen(false)}
-        title={effectiveTitle}
-        maxWidthClass="max-w-4xl"
-        testId="canvas-interactive-modal"
-      >
-        <div className="p-3">
-          {srcDoc ? (
-            <iframe
-              title={target.title}
-              sandbox="allow-scripts"
-              srcDoc={srcDoc}
-              className="w-full h-[70vh] rounded-[12px] border border-[var(--rok-border)] bg-white"
-            />
-          ) : resolvedUrl ? (
-            <iframe
-              title={target.title}
-              sandbox="allow-scripts"
-              src={resolvedUrl}
-              className="w-full h-[70vh] rounded-[12px] border border-[var(--rok-border)] bg-white"
-            />
-          ) : null}
-        </div>
-      </Modal>
+      />
     </>
   );
 };
@@ -1033,8 +1017,9 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
     return () => {
       if (wheelResetTimerRef.current) clearTimeout(wheelResetTimerRef.current);
       if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current);
+      onPeekSwipeChange?.(0);
     };
-  }, []);
+  }, [onPeekSwipeChange]);
 
   const timeZone = hostSettings.userTimeZoneOverride ? hostSettings.userTimeZone : undefined;
   const hostBotColorFlag = (hostSettings as { botColorInChatEnabled?: boolean })
@@ -2133,22 +2118,25 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
 
   const handleRowPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (multiSelectMode || editing || e.button !== 0 || isInsideHorizScroll(e.target)) return;
-    swipeStartRef.current = { x: e.clientX, y: e.clientY, locked: null };
-    if (e.pointerType === 'touch') {
-      const cx = e.clientX;
-      const cy = e.clientY;
-      clearLongPress();
-      longPressTimerRef.current = setTimeout(() => {
-        longPressTimerRef.current = null;
-        swipeStartRef.current = null;
-        setContextMenu({ anchor: pointAnchor(cx, cy), align: isUser ? 'end' : 'start' });
-      }, 320);
+    // Only enable horizontal swipe-to-peek / swipe-to-quote on touch devices so desktop text selection never shifts the transcript.
+    if (e.pointerType !== 'touch') {
+      swipeStartRef.current = null;
+      return;
     }
+    swipeStartRef.current = { x: e.clientX, y: e.clientY, locked: null };
+    const cx = e.clientX;
+    const cy = e.clientY;
+    clearLongPress();
+    longPressTimerRef.current = setTimeout(() => {
+      longPressTimerRef.current = null;
+      swipeStartRef.current = null;
+      setContextMenu({ anchor: pointAnchor(cx, cy), align: isUser ? 'end' : 'start' });
+    }, 320);
   };
 
   const handleRowPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     const start = swipeStartRef.current;
-    if (!start) return;
+    if (!start || e.pointerType !== 'touch') return;
     const dx = e.clientX - start.x;
     const dy = e.clientY - start.y;
     if (Math.abs(dx) > 8 || Math.abs(dy) > 8) {
@@ -2207,25 +2195,9 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
     onPeekSwipeChange?.(0);
   };
 
-  const handleRowWheel = (e: React.WheelEvent<HTMLDivElement>) => {
-    if (multiSelectMode || editing || isInsideHorizScroll(e.target)) return;
-    if (Math.abs(e.deltaX) <= Math.abs(e.deltaY) || Math.abs(e.deltaX) < 3) return;
-    // Trackpad swipe-left (deltaX > 0) reveals timestamp on the right across ClockLane
-    if (e.deltaX > 0) {
-      setIsSwiping(true);
-      setSwipeX((cur) => {
-        const nextRaw = Math.max(0, -cur + e.deltaX * 0.65);
-        const peek = computeDampedLeftPeek(nextRaw);
-        onPeekSwipeChange?.(peek);
-        return -peek;
-      });
-      if (wheelResetTimerRef.current) clearTimeout(wheelResetTimerRef.current);
-      wheelResetTimerRef.current = setTimeout(() => {
-        setIsSwiping(false);
-        setSwipeX(0);
-        onPeekSwipeChange?.(0);
-      }, 220);
-    }
+  const handleRowWheel = (_e: React.WheelEvent<HTMLDivElement>) => {
+    // Desktop trackpad horizontal wheel drift must never shift the transcript left or clip bubbles.
+    return;
   };
 
   const renderImagesBlock = (spacingClass: string) =>

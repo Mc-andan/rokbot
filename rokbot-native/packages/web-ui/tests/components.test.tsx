@@ -484,7 +484,8 @@ describe('UI components', () => {
     expect(screen.getByText('还没有简介，点编辑补充这个 Bot 的用途。')).toBeInTheDocument();
     expect(screen.getByTestId('detail-nav-model')).toBeInTheDocument();
     expect(screen.getByTestId('detail-nav-usage')).toBeInTheDocument();
-    expect(screen.getByTestId('detail-compact-context-btn')).toHaveTextContent('压缩上下文');
+    expect(screen.getByTestId('detail-compact-context-btn')).toHaveTextContent('压缩');
+    expect(screen.getByTestId('detail-nav-context')).toBeInTheDocument();
     expect(screen.getByTestId('detail-tab-files')).toBeInTheDocument();
     expect(screen.getByTestId('detail-tab-tools')).toBeInTheDocument();
     expect(screen.getByTestId('detail-tab-skills')).toBeInTheDocument();
@@ -497,16 +498,19 @@ describe('UI components', () => {
     await userEvent.click(screen.getByTestId('detail-compact-context-btn'));
     await waitFor(() => expect(compactSpy).toHaveBeenCalledWith('bot-1', true));
 
-    // Drill down into Model & Appearance sub-view
+    // Drill down into Model sub-view (avatar picker intentionally removed in Round 27)
     await userEvent.click(screen.getByTestId('detail-nav-model'));
-    expect(screen.getByTestId('detail-avatar-style-picker')).toBeInTheDocument();
-    expect(screen.getByTestId('avatar-style-orb')).toBeInTheDocument();
-    await userEvent.click(screen.getByTestId('avatar-style-antenna'));
-    await waitFor(() => expect(styleSpy).toHaveBeenCalledWith('bot-1', 'antenna'));
+    expect(screen.getByTestId('detail-model-subview')).toBeInTheDocument();
+    expect(screen.queryByTestId('detail-avatar-style-picker')).not.toBeInTheDocument();
 
     // Back returns to root Bot 详情 view
     await userEvent.click(screen.getByTestId('detail-subview-back-btn'));
     expect(screen.getByTestId('detail-nav-model')).toBeInTheDocument();
+
+    // Drill down into Context Window Inspector
+    await userEvent.click(screen.getByTestId('detail-nav-context'));
+    expect(screen.getByTestId('detail-context-subview')).toBeInTheDocument();
+    await userEvent.click(screen.getByTestId('detail-subview-back-btn'));
 
     modelSpy.mockRestore();
     styleSpy.mockRestore();

@@ -35,6 +35,9 @@ export interface HostBridgeOptions {
   onEvent?: (stream: 'events' | 'notifications', event: HostEvent) => void;
   onAuthInvalid?: (accountId: string) => void;
   requiredEventChannels?: string[];
+  /** Returns active Tailcat local loopback base URL (e.g. `http://127.0.0.1:54321`) when tunnel is ready. */
+  getTailcatBaseUrl?: () => string | null;
+  getTailcatStatus?: () => { enabled: boolean; state: string; localUrl?: string | null; path?: string | null };
 }
 
 export function normalizeGatewayUrl(raw: string): string {
@@ -345,6 +348,8 @@ export class HostBridge {
   private readonly onEvent?: (stream: 'events' | 'notifications', event: HostEvent) => void;
   private readonly onAuthInvalid?: (accountId: string) => void;
   private readonly requiredEventChannels: string[];
+  private readonly getTailcatBaseUrl?: () => string | null;
+  private readonly getTailcatStatus?: () => { enabled: boolean; state: string; localUrl?: string | null; path?: string | null };
   private readonly streams = new Map<'events' | 'notifications', ManagedSseStream>();
   private readonly streamStates = new Map<'events' | 'notifications', HostConnectionState>();
   private readonly inflightRequests = new Map<string, AbortController>();
@@ -365,6 +370,18 @@ export class HostBridge {
     this.requiredEventChannels = Array.isArray(options.requiredEventChannels)
       ? options.requiredEventChannels.filter(Boolean)
       : [];
+    this.getTailcatBaseUrl = options.getTailcatBaseUrl;
+    this.getTailcatStatus = options.getTailcatStatus;
+  }
+
+  private resolveEffectiveBaseUrl(account: DesktopAccount): { url: string; viaTailcat: boolean } {
+    if (account.preferTailcat !== false && this.getTailcatBaseUrl) {
+      const tcBase = this.getTailcatBaseUrl();
+      if (tcBase) {
+        return { url: tcBase.replace(/\/+$/, ''), viaTailcat: true };
+      }
+    }
+    return { url: account.gatewayUrl.replace(/\/+$/, ''), viaTailcat: false };
   }
 
   setForeground(focused: boolean): void {
@@ -447,12 +464,50 @@ export class HostBridge {
       adminTrusted: !reply.user || reply.user.role === 'admin',
       tailcatLink: req.tailcatLink,
       publicServer: req.publicServer,
-      preferTailcat: req.preferTailcat,
+      preferTailcat: req.preferTailcat ?? true,
       makeActive: true,
     });
 
     this.restartStreams();
     return account;
+  }
+
+  /** Probes active Host `/connect/status` to discover an advertised `tailcat.link` if not yet saved. */
+  async discoverTailcatLink(): Promise<string | null> {
+    const creds = await this.store.getCredentials();
+    if (!creds) return null;
+    if (creds.account.tailcatLink) return creds.account.tailcatLink;
+    try {
+      const statusRes = await this.fetchImpl(`${creds.account.gatewayUrl}/connect/status`, {
+        method: 'GET',
+        headers: {
+          Authorization: `Bearer ${creds.token}`,
+          'x-rokbot-client': `rokbot-desktop/${this.clientVersion}`,
+        },
+      });
+      if (!statusRes.ok) return null;
+      const stJson = (await statusRes.json().catch(() => null)) as {
+        tailcat?: { enabled?: boolean; link?: string | null };
+      } | null;
+      const link = stJson?.tailcat?.enabled && typeof stJson.tailcat.link === 'string' ? stJson.tailcat.link.trim() : '';
+      if (!link) return null;
+      await this.store.upsertAccount({
+        gatewayUrl: creds.account.gatewayUrl,
+        deviceId: creds.account.deviceId,
+        clientDeviceId: creds.account.clientDeviceId ?? this.clientDeviceId,
+        token: creds.token,
+        label: creds.account.label,
+        user: creds.account.user ?? null,
+        adminTrusted: creds.account.adminTrusted,
+        tailcatLink: link,
+        publicServer: creds.account.publicServer,
+        preferTailcat: creds.account.preferTailcat ?? true,
+        makeActive: true,
+      });
+      return link;
+    } catch {
+      return null;
+    }
   }
 
   abortRequest(requestId: string): boolean {
@@ -479,7 +534,11 @@ export class HostBridge {
     if (resolved.origin !== baseOrigin) {
       throw buildRpcError(403, { error: 'Cross-origin host request blocked' }, 'Cross-origin host request blocked');
     }
-    const targetUrl = resolved.toString();
+    const effective = this.resolveEffectiveBaseUrl(creds.account);
+    const targetUrl = effective.viaTailcat
+      ? `${effective.url}${resolved.pathname}${resolved.search}`
+      : resolved.toString();
+    const directUrl = resolved.toString();
     const headers: Record<string, string> = {
       Authorization: `Bearer ${creds.token}`,
       'x-rokbot-client': `rokbot-desktop/${this.clientVersion}`,
@@ -510,12 +569,26 @@ export class HostBridge {
     const timer = setTimeout(() => controller.abort(), timeoutMs);
 
     try {
-      const res = await this.fetchImpl(targetUrl, {
-        method: req.method,
-        headers,
-        body: bodyInit,
-        signal: controller.signal,
-      });
+      let res: Response;
+      try {
+        res = await this.fetchImpl(targetUrl, {
+          method: req.method,
+          headers,
+          body: bodyInit,
+          signal: controller.signal,
+        });
+      } catch (primaryErr) {
+        if (effective.viaTailcat && !controller.signal.aborted) {
+          res = await this.fetchImpl(directUrl, {
+            method: req.method,
+            headers,
+            body: bodyInit,
+            signal: controller.signal,
+          });
+        } else {
+          throw primaryErr;
+        }
+      }
 
       if (res.status === 401) {
         this.onAuthInvalid?.(creds.account.id);
@@ -728,13 +801,17 @@ export class HostBridge {
         ? Math.round(samplesMs.reduce((acc, v) => acc + v, 0) / samplesMs.length)
         : 0;
     const jitterMs = samplesMs.length > 1 ? maxMs - minMs : 0;
-    const route: 'direct' | 'tailcat' = creds.account.preferTailcat && creds.account.tailcatLink ? 'tailcat' : 'direct';
+    const tcStatus = this.getTailcatStatus?.();
+    const route: 'direct' | 'tailcat' =
+      creds.account.preferTailcat !== false && (tcStatus?.state === 'running' || Boolean(creds.account.tailcatLink))
+        ? 'tailcat'
+        : 'direct';
     const latencyRes: NetworkDiagnosticsReport['categories']['latency'] = {
       ok: samplesMs.length > 0,
       latencyMs: avgMs,
       detail:
         samplesMs.length > 0
-          ? `${route} avg ${avgMs}ms (min ${minMs}ms, max ${maxMs}ms, jitter ${jitterMs}ms)`
+          ? `${route}${tcStatus?.enabled ? ` (tailcat:${tcStatus.state}${tcStatus.path ? `/${tcStatus.path}` : ''})` : ''} avg ${avgMs}ms (min ${minMs}ms, max ${maxMs}ms, jitter ${jitterMs}ms)`
           : 'All latency ping probes failed',
       samplesMs,
       minMs,
@@ -793,7 +870,7 @@ export class HostBridge {
         getTarget: async () => {
           const creds = await this.store.getCredentials();
           if (!creds) return null;
-          const base = creds.account.gatewayUrl;
+          const base = this.resolveEffectiveBaseUrl(creds.account).url;
           if (stream === 'notifications') {
             return { url: `${base}/notifications/events`, token: creds.token, accountId: creds.account.id };
           }
@@ -866,8 +943,11 @@ export class HostBridge {
     if (resolved.origin !== new URL(creds.account.gatewayUrl).origin) {
       return null;
     }
+    const effective = this.resolveEffectiveBaseUrl(creds.account);
     return {
-      targetUrl: resolved.toString(),
+      targetUrl: effective.viaTailcat
+        ? `${effective.url}${resolved.pathname}${resolved.search}`
+        : resolved.toString(),
       token: creds.token,
     };
   }

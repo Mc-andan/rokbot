@@ -110,6 +110,32 @@ async function run() {
   await copyDir(tokensAssets, localAssets);
   await ensureMacIcns(path.join(localAssets, 'logo'));
 
+  // Bundle rokbot-tailcat sidecar binary when available on macOS so desktop Tailcat works out of the box.
+  if (process.platform === 'darwin') {
+    const tailcatCandidates = [
+      process.env.ROKBOT_TAILCAT_BIN || '',
+      path.resolve(root, '..', 'mac', 'dist', 'network', 'rokbot-tailcat'),
+      '/Users/hongfaqiu/workspace/rokbot/mac/dist/network/rokbot-tailcat',
+      '/Applications/RokBot.app/Contents/Resources/rokbot-tailcat',
+    ].filter(Boolean);
+    const destBinDir = path.join(localAssets, 'bin');
+    const destBinPath = path.join(destBinDir, 'rokbot-tailcat');
+    for (const candidate of tailcatCandidates) {
+      try {
+        const st = await fs.stat(candidate);
+        if (st.isFile() && st.size > 0) {
+          await fs.mkdir(destBinDir, { recursive: true });
+          await fs.copyFile(candidate, destBinPath);
+          await fs.chmod(destBinPath, 0o755);
+          console.log(`Bundled rokbot-tailcat from ${candidate} -> desktop-app/assets/bin/rokbot-tailcat`);
+          break;
+        }
+      } catch {
+        // try next candidate
+      }
+    }
+  }
+
   // Copy built web-ui dist when available; otherwise fall back to stub-web.
   const webUiDist = path.resolve(root, '..', 'packages', 'web-ui', 'dist');
   const destWebDist = path.join(root, 'web-dist');

@@ -2,6 +2,8 @@ import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import {
   AlertTriangle,
   ArrowUp,
+  ChevronLeft,
+  ChevronRight,
   Command,
   Disc,
   Image as ImageIcon,
@@ -381,6 +383,13 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
   const dragIdxRef = useRef<number | null>(null);
   const lastPrefetchAtRef = useRef<number>(0);
   const wasRunningRef = useRef<boolean>(false);
+  const suggestionsScrollRef = useRef<HTMLDivElement>(null);
+  const suggestionsDragRef = useRef<{ startX: number; startScrollLeft: number; active: boolean } | null>(null);
+  const suggestionsDraggedRef = useRef(false);
+  const [suggestionsOverflow, setSuggestionsOverflow] = useState<{ left: boolean; right: boolean }>({
+    left: false,
+    right: false,
+  });
 
   const [attachOpen, setAttachOpen] = useState(false);
   const [caretPos, setCaretPos] = useState(draft.text.length);
@@ -1215,6 +1224,43 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
     setComposerSuggestionsVisible(showSuggestionsBar);
   }, [showSuggestionsBar, setComposerSuggestionsVisible]);
 
+  const updateSuggestionsOverflow = useCallback(() => {
+    const el = suggestionsScrollRef.current;
+    if (!el) {
+      setSuggestionsOverflow((prev) => (prev.left || prev.right ? { left: false, right: false } : prev));
+      return;
+    }
+    const maxScroll = el.scrollWidth - el.clientWidth;
+    const next = {
+      left: el.scrollLeft > 4,
+      right: maxScroll > 4 && el.scrollLeft < maxScroll - 4,
+    };
+    setSuggestionsOverflow((prev) =>
+      prev.left === next.left && prev.right === next.right ? prev : next,
+    );
+  }, []);
+
+  useEffect(() => {
+    if (!showSuggestionsBar) {
+      setSuggestionsOverflow((prev) => (prev.left || prev.right ? { left: false, right: false } : prev));
+      return;
+    }
+    const el = suggestionsScrollRef.current;
+    if (!el) return;
+    const rafId = requestAnimationFrame(updateSuggestionsOverflow);
+    el.addEventListener('scroll', updateSuggestionsOverflow, { passive: true });
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(updateSuggestionsOverflow);
+      ro.observe(el);
+    }
+    return () => {
+      cancelAnimationFrame(rafId);
+      el.removeEventListener('scroll', updateSuggestionsOverflow);
+      ro?.disconnect();
+    };
+  }, [showSuggestionsBar, localMatchedSuggestions.length, updateSuggestionsOverflow]);
+
   useEffect(() => {
     return () => setComposerSuggestionsVisible(false);
   }, [setComposerSuggestionsVisible]);
@@ -1318,13 +1364,71 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
           style={{ position: 'absolute', bottom: '100%' }}
           className="left-4 right-4 sm:left-6 sm:right-6 pb-2 z-30 flex flex-col gap-2 pointer-events-none"
         >
-          {/* Suggestions bar (ref-desktop-1.11/04b: pale-blue bolt Quick Phrases vs neutral sparkle AI chips) */}
+          {/* Suggestions bar (desktop wheel/drag/chevron horizontal scroll + monochrome pills) */}
           {showSuggestionsBar && (
             <div
               data-testid="suggestions-bar"
-              className="rok-composer-overlay pointer-events-auto flex items-center gap-2 min-h-[28px] bg-gradient-to-t from-[var(--rok-bg-paper)] from-65% via-[var(--rok-bg-paper)]/95 to-transparent pt-2.5 pb-2 -mb-2 -mx-2 px-2"
+              className="rok-composer-overlay pointer-events-auto relative flex items-center gap-1.5 min-h-[28px] bg-gradient-to-t from-[var(--rok-bg-paper)] from-65% via-[var(--rok-bg-paper)]/95 to-transparent pt-2.5 pb-2 -mb-2 -mx-2 px-2"
             >
-              <div className="flex-1 flex items-center gap-1.5 overflow-x-auto rok-no-scrollbar py-0.5">
+              {suggestionsOverflow.left && (
+                <button
+                  type="button"
+                  data-testid="suggestions-scroll-left"
+                  aria-label={bi('向左滚动建议', 'Scroll suggestions left', lang)}
+                  onClick={() => {
+                    suggestionsScrollRef.current?.scrollBy({ left: -220, behavior: 'smooth' });
+                  }}
+                  className="w-6 h-6 rounded-full bg-[var(--rok-bg-card)]/95 border border-[var(--rok-border)] shadow-xs flex items-center justify-center text-[var(--rok-text-secondary)] hover:text-[var(--rok-text-primary)] shrink-0 cursor-pointer transition-colors"
+                >
+                  <ChevronLeft className="w-3.5 h-3.5" />
+                </button>
+              )}
+              <div
+                ref={suggestionsScrollRef}
+                data-testid="suggestions-scroll-track"
+                onWheel={(e) => {
+                  const el = e.currentTarget;
+                  if (el.scrollWidth <= el.clientWidth + 1) return;
+                  const delta = Math.abs(e.deltaY) > Math.abs(e.deltaX) ? e.deltaY : e.deltaX;
+                  if (delta !== 0) {
+                    el.scrollLeft += delta;
+                    e.preventDefault();
+                    e.stopPropagation();
+                    updateSuggestionsOverflow();
+                  }
+                }}
+                onPointerDown={(e) => {
+                  if (e.button !== 0 || e.pointerType === 'touch') return;
+                  suggestionsDraggedRef.current = false;
+                  suggestionsDragRef.current = {
+                    startX: e.clientX,
+                    startScrollLeft: e.currentTarget.scrollLeft,
+                    active: true,
+                  };
+                }}
+                onPointerMove={(e) => {
+                  const d = suggestionsDragRef.current;
+                  if (!d || !d.active) return;
+                  const dx = e.clientX - d.startX;
+                  if (Math.abs(dx) > 6) {
+                    suggestionsDraggedRef.current = true;
+                    e.currentTarget.scrollLeft = d.startScrollLeft - dx;
+                    updateSuggestionsOverflow();
+                  }
+                }}
+                onPointerUp={() => {
+                  suggestionsDragRef.current = null;
+                  if (suggestionsDraggedRef.current) {
+                    setTimeout(() => {
+                      suggestionsDraggedRef.current = false;
+                    }, 0);
+                  }
+                }}
+                onPointerLeave={() => {
+                  suggestionsDragRef.current = null;
+                }}
+                className="flex-1 min-w-0 flex flex-nowrap items-center gap-1.5 overflow-x-auto rok-no-scrollbar py-0.5 scroll-smooth select-none"
+              >
                 {suggestionsShimmerVisible && suggestions.length === 0 ? (
                   [1, 2, 3].map((k) => (
                     <div key={k} className="h-[26px] w-24 rounded-full rok-shimmer shrink-0" />
@@ -1340,6 +1444,10 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
                         data-suggestion-type={isPhrase ? 'phrase' : 'ai'}
                         title={chip.text}
                         onClick={(e) => {
+                          if (suggestionsDraggedRef.current) {
+                            e.preventDefault();
+                            return;
+                          }
                           const shownTexts = suggestions.map((s) => s.text);
                           void api
                             .sendSuggestionFeedback({
@@ -1365,19 +1473,19 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
                         }}
                         className={`rok-chip-in h-[26px] max-w-[280px] px-2.5 rounded-full border text-[12px] font-medium tracking-normal whitespace-nowrap inline-flex items-center gap-1.5 shrink-0 transition cursor-pointer ${
                           isPhrase
-                            ? 'bg-[#EFF6FF] dark:bg-[#1E3A5F]/45 border-[#BFDBFE] dark:border-[#3B82F6]/45 text-[#1D4ED8] dark:text-[#93C5FD] hover:bg-[#DBEAFE] dark:hover:bg-[#1E3A5F]/70'
-                            : 'bg-[#F4F4F6] dark:bg-[var(--rok-bg-surface-2)] border-transparent text-[var(--rok-text-primary)] hover:bg-[#EAEAEF] dark:hover:bg-[var(--rok-bg-card)]'
+                            ? 'bg-[var(--rok-bg-card)] border-[var(--rok-border)] text-[var(--rok-text-primary)] hover:bg-[var(--rok-bg-surface-2)]'
+                            : 'bg-[var(--rok-bg-surface-2)] border-transparent text-[var(--rok-text-primary)] hover:bg-[var(--rok-ripple)]'
                         }`}
                       >
                         {isPhrase ? (
                           <Zap
                             data-testid="suggestion-icon-bolt"
-                            className="w-3 h-3 shrink-0 text-[#2563EB] dark:text-[#60A5FA]"
+                            className="w-3 h-3 shrink-0 text-[var(--rok-text-primary)]"
                           />
                         ) : (
                           <Sparkles
                             data-testid="suggestion-icon-sparkle"
-                            className="w-3 h-3 shrink-0 text-[#8e8e93]"
+                            className="w-3 h-3 shrink-0 text-[var(--rok-text-muted)]"
                           />
                         )}
                         <span className="truncate">{chip.text}</span>
@@ -1386,6 +1494,19 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
                   })
                 )}
               </div>
+              {suggestionsOverflow.right && (
+                <button
+                  type="button"
+                  data-testid="suggestions-scroll-right"
+                  aria-label={bi('向右滚动建议', 'Scroll suggestions right', lang)}
+                  onClick={() => {
+                    suggestionsScrollRef.current?.scrollBy({ left: 220, behavior: 'smooth' });
+                  }}
+                  className="w-6 h-6 rounded-full bg-[var(--rok-bg-card)]/95 border border-[var(--rok-border)] shadow-xs flex items-center justify-center text-[var(--rok-text-secondary)] hover:text-[var(--rok-text-primary)] shrink-0 cursor-pointer transition-colors"
+                >
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </button>
+              )}
               <button
                 type="button"
                 data-testid="suggestions-dismiss-btn"

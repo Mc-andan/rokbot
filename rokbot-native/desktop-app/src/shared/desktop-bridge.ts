@@ -245,8 +245,29 @@ export interface DesktopContextMenuRequest {
 export interface DesktopRuntimePreferences {
   spellCheckEnabled: boolean;
   hardwareAccelerationEnabled: boolean;
+  tailcatEnabled?: boolean;
   openAtLogin?: boolean;
   restartRequired?: boolean;
+}
+
+export type DesktopTailcatState =
+  | 'disabled'
+  | 'unavailable'
+  | 'standby'
+  | 'starting'
+  | 'running'
+  | 'error';
+
+export interface DesktopTailcatStatus {
+  enabled: boolean;
+  available: boolean;
+  state: DesktopTailcatState;
+  binaryPath?: string;
+  pid?: number;
+  localUrl?: string | null;
+  path?: string | null;
+  link?: string | null;
+  error?: string;
 }
 
 export interface NetworkDiagnosticCategoryResult {
@@ -528,6 +549,11 @@ export interface RokBotDesktopBridge {
 
   codex: {
     status(): Promise<{ available: boolean; path?: string; version?: string }>;
+  };
+
+  tailcat?: {
+    status(): Promise<DesktopTailcatStatus>;
+    setEnabled(enabled: boolean): Promise<DesktopTailcatStatus>;
   };
 
   canvas: {

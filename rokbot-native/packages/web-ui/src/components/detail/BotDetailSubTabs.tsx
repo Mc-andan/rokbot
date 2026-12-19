@@ -58,6 +58,7 @@ import {
   DocumentPreviewModal,
   resolveFileVisual,
 } from '@/components/chat/AttachmentPreview';
+import { CanvasViewerModal } from '@/components/canvas/CanvasViewerModal';
 import { Modal } from '@/components/common/Modal';
 import { RokBotSwitch } from '@/components/common/RokBotSwitch';
 import { BotScreenPreviewCard } from '@/components/computer/BotScreenPreviewCard';
@@ -1962,53 +1963,25 @@ export const ContextSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
         </div>
       </div>
 
-      <div className="p-3.5 rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] space-y-2.5">
-        <div className="flex items-center justify-between">
-          <span className="text-[13.5px] font-semibold">
-            {bi('上下文占用', 'Context usage', lang)}
-          </span>
-          <span className="text-[12.5px] font-mono text-[var(--rok-text-secondary)]">
-            {used.toLocaleString()} / {total.toLocaleString()} ({pct}%)
-          </span>
-        </div>
-        <div className="h-2.5 rounded-full bg-[var(--rok-bg-surface-2)] overflow-hidden">
-          <div
-            className={`h-full rounded-full transition-all ${
-              pct > 85
-                ? 'bg-[var(--rok-danger)]'
-                : pct > 65
-                  ? 'bg-[var(--rok-warning)]'
-                  : 'bg-[var(--rok-accent)]'
-            }`}
-            style={{ width: `${pct}%` }}
-          />
-        </div>
-        <div className="flex justify-end">
-          <button
-            type="button"
-            data-testid="detail-compact-btn"
-            disabled={compacting}
-            onClick={() => void handleCompact()}
-            className="h-8 px-3.5 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-[12.5px] font-semibold cursor-pointer disabled:opacity-50"
-          >
-            {compacting ? bi('压缩中…', 'Compacting…', lang) : bi('立即压缩', 'Compact now', lang)}
-          </button>
-        </div>
-      </div>
-
-      {ctx?.breakdown && (
-        <div className="p-3.5 rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] space-y-2">
-          <div className="text-[12px] font-medium text-[var(--rok-text-muted)]">
-            {bi('分类构成', 'Breakdown', lang)}
+      <div className="p-3.5 rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] flex items-center justify-between gap-2">
+        <div className="min-w-0">
+          <div className="text-[13px] font-semibold text-[var(--rok-text-primary)]">
+            {bi('上下文窗口明细', 'Context Window Inspector', lang)}
           </div>
-          {Object.entries(ctx.breakdown).map(([k, v]) => (
-            <div key={k} className="flex items-center justify-between text-[13px]">
-              <span className="text-[var(--rok-text-secondary)]">{k}</span>
-              <span className="font-mono">{Number(v).toLocaleString()}</span>
-            </div>
-          ))}
+          <div className="text-[11.5px] font-mono text-[var(--rok-text-muted)] mt-0.5 tabular-nums">
+            {used.toLocaleString()} / {total.toLocaleString()} ({pct}%)
+          </div>
         </div>
-      )}
+        <button
+          type="button"
+          data-testid="detail-compact-btn"
+          disabled={compacting}
+          onClick={() => void handleCompact()}
+          className="h-7 px-3 rounded-full border border-[var(--rok-border)] bg-[var(--rok-bg-surface-2)] hover:bg-[var(--rok-ripple)] text-[11.5px] font-semibold cursor-pointer shrink-0 disabled:opacity-50"
+        >
+          {compacting ? bi('压缩中…', 'Compacting…', lang) : bi('压缩上下文', 'Compact', lang)}
+        </button>
+      </div>
     </div>
   );
 };
@@ -2304,33 +2277,14 @@ export const CanvasSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
   const pushToast = useUiStore((s) => s.pushToast);
   const taskProgressRevision = useUiStore((s) => s.taskProgressRevision);
   const [canvases, setCanvases] = useState<CanvasMetadata[]>([]);
-  const [selectedCanvas, setSelectedCanvas] = useState<(CanvasMetadata & { html?: string }) | null>(null);
-  const [selectedCanvasHtml, setSelectedCanvasHtml] = useState<string>('');
+  const [viewerCanvas, setViewerCanvas] = useState<CanvasMetadata | null>(null);
   const [copiedCanvasId, setCopiedCanvasId] = useState<string | null>(null);
-
-  const loadSelectedFrame = useCallback((c: CanvasMetadata & { html?: string }) => {
-    void api
-      .getCanvas(c.id)
-      .then(async (r) => {
-        const nextCanvas = (r?.canvas ?? c) as CanvasMetadata & { html?: string };
-        const inlineHtml = nextCanvas.html ?? (r as { html?: string })?.html;
-        setSelectedCanvas(nextCanvas);
-        if (typeof inlineHtml === 'string' && inlineHtml) {
-          setSelectedCanvasHtml(inlineHtml);
-        } else if (typeof api.getCanvasFrameHtml === 'function') {
-          const frameHtml = await api.getCanvasFrameHtml(c.id).catch(() => '');
-          setSelectedCanvasHtml(frameHtml);
-        }
-      })
-      .catch(() => undefined);
-  }, []);
 
   const load = useCallback(() => {
     void api
       .listCanvases(agentId)
       .then((r) => {
-        const list = r.canvases ?? [];
-        setCanvases(list);
+        setCanvases(r.canvases ?? []);
       })
       .catch(() => setCanvases([]));
   }, [agentId]);
@@ -2338,17 +2292,6 @@ export const CanvasSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
   useEffect(() => {
     load();
   }, [load, taskProgressRevision]);
-
-  useEffect(() => {
-    if (!selectedCanvas?.id || taskProgressRevision === 0) return;
-    loadSelectedFrame(selectedCanvas);
-  }, [taskProgressRevision, selectedCanvas?.id, loadSelectedFrame]);
-
-  const openCanvas = (c: CanvasMetadata) => {
-    setSelectedCanvas(c);
-    setSelectedCanvasHtml('');
-    loadSelectedFrame(c);
-  };
 
   const resolvePublicCanvasUrl = (publicUrl: string): string => {
     if (/^https?:\/\//i.test(publicUrl)) return publicUrl;
@@ -2374,46 +2317,36 @@ export const CanvasSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
   };
 
   return (
-    <div data-testid="detail-canvas-tab" className="space-y-3 pt-2 border-t border-[var(--rok-border-subtle)]">
-      <div className="text-[12px] font-bold text-[var(--rok-text-secondary)] uppercase">
-        {bi('Canvas 画布', 'Canvas', lang)}
+    <div data-testid="detail-canvas-tab" className="space-y-2.5 pt-3 border-t border-[var(--rok-border-subtle)]">
+      <div className="px-0.5 flex items-center justify-between text-[12px] font-medium text-[var(--rok-text-muted)]">
+        <span>{bi('交互式画布', 'Interactive Canvases', lang)}</span>
+        <span className="tabular-nums">{canvases.length}</span>
       </div>
       {canvases.length === 0 ? (
-        <div className="py-6 text-center text-[13px] text-[var(--rok-text-muted)]">
-          {bi('暂无 Canvas 画布', 'No canvases yet', lang)}
+        <div className="py-5 rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] text-center text-[12.5px] text-[var(--rok-text-muted)]">
+          {bi('暂无交互式画布', 'No canvases yet', lang)}
         </div>
       ) : (
-        <div className="space-y-2">
+        <div className="rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] divide-y divide-[var(--rok-border-subtle)] overflow-hidden">
           {canvases.map((c) => (
             <div
               key={c.id}
-              className="p-3 rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] flex items-center justify-between gap-2"
+              className="px-3.5 py-2.5 flex items-center justify-between gap-2 hover:bg-[var(--rok-bg-surface-2)]/40 transition"
             >
               <button
                 type="button"
-                onClick={() => openCanvas(c)}
+                onClick={() => setViewerCanvas(c)}
                 className="flex-1 text-left min-w-0 cursor-pointer"
               >
-                <div className="text-[13.5px] font-semibold truncate">{c.title || c.id}</div>
-                <div className="text-[11.5px] text-[var(--rok-text-muted)]">{c.visibility}</div>
+                <div className="text-[13.5px] font-medium text-[var(--rok-text-primary)] truncate">
+                  {c.title || c.id}
+                </div>
+                <div className="text-[11px] text-[var(--rok-text-muted)] inline-flex items-center gap-1 mt-0.5">
+                  {c.visibility === 'public' ? <Globe className="w-3 h-3" /> : <Lock className="w-3 h-3" />}
+                  <span>{c.visibility === 'public' ? bi('公开链接', 'Public', lang) : bi('仅自己可见', 'Private', lang)}</span>
+                </div>
               </button>
-              <div className="flex items-center gap-1">
-                <button
-                  type="button"
-                  onClick={() =>
-                    void api
-                      .setCanvasVisibility(c.id, c.visibility === 'public' ? 'private' : 'public')
-                      .then(load)
-                  }
-                  className="w-7 h-7 rounded-full hover:bg-[var(--rok-bg-surface-2)] flex items-center justify-center"
-                  title={c.visibility}
-                >
-                  {c.visibility === 'public' ? (
-                    <Globe className="w-3.5 h-3.5 text-[var(--rok-text-primary)]" />
-                  ) : (
-                    <Lock className="w-3.5 h-3.5" />
-                  )}
-                </button>
+              <div className="flex items-center gap-1 shrink-0">
                 {c.visibility === 'public' && c.publicUrl && (
                   <button
                     type="button"
@@ -2432,15 +2365,19 @@ export const CanvasSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
                 )}
                 <button
                   type="button"
-                  onClick={() => openCanvas(c)}
-                  className="w-7 h-7 rounded-full hover:bg-[var(--rok-bg-surface-2)] flex items-center justify-center"
+                  onClick={() => setViewerCanvas(c)}
+                  className="w-7 h-7 rounded-full hover:bg-[var(--rok-bg-surface-2)] flex items-center justify-center cursor-pointer"
+                  title={bi('打开画布', 'Open Canvas', lang)}
+                  aria-label={bi('打开画布', 'Open Canvas', lang)}
                 >
-                  {selectedCanvas?.id === c.id ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                  <Eye className="w-3.5 h-3.5" />
                 </button>
                 <button
                   type="button"
                   onClick={() => void api.deleteCanvas(c.id).then(load)}
-                  className="w-7 h-7 rounded-full hover:bg-[var(--rok-danger)]/10 text-[var(--rok-danger)] flex items-center justify-center"
+                  className="w-7 h-7 rounded-full hover:bg-[var(--rok-danger)]/10 text-[var(--rok-danger)] flex items-center justify-center cursor-pointer"
+                  title={bi('删除画布', 'Delete Canvas', lang)}
+                  aria-label={bi('删除画布', 'Delete Canvas', lang)}
                 >
                   <Trash2 className="w-3.5 h-3.5" />
                 </button>
@@ -2450,16 +2387,15 @@ export const CanvasSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
         </div>
       )}
 
-      {selectedCanvas && (
-        <div className="rounded-[14px] border border-[var(--rok-border)] overflow-hidden h-64 bg-white">
-          <iframe
-            data-testid="canvas-preview-iframe"
-            title="Canvas Preview"
-            sandbox="allow-scripts"
-            srcDoc={selectedCanvasHtml || undefined}
-            className="w-full h-full border-0"
-          />
-        </div>
+      {viewerCanvas && (
+        <CanvasViewerModal
+          open
+          canvasId={viewerCanvas.id}
+          initialTitle={viewerCanvas.title}
+          initialUrl={viewerCanvas.appUrl}
+          onClose={() => setViewerCanvas(null)}
+          onUpdated={load}
+        />
       )}
     </div>
   );
@@ -2583,6 +2519,10 @@ export const BotToolsSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
             {connectorIds.map((cid) => {
               const lvl = botPerms.connectors[cid] ?? botPerms.defaultLevel;
               const isCua = cid === 'cua-driver';
+              const connObj = connectors.find((c) => c.id === cid);
+              const friendlyName = isCua
+                ? bi('桌面图形操控 (CUA)', 'Desktop GUI Control (CUA)', lang)
+                : connObj?.name || cid;
               const extraTools = Object.keys(botPerms.tools ?? {}).filter(
                 (t) => !isCua && t.startsWith(`${cid}:`),
               );
@@ -2590,7 +2530,7 @@ export const BotToolsSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
               const expanded = Boolean(expandedConnectors[cid]);
 
               return (
-                <div key={cid} className="py-2 first:pt-0 last:pb-0 space-y-1.5">
+                <div key={cid} className="py-2.5 first:pt-0 last:pb-0 space-y-2">
                   <div className="flex items-center justify-between gap-2">
                     <button
                       type="button"
@@ -2607,7 +2547,9 @@ export const BotToolsSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
                           }`}
                         />
                       )}
-                      <span className="text-xs font-mono font-semibold truncate">{cid}</span>
+                      <span className="text-[12.5px] font-semibold text-[var(--rok-text-primary)] truncate">
+                        {friendlyName}
+                      </span>
                     </button>
                     <select
                       data-testid={`bot-connector-perm-${cid}`}
@@ -2615,12 +2557,29 @@ export const BotToolsSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
                       onChange={(e) =>
                         handleConnectorLevel(cid, e.target.value as ToolPermissionLevel)
                       }
-                      className="h-7 px-2 rounded-lg bg-[var(--rok-bg-surface-2)] text-xs shrink-0"
+                      className="sr-only"
+                      aria-label={friendlyName}
                     >
                       <option value="allow">{bi('允许', 'Allow', lang)}</option>
                       <option value="ask">{bi('询问', 'Ask', lang)}</option>
                       <option value="deny">{bi('拒绝', 'Deny', lang)}</option>
                     </select>
+                    <div className="inline-flex p-0.5 rounded-[9px] bg-[var(--rok-bg-surface-2)] shrink-0">
+                      {(['allow', 'ask', 'deny'] as const).map((opt) => (
+                        <button
+                          key={opt}
+                          type="button"
+                          onClick={() => handleConnectorLevel(cid, opt)}
+                          className={`h-6 px-2 rounded-[7px] text-[10.5px] font-semibold cursor-pointer transition ${
+                            lvl === opt
+                              ? 'bg-[var(--rok-bg-card)] text-[var(--rok-text-primary)] shadow-xs'
+                              : 'text-[var(--rok-text-muted)] hover:text-[var(--rok-text-primary)]'
+                          }`}
+                        >
+                          {opt === 'allow' ? bi('允许', 'Allow', lang) : opt === 'ask' ? bi('询问', 'Ask', lang) : bi('拒绝', 'Deny', lang)}
+                        </button>
+                      ))}
+                    </div>
                   </div>
 
                   {hasSubTools && expanded && (

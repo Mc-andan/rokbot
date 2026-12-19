@@ -41,6 +41,7 @@ export class DesktopRuntimeSettingsStore {
   private readonly filePath: string;
   private prefs: DesktopRuntimePreferences;
   private openAtLogin = false;
+  private tailcatEnabled = true;
   private themeSource: DesktopThemeSource | undefined;
   private initialHardwareAccel: boolean;
 
@@ -49,11 +50,17 @@ export class DesktopRuntimeSettingsStore {
     this.prefs = readRuntimePreferencesSync(filePath);
     try {
       const raw = fsSync.readFileSync(filePath, 'utf8');
-      const parsed = JSON.parse(raw) as { openAtLogin?: unknown; themeSource?: unknown };
+      const parsed = JSON.parse(raw) as {
+        openAtLogin?: unknown;
+        tailcatEnabled?: unknown;
+        themeSource?: unknown;
+      };
       this.openAtLogin = typeof parsed.openAtLogin === 'boolean' ? parsed.openAtLogin : false;
+      this.tailcatEnabled = typeof parsed.tailcatEnabled === 'boolean' ? parsed.tailcatEnabled : true;
       this.themeSource = parseThemeSource(parsed.themeSource);
     } catch {
       this.openAtLogin = false;
+      this.tailcatEnabled = true;
       this.themeSource = undefined;
     }
     this.initialHardwareAccel = this.prefs.hardwareAccelerationEnabled;
@@ -74,6 +81,16 @@ export class DesktopRuntimeSettingsStore {
     this.openAtLogin = Boolean(enabled);
     await this.persist();
     return this.openAtLogin;
+  }
+
+  getTailcatEnabled(): boolean {
+    return this.tailcatEnabled;
+  }
+
+  async setTailcatEnabled(enabled: boolean): Promise<boolean> {
+    this.tailcatEnabled = Boolean(enabled);
+    await this.persist();
+    return this.tailcatEnabled;
   }
 
   async setSpellCheckEnabled(enabled: boolean): Promise<DesktopRuntimePreferences> {
@@ -108,6 +125,7 @@ export class DesktopRuntimeSettingsStore {
           spellCheckEnabled: this.prefs.spellCheckEnabled,
           hardwareAccelerationEnabled: this.prefs.hardwareAccelerationEnabled,
           openAtLogin: this.openAtLogin,
+          tailcatEnabled: this.tailcatEnabled,
           ...(this.themeSource ? { themeSource: this.themeSource } : {}),
         },
         null,

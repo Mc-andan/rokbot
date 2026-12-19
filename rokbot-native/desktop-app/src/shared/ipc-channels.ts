@@ -108,4 +108,6 @@ export const IPC = {
   CUA_STATUS_CHANGED: 'rokbot:cua:status-changed',
 
   CODEX_STATUS: 'rokbot:codex:status',
+  TAILCAT_STATUS: 'rokbot:tailcat:status',
+  TAILCAT_SET_ENABLED: 'rokbot:tailcat:set-enabled',
 } as const;

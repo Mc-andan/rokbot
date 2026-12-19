@@ -175,17 +175,17 @@ export function evaluateBotActivity(params: {
     return { active: true, state: 'working', activeToolName, graceMs: 0 };
   }
 
-  // Recent reasoning -> thinking (2500ms grace)
+  // Recent reasoning -> thinking (immediate living motion)
   if (lastEntry?.kind === 'reasoning') {
-    return { active: true, state: 'thinking', activeToolName: null, graceMs: 2500 };
+    return { active: true, state: 'thinking', activeToolName: null, graceMs: 0 };
   }
 
-  // Initial spawning window (< 2500ms) vs generic working (5000ms grace)
+  // Show living Bot avatar motion immediately when spawning/working (matching mobile)
   const elapsed = runStartedAtMs ? nowMs - runStartedAtMs : 0;
   if (elapsed < 2500) {
-    return { active: true, state: 'spawning', activeToolName: null, graceMs: 2500 };
+    return { active: true, state: 'spawning', activeToolName: null, graceMs: 0 };
   }
-  return { active: true, state: 'working', activeToolName: null, graceMs: 5000 };
+  return { active: true, state: 'working', activeToolName: null, graceMs: 0 };
 }
 
 export interface BotActivityRowProps {
@@ -343,7 +343,7 @@ export const BotActivityRow: React.FC<BotActivityRowProps> = ({
     return () => clearTimeout(t);
   }, [evalResult.active, shouldBeVisible, effectiveGraceMs, elapsedMs]);
 
-  // Immediate hide when streaming or failed send; 260ms cubic exit fade otherwise
+  // Immediate mount/unmount so living Bot motion appears cleanly and never leaves a bottom jump ghost
   useEffect(() => {
     if (exitTimerRef.current) {
       clearTimeout(exitTimerRef.current);
@@ -355,20 +355,14 @@ export const BotActivityRow: React.FC<BotActivityRowProps> = ({
       }
       setMounted(true);
       setFadingOut(false);
-    } else if (hasStreamingEntry || hasFailedSend) {
+    } else if (mounted) {
       setMounted(false);
       setFadingOut(false);
-    } else if (mounted) {
-      setFadingOut(true);
-      exitTimerRef.current = setTimeout(() => {
-        setMounted(false);
-        setFadingOut(false);
-      }, 260);
     }
     return () => {
       if (exitTimerRef.current) clearTimeout(exitTimerRef.current);
     };
-  }, [shouldBeVisible, hasStreamingEntry, hasFailedSend, mounted]);
+  }, [shouldBeVisible, mounted]);
 
   if (!mounted) return null;
 

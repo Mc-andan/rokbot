@@ -166,7 +166,7 @@ export class CredentialStore {
       adminTrusted: record.adminTrusted,
       ...(record.tailcatLink ? { tailcatLink: record.tailcatLink } : {}),
       ...(record.publicServer ? { publicServer: record.publicServer } : {}),
-      ...(record.preferTailcat !== undefined ? { preferTailcat: record.preferTailcat } : {}),
+      preferTailcat: record.preferTailcat ?? true,
       active: record.id === this.activeId,
       pairedAt: record.pairedAt,
     };
@@ -233,7 +233,7 @@ export class CredentialStore {
       adminTrusted: input.adminTrusted,
       ...(input.tailcatLink ? { tailcatLink: input.tailcatLink } : {}),
       ...(input.publicServer ? { publicServer: input.publicServer } : {}),
-      ...(input.preferTailcat !== undefined ? { preferTailcat: input.preferTailcat } : {}),
+      preferTailcat: input.preferTailcat ?? true,
       active: false,
       pairedAt: now,
       tokenEncB64,

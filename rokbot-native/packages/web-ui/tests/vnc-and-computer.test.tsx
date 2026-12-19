@@ -354,7 +354,7 @@ describe('VNC resolution & Cloud Computer 1:1 UX', () => {
       expect(await screen.findByTestId('detail-computer-tab')).toBeInTheDocument();
       expect(screen.getByTestId('bot-screen-preview-card')).toBeInTheDocument();
       expect(screen.getByTestId('computer-preview-caption')).toHaveTextContent('沙盒架构师 的屏幕');
-      expect(screen.getByTestId('detail-canvas-tab')).toHaveTextContent('Canvas 画布');
+      expect(screen.getByTestId('detail-canvas-tab')).toHaveTextContent('交互式画布');
 
       await screen.findByTestId('computer-preview-iframe');
       expect(screen.getByTestId('computer-open-modal-btn')).toHaveTextContent('打开独立云电脑');

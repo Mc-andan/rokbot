@@ -20,14 +20,34 @@ afterEach(async () => {
 });
 
 describe('TailcatManager & Codex probe & sound assets', () => {
-  it('skips cleanly when Tailcat binary is absent or unconfigured', async () => {
+  it('reports unavailable cleanly when explicit Tailcat binary is absent and standby when default-enabled', async () => {
     const dir = await makeTmp('rokbot-tailcat-');
-    const tc1 = new TailcatManager({ stateDir: dir });
-    expect(await tc1.start()).toBe('skipped');
+    const tcMissing = new TailcatManager({ binaryPath: path.join(dir, 'missing-tailcat'), stateDir: dir });
+    expect(await tcMissing.start()).toBe('unavailable');
+    expect(tcMissing.getStatus().enabled).toBe(true);
+    expect(tcMissing.getStatus().available).toBe(false);
+    await tcMissing.stop();
 
-    const tc2 = new TailcatManager({ binaryPath: path.join(dir, 'missing-tailcat'), stateDir: dir });
-    expect(await tc2.start()).toBe('skipped');
-    await tc2.stop();
+    // Fake binary speaking the real rokbot-tailcat stdin/stdout JSON forward protocol
+    const fakeBin = path.join(dir, 'fake-tailcat');
+    await fs.writeFile(
+      fakeBin,
+      `#!/bin/sh\nread line\nprintf '{"ready":true,"identity":{"k":"v"},"status":{"state":"running","path":"direct","localURL":"http://127.0.0.1:45678"}}\\n'\nsleep 2\n`,
+      { mode: 0o755 },
+    );
+    const tc = new TailcatManager({ binaryPath: fakeBin, stateDir: dir });
+    expect(await tc.start()).toBe('standby');
+    await tc.syncAccount({
+      tailcatLink: 'tailcat://connect/tcABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789?port=18990',
+      preferTailcat: true,
+    });
+    const deadline = Date.now() + 2000;
+    while (tc.getStatus().state !== 'running' && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    expect(tc.getStatus().state).toBe('running');
+    expect(tc.getLocalBaseUrl()).toBe('http://127.0.0.1:45678');
+    await tc.stop();
   });
 
   it('probes Codex CLI gracefully when absent and detects an executable override', async () => {

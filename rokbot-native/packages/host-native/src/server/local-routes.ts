@@ -2555,10 +2555,30 @@ export async function handleLocalRoute(
 
     if (method === 'PUT') {
       const patch = (await readJson(req, 64 * 1024)) as Record<string, unknown>;
-      const incoming =
+      const incomingRaw =
         patch.settings && typeof patch.settings === 'object' ? (patch.settings as Record<string, unknown>) : patch;
-      if (incoming.defaults && typeof incoming.defaults === 'object') {
-        const dPatch = incoming.defaults as Record<string, unknown>;
+      const flatDefaultsPatch: Record<string, unknown> = {};
+      for (const k of [
+        'enabled',
+        'mode',
+        'personaAdapt',
+        'quietHours',
+        'maxDailyPerBot',
+        'minIntervalMinutes',
+        'checkInIntervalMinutes',
+        'milestoneReportMinutes',
+        'backoffAfterUnanswered',
+      ]) {
+        if (incomingRaw[k] !== undefined) flatDefaultsPatch[k] = incomingRaw[k];
+      }
+      const dPatch =
+        incomingRaw.defaults && typeof incomingRaw.defaults === 'object'
+          ? { ...flatDefaultsPatch, ...(incomingRaw.defaults as Record<string, unknown>) }
+          : Object.keys(flatDefaultsPatch).length > 0
+            ? flatDefaultsPatch
+            : null;
+      const incoming = incomingRaw;
+      if (dPatch) {
         defaults = {
           ...defaults,
           ...(typeof dPatch.enabled === 'boolean' ? { enabled: dPatch.enabled } : {}),

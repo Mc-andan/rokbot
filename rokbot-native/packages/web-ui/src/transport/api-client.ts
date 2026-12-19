@@ -2090,11 +2090,13 @@ export class RokBotApi {
   async getUsageReport(params: {
     range?: 'today' | '7d' | '30d' | 'all';
     timeZone?: string;
+    agent?: string;
     limit?: number;
   }): Promise<UsageReportResponse> {
     const qs = new URLSearchParams();
     if (params.range) qs.set('range', params.range);
     if (params.timeZone) qs.set('timeZone', params.timeZone);
+    if (params.agent) qs.set('agent', params.agent);
     if (params.limit) qs.set('limit', String(params.limit));
     const r = await this.transport.request<UsageReportResponse>({
       method: 'GET',

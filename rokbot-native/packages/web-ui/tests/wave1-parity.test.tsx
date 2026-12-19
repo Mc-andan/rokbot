@@ -442,7 +442,7 @@ describe('Wave 1 Cleanroom Parity', () => {
     expect(screen.getByTestId('chat-activity-avatar-poke')).toHaveClass('rok-activity-mark-pop');
     expect(screen.getByTestId('chat-activity-label')).toHaveClass('rok-shimmer-text');
 
-    // Stopping run must NOT show Done/已完成 banner; instead starts 260ms exit fade+scale
+    // Stopping run must NOT show Done/已完成 banner; unmounts immediately for jitter-free bottom scroll
     rerender(
       <BotActivityRow
         agentId="bot-1"
@@ -454,12 +454,6 @@ describe('Wave 1 Cleanroom Parity', () => {
     );
     expect(screen.queryByText('Done')).not.toBeInTheDocument();
     expect(screen.queryByText('已完成')).not.toBeInTheDocument();
-    const row = screen.getByTestId('chat-progress-indicator');
-    expect(row.style.transform).toContain('scale(0.92)');
-
-    act(() => {
-      vi.advanceTimersByTime(265);
-    });
     expect(screen.queryByTestId('chat-progress-indicator')).not.toBeInTheDocument();
 
     // MarkdownContent streaming has no blinking blue block cursor

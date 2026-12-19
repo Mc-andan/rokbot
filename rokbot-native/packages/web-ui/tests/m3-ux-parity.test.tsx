@@ -303,7 +303,7 @@ describe('Milestone M3c — Deep R3 UX Alignment', () => {
 
     await waitFor(() =>
       expect(scrollToIndexSpy).toHaveBeenCalledWith(
-        expect.objectContaining({ align: 'end', behavior: 'smooth' }),
+        expect.objectContaining({ align: 'end', behavior: 'auto' }),
       ),
     );
     expect(screen.queryByTestId('chat-jump-to-bottom')).not.toBeInTheDocument();

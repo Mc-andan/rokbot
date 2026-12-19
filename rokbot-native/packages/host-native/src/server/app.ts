@@ -560,7 +560,10 @@ export class HostServer {
             displayName: auth.user.displayName,
             role: auth.user.role,
           },
-          tailcat: { enabled: false, link: null },
+          tailcat: {
+            enabled: Boolean(process.env.ROKBOT_TAILCAT_LINK?.trim()),
+            link: process.env.ROKBOT_TAILCAT_LINK?.trim() || null,
+          },
         });
         return;
       }

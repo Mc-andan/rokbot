@@ -3,6 +3,7 @@ import {
   Bell,
   Brain,
   Camera,
+  Check,
   ChevronLeft,
   ChevronRight,
   Clock,
@@ -12,10 +13,10 @@ import {
   LineChart,
   Loader2,
   Monitor,
-  Palette,
   Pencil,
   Phone,
   Plus,
+  RefreshCw,
   RotateCcw,
   Trash2,
   Upload,
@@ -211,7 +212,8 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
 
   const agent = agents.find((a) => a.id === selectedAgentId) ?? null;
 
-  const [localSubView, setLocalSubView] = useState<'model' | 'usage' | null>(null);
+  const [localSubView, setLocalSubView] = useState<'model' | 'usage' | 'context' | null>(null);
+  const [usageRange, setUsageRange] = useState<'today' | '7d' | '30d'>('7d');
   const [editOpen, setEditOpen] = useState(false);
   const [editName, setEditName] = useState('');
   const [editTitle, setEditTitle] = useState('');
@@ -351,18 +353,24 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
     }
     setUsageLoading(true);
     void api
-      .getUsageReport({ range: '30d', limit: 20 })
+      .getUsageReport({ range: usageRange, agent: agent.id, limit: 200 })
       .then((res) => setUsageReport(res))
       .catch(() => setUsageReport(null))
       .finally(() => setUsageLoading(false));
-  }, [agent]);
+  }, [agent, usageRange]);
 
   useEffect(() => {
     if (!agent) return;
     if (tab === 'skills') {
       void api.getAgentWorkflows(agent.id).then(setWorkflows).catch(() => setWorkflows([]));
     } else if (tab === 'notifications') {
-      void api.getBotProactive(agent.id).then(setProactiveCfg).catch(() => setProactiveCfg({}));
+      void api
+        .getBotProactive(agent.id)
+        .then((res) => {
+          const cfg = (res as { config?: Record<string, unknown> }).config ?? res;
+          setProactiveCfg(cfg && typeof cfg === 'object' ? cfg : {});
+        })
+        .catch(() => setProactiveCfg({}));
     }
   }, [agent, tab]);
 
@@ -660,7 +668,9 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
       ? bi('模型', 'Model', lang)
       : localSubView === 'usage'
         ? bi('用量', 'Usage', lang)
-        : null;
+        : localSubView === 'context'
+          ? bi('上下文窗口', 'Context Window', lang)
+          : null;
 
   const inSubView = Boolean(activeSubTitle);
 
@@ -686,7 +696,20 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
       : bi('跟随默认路由', 'Follow default route', lang);
 
   const agentUsageItem = usageReport?.dimensions?.agent?.find((d) => d.key === agent.id);
-  const usageTotalTokens = agentUsageItem?.total ?? usageReport?.totals?.total ?? 0;
+  const usageTotalTokens =
+    agentUsageItem?.total ??
+    (usageReport?.filters?.agent === agent.id ? usageReport?.totals?.total ?? 0 : 0);
+  const usageTotalRequests =
+    agentUsageItem?.requests ??
+    (usageReport?.filters?.agent === agent.id ? usageReport?.totals?.requests ?? 0 : 0);
+  const usageInputTokens =
+    (usageReport?.filters?.agent === agent.id ? usageReport?.totals?.input : agentUsageItem?.input) ?? 0;
+  const usageOutputTokens =
+    (usageReport?.filters?.agent === agent.id ? usageReport?.totals?.output : agentUsageItem?.output) ?? 0;
+  const usageCachedTokens =
+    (usageReport?.filters?.agent === agent.id ? usageReport?.totals?.cached : agentUsageItem?.cached) ?? 0;
+  const usageReasoningTokens =
+    (usageReport?.filters?.agent === agent.id ? usageReport?.totals?.reasoning : agentUsageItem?.reasoning) ?? 0;
   const usageSummaryText = usageLoading
     ? bi('加载中…', 'Loading…', lang)
     : usageTotalTokens > 0
@@ -995,23 +1018,40 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
               </section>
             )}
 
-            {/* 4. 上下文窗口 + 强制压缩上下文 */}
+            {/* 4. 上下文窗口 (clickable -> detailed context inspector) + compact button */}
             {!agent.isGroup && (
-              <section className="space-y-2.5">
-                <div className="px-0.5 text-[12px] font-medium text-[var(--rok-text-muted)]">
-                  {bi('上下文窗口', 'Context Window', lang)}
+              <section className="space-y-2">
+                <div className="px-0.5 flex items-center justify-between text-[12px] font-medium text-[var(--rok-text-muted)]">
+                  <span>{bi('上下文窗口', 'Context Window', lang)}</span>
+                  <button
+                    type="button"
+                    data-testid="detail-compact-context-btn"
+                    disabled={compacting}
+                    onClick={() => void handleCompactContext()}
+                    className="h-6 px-2.5 rounded-full border border-[var(--rok-border)] bg-[var(--rok-bg-card)] text-[var(--rok-text-primary)] text-[11px] font-medium hover:bg-[var(--rok-bg-surface-2)] disabled:opacity-50 cursor-pointer transition"
+                  >
+                    {compacting
+                      ? bi('压缩中…', 'Compacting…', lang)
+                      : bi('压缩', 'Compact', lang)}
+                  </button>
                 </div>
-                <div className="rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] p-3.5 space-y-2.5">
-                  <div className="flex items-center justify-between text-[12.5px]">
-                    <span className="text-[var(--rok-text-secondary)]">
+                <button
+                  type="button"
+                  data-testid="detail-nav-context"
+                  onClick={() => setLocalSubView('context')}
+                  className="w-full rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] hover:bg-[var(--rok-bg-surface-2)]/50 p-3.5 space-y-2.5 text-left cursor-pointer transition"
+                >
+                  <div className="flex items-center justify-between gap-2 text-[12.5px]">
+                    <span className="text-[var(--rok-text-secondary)] tabular-nums truncate">
                       {contextLoading
                         ? bi('加载中…', 'Loading…', lang)
                         : contextDetail
                           ? `${ctxUsed.toLocaleString()} / ${ctxTotal.toLocaleString()}`
                           : bi('未统计', 'Unavailable', lang)}
                     </span>
-                    <span className="font-mono text-[12px] text-[var(--rok-text-muted)]">
-                      {contextDetail ? `${ctxPct}%` : '—'}
+                    <span className="inline-flex items-center gap-1 font-mono text-[12px] text-[var(--rok-text-muted)] shrink-0">
+                      <span>{contextDetail ? `${ctxPct}%` : '—'}</span>
+                      <ChevronRight className="w-4 h-4 text-[var(--rok-text-muted)]" />
                     </span>
                   </div>
                   <div className="h-1.5 rounded-full bg-[var(--rok-bg-surface-2)] overflow-hidden">
@@ -1026,17 +1066,15 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
                       style={{ width: `${ctxPct}%` }}
                     />
                   </div>
-                </div>
-                <button
-                  type="button"
-                  data-testid="detail-compact-context-btn"
-                  disabled={compacting}
-                  onClick={() => void handleCompactContext()}
-                  className="h-7 px-3 rounded-full border border-[var(--rok-border)] bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-primary)] text-[12px] font-medium hover:bg-[var(--rok-bg-card)] disabled:opacity-50 cursor-pointer transition"
-                >
-                  {compacting
-                    ? bi('正在压缩…', 'Compacting…', lang)
-                    : bi('压缩上下文', 'Compact', lang)}
+                  {contextDetail?.compaction?.entryCount !== undefined && (
+                    <div className="text-[11px] text-[var(--rok-text-muted)]">
+                      {bi(
+                        `共 ${contextDetail.compaction.entryCount} 条会话记录 · 点击查看构成`,
+                        `${contextDetail.compaction.entryCount} entries · Tap for breakdown`,
+                        lang,
+                      )}
+                    </div>
+                  )}
                 </button>
               </section>
             )}
@@ -1096,33 +1134,29 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
           </>
         )}
 
-        {/* Drill-down: Model & Appearance */}
+        {/* Drill-down: Model Routing ONLY (no appearance picker) */}
         {!isSubTabActive && localSubView === 'model' && (
-          <div data-testid="detail-model-subview" className="space-y-4">
+          <div data-testid="detail-model-subview" className="space-y-3.5">
             <div className="p-3.5 rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] space-y-3">
-              <div className="space-y-1.5">
+              <div className="space-y-2">
                 <div className="flex items-center justify-between gap-2">
                   <label className="block text-[12.5px] font-semibold text-[var(--rok-text-secondary)]">
                     {bi('专属模型路由', 'Model Route', lang)}
                   </label>
                   {activeProfile?.authType && activeProfile.authType !== 'none' && (
-                    <span
-                      className={`px-2 py-0.5 rounded-full text-[10.5px] font-semibold ${
-                        activeProfile.authType === 'oauth'
-                          ? 'bg-[var(--rok-success)]/14 text-[var(--rok-success)]'
-                          : 'bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-muted)]'
-                      }`}
-                    >
+                    <span className="px-2 py-0.5 rounded-full text-[10.5px] font-semibold bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-secondary)]">
                       {activeProfile.authType === 'oauth' ? 'OAuth' : 'API Key'}
                     </span>
                   )}
                 </div>
+
                 <select
                   data-testid="detail-model-select"
                   disabled={modelUpdating}
                   value={botProfileId}
                   onChange={(e) => void handleRouteChange(e.target.value)}
-                  className="w-full h-9 px-3 rounded-[10px] bg-[var(--rok-bg-surface-2)] text-[13px] outline-none disabled:opacity-60"
+                  className="sr-only"
+                  aria-label={bi('专属模型路由', 'Model Route', lang)}
                 >
                   <option value="">{bi('跟随默认路由', 'Follow default route', lang)}</option>
                   {summaryProfiles.map((p) => (
@@ -1131,14 +1165,71 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
                     </option>
                   ))}
                 </select>
+
+                <div className="space-y-1.5">
+                  <button
+                    type="button"
+                    disabled={modelUpdating}
+                    onClick={() => void handleRouteChange('')}
+                    className={`w-full px-3 py-2.5 rounded-[12px] border text-left flex items-center justify-between gap-2 cursor-pointer transition ${
+                      !botProfileId
+                        ? 'border-[var(--rok-text-primary)] bg-[var(--rok-bg-surface-2)]'
+                        : 'border-[var(--rok-border-subtle)] hover:bg-[var(--rok-bg-surface-2)]/50'
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <div className="text-[13px] font-semibold text-[var(--rok-text-primary)] truncate">
+                        {bi('跟随默认路由', 'Follow default route', lang)}
+                      </div>
+                      <div className="text-[11px] text-[var(--rok-text-muted)] truncate mt-0.5">
+                        {summaryProfiles.find((p) => p.id === summaryDefaultProfileId)?.model || bi('使用全局默认模型', 'Uses workspace default', lang)}
+                      </div>
+                    </div>
+                    {!botProfileId && <Check className="w-4 h-4 text-[var(--rok-text-primary)] shrink-0" />}
+                  </button>
+
+                  {summaryProfiles.map((p) => {
+                    const selected = botProfileId === p.id;
+                    return (
+                      <button
+                        key={p.id}
+                        type="button"
+                        disabled={modelUpdating}
+                        onClick={() => void handleRouteChange(p.id)}
+                        className={`w-full px-3 py-2.5 rounded-[12px] border text-left flex items-center justify-between gap-2 cursor-pointer transition ${
+                          selected
+                            ? 'border-[var(--rok-text-primary)] bg-[var(--rok-bg-surface-2)]'
+                            : 'border-[var(--rok-border-subtle)] hover:bg-[var(--rok-bg-surface-2)]/50'
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span className="text-[13px] font-semibold text-[var(--rok-text-primary)] truncate">
+                              {p.name}
+                            </span>
+                            {p.authType === 'oauth' && (
+                              <span className="px-1.5 py-0.5 rounded-full bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] text-[10px] font-medium text-[var(--rok-text-secondary)] shrink-0">
+                                OAuth
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[11px] font-mono text-[var(--rok-text-muted)] truncate mt-0.5">
+                            {p.model}
+                          </div>
+                        </div>
+                        {selected && <Check className="w-4 h-4 text-[var(--rok-text-primary)] shrink-0" />}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
 
               {(botProfileId || summaryDefaultProfileId) && (
-                <div className="pt-2.5 border-t border-[var(--rok-border-subtle)] space-y-1.5">
+                <div className="pt-3 border-t border-[var(--rok-border-subtle)] space-y-2">
                   <div className="text-[12px] font-medium text-[var(--rok-text-secondary)]">
-                    {bi('推理强度', 'Effort', lang)}
+                    {bi('推理强度', 'Reasoning Effort', lang)}
                   </div>
-                  <div className="flex flex-wrap items-center gap-1 p-1 rounded-[14px] bg-[var(--rok-bg-surface-2)] w-full">
+                  <div className="flex flex-wrap items-center gap-1 p-1 rounded-[12px] bg-[var(--rok-bg-surface-2)] w-full">
                     {(
                       activeProfile?.efforts && activeProfile.efforts.length > 0
                         ? (activeProfile.efforts.includes('default')
@@ -1154,7 +1245,7 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
                         onClick={() =>
                           void handleRouteChange(botProfileId || summaryDefaultProfileId, ef)
                         }
-                        className={`h-6 px-2.5 rounded-full text-[11px] font-semibold whitespace-nowrap shrink-0 transition cursor-pointer ${
+                        className={`flex-1 h-7 px-2.5 rounded-[9px] text-[11.5px] font-semibold whitespace-nowrap transition cursor-pointer ${
                           botEffort === ef
                             ? 'bg-[var(--rok-bg-card)] text-[var(--rok-text-primary)] shadow-xs'
                             : 'text-[var(--rok-text-muted)] hover:text-[var(--rok-text-primary)]'
@@ -1175,94 +1266,321 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
                 </div>
               )}
             </div>
-
-            <div
-              data-testid="detail-avatar-style-picker"
-              className="p-3.5 rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] space-y-2.5"
-            >
-              <div className="flex items-center justify-between">
-                <span className="text-[12.5px] font-semibold text-[var(--rok-text-secondary)] flex items-center gap-1.5">
-                  <Palette className="w-3.5 h-3.5" />
-                  {bi('外观样式', 'Appearance Style', lang)}
-                </span>
-                <span className="text-[11px] text-[var(--rok-text-muted)]">
-                  {bi('流体光球 · 默认', 'Fluid Orb Default', lang)}
-                </span>
-              </div>
-              <div className="grid grid-cols-3 gap-1.5">
-                {BOT_AVATAR_STYLES.map((st) => {
-                  const selected = currentAvatarStyle === st.id;
-                  return (
-                    <button
-                      key={st.id}
-                      type="button"
-                      data-testid={`avatar-style-${st.id}`}
-                      onClick={() => void handleStyleChange(st.id)}
-                      title={lang === 'zh' ? `${st.nameZh} · ${st.subtitleZh}` : `${st.nameEn} · ${st.subtitleEn}`}
-                      className={`px-1.5 py-2 rounded-[12px] flex flex-col items-center gap-1 transition cursor-pointer border ${
-                        selected
-                          ? 'border-[var(--rok-accent)] bg-[var(--rok-bg-surface-2)]'
-                          : 'border-[var(--rok-border-subtle)] bg-[var(--rok-bg-surface-2)]/40 hover:bg-[var(--rok-bg-surface-2)]'
-                      }`}
-                    >
-                      <RokBotLivingAvatar
-                        id={agent.id}
-                        name={agent.name}
-                        avatarStyle={st.id}
-                        avatarShape={(agent as { avatarShape?: string }).avatarShape}
-                        avatarColor={st.accent}
-                        size={34}
-                      />
-                      <span className="text-[11px] font-semibold whitespace-nowrap text-center leading-tight">
-                        {lang === 'zh' ? st.nameZh : st.nameEn}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
+            <p className="px-1 text-[11.5px] text-[var(--rok-text-muted)]">
+              {bi('如要更换 Bot 头像或外观样式，请返回上一页点击头像。', 'To change Bot avatar or appearance style, go back and tap the avatar.', lang)}
+            </p>
           </div>
         )}
 
-        {/* Drill-down: Usage */}
-        {!isSubTabActive && localSubView === 'usage' && (
-          <div data-testid="detail-usage-subview" className="space-y-3">
-            <div className="p-3.5 rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] space-y-2.5">
-              <div className="text-[12px] font-medium text-[var(--rok-text-muted)]">
-                {bi('近 30 天 Token 用量', '30-Day Token Usage', lang)}
+        {/* Drill-down: Per-Bot Detailed Usage */}
+        {!isSubTabActive && localSubView === 'usage' && (() => {
+          const buckets = (usageReport as { buckets?: Array<{ label?: string; date?: string; total?: number }> } | null)?.buckets ?? [];
+          const maxBucket = Math.max(1, ...buckets.map((b) => Number(b.total ?? 0)));
+          const uncachedInput = Math.max(0, usageInputTokens - usageCachedTokens);
+          const nonReasoningOutput = Math.max(0, usageOutputTokens - Math.min(usageReasoningTokens, usageOutputTokens));
+          const compTotal = Math.max(1, uncachedInput + usageCachedTokens + nonReasoningOutput + usageReasoningTokens);
+          const recentItems = ((usageReport as { items?: Array<Record<string, unknown>> } | null)?.items ?? []).slice(0, 6);
+          const models = usageReport?.dimensions?.model ?? [];
+          const maxModelTotal = Math.max(1, ...models.map((m) => m.total));
+
+          return (
+            <div data-testid="detail-usage-subview" className="space-y-3.5">
+              {/* Period selector */}
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[12px] font-medium text-[var(--rok-text-muted)] truncate">
+                  {agent.name}
+                </span>
+                <div className="inline-flex p-1 rounded-[12px] bg-[var(--rok-bg-surface-2)] gap-0.5 shrink-0">
+                  {(['today', '7d', '30d'] as const).map((r) => (
+                    <button
+                      key={r}
+                      type="button"
+                      data-testid={`detail-usage-range-${r}`}
+                      onClick={() => setUsageRange(r)}
+                      className={`h-6 px-2.5 rounded-[8px] text-[11px] font-semibold cursor-pointer transition ${
+                        usageRange === r
+                          ? 'bg-[var(--rok-bg-card)] text-[var(--rok-text-primary)] shadow-xs'
+                          : 'text-[var(--rok-text-muted)] hover:text-[var(--rok-text-primary)]'
+                      }`}
+                    >
+                      {r === 'today' ? bi('今天', 'Today', lang) : r === '7d' ? bi('7 天', '7d', lang) : bi('30 天', '30d', lang)}
+                    </button>
+                  ))}
+                </div>
               </div>
-              <div className="grid grid-cols-2 gap-2.5">
-                <div className="p-2.5 rounded-[10px] bg-[var(--rok-bg-surface-2)]/60">
-                  <div className="text-[11px] text-[var(--rok-text-muted)]">{bi('总计', 'Total', lang)}</div>
-                  <div className="text-[16px] font-bold font-mono mt-0.5">
+
+              {/* 2x2 KPI Summary */}
+              <div className="grid grid-cols-2 gap-2">
+                <div className="p-3 rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)]">
+                  <div className="text-[11px] text-[var(--rok-text-muted)]">{bi('总 Token', 'Total Tokens', lang)}</div>
+                  <div className="text-[17px] font-bold font-mono tabular-nums mt-0.5">
                     {usageTotalTokens.toLocaleString()}
                   </div>
                 </div>
-                <div className="p-2.5 rounded-[10px] bg-[var(--rok-bg-surface-2)]/60">
+                <div className="p-3 rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)]">
                   <div className="text-[11px] text-[var(--rok-text-muted)]">{bi('请求次数', 'Requests', lang)}</div>
-                  <div className="text-[16px] font-bold font-mono mt-0.5">
-                    {(agentUsageItem?.requests ?? usageReport?.totals?.requests ?? 0).toLocaleString()}
+                  <div className="text-[17px] font-bold font-mono tabular-nums mt-0.5">
+                    {usageTotalRequests.toLocaleString()}
+                  </div>
+                </div>
+                <div className="p-3 rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)]">
+                  <div className="text-[11px] text-[var(--rok-text-muted)]">{bi('输入 Token', 'Input', lang)}</div>
+                  <div className="text-[15px] font-bold font-mono tabular-nums mt-0.5">
+                    {usageInputTokens.toLocaleString()}
+                  </div>
+                  <div className="text-[10.5px] text-[var(--rok-text-muted)] tabular-nums mt-0.5">
+                    {bi(`缓存读取 ${usageCachedTokens.toLocaleString()}`, `Cached ${usageCachedTokens.toLocaleString()}`, lang)}
+                  </div>
+                </div>
+                <div className="p-3 rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)]">
+                  <div className="text-[11px] text-[var(--rok-text-muted)]">{bi('输出 Token', 'Output', lang)}</div>
+                  <div className="text-[15px] font-bold font-mono tabular-nums mt-0.5">
+                    {usageOutputTokens.toLocaleString()}
+                  </div>
+                  <div className="text-[10.5px] text-[var(--rok-text-muted)] tabular-nums mt-0.5">
+                    {bi(`推理 ${usageReasoningTokens.toLocaleString()}`, `Reasoning ${usageReasoningTokens.toLocaleString()}`, lang)}
                   </div>
                 </div>
               </div>
+
+              {/* Token composition bar */}
+              {usageTotalTokens > 0 && (
+                <div className="p-3.5 rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] space-y-2">
+                  <div className="text-[12px] font-medium text-[var(--rok-text-muted)]">
+                    {bi('Token 构成', 'Token Composition', lang)}
+                  </div>
+                  <div className="h-2 rounded-full overflow-hidden flex bg-[var(--rok-bg-surface-2)]">
+                    <div className="h-full bg-[#18181B] dark:bg-[#F5F5F7]" style={{ width: `${(uncachedInput / compTotal) * 100}%` }} />
+                    <div className="h-full bg-[#71717A]" style={{ width: `${(usageCachedTokens / compTotal) * 100}%` }} />
+                    <div className="h-full bg-[#A1A1AA]" style={{ width: `${(nonReasoningOutput / compTotal) * 100}%` }} />
+                    <div className="h-full bg-[#D4D4D8] dark:bg-[#52525B]" style={{ width: `${(usageReasoningTokens / compTotal) * 100}%` }} />
+                  </div>
+                  <div className="flex flex-wrap gap-x-3 gap-y-1 text-[10.5px] text-[var(--rok-text-muted)]">
+                    <span className="inline-flex items-center gap-1"><span className="w-2 h-2 rounded-full bg-[#18181B] dark:bg-[#F5F5F7]" />{bi('输入', 'In', lang)}</span>
+                    <span className="inline-flex items-center gap-1"><span className="w-2 h-2 rounded-full bg-[#71717A]" />{bi('缓存', 'Cache', lang)}</span>
+                    <span className="inline-flex items-center gap-1"><span className="w-2 h-2 rounded-full bg-[#A1A1AA]" />{bi('输出', 'Out', lang)}</span>
+                    <span className="inline-flex items-center gap-1"><span className="w-2 h-2 rounded-full bg-[#D4D4D8] dark:bg-[#52525B]" />{bi('推理', 'Reason', lang)}</span>
+                  </div>
+                </div>
+              )}
+
+              {/* Trend mini bar chart */}
+              {buckets.length > 0 && (
+                <div className="p-3.5 rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] space-y-2">
+                  <div className="text-[12px] font-medium text-[var(--rok-text-muted)]">
+                    {bi('趋势', 'Trend', lang)}
+                  </div>
+                  <div className="h-16 flex items-end gap-1">
+                    {buckets.slice(-14).map((b, i) => {
+                      const v = Number(b.total ?? 0);
+                      const hPct = v > 0 ? Math.max(8, Math.round((v / maxBucket) * 100)) : 2;
+                      return (
+                        <div
+                          key={`${b.date ?? b.label ?? i}`}
+                          title={`${b.label ?? b.date ?? ''}: ${v.toLocaleString()}`}
+                          className={`flex-1 rounded-t-[3px] transition-all ${
+                            v > 0 ? 'bg-[var(--rok-accent)]' : 'bg-[var(--rok-bg-surface-2)]'
+                          }`}
+                          style={{ height: `${hPct}%` }}
+                        />
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* Model breakdown for THIS Bot */}
+              {models.length > 0 && (
+                <div className="p-3.5 rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] space-y-2.5">
+                  <div className="text-[12px] font-medium text-[var(--rok-text-muted)]">
+                    {bi('模型分布', 'By Model', lang)}
+                  </div>
+                  {models.map((row) => (
+                    <div key={row.key} className="space-y-1">
+                      <div className="flex items-center justify-between text-[12px] gap-2">
+                        <span className="font-mono truncate text-[var(--rok-text-primary)]">{row.label || row.key}</span>
+                        <span className="font-mono tabular-nums text-[var(--rok-text-secondary)] shrink-0">
+                          {row.total.toLocaleString()} · {row.requests}
+                        </span>
+                      </div>
+                      <div className="h-1 rounded-full bg-[var(--rok-bg-surface-2)] overflow-hidden">
+                        <div
+                          className="h-full rounded-full bg-[var(--rok-accent)]"
+                          style={{ width: `${Math.max(4, Math.round((row.total / maxModelTotal) * 100))}%` }}
+                        />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {/* Recent requests */}
+              {recentItems.length > 0 && (
+                <div className="p-3.5 rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] space-y-2">
+                  <div className="text-[12px] font-medium text-[var(--rok-text-muted)]">
+                    {bi('最近调用', 'Recent Calls', lang)}
+                  </div>
+                  <div className="divide-y divide-[var(--rok-border-subtle)]">
+                    {recentItems.map((it, idx) => (
+                      <div key={String(it.id ?? idx)} className="py-1.5 first:pt-0 last:pb-0 flex items-center justify-between gap-2 text-[11.5px]">
+                        <span className="font-mono truncate text-[var(--rok-text-secondary)]">{String(it.model ?? '—')}</span>
+                        <span className="font-mono tabular-nums text-[var(--rok-text-muted)] shrink-0">
+                          {Number(it.input ?? 0).toLocaleString()}↑ {Number(it.output ?? 0).toLocaleString()}↓
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {!usageLoading && usageTotalTokens === 0 && (
+                <div className="py-6 text-center text-[12.5px] text-[var(--rok-text-muted)]">
+                  {bi('该时间段内此 Bot 暂无用量记录', 'No usage recorded for this Bot in this period', lang)}
+                </div>
+              )}
             </div>
-            {usageReport?.dimensions?.model && usageReport.dimensions.model.length > 0 && (
-              <div className="p-3.5 rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] space-y-2">
-                <div className="text-[12px] font-medium text-[var(--rok-text-muted)]">
-                  {bi('按模型分布', 'By Model', lang)}
-                </div>
-                {usageReport.dimensions.model.map((row) => (
-                  <div key={row.key} className="flex items-center justify-between text-[12.5px] py-1">
-                    <span className="font-mono truncate pr-2">{row.label || row.key}</span>
-                    <span className="font-mono text-[var(--rok-text-secondary)]">
-                      {row.total.toLocaleString()}
-                    </span>
+          );
+        })()}
+
+        {/* Drill-down: Detailed Context Window Inspector */}
+        {!isSubTabActive && localSubView === 'context' && (() => {
+          const breakdownEntries = contextDetail?.breakdown
+            ? Object.entries(contextDetail.breakdown).filter(([, v]) => Number(v) > 0)
+            : [];
+          const breakdownTotal = Math.max(1, breakdownEntries.reduce((acc, [, v]) => acc + Number(v), 0));
+          const categoryLabel = (key: string) => {
+            const k = key.toLowerCase();
+            if (k === 'system') return bi('系统提示词', 'System Prompt', lang);
+            if (k === 'instructions') return bi('指令与人设', 'Instructions', lang);
+            if (k === 'memory') return bi('持久记忆', 'Memory', lang);
+            if (k === 'user') return bi('用户消息', 'User Messages', lang);
+            if (k === 'assistant') return bi('助手回复', 'Assistant Replies', lang);
+            if (k === 'tools') return bi('工具调用与结果', 'Tools & Results', lang);
+            if (k === 'reasoning') return bi('推理过程', 'Reasoning', lang);
+            if (k === 'attachments') return bi('附件', 'Attachments', lang);
+            return key;
+          };
+          const barShades = ['#18181B', '#3F3F46', '#71717A', '#A1A1AA', '#D4D4D8', '#52525B'];
+          const lastCompactedAtRaw = contextDetail?.compaction?.lastCompactedAtMs;
+          const lastCompactedAt =
+            typeof lastCompactedAtRaw === 'number' && Number.isFinite(lastCompactedAtRaw)
+              ? lastCompactedAtRaw
+              : null;
+          const remainingTokens = Math.max(0, ctxTotal - ctxUsed);
+
+          return (
+            <div data-testid="detail-context-subview" className="space-y-3.5">
+              <div className="p-3.5 rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] space-y-3">
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <div className="text-[11.5px] text-[var(--rok-text-muted)]">{bi('已占用上下文', 'Used Context', lang)}</div>
+                    <div className="text-[20px] font-bold font-mono tabular-nums mt-0.5">
+                      {ctxPct}%
+                    </div>
                   </div>
-                ))}
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={loadContext}
+                      disabled={contextLoading}
+                      className="h-7 px-2.5 rounded-full bg-[var(--rok-bg-surface-2)] text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                    >
+                      <RefreshCw className={`w-3 h-3 ${contextLoading ? 'animate-spin' : ''}`} />
+                      <span>{bi('刷新', 'Refresh', lang)}</span>
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="detail-context-compact-now-btn"
+                      disabled={compacting}
+                      onClick={() => void handleCompactContext()}
+                      className="h-7 px-3 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-[11px] font-semibold cursor-pointer disabled:opacity-50"
+                    >
+                      {compacting ? bi('压缩中…', 'Compacting…', lang) : bi('立即压缩', 'Compact', lang)}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="h-2 rounded-full bg-[var(--rok-bg-surface-2)] overflow-hidden">
+                  <div
+                    className={`h-full rounded-full transition-all ${
+                      ctxPct > 85
+                        ? 'bg-[var(--rok-danger)]'
+                        : ctxPct > 65
+                          ? 'bg-[var(--rok-warning)]'
+                          : 'bg-[var(--rok-accent)]'
+                    }`}
+                    style={{ width: `${ctxPct}%` }}
+                  />
+                </div>
+
+                <div className="grid grid-cols-3 gap-2 pt-1 text-[11.5px]">
+                  <div className="p-2 rounded-[10px] bg-[var(--rok-bg-surface-2)]/60">
+                    <div className="text-[10.5px] text-[var(--rok-text-muted)]">{bi('已用', 'Used', lang)}</div>
+                    <div className="font-mono font-semibold tabular-nums mt-0.5">{ctxUsed.toLocaleString()}</div>
+                  </div>
+                  <div className="p-2 rounded-[10px] bg-[var(--rok-bg-surface-2)]/60">
+                    <div className="text-[10.5px] text-[var(--rok-text-muted)]">{bi('剩余', 'Remaining', lang)}</div>
+                    <div className="font-mono font-semibold tabular-nums mt-0.5">{remainingTokens.toLocaleString()}</div>
+                  </div>
+                  <div className="p-2 rounded-[10px] bg-[var(--rok-bg-surface-2)]/60">
+                    <div className="text-[10.5px] text-[var(--rok-text-muted)]">{bi('上限', 'Window', lang)}</div>
+                    <div className="font-mono font-semibold tabular-nums mt-0.5">{ctxTotal.toLocaleString()}</div>
+                  </div>
+                </div>
+
+                <div className="text-[11px] text-[var(--rok-text-muted)] flex items-center justify-between pt-1 border-t border-[var(--rok-border-subtle)]">
+                  <span>{bi(`消息记录：${contextDetail?.compaction?.entryCount ?? 0} 条`, `Entries: ${contextDetail?.compaction?.entryCount ?? 0}`, lang)}</span>
+                  <span>
+                    {lastCompactedAt
+                      ? bi(`上次压缩：${new Date(lastCompactedAt).toLocaleDateString()}`, `Compacted: ${new Date(lastCompactedAt).toLocaleDateString()}`, lang)
+                      : bi('尚未压缩过', 'Never compacted', lang)}
+                  </span>
+                </div>
               </div>
-            )}
-          </div>
-        )}
+
+              {breakdownEntries.length > 0 && (
+                <div className="p-3.5 rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] space-y-3">
+                  <div className="text-[12px] font-medium text-[var(--rok-text-muted)]">
+                    {bi('分类构成', 'Breakdown', lang)}
+                  </div>
+                  <div className="h-2.5 rounded-full overflow-hidden flex bg-[var(--rok-bg-surface-2)]">
+                    {breakdownEntries.map(([k, v], idx) => (
+                      <div
+                        key={k}
+                        style={{
+                          width: `${Math.max(2, (Number(v) / breakdownTotal) * 100)}%`,
+                          backgroundColor: barShades[idx % barShades.length],
+                        }}
+                      />
+                    ))}
+                  </div>
+                  <div className="space-y-2">
+                    {breakdownEntries
+                      .sort((a, b) => Number(b[1]) - Number(a[1]))
+                      .map(([k, v], idx) => {
+                        const val = Number(v);
+                        const share = Math.round((val / breakdownTotal) * 100);
+                        return (
+                          <div key={k} className="flex items-center justify-between text-[12.5px] gap-2">
+                            <span className="inline-flex items-center gap-2 text-[var(--rok-text-secondary)] truncate">
+                              <span
+                                className="w-2.5 h-2.5 rounded-full shrink-0"
+                                style={{ backgroundColor: barShades[idx % barShades.length] }}
+                              />
+                              <span className="truncate">{categoryLabel(k)}</span>
+                            </span>
+                            <span className="font-mono tabular-nums text-[var(--rok-text-primary)] shrink-0">
+                              {val.toLocaleString()} <span className="text-[var(--rok-text-muted)]">({share}%)</span>
+                            </span>
+                          </div>
+                        );
+                      })}
+                  </div>
+                </div>
+              )}
+            </div>
+          );
+        })()}
 
         {normalizedTab === 'files' && <LibrarySubTab agentId={agent.id} />}
 
@@ -1304,29 +1622,84 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
         {normalizedTab === 'routines' && <RoutinesSubTab agentId={agent.id} />}
 
         {normalizedTab === 'notifications' && (
-          <div data-testid="detail-notifications-tab" className="space-y-3">
-            <div className="p-4 rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] space-y-3">
-              <div className="flex items-center justify-between">
-                <span className="text-sm font-medium">{bi('推送更新通知', 'Notify on updates', lang)}</span>
-                <RokBotSwitch
-                  checked={agent.notifyOnUpdatesEnabled}
-                  onChange={(checked) =>
-                    void api.setAgentNotifyOnUpdates(agent.id, checked).then(() => loadAgents())
-                  }
-                />
+          <div data-testid="detail-notifications-tab" className="space-y-3.5">
+            <div className="p-3.5 rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <div className="text-[13.5px] font-semibold text-[var(--rok-text-primary)]">
+                  {bi('推送更新通知', 'Notify on updates', lang)}
+                </div>
+                <div className="text-[11.5px] text-[var(--rok-text-muted)] mt-0.5">
+                  {bi('该 Bot 完成回复或需要确认时发送通知', 'Alert when this Bot replies or needs input', lang)}
+                </div>
               </div>
-              <div className="flex items-center justify-between pt-2 border-t border-[var(--rok-border-subtle)]">
-                <span className="text-sm font-medium">{bi('主动互动模式', 'Proactive outreach', lang)}</span>
+              <RokBotSwitch
+                checked={agent.notifyOnUpdatesEnabled}
+                onChange={(checked) =>
+                  void api.setAgentNotifyOnUpdates(agent.id, checked).then(() => loadAgents())
+                }
+              />
+            </div>
+
+            <div className="p-3.5 rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] space-y-3">
+              <div className="flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="text-[13.5px] font-semibold text-[var(--rok-text-primary)]">
+                    {bi('主动互动模式', 'Proactive outreach', lang)}
+                  </div>
+                  <div className="text-[11.5px] text-[var(--rok-text-muted)] mt-0.5">
+                    {bi('控制此 Bot 是否会主动跟进或汇报', 'Control whether this Bot checks in proactively', lang)}
+                  </div>
+                </div>
                 <RokBotSwitch
                   checked={Boolean(proactiveCfg.enabled)}
                   onChange={(checked) =>
                     void api
                       .updateBotProactive(agent.id, { ...proactiveCfg, enabled: checked })
-                      .then(setProactiveCfg)
+                      .then((res) => {
+                        const cfg = (res as { config?: Record<string, unknown> }).config ?? res;
+                        setProactiveCfg(cfg && typeof cfg === 'object' ? cfg : { ...proactiveCfg, enabled: checked });
+                      })
                       .catch(() => setProactiveCfg({ ...proactiveCfg, enabled: checked }))
                   }
                 />
               </div>
+
+              <div className="flex flex-wrap gap-1 p-1 rounded-[12px] bg-[var(--rok-bg-surface-2)]">
+                {(
+                  [
+                    { id: 'inherit', zh: '跟随全局', en: 'Inherit' },
+                    { id: 'full', zh: '全量', en: 'Full' },
+                    { id: 'task_only', zh: '仅任务', en: 'Tasks' },
+                    { id: 'off', zh: '关闭', en: 'Off' },
+                  ] as const
+                ).map((opt) => {
+                  const curMode = String(proactiveCfg.mode ?? 'inherit');
+                  const active = curMode === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() =>
+                        void api
+                          .updateBotProactive(agent.id, { ...proactiveCfg, mode: opt.id })
+                          .then((res) => {
+                            const cfg = (res as { config?: Record<string, unknown> }).config ?? res;
+                            setProactiveCfg(cfg && typeof cfg === 'object' ? cfg : { ...proactiveCfg, mode: opt.id });
+                          })
+                          .catch(() => setProactiveCfg({ ...proactiveCfg, mode: opt.id }))
+                      }
+                      className={`flex-1 h-7 px-2 rounded-[9px] text-[11px] font-semibold cursor-pointer transition ${
+                        active
+                          ? 'bg-[var(--rok-bg-card)] text-[var(--rok-text-primary)] shadow-xs'
+                          : 'text-[var(--rok-text-muted)] hover:text-[var(--rok-text-primary)]'
+                      }`}
+                    >
+                      {bi(opt.zh, opt.en, lang)}
+                    </button>
+                  );
+                })}
+              </div>
+
               <button
                 type="button"
                 onClick={() =>
@@ -1335,7 +1708,7 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
                     .then(() => pushToast(bi('已触发测试互动', 'Proactive test triggered', lang), 'success'))
                     .catch((err) => pushToast(err instanceof Error ? err.message : 'Failed', 'danger'))
                 }
-                className="w-full h-8 rounded-full bg-[var(--rok-bg-surface-2)] text-xs font-semibold cursor-pointer"
+                className="w-full h-8 rounded-full border border-[var(--rok-border)] bg-[var(--rok-bg-surface-2)] hover:bg-[var(--rok-ripple)] text-[12px] font-semibold cursor-pointer transition"
               >
                 {bi('立即测试主动互动', 'Test proactive outreach', lang)}
               </button>

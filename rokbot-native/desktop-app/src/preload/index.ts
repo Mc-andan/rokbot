@@ -349,6 +349,11 @@ const bridge: RokBotDesktopBridge = {
     status: () => ipcRenderer.invoke(IPC.CODEX_STATUS),
   },
 
+  tailcat: {
+    status: () => ipcRenderer.invoke(IPC.TAILCAT_STATUS),
+    setEnabled: (enabled) => ipcRenderer.invoke(IPC.TAILCAT_SET_ENABLED, enabled),
+  },
+
   canvas: {
     urlFor: (agentId, canvasId) => `rokbot-canvas://${encodeURIComponent(agentId)}/${encodeURIComponent(canvasId)}/index.html`,
   },

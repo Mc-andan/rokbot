@@ -244,18 +244,10 @@ describe('Chat Redesign Cleanroom Parity', () => {
     });
     expect(screen.getByTestId('chat-activity-timer')).toHaveTextContent('1m');
 
-    // Stopping -> 260ms exit fade
+    // Stopping -> immediate clean unmount (Round 27: eliminates bottom scroll ghost jump)
     rerender(
       <BotActivityRow agentId="b-1" agentName="Alpha" entries={[]} isRunning={false} lang="en" />,
     );
-    expect(screen.getByTestId('chat-progress-indicator')).toBeInTheDocument();
-    act(() => {
-      vi.advanceTimersByTime(200);
-    });
-    expect(screen.getByTestId('chat-progress-indicator')).toBeInTheDocument();
-    act(() => {
-      vi.advanceTimersByTime(80);
-    });
     expect(screen.queryByTestId('chat-progress-indicator')).not.toBeInTheDocument();
   });
 

@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentSummary, FormTranscriptEntry, TolerantTranscriptEntry } from '@rokbot/protocol';
+import { AgentExchangeDrawer } from '@/components/chat/AgentExchangeDrawer';
 import { BotActivityRow, evaluateBotActivity, resolveToolActivityLabel } from '@/components/chat/BotActivityRow';
 import { ChatPane } from '@/components/chat/ChatPane';
 import { InteractiveFormCard } from '@/components/chat/InteractiveFormCard';
@@ -336,15 +337,24 @@ describe('Wave 1 Cleanroom Parity', () => {
       ],
     });
 
+    const ExchangeHost: React.FC = () => {
+      const target = useUiStore((s) => s.agentExchangeTarget);
+      const close = useUiStore((s) => s.closeAgentExchange);
+      return <AgentExchangeDrawer target={target} onClose={close} />;
+    };
+
     render(
-      <TranscriptEntryCard
-        agentId="bot-main"
-        item={{ kind: 'entry', entry: fromPeerEntry }}
-        allEntries={[fromPeerEntry]}
-        allImages={[]}
-        showAuthorHeader={false}
-        onOpenToolDrawer={vi.fn()}
-      />,
+      <>
+        <TranscriptEntryCard
+          agentId="bot-main"
+          item={{ kind: 'entry', entry: fromPeerEntry }}
+          allEntries={[fromPeerEntry]}
+          allImages={[]}
+          showAuthorHeader={false}
+          onOpenToolDrawer={vi.fn()}
+        />
+        <ExchangeHost />
+      </>,
     );
 
     // Centered attribution pill opens AgentExchangeDrawer
@@ -356,6 +366,7 @@ describe('Wave 1 Cleanroom Parity', () => {
     expect(screen.getByTestId('agent-exchange-drawer')).toBeInTheDocument();
     expect(screen.getByText('Exchange detail msg')).toBeInTheDocument();
     await userEvent.click(screen.getByTestId('agent-exchange-close'));
+    await waitFor(() => expect(useUiStore.getState().agentExchangeTarget).toBeNull());
 
     // Clickable 12px inline [Bot] chip & @everyone inside MarkdownContent navigate to QABot
     expect(screen.getByTestId('mention-chip-everyone')).toBeInTheDocument();

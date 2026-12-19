@@ -155,10 +155,10 @@ export const MessagePopover: React.FC<MessagePopoverProps> = ({
         className="rok-pop-spring fixed flex flex-col gap-1.5"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Frosted quick-reaction pill bar */}
+        {/* Solid opaque quick-reaction pill bar */}
         <div
           data-testid="reaction-bar"
-          className="rok-pop-glass rounded-full px-2 py-1 flex items-center justify-between gap-0.5"
+          className="rok-menu-opaque rounded-full px-2 py-1 flex items-center justify-between gap-0.5"
         >
           {QUICK_REACTIONS.map((e) => emojiButton(e, 'lg'))}
           <button
@@ -178,7 +178,7 @@ export const MessagePopover: React.FC<MessagePopoverProps> = ({
         {pickerOpen && (
           <div
             data-testid="reaction-picker-panel"
-            className="rok-pop-glass rok-pop-spring rounded-[18px] p-2 space-y-2"
+            className="rok-menu-opaque rok-pop-spring rounded-[18px] p-2 space-y-2"
           >
             <div className="relative">
               <Search className="w-3.5 h-3.5 text-[var(--rok-text-muted)] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -239,7 +239,7 @@ export const MessagePopover: React.FC<MessagePopoverProps> = ({
         {!reactionsOnly && actions.length > 0 && (
           <div
             data-testid="message-action-menu"
-            className="rok-pop-glass rounded-[16px] py-1.5 text-[13.5px] overflow-hidden"
+            className="rok-menu-opaque rounded-[16px] py-1.5 text-[13.5px] overflow-hidden"
           >
             {actions.map((a) => (
               <React.Fragment key={a.id}>

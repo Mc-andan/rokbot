@@ -183,8 +183,9 @@ describe('UI components', () => {
         .toasts.some((t) => t.message === '会话列表：待处理 → 进行中 → 未读 → 已读，按最后消息排序'),
     ).toBe(true);
 
-    // Right-click on Bell opens NotificationsDrawer
+    // Right-click on Bell opens opaque context menu with Mark all read + Notifications
     fireEvent.contextMenu(bellBtn);
+    fireEvent.click(await screen.findByTestId('sidebar-bell-open-notifications'));
     expect(useUiStore.getState().notificationsOpen).toBe(true);
     useUiStore.setState({ notificationsOpen: false });
 

@@ -152,7 +152,11 @@ describe('Round 3 Track B Parity (B1–B3)', () => {
 
     render(<Sidebar />);
 
-    const markAllBtn = screen.getByTestId('sidebar-mark-all-read');
+    // Top-left header has no inline mark-all-read button; right-click bell opens menu with it
+    expect(screen.queryByTestId('sidebar-mark-all-read')).not.toBeInTheDocument();
+    const bellBtn = screen.getByTestId('sidebar-notifications-btn');
+    fireEvent.contextMenu(bellBtn, { clientX: 80, clientY: 36 });
+    const markAllBtn = await screen.findByTestId('sidebar-mark-all-read');
     fireEvent.click(markAllBtn);
 
     await waitFor(() => {

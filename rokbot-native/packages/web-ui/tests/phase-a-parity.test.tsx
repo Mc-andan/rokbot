@@ -489,7 +489,10 @@ describe('Phase A Parity (Domains 2–4)', () => {
 
     expect(screen.getByTestId('reasoning-sparkles-r-1').getAttribute('class')).toContain('animate-pulse');
     await userEvent.click(screen.getByTestId('subagent-open-exchange-sub-1'));
-    expect(screen.getByTestId('agent-exchange-drawer')).toBeInTheDocument();
+    expect(useUiStore.getState().agentExchangeTarget).toMatchObject({
+      agentId: 'bot-a',
+      peerAgentId: 'peer-1',
+    });
   });
 
   it('Domain 4: grokbot:// deep links, Copy table CSV/MD + fullscreen, Mark unread, Fullscreen reader, Read aloud bar, Multi-select Copy/Forward, Emoji search/tabs', async () => {

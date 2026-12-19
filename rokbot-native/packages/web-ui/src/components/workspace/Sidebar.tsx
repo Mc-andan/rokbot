@@ -297,6 +297,7 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
   const [menuAgent, setMenuAgent] = useState<{ agent: AgentSummary; x: number; y: number } | null>(
     null,
   );
+  const [bellMenu, setBellMenu] = useState<{ x: number; y: number } | null>(null);
   const [menuClosing, setMenuClosing] = useState(false);
   const menuCloseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const contextMenuRef = useRef<HTMLDivElement>(null);
@@ -428,6 +429,7 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
       }
       setMenuClosing(false);
       setMoveGroupOpen(false);
+      setBellMenu(null);
       const vw = typeof window !== 'undefined' ? window.innerWidth : 400;
       const vh = typeof window !== 'undefined' ? window.innerHeight : 600;
       setMenuPos({
@@ -521,6 +523,18 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [menuAgent, closeContextMenu]);
+
+  useEffect(() => {
+    if (!bellMenu) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        setBellMenu(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [bellMenu]);
 
   // Clamp context menu within viewport (accounting for expanded Move to Group submenu)
   useLayoutEffect(() => {
@@ -1279,27 +1293,6 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
         </div>
 
         <div className="flex items-center gap-0.5">
-        {unreadBotCount > 0 && (
-          <button
-            type="button"
-            data-testid="sidebar-mark-all-read"
-            onClick={() =>
-              void markAllAgentsRead()
-                .then(() =>
-                  pushToast(bi('已全部标为已读', 'Marked all read', lang), 'success'),
-                )
-                .catch((err) =>
-                  pushToast(err instanceof Error ? err.message : 'Failed', 'danger'),
-                )
-            }
-            aria-label={bi('全部已读', 'Mark all read', lang)}
-            title={bi('全部已读', 'Mark all read', lang)}
-            className="rok-titlebar-no-drag h-7 px-2 rounded-full bg-[var(--rok-blue-accent)]/12 hover:bg-[var(--rok-blue-accent)]/20 text-[var(--rok-blue-accent)] flex items-center gap-1 text-[11px] font-semibold transition cursor-pointer"
-          >
-            <CheckCheck className="w-3.5 h-3.5 shrink-0" />
-            <span className="hidden sm:inline">{bi('全部已读', 'Mark all read', lang)}</span>
-          </button>
-        )}
         <button
           type="button"
           data-testid="sidebar-notifications-btn"
@@ -1315,17 +1308,19 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
           }}
           onContextMenu={(e) => {
             e.preventDefault();
-            setNotificationsOpen(true);
+            e.stopPropagation();
+            closeContextMenu(true);
+            setBellMenu({ x: e.clientX, y: e.clientY });
           }}
           aria-label={
             isGrouped
-              ? bi('会话列表：按状态分组（点击切回 BOT 分组，右键打开通知中心）', 'Chat list: grouped by status (click for Bot groups, right-click for notifications)', lang)
-              : bi('会话列表：默认 BOT 分组（点击按状态分组，右键打开通知中心）', 'Chat list: default Bot groups (click to group by status, right-click for notifications)', lang)
+              ? bi('会话列表：按状态分组（点击切回 BOT 分组，右键全部已读或打开通知中心）', 'Chat list: grouped by status (click for Bot groups, right-click for Mark all read or Notifications)', lang)
+              : bi('会话列表：默认 BOT 分组（点击按状态分组，右键全部已读或打开通知中心）', 'Chat list: default Bot groups (click to group by status, right-click for Mark all read or Notifications)', lang)
           }
           title={
             isGrouped
-              ? bi('按状态分组 · 点击切回 BOT 分组 · 右键/Shift 打开通知中心', 'Grouped by status · Click for Bot groups · Right-click/Shift for Notifications', lang)
-              : bi('默认 BOT 分组 · 点击按状态分组 · 右键/Shift 打开通知中心', 'Default Bot groups · Click to group by status · Right-click/Shift for Notifications', lang)
+              ? bi('按状态分组 · 点击切回 BOT 分组 · 右键全部已读/通知中心', 'Grouped by status · Click for Bot groups · Right-click for Mark all read / Notifications', lang)
+              : bi('默认 BOT 分组 · 点击按状态分组 · 右键全部已读/通知中心', 'Default Bot groups · Click to group by status · Right-click for Mark all read / Notifications', lang)
           }
           className={`rok-titlebar-no-drag w-8 h-8 rounded-full flex items-center justify-center relative transition-colors cursor-pointer ${
             isGrouped
@@ -2232,7 +2227,7 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
               top: menuPos.top,
               '--rok-pop-origin': '0% 0%',
             } as React.CSSProperties}
-            className={`fixed w-48 max-h-[calc(100vh-16px)] overflow-y-auto bg-[var(--rok-bg-card)] border border-[var(--rok-border)] rounded-[14px] shadow-xl py-1.5 text-[14px] ${
+            className={`rok-menu-opaque fixed w-48 max-h-[calc(100vh-16px)] overflow-y-auto rounded-[14px] py-1.5 text-[14px] ${
               menuClosing ? 'rok-pop-spring-exit pointer-events-none' : 'rok-pop-spring'
             }`}
             onClick={(e) => e.stopPropagation()}
@@ -2271,7 +2266,7 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
             {moveGroupOpen && (
               <div
                 data-testid="sidebar-menu-move-group-list"
-                className="mx-2 my-1 py-1 max-h-44 overflow-y-auto rounded-[10px] bg-[var(--rok-bg-surface-2)]/70 border border-[var(--rok-border-subtle)] space-y-0.5 text-[13px]"
+                className="mx-2 my-1 py-1 max-h-44 overflow-y-auto rounded-[10px] bg-[var(--rok-bg-surface-2)] border border-[var(--rok-border-subtle)] space-y-0.5 text-[13px]"
               >
                 {sidebarSections.map((sec) => {
                   const inSec = (sec.agentIds ?? []).includes(menuAgent.agent.id);
@@ -2480,6 +2475,82 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
             >
               <Trash2 className="w-4 h-4" />
               <span>{bi('删除', 'Delete', lang)}</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Bell right-click context menu (Mark all read & Notifications) */}
+      {bellMenu && (
+        <div
+          className="fixed inset-0 z-[65]"
+          onClick={() => setBellMenu(null)}
+          onContextMenu={(e) => {
+            e.preventDefault();
+            setBellMenu(null);
+          }}
+        >
+          <div
+            data-testid="sidebar-bell-context-menu"
+            style={{
+              left: Math.max(
+                8,
+                Math.min(
+                  bellMenu.x,
+                  (typeof window !== 'undefined' ? window.innerWidth : 400) - 200,
+                ),
+              ),
+              top: Math.max(
+                8,
+                Math.min(
+                  bellMenu.y,
+                  (typeof window !== 'undefined' ? window.innerHeight : 600) - 108,
+                ),
+              ),
+              '--rok-pop-origin': '0% 0%',
+            } as React.CSSProperties}
+            className="rok-menu-opaque rok-pop-spring fixed w-48 rounded-[14px] py-1.5 text-[13.5px]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <button
+              type="button"
+              data-testid="sidebar-mark-all-read"
+              onClick={() => {
+                setBellMenu(null);
+                void markAllAgentsRead()
+                  .then(() =>
+                    pushToast(bi('已全部标为已读', 'Marked all read', lang), 'success'),
+                  )
+                  .catch((err) =>
+                    pushToast(err instanceof Error ? err.message : 'Failed', 'danger'),
+                  );
+              }}
+              className="w-full px-3.5 py-2 flex items-center gap-2.5 hover:bg-[var(--rok-bg-surface-2)] text-left cursor-pointer text-[var(--rok-text-primary)]"
+            >
+              <CheckCheck className="w-4 h-4 shrink-0" />
+              <span>{bi('全部已读', 'Mark all read', lang)}</span>
+              {unreadBotCount > 0 && (
+                <span className="ml-auto px-1.5 py-0.5 rounded-full bg-[var(--rok-blue-accent)]/12 text-[var(--rok-blue-accent)] text-[11px] font-semibold tabular-nums">
+                  {unreadBotCount}
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
+              data-testid="sidebar-bell-open-notifications"
+              onClick={() => {
+                setBellMenu(null);
+                setNotificationsOpen(true);
+              }}
+              className="w-full px-3.5 py-2 flex items-center gap-2.5 hover:bg-[var(--rok-bg-surface-2)] text-left cursor-pointer text-[var(--rok-text-primary)]"
+            >
+              <Bell className="w-4 h-4 shrink-0" />
+              <span>{bi('通知中心', 'Notifications', lang)}</span>
+              {unreadNotificationCount > 0 && (
+                <span className="ml-auto px-1.5 py-0.5 rounded-full bg-[var(--rok-blue-accent)]/12 text-[var(--rok-blue-accent)] text-[11px] font-semibold tabular-nums">
+                  {unreadNotificationCount}
+                </span>
+              )}
             </button>
           </div>
         </div>

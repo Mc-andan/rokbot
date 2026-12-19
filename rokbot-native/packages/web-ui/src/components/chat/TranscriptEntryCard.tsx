@@ -72,7 +72,7 @@ import {
   resolveWidgetOptionValue,
 } from './InteractiveFormCard';
 import { MarkdownContent, splitMarkdownTableSegments } from './MarkdownContent';
-import { AgentExchangeDrawer, type AgentExchangeTarget } from './AgentExchangeDrawer';
+import type { AgentExchangeTarget } from './AgentExchangeDrawer';
 import { renderTextWithBotChips } from './InlineBotChip';
 import { MessagePopover, ReactionPills, type MessagePopoverAction } from './MessagePopover';
 import { getReactionPills, pointAnchor, type Rect } from '@/lib/reactions';
@@ -943,7 +943,7 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
     url?: string;
     streamUrl?: string;
   } | null>(null);
-  const [exchangeTarget, setExchangeTarget] = useState<AgentExchangeTarget | null>(null);
+  const openAgentExchange = useUiStore((s) => s.openAgentExchange);
   const [transcriptCache, setTranscriptCache] = useState<Record<string, string>>({});
   const [transcriptModal, setTranscriptModal] = useState<{
     open: boolean;
@@ -1056,7 +1056,7 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
             onClick={() => {
               if (peerList.length === 1) {
                 const p = peerList[0]!;
-                setExchangeTarget({ agentId, peerAgentId: p.id, peerName: p.name });
+                openAgentExchange({ agentId, peerAgentId: p.id, peerName: p.name });
               } else {
                 setCommPeerMenuOpen((o) => !o);
               }
@@ -1088,7 +1088,7 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
           {commPeerMenuOpen && peerList.length > 1 && (
             <div
               data-testid={`agent-comm-peer-menu-${item.id}`}
-              className="rok-pop-spring mt-1.5 z-20 min-w-[180px] rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] shadow-lg p-1"
+              className="rok-menu-opaque rok-pop-spring mt-1.5 z-20 min-w-[180px] rounded-[14px] p-1"
             >
               {peerList.map((p) => (
                 <button
@@ -1096,7 +1096,7 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
                   type="button"
                   onClick={() => {
                     setCommPeerMenuOpen(false);
-                    setExchangeTarget({ agentId, peerAgentId: p.id, peerName: p.name });
+                    openAgentExchange({ agentId, peerAgentId: p.id, peerName: p.name });
                   }}
                   className="w-full px-2.5 py-1.5 rounded-[10px] flex items-center gap-2 text-left text-[13px] hover:bg-[var(--rok-bg-surface-2)] cursor-pointer"
                 >
@@ -1116,7 +1116,6 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
             </div>
           )}
         </div>
-        <AgentExchangeDrawer target={exchangeTarget} onClose={() => setExchangeTarget(null)} />
       </>
     );
   }
@@ -1274,7 +1273,7 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
               <button
                 type="button"
                 data-testid={`subagent-open-exchange-${entry.id}`}
-                onClick={() => setExchangeTarget(peerTarget)}
+                onClick={() => openAgentExchange(peerTarget)}
                 className="flex items-center gap-2 min-w-0 text-left hover:opacity-80 cursor-pointer transition"
               >
                 <Bot className="w-3.5 h-3.5 text-[var(--rok-blue-accent)] shrink-0" />
@@ -1319,10 +1318,6 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
             )}
           </div>
         </div>
-        <AgentExchangeDrawer
-          target={exchangeTarget}
-          onClose={() => setExchangeTarget(null)}
-        />
       </>
     );
   }
@@ -2351,7 +2346,7 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
             data-testid={`interbot-pill-${interBotAttr.direction}-${entry.id}`}
             onClick={(e) => {
               e.stopPropagation();
-              setExchangeTarget({
+              openAgentExchange({
                 agentId,
                 peerAgentId: interBotPeerId,
                 peerName: interBotPeerName,
@@ -2805,12 +2800,6 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
         )}
       </div>
       </div>
-
-      {/* Inter-Bot Exchange Drawer */}
-      <AgentExchangeDrawer
-        target={exchangeTarget}
-        onClose={() => setExchangeTarget(null)}
-      />
 
       {/* Anchored action popover */}
       {contextMenu && (

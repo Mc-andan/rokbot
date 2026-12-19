@@ -1,6 +1,7 @@
 import React, { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertOctagon,
+  ArrowLeftRight,
   Bell,
   ChevronLeft,
   ChevronRight,
@@ -42,6 +43,7 @@ import { getDesktopBridge, isWindowsDesktopOverlay } from '@/transport/desktop-b
 import { RokBotLivingAvatar } from '@/components/common/LivingAvatar';
 import { Modal } from '@/components/common/Modal';
 import { PluginSlotRenderer } from '@/components/plugins/PluginSlotRenderer';
+import { AgentExchangeDrawer } from './AgentExchangeDrawer';
 import { ChatFindBar } from './ChatFindBar';
 import { Composer } from './Composer';
 import { downloadImagesAsZip } from './LightboxModal';
@@ -97,6 +99,8 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
   const setVoiceCallMeta = useUiStore((s) => s.setVoiceCallMeta);
   const hostedInWorkspace = useContext(VoiceCallHostContext);
   const openComputerModal = useUiStore((s) => s.openComputerModal);
+  const agentExchangeTarget = useUiStore((s) => s.agentExchangeTarget);
+  const closeAgentExchange = useUiStore((s) => s.closeAgentExchange);
   const cuaStatus = useUiStore((s) => s.cuaStatus);
   const setCuaStatus = useUiStore((s) => s.setCuaStatus);
   const pushToast = useUiStore((s) => s.pushToast);
@@ -133,6 +137,21 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
   const agent = useMemo(
     () => agents.find((a) => a.id === selectedAgentId) ?? null,
     [agents, selectedAgentId],
+  );
+  const activeExchange =
+    agentExchangeTarget && agent && agentExchangeTarget.agentId === agent.id
+      ? agentExchangeTarget
+      : null;
+  const exchangePeerAgent = useMemo(
+    () =>
+      activeExchange
+        ? agents.find(
+            (a) =>
+              a.id === activeExchange.peerAgentId ||
+              a.name === activeExchange.peerName,
+          ) ?? null
+        : null,
+    [agents, activeExchange],
   );
 
   useEffect(() => {
@@ -195,7 +214,8 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
     setFindHits([]);
     setFindIndex(0);
     setFindError(null);
-  }, [selectedAgentId, openChat]);
+    closeAgentExchange();
+  }, [selectedAgentId, openChat, closeAgentExchange]);
 
   const openFindBar = useCallback(() => {
     setFindOpen(true);
@@ -588,7 +608,7 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
         </div>
       ) : (
         <header
-          className={`group/header absolute top-0 inset-x-0 h-[52px] pl-3.5 grid grid-cols-[1fr_auto_1fr] items-center gap-2 pointer-events-none z-20 ${
+          className={`group/header absolute top-0 inset-x-0 h-[52px] pl-3.5 grid grid-cols-[1fr_auto_1fr] items-center gap-2 pointer-events-none z-[28] ${
             !isCompact && getDesktopBridge() ? 'rok-titlebar-drag' : ''
           } ${isWindowsDesktopOverlay() && !rightPanelOpen ? 'pr-[140px]' : 'pr-3.5'}`}
         >
@@ -614,6 +634,71 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
                 : 'opacity-100 scale-100 pointer-events-auto'
             }`}
           >
+            {activeExchange ? (
+              <div
+                data-testid="chat-header-exchange-pill"
+                className="h-9 px-1.5 rounded-full rok-menu-opaque flex items-center gap-0.5 shadow-[0_4px_20px_rgba(28,28,28,0.06)] max-w-full"
+              >
+                <button
+                  type="button"
+                  onClick={() =>
+                    window.dispatchEvent(new CustomEvent('rokbot:exchange-sheet-close'))
+                  }
+                  title={bi('返回当前对话', 'Return to chat', lang)}
+                  className="h-7 pl-1 pr-2 rounded-full hover:bg-[var(--rok-bg-surface-2)] flex items-center gap-1.5 text-[13.5px] font-semibold text-[var(--rok-text-primary)] cursor-pointer transition-colors min-w-0"
+                >
+                  <RokBotLivingAvatar
+                    id={agent.id}
+                    name={agent.name}
+                    avatarStyle={(agent as { avatarStyle?: string }).avatarStyle}
+                    avatarShape={(agent as { avatarShape?: string }).avatarShape}
+                    avatarColor={(agent as { avatarColor?: string }).avatarColor}
+                    avatarUrl={agent.avatarUrl}
+                    avatarDataUrl={agent.avatarDataUrl}
+                    size={22}
+                  />
+                  <span className="truncate max-w-[130px]">{agent.name}</span>
+                </button>
+                <ArrowLeftRight
+                  className="w-3.5 h-3.5 text-[var(--rok-text-muted)] shrink-0 mx-0.5"
+                  aria-hidden="true"
+                />
+                <button
+                  type="button"
+                  data-testid="agent-exchange-open-chat"
+                  onClick={() => {
+                    selectAgent(exchangePeerAgent?.id ?? activeExchange.peerAgentId);
+                    closeAgentExchange();
+                  }}
+                  title={bi(
+                    `打开与 ${exchangePeerAgent?.name ?? activeExchange.peerName} 的对话`,
+                    `Open chat with ${exchangePeerAgent?.name ?? activeExchange.peerName}`,
+                    lang,
+                  )}
+                  className="h-7 pl-1 pr-2 rounded-full hover:bg-[var(--rok-bg-surface-2)] flex items-center gap-1.5 text-[13.5px] font-semibold text-[var(--rok-text-primary)] cursor-pointer transition-colors min-w-0"
+                >
+                  <RokBotLivingAvatar
+                    id={exchangePeerAgent?.id ?? activeExchange.peerAgentId}
+                    name={exchangePeerAgent?.name ?? activeExchange.peerName}
+                    avatarStyle={
+                      (exchangePeerAgent as { avatarStyle?: string } | null)?.avatarStyle
+                    }
+                    avatarShape={
+                      (exchangePeerAgent as { avatarShape?: string } | null)?.avatarShape
+                    }
+                    avatarColor={
+                      (exchangePeerAgent as { avatarColor?: string } | null)?.avatarColor
+                    }
+                    avatarUrl={exchangePeerAgent?.avatarUrl ?? activeExchange.peerAvatar}
+                    avatarDataUrl={exchangePeerAgent?.avatarDataUrl}
+                    size={22}
+                  />
+                  <span className="truncate max-w-[130px]">
+                    {exchangePeerAgent?.name ?? activeExchange.peerName}
+                  </span>
+                </button>
+              </div>
+            ) : (
             <button
               type="button"
               data-testid="chat-agent-pill"
@@ -650,6 +735,7 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
               )}
               <ChevronRight className="w-3.5 h-3.5 text-[var(--rok-text-muted)] shrink-0 max-w-0 opacity-0 group-hover/pill:max-w-[14px] group-hover/pill:opacity-100 transition-all duration-150 overflow-hidden" />
             </button>
+            )}
 
             {/* Floating Task Progress Capsule: strictly gated to real background/scheduled tasks (activeBackgroundTasks > 0) */}
             {activeBackgroundTasks > 0 && (
@@ -1230,6 +1316,15 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
         toolResult={drawerTool?.result}
         onClose={() => setDrawerTool(null)}
       />
+
+      {/* Embedded 1:1 upstream inter-bot exchange sheet */}
+      {activeExchange && (
+        <AgentExchangeDrawer
+          target={activeExchange}
+          onClose={closeAgentExchange}
+          embedded
+        />
+      )}
 
       {/* Delete selected confirmation */}
       {confirmDeleteOpen && (

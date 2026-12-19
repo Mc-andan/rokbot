@@ -98,6 +98,13 @@ export interface VoiceCallFeedbackState {
   durationSec: number;
 }
 
+export interface AgentExchangeTarget {
+  agentId: string;
+  peerAgentId: string;
+  peerName: string;
+  peerAvatar?: string;
+}
+
 export interface ComputerModalState {
   agentId: string;
   initialInteractive?: boolean;
@@ -154,6 +161,7 @@ interface UiState {
   botColorInChatEnabled: boolean;
   lightbox: LightboxState | null;
   computerModal: ComputerModalState | null;
+  agentExchangeTarget: AgentExchangeTarget | null;
   foreverBoxRevisionByAgent: Record<string, number>;
   toolDrawerEntry: TolerantTranscriptEntry | null;
   toasts: ToastItem[];
@@ -213,6 +221,8 @@ interface UiState {
     opts?: { initialInteractive?: boolean; windowIndex?: number },
   ) => void;
   closeComputerModal: () => void;
+  openAgentExchange: (target: AgentExchangeTarget) => void;
+  closeAgentExchange: () => void;
   bumpForeverBoxRevision: (agentId: string) => void;
   setToolDrawerEntry: (entry: TolerantTranscriptEntry | null) => void;
   pushToast: (message: string, tone?: ToastItem['tone']) => void;
@@ -279,6 +289,7 @@ export const useUiStore = create<UiState>((set) => ({
   botColorInChatEnabled: readStoredBotColorInChat(),
   lightbox: null,
   computerModal: null,
+  agentExchangeTarget: null,
   foreverBoxRevisionByAgent: {},
   toolDrawerEntry: null,
   toasts: [],
@@ -388,6 +399,8 @@ export const useUiStore = create<UiState>((set) => ({
       },
     }),
   closeComputerModal: () => set({ computerModal: null }),
+  openAgentExchange: (agentExchangeTarget) => set({ agentExchangeTarget }),
+  closeAgentExchange: () => set({ agentExchangeTarget: null }),
   bumpForeverBoxRevision: (agentId) =>
     set((s) => ({
       foreverBoxRevisionByAgent: {

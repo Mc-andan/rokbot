@@ -566,6 +566,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
       }
 
       // Navigation signals per API_CONTRACT §2.3
+      useRosterStore.getState().setAgentManualUnread?.(agentId, false);
       void api.markAgentRead(agentId).catch(() => undefined);
       void api.markAgentViewed(agentId).catch(() => undefined);
       if (agent) {
@@ -573,7 +574,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
           ...agent,
           hasUnread: false,
           unreadCount: 0,
-          lastViewedAt: Date.now(),
+          lastViewedAt: Math.max(Date.now(), agent.lastViewedAt ?? 0, agent.lastMessageAt ?? 0),
         });
       }
     } catch {
@@ -923,6 +924,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
         [agentId]: entryId,
       },
     }));
+    useRosterStore.getState().setAgentManualUnread?.(agentId, true);
     const agent = useRosterStore.getState().agents.find((a) => a.id === agentId);
     if (agent) {
       useRosterStore.getState().upsertAgent({

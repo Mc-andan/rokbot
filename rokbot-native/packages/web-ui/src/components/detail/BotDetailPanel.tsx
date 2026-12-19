@@ -9,6 +9,7 @@ import {
   Clock,
   Copy,
   Cpu,
+  ExternalLink,
   FolderOpen,
   LineChart,
   Loader2,
@@ -33,6 +34,24 @@ import type {
   WorkflowSummary,
 } from '@rokbot/protocol';
 import { CANONICAL_SWATCH_LIST, PICKER_AVATAR_SHAPES, resolveAvatarShape } from '@/lib/avatar-shapes';
+import {
+  USAGE_COMPOSITION_COLORS,
+  contextHealthColor,
+  formatClockTime,
+  formatCompactCount,
+  formatDeltaPct,
+  formatKindLabel,
+  formatLatencyMs,
+  resolveContextCategoryStyle,
+  usageSeriesColor,
+} from '@/lib/usage-palette';
+import {
+  ContextWindowVisualizer,
+  TokenCompositionBar,
+  UsageStackedTrendChart,
+  type UsageBucketLike,
+  type UsageTrendMode,
+} from '@/components/usage/UsageCharts';
 import { bi } from '@/lib/i18n';
 import { useRosterStore } from '@/stores/roster-store';
 import { useSessionStore } from '@/stores/session-store';
@@ -208,12 +227,15 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
   const setMobileView = useUiStore((s) => s.setMobileView);
   const setVoiceCallAgentId = useUiStore((s) => s.setVoiceCallAgentId);
   const setNewGroupOpen = useUiStore((s) => s.setNewGroupOpen);
+  const openFullUsage = useUiStore((s) => s.openFullUsage);
   const pushToast = useUiStore((s) => s.pushToast);
 
   const agent = agents.find((a) => a.id === selectedAgentId) ?? null;
 
   const [localSubView, setLocalSubView] = useState<'model' | 'usage' | 'context' | null>(null);
-  const [usageRange, setUsageRange] = useState<'today' | '7d' | '30d'>('7d');
+  const [usageRange, setUsageRange] = useState<'today' | '7d' | '30d' | 'all'>('today');
+  const [usageTrendMode, setUsageTrendMode] = useState<UsageTrendMode>('type');
+  const [contextChartMode, setContextChartMode] = useState<'treemap' | 'grid'>('treemap');
   const [editOpen, setEditOpen] = useState(false);
   const [editName, setEditName] = useState('');
   const [editTitle, setEditTitle] = useState('');
@@ -713,8 +735,12 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
   const usageSummaryText = usageLoading
     ? bi('加载中…', 'Loading…', lang)
     : usageTotalTokens > 0
-      ? `${usageTotalTokens.toLocaleString()} tokens`
-      : bi('暂无用量', 'No usage yet', lang);
+      ? usageRange === 'today'
+        ? bi(`今日 ${formatCompactCount(usageTotalTokens, lang)} Token · ${usageTotalRequests} 次`, `Today ${formatCompactCount(usageTotalTokens, lang)} tok · ${usageTotalRequests} reqs`, lang)
+        : `${usageTotalTokens.toLocaleString()} tokens`
+      : usageRange === 'today'
+        ? bi('今日暂无用量', 'No usage today', lang)
+        : bi('暂无用量', 'No usage yet', lang);
 
   const ctxUsed = contextDetail?.usedTokens ?? 0;
   const ctxTotal = Math.max(1, contextDetail?.contextWindowTokens ?? 128000);
@@ -1054,17 +1080,30 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
                       <ChevronRight className="w-4 h-4 text-[var(--rok-text-muted)]" />
                     </span>
                   </div>
-                  <div className="h-1.5 rounded-full bg-[var(--rok-bg-surface-2)] overflow-hidden">
-                    <div
-                      className={`h-full rounded-full transition-all ${
-                        ctxPct > 85
-                          ? 'bg-[var(--rok-danger)]'
-                          : ctxPct > 65
-                            ? 'bg-[var(--rok-warning)]'
-                            : 'bg-[var(--rok-accent)]'
-                      }`}
-                      style={{ width: `${ctxPct}%` }}
-                    />
+                  <div className="h-2 rounded-full bg-[var(--rok-bg-surface-2)] overflow-hidden flex gap-[1px]">
+                    {contextDetail?.breakdown && Object.values(contextDetail.breakdown).some((v) => Number(v) > 0) ? (
+                      Object.entries(contextDetail.breakdown)
+                        .filter(([, v]) => Number(v) > 0)
+                        .sort((a, b) => Number(b[1]) - Number(a[1]))
+                        .map(([k, v], idx) => (
+                          <div
+                            key={k}
+                            className="h-full transition-all"
+                            style={{
+                              width: `${Math.max(1.5, (Number(v) / Math.max(1, ctxTotal, ctxUsed)) * 100)}%`,
+                              backgroundColor: resolveContextCategoryStyle(k, idx).solid,
+                            }}
+                          />
+                        ))
+                    ) : (
+                      <div
+                        className="h-full rounded-full transition-all"
+                        style={{
+                          width: `${ctxPct}%`,
+                          backgroundColor: contextHealthColor(ctxPct),
+                        }}
+                      />
+                    )}
                   </div>
                   {contextDetail?.compaction?.entryCount !== undefined && (
                     <div className="text-[11px] text-[var(--rok-text-muted)]">
@@ -1272,68 +1311,166 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
           </div>
         )}
 
-        {/* Drill-down: Per-Bot Detailed Usage */}
+        {/* Drill-down: Per-Bot Detailed Usage (default Today, colorful charts, one-click full report) */}
         {!isSubTabActive && localSubView === 'usage' && (() => {
-          const buckets = (usageReport as { buckets?: Array<{ label?: string; date?: string; total?: number }> } | null)?.buckets ?? [];
-          const maxBucket = Math.max(1, ...buckets.map((b) => Number(b.total ?? 0)));
-          const uncachedInput = Math.max(0, usageInputTokens - usageCachedTokens);
-          const nonReasoningOutput = Math.max(0, usageOutputTokens - Math.min(usageReasoningTokens, usageOutputTokens));
-          const compTotal = Math.max(1, uncachedInput + usageCachedTokens + nonReasoningOutput + usageReasoningTokens);
-          const recentItems = ((usageReport as { items?: Array<Record<string, unknown>> } | null)?.items ?? []).slice(0, 6);
+          const totalsObj = (usageReport?.totals ?? {}) as {
+            total?: number;
+            input?: number;
+            output?: number;
+            cached?: number;
+            cacheWrite?: number;
+            reasoning?: number;
+            requests?: number;
+            failed?: number;
+            cacheHitRate?: number | null;
+            avgDurationMs?: number | null;
+            avgTtftMs?: number | null;
+          };
+          const changes = (usageReport as {
+            changes?: {
+              totalTokens?: number | null;
+              requests?: number | null;
+            } | null;
+          } | null)?.changes;
+          const buckets = ((usageReport as { buckets?: UsageBucketLike[] } | null)?.buckets ?? []);
+          const reportUnit = (usageReport as { range?: { unit?: string } } | null)?.range?.unit ?? (usageRange === 'today' ? 'hour' : 'day');
+          const reportSeries = ((usageReport as { series?: string[] } | null)?.series ?? []);
+          const recentItems = ((usageReport as { items?: Array<Record<string, unknown>> } | null)?.items ?? []).slice(0, 10);
           const models = usageReport?.dimensions?.model ?? [];
+          const kinds = usageReport?.dimensions?.kind ?? [];
           const maxModelTotal = Math.max(1, ...models.map((m) => m.total));
+          const maxKindTotal = Math.max(1, ...kinds.map((k) => k.total));
+          const deltaTotal = formatDeltaPct(changes?.totalTokens);
+          const deltaReqs = formatDeltaPct(changes?.requests);
+          const cacheHitPct =
+            totalsObj.cacheHitRate != null
+              ? `${Math.round(totalsObj.cacheHitRate * 100)}%`
+              : usageInputTokens > 0
+                ? `${Math.round((usageCachedTokens / usageInputTokens) * 100)}%`
+                : '—';
 
           return (
-            <div data-testid="detail-usage-subview" className="space-y-3.5">
-              {/* Period selector */}
+            <div data-testid="detail-usage-subview" className="space-y-3">
+              {/* Top action bar: Bot label + one-click open full usage */}
               <div className="flex items-center justify-between gap-2">
                 <span className="text-[12px] font-medium text-[var(--rok-text-muted)] truncate">
                   {agent.name}
                 </span>
-                <div className="inline-flex p-1 rounded-[12px] bg-[var(--rok-bg-surface-2)] gap-0.5 shrink-0">
-                  {(['today', '7d', '30d'] as const).map((r) => (
-                    <button
-                      key={r}
-                      type="button"
-                      data-testid={`detail-usage-range-${r}`}
-                      onClick={() => setUsageRange(r)}
-                      className={`h-6 px-2.5 rounded-[8px] text-[11px] font-semibold cursor-pointer transition ${
-                        usageRange === r
-                          ? 'bg-[var(--rok-bg-card)] text-[var(--rok-text-primary)] shadow-xs'
-                          : 'text-[var(--rok-text-muted)] hover:text-[var(--rok-text-primary)]'
-                      }`}
-                    >
-                      {r === 'today' ? bi('今天', 'Today', lang) : r === '7d' ? bi('7 天', '7d', lang) : bi('30 天', '30d', lang)}
-                    </button>
-                  ))}
-                </div>
+                <button
+                  type="button"
+                  data-testid="detail-usage-open-full-btn"
+                  onClick={() => openFullUsage(null)}
+                  className="h-7 px-2.5 rounded-full bg-[var(--rok-bg-card)] border border-[var(--rok-border)] hover:bg-[var(--rok-bg-surface-2)] text-[11px] font-semibold text-[var(--rok-text-primary)] inline-flex items-center gap-1 shrink-0 cursor-pointer transition"
+                >
+                  <span>{bi('完整用量统计', 'Full Usage', lang)}</span>
+                  <ExternalLink className="w-3 h-3" />
+                </button>
               </div>
 
-              {/* 2x2 KPI Summary */}
+              {/* Period selector (default Today) */}
+              <div className="flex p-1 rounded-[12px] bg-[var(--rok-bg-surface-2)] gap-0.5 w-full">
+                {(['today', '7d', '30d', 'all'] as const).map((r) => (
+                  <button
+                    key={r}
+                    type="button"
+                    data-testid={`detail-usage-range-${r}`}
+                    onClick={() => setUsageRange(r)}
+                    className={`flex-1 h-6 px-2 rounded-[8px] text-[11px] font-semibold cursor-pointer transition whitespace-nowrap ${
+                      usageRange === r
+                        ? 'bg-[var(--rok-bg-card)] text-[var(--rok-text-primary)] shadow-xs'
+                        : 'text-[var(--rok-text-muted)] hover:text-[var(--rok-text-primary)]'
+                    }`}
+                  >
+                    {r === 'today'
+                      ? bi('今天', 'Today', lang)
+                      : r === '7d'
+                        ? bi('7 天', '7d', lang)
+                        : r === '30d'
+                          ? bi('30 天', '30d', lang)
+                          : bi('全部', 'All', lang)}
+                  </button>
+                ))}
+              </div>
+
+              {/* 2x3 Rich KPI Summary */}
               <div className="grid grid-cols-2 gap-2">
                 <div className="p-3 rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)]">
-                  <div className="text-[11px] text-[var(--rok-text-muted)]">{bi('总 Token', 'Total Tokens', lang)}</div>
-                  <div className="text-[17px] font-bold font-mono tabular-nums mt-0.5">
+                  <div className="flex items-center justify-between gap-1 text-[11px] text-[var(--rok-text-muted)]">
+                    <span>{bi('总 Token', 'Total Tokens', lang)}</span>
+                    {deltaTotal && (
+                      <span className="px-1.5 py-0.5 rounded-full text-[9.5px] font-semibold bg-[#2A78D6]/12 text-[#2A78D6]">
+                        {deltaTotal}
+                      </span>
+                    )}
+                  </div>
+                  <div className="text-[17px] font-bold font-mono tabular-nums mt-0.5" title={usageTotalTokens.toLocaleString()}>
                     {usageTotalTokens.toLocaleString()}
                   </div>
                 </div>
+
                 <div className="p-3 rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)]">
-                  <div className="text-[11px] text-[var(--rok-text-muted)]">{bi('请求次数', 'Requests', lang)}</div>
+                  <div className="flex items-center justify-between gap-1 text-[11px] text-[var(--rok-text-muted)]">
+                    <span>{bi('请求次数', 'Requests', lang)}</span>
+                    {deltaReqs && (
+                      <span className="px-1.5 py-0.5 rounded-full text-[9.5px] font-semibold bg-[#1BAF7A]/12 text-[#1BAF7A]">
+                        {deltaReqs}
+                      </span>
+                    )}
+                  </div>
                   <div className="text-[17px] font-bold font-mono tabular-nums mt-0.5">
                     {usageTotalRequests.toLocaleString()}
                   </div>
+                  {(totalsObj.failed ?? 0) > 0 && (
+                    <div className="text-[10.5px] text-[#E5484D] mt-0.5">
+                      {bi(`失败 ${totalsObj.failed} 次`, `${totalsObj.failed} failed`, lang)}
+                    </div>
+                  )}
                 </div>
+
                 <div className="p-3 rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)]">
-                  <div className="text-[11px] text-[var(--rok-text-muted)]">{bi('输入 Token', 'Input', lang)}</div>
+                  <div className="text-[11px] text-[var(--rok-text-muted)]">{bi('缓存命中率', 'Cache Hit Rate', lang)}</div>
+                  <div className="text-[16px] font-bold font-mono tabular-nums mt-0.5 text-[#1BAF7A]">
+                    {cacheHitPct}
+                  </div>
+                  <div className="text-[10.5px] text-[var(--rok-text-muted)] tabular-nums mt-0.5">
+                    {bi(`命中 ${formatCompactCount(usageCachedTokens, lang)}`, `Read ${formatCompactCount(usageCachedTokens, lang)}`, lang)}
+                  </div>
+                </div>
+
+                <div className="p-3 rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)]">
+                  <div className="text-[11px] text-[var(--rok-text-muted)]">{bi('平均耗时', 'Avg. Latency', lang)}</div>
+                  <div className="text-[16px] font-bold font-mono tabular-nums mt-0.5">
+                    {formatLatencyMs(totalsObj.avgDurationMs)}
+                  </div>
+                  <div className="text-[10.5px] text-[var(--rok-text-muted)] tabular-nums mt-0.5">
+                    {totalsObj.avgTtftMs != null
+                      ? `${bi('首字', 'TTFT', lang)} ${formatLatencyMs(totalsObj.avgTtftMs)}`
+                      : bi('端到端平均', 'End-to-end avg', lang)}
+                  </div>
+                </div>
+
+                <div className="p-3 rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)]">
+                  <div className="flex items-center gap-1.5 text-[11px] text-[var(--rok-text-muted)]">
+                    <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: USAGE_COMPOSITION_COLORS.uncachedInput }} />
+                    <span>{bi('输入 Token', 'Input', lang)}</span>
+                  </div>
                   <div className="text-[15px] font-bold font-mono tabular-nums mt-0.5">
                     {usageInputTokens.toLocaleString()}
                   </div>
                   <div className="text-[10.5px] text-[var(--rok-text-muted)] tabular-nums mt-0.5">
-                    {bi(`缓存读取 ${usageCachedTokens.toLocaleString()}`, `Cached ${usageCachedTokens.toLocaleString()}`, lang)}
+                    {bi(
+                      `未命中 ${Math.max(0, usageInputTokens - usageCachedTokens).toLocaleString()}`,
+                      `Uncached ${Math.max(0, usageInputTokens - usageCachedTokens).toLocaleString()}`,
+                      lang,
+                    )}
                   </div>
                 </div>
+
                 <div className="p-3 rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)]">
-                  <div className="text-[11px] text-[var(--rok-text-muted)]">{bi('输出 Token', 'Output', lang)}</div>
+                  <div className="flex items-center gap-1.5 text-[11px] text-[var(--rok-text-muted)]">
+                    <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: USAGE_COMPOSITION_COLORS.output }} />
+                    <span>{bi('输出 Token', 'Output', lang)}</span>
+                  </div>
                   <div className="text-[15px] font-bold font-mono tabular-nums mt-0.5">
                     {usageOutputTokens.toLocaleString()}
                   </div>
@@ -1343,138 +1480,189 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
                 </div>
               </div>
 
-              {/* Token composition bar */}
-              {usageTotalTokens > 0 && (
-                <div className="p-3.5 rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] space-y-2">
-                  <div className="text-[12px] font-medium text-[var(--rok-text-muted)]">
-                    {bi('Token 构成', 'Token Composition', lang)}
+              {/* Colorful 4-segment Token composition bar */}
+              <TokenCompositionBar
+                input={usageInputTokens}
+                output={usageOutputTokens}
+                cached={usageCachedTokens}
+                reasoning={usageReasoningTokens}
+                cacheWrite={totalsObj.cacheWrite ?? 0}
+                lang={lang}
+                compact
+              />
+
+              {/* Colorful interactive stacked Trend chart */}
+              <UsageStackedTrendChart
+                buckets={buckets}
+                unit={reportUnit}
+                series={reportSeries.length > 0 ? reportSeries : models.map((m) => m.label || m.key)}
+                mode={usageTrendMode}
+                onModeChange={setUsageTrendMode}
+                lang={lang}
+                compact
+                chartTestId="detail-usage-chart"
+                tooltipTestId="detail-usage-tooltip"
+                barTestIdPrefix="detail-usage-bar-"
+              />
+
+              {/* Colorful Model breakdown for THIS Bot */}
+              {models.length > 0 && (
+                <div className="p-3.5 rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] space-y-2.5">
+                  <div className="text-[12px] font-semibold text-[var(--rok-text-secondary)]">
+                    {bi('模型分布', 'By Model', lang)}
                   </div>
-                  <div className="h-2 rounded-full overflow-hidden flex bg-[var(--rok-bg-surface-2)]">
-                    <div className="h-full bg-[#18181B] dark:bg-[#F5F5F7]" style={{ width: `${(uncachedInput / compTotal) * 100}%` }} />
-                    <div className="h-full bg-[#71717A]" style={{ width: `${(usageCachedTokens / compTotal) * 100}%` }} />
-                    <div className="h-full bg-[#A1A1AA]" style={{ width: `${(nonReasoningOutput / compTotal) * 100}%` }} />
-                    <div className="h-full bg-[#D4D4D8] dark:bg-[#52525B]" style={{ width: `${(usageReasoningTokens / compTotal) * 100}%` }} />
-                  </div>
-                  <div className="flex flex-wrap gap-x-3 gap-y-1 text-[10.5px] text-[var(--rok-text-muted)]">
-                    <span className="inline-flex items-center gap-1"><span className="w-2 h-2 rounded-full bg-[#18181B] dark:bg-[#F5F5F7]" />{bi('输入', 'In', lang)}</span>
-                    <span className="inline-flex items-center gap-1"><span className="w-2 h-2 rounded-full bg-[#71717A]" />{bi('缓存', 'Cache', lang)}</span>
-                    <span className="inline-flex items-center gap-1"><span className="w-2 h-2 rounded-full bg-[#A1A1AA]" />{bi('输出', 'Out', lang)}</span>
-                    <span className="inline-flex items-center gap-1"><span className="w-2 h-2 rounded-full bg-[#D4D4D8] dark:bg-[#52525B]" />{bi('推理', 'Reason', lang)}</span>
-                  </div>
+                  {models.map((row, idx) => {
+                    const color = usageSeriesColor(idx + 1);
+                    const share = usageTotalTokens > 0 ? Math.round((row.total / usageTotalTokens) * 100) : 0;
+                    return (
+                      <div key={row.key} className="space-y-1">
+                        <div className="flex items-center justify-between text-[12px] gap-2">
+                          <span className="inline-flex items-center gap-1.5 min-w-0">
+                            <span className="w-2.5 h-2.5 rounded-[3px] shrink-0" style={{ backgroundColor: color }} />
+                            <span className="font-mono truncate text-[var(--rok-text-primary)]">{row.label || row.key}</span>
+                          </span>
+                          <span className="font-mono tabular-nums text-[var(--rok-text-secondary)] shrink-0">
+                            {formatCompactCount(row.total, lang)} · {share}%
+                          </span>
+                        </div>
+                        <div className="h-1.5 rounded-full bg-[var(--rok-bg-surface-2)] overflow-hidden">
+                          <div
+                            className="h-full rounded-full"
+                            style={{
+                              width: `${Math.max(4, Math.round((row.total / maxModelTotal) * 100))}%`,
+                              backgroundColor: color,
+                            }}
+                          />
+                        </div>
+                        <div className="flex items-center justify-between text-[10.5px] font-mono text-[var(--rok-text-muted)]">
+                          <span>{row.requests} {bi('次请求', 'reqs', lang)}</span>
+                          <span>
+                            {formatCompactCount(row.input ?? 0, lang)}↑ · {formatCompactCount(row.output ?? 0, lang)}↓
+                          </span>
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
               )}
 
-              {/* Trend mini bar chart */}
-              {buckets.length > 0 && (
+              {/* Request kind breakdown */}
+              {kinds.length > 0 && (
                 <div className="p-3.5 rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] space-y-2">
-                  <div className="text-[12px] font-medium text-[var(--rok-text-muted)]">
-                    {bi('趋势', 'Trend', lang)}
+                  <div className="text-[12px] font-semibold text-[var(--rok-text-secondary)]">
+                    {bi('调用场景', 'By Kind', lang)}
                   </div>
-                  <div className="h-16 flex items-end gap-1">
-                    {buckets.slice(-14).map((b, i) => {
-                      const v = Number(b.total ?? 0);
-                      const hPct = v > 0 ? Math.max(8, Math.round((v / maxBucket) * 100)) : 2;
+                  {kinds.map((row, idx) => {
+                    const color = usageSeriesColor(idx + 3);
+                    return (
+                      <div key={row.key} className="space-y-1">
+                        <div className="flex items-center justify-between text-[12px] gap-2">
+                          <span className="inline-flex items-center gap-1.5">
+                            <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: color }} />
+                            <span className="text-[var(--rok-text-primary)]">{formatKindLabel(row.key, lang)}</span>
+                          </span>
+                          <span className="font-mono tabular-nums text-[var(--rok-text-muted)] shrink-0">
+                            {formatCompactCount(row.total, lang)} · {row.requests}
+                          </span>
+                        </div>
+                        <div className="h-1.5 rounded-full bg-[var(--rok-bg-surface-2)] overflow-hidden">
+                          <div
+                            className="h-full rounded-full"
+                            style={{
+                              width: `${Math.max(4, Math.round((row.total / maxKindTotal) * 100))}%`,
+                              backgroundColor: color,
+                            }}
+                          />
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {/* Rich Recent calls */}
+              {recentItems.length > 0 && (
+                <div className="p-3.5 rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] space-y-2">
+                  <div className="text-[12px] font-semibold text-[var(--rok-text-secondary)]">
+                    {bi('最近调用', 'Recent Calls', lang)}
+                  </div>
+                  <div className="divide-y divide-[var(--rok-border-subtle)]">
+                    {recentItems.map((it, idx) => {
+                      const failed = String(it.status ?? '').toLowerCase() === 'error' || String(it.status ?? '').toLowerCase() === 'failed';
                       return (
-                        <div
-                          key={`${b.date ?? b.label ?? i}`}
-                          title={`${b.label ?? b.date ?? ''}: ${v.toLocaleString()}`}
-                          className={`flex-1 rounded-t-[3px] transition-all ${
-                            v > 0 ? 'bg-[var(--rok-accent)]' : 'bg-[var(--rok-bg-surface-2)]'
-                          }`}
-                          style={{ height: `${hPct}%` }}
-                        />
+                        <div key={String(it.id ?? idx)} className="py-1.5 first:pt-0 last:pb-0 space-y-0.5 text-[11px]">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="inline-flex items-center gap-1.5 min-w-0">
+                              <span
+                                className="w-2 h-2 rounded-full shrink-0"
+                                style={{ backgroundColor: failed ? USAGE_COMPOSITION_COLORS.failed : USAGE_COMPOSITION_COLORS.cacheRead }}
+                              />
+                              <span className="font-mono truncate text-[var(--rok-text-primary)]">{String(it.model ?? '—')}</span>
+                              <span className="px-1.5 py-0.2 rounded-full bg-[var(--rok-bg-surface-2)] text-[9.5px] text-[var(--rok-text-secondary)] shrink-0">
+                                {formatKindLabel(String(it.kind ?? 'chat'), lang)}
+                              </span>
+                            </span>
+                            <span className="font-mono tabular-nums text-[var(--rok-text-muted)] shrink-0">
+                              {formatClockTime((it.at as string | undefined) ?? (it.createdAtMs as number | undefined))}
+                            </span>
+                          </div>
+                          <div className="flex items-center justify-between gap-2 font-mono tabular-nums text-[10.5px] text-[var(--rok-text-muted)] pl-3.5">
+                            <span>{formatLatencyMs(typeof it.durationMs === 'number' ? it.durationMs : null)}</span>
+                            <span>
+                              <span className="text-[#2A78D6]">{Number(it.input ?? 0).toLocaleString()}↑</span>
+                              {Number(it.cached ?? 0) > 0 && (
+                                <span className="text-[#1BAF7A] ml-1.5">⚡{Number(it.cached).toLocaleString()}</span>
+                              )}
+                              <span className="text-[#EB6834] ml-1.5">{Number(it.output ?? 0).toLocaleString()}↓</span>
+                            </span>
+                          </div>
+                        </div>
                       );
                     })}
                   </div>
                 </div>
               )}
 
-              {/* Model breakdown for THIS Bot */}
-              {models.length > 0 && (
-                <div className="p-3.5 rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] space-y-2.5">
-                  <div className="text-[12px] font-medium text-[var(--rok-text-muted)]">
-                    {bi('模型分布', 'By Model', lang)}
-                  </div>
-                  {models.map((row) => (
-                    <div key={row.key} className="space-y-1">
-                      <div className="flex items-center justify-between text-[12px] gap-2">
-                        <span className="font-mono truncate text-[var(--rok-text-primary)]">{row.label || row.key}</span>
-                        <span className="font-mono tabular-nums text-[var(--rok-text-secondary)] shrink-0">
-                          {row.total.toLocaleString()} · {row.requests}
-                        </span>
-                      </div>
-                      <div className="h-1 rounded-full bg-[var(--rok-bg-surface-2)] overflow-hidden">
-                        <div
-                          className="h-full rounded-full bg-[var(--rok-accent)]"
-                          style={{ width: `${Math.max(4, Math.round((row.total / maxModelTotal) * 100))}%` }}
-                        />
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-
-              {/* Recent requests */}
-              {recentItems.length > 0 && (
-                <div className="p-3.5 rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] space-y-2">
-                  <div className="text-[12px] font-medium text-[var(--rok-text-muted)]">
-                    {bi('最近调用', 'Recent Calls', lang)}
-                  </div>
-                  <div className="divide-y divide-[var(--rok-border-subtle)]">
-                    {recentItems.map((it, idx) => (
-                      <div key={String(it.id ?? idx)} className="py-1.5 first:pt-0 last:pb-0 flex items-center justify-between gap-2 text-[11.5px]">
-                        <span className="font-mono truncate text-[var(--rok-text-secondary)]">{String(it.model ?? '—')}</span>
-                        <span className="font-mono tabular-nums text-[var(--rok-text-muted)] shrink-0">
-                          {Number(it.input ?? 0).toLocaleString()}↑ {Number(it.output ?? 0).toLocaleString()}↓
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-
               {!usageLoading && usageTotalTokens === 0 && (
-                <div className="py-6 text-center text-[12.5px] text-[var(--rok-text-muted)]">
-                  {bi('该时间段内此 Bot 暂无用量记录', 'No usage recorded for this Bot in this period', lang)}
+                <div className="py-5 text-center text-[12px] text-[var(--rok-text-muted)]">
+                  {usageRange === 'today'
+                    ? bi('今天此 Bot 暂无用量记录，可切换时间范围或打开完整统计', 'No usage recorded today — switch period or open full stats', lang)
+                    : bi('该时间段内此 Bot 暂无用量记录', 'No usage recorded for this Bot in this period', lang)}
                 </div>
               )}
             </div>
           );
         })()}
 
-        {/* Drill-down: Detailed Context Window Inspector */}
+        {/* Drill-down: Detailed Context Window Inspector (Magpie colorful Treemap / Grid) */}
         {!isSubTabActive && localSubView === 'context' && (() => {
           const breakdownEntries = contextDetail?.breakdown
-            ? Object.entries(contextDetail.breakdown).filter(([, v]) => Number(v) > 0)
+            ? Object.entries(contextDetail.breakdown)
+                .filter(([, v]) => Number(v) > 0)
+                .sort((a, b) => Number(b[1]) - Number(a[1]))
             : [];
-          const breakdownTotal = Math.max(1, breakdownEntries.reduce((acc, [, v]) => acc + Number(v), 0));
-          const categoryLabel = (key: string) => {
-            const k = key.toLowerCase();
-            if (k === 'system') return bi('系统提示词', 'System Prompt', lang);
-            if (k === 'instructions') return bi('指令与人设', 'Instructions', lang);
-            if (k === 'memory') return bi('持久记忆', 'Memory', lang);
-            if (k === 'user') return bi('用户消息', 'User Messages', lang);
-            if (k === 'assistant') return bi('助手回复', 'Assistant Replies', lang);
-            if (k === 'tools') return bi('工具调用与结果', 'Tools & Results', lang);
-            if (k === 'reasoning') return bi('推理过程', 'Reasoning', lang);
-            if (k === 'attachments') return bi('附件', 'Attachments', lang);
-            return key;
-          };
-          const barShades = ['#18181B', '#3F3F46', '#71717A', '#A1A1AA', '#D4D4D8', '#52525B'];
+          const breakdownTotal = Math.max(1, ctxTotal, breakdownEntries.reduce((acc, [, v]) => acc + Number(v), 0));
           const lastCompactedAtRaw = contextDetail?.compaction?.lastCompactedAtMs;
           const lastCompactedAt =
             typeof lastCompactedAtRaw === 'number' && Number.isFinite(lastCompactedAtRaw)
               ? lastCompactedAtRaw
               : null;
           const remainingTokens = Math.max(0, ctxTotal - ctxUsed);
+          const thresholdTokens =
+            typeof contextDetail?.compaction?.thresholdTokens === 'number'
+              ? contextDetail.compaction.thresholdTokens
+              : activeProfile?.summaryThresholdTokens ?? null;
 
           return (
-            <div data-testid="detail-context-subview" className="space-y-3.5">
+            <div data-testid="detail-context-subview" className="space-y-3">
               <div className="p-3.5 rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] space-y-3">
                 <div className="flex items-start justify-between gap-2">
                   <div>
                     <div className="text-[11.5px] text-[var(--rok-text-muted)]">{bi('已占用上下文', 'Used Context', lang)}</div>
-                    <div className="text-[20px] font-bold font-mono tabular-nums mt-0.5">
+                    <div
+                      className="text-[20px] font-bold font-mono tabular-nums mt-0.5"
+                      style={{ color: contextHealthColor(ctxPct) }}
+                    >
                       {ctxPct}%
                     </div>
                   </div>
@@ -1500,20 +1688,45 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
                   </div>
                 </div>
 
-                <div className="h-2 rounded-full bg-[var(--rok-bg-surface-2)] overflow-hidden">
-                  <div
-                    className={`h-full rounded-full transition-all ${
-                      ctxPct > 85
-                        ? 'bg-[var(--rok-danger)]'
-                        : ctxPct > 65
-                          ? 'bg-[var(--rok-warning)]'
-                          : 'bg-[var(--rok-accent)]'
-                    }`}
-                    style={{ width: `${ctxPct}%` }}
-                  />
+                {/* Mode switcher: Treemap vs 100-Cell Grid */}
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-medium text-[var(--rok-text-muted)]">
+                    {bi('窗口可视化', 'Visualization', lang)}
+                  </span>
+                  <div className="inline-flex p-0.5 rounded-[10px] bg-[var(--rok-bg-surface-2)] gap-0.5">
+                    {(
+                      [
+                        { id: 'treemap', zh: '色块', en: 'Treemap' },
+                        { id: 'grid', zh: '网格', en: 'Grid' },
+                      ] as const
+                    ).map((m) => (
+                      <button
+                        key={m.id}
+                        type="button"
+                        data-testid={`context-mode-${m.id}`}
+                        onClick={() => setContextChartMode(m.id)}
+                        className={`h-6 px-2.5 rounded-[8px] text-[10.5px] font-semibold cursor-pointer transition ${
+                          contextChartMode === m.id
+                            ? 'bg-[var(--rok-bg-card)] text-[var(--rok-text-primary)] shadow-xs'
+                            : 'text-[var(--rok-text-muted)] hover:text-[var(--rok-text-primary)]'
+                        }`}
+                      >
+                        {bi(m.zh, m.en, lang)}
+                      </button>
+                    ))}
+                  </div>
                 </div>
 
-                <div className="grid grid-cols-3 gap-2 pt-1 text-[11.5px]">
+                <ContextWindowVisualizer
+                  breakdownEntries={breakdownEntries}
+                  usedTokens={ctxUsed}
+                  totalTokens={ctxTotal}
+                  thresholdTokens={thresholdTokens}
+                  mode={contextChartMode}
+                  lang={lang}
+                />
+
+                <div className="grid grid-cols-3 gap-2 pt-0.5 text-[11.5px]">
                   <div className="p-2 rounded-[10px] bg-[var(--rok-bg-surface-2)]/60">
                     <div className="text-[10.5px] text-[var(--rok-text-muted)]">{bi('已用', 'Used', lang)}</div>
                     <div className="font-mono font-semibold tabular-nums mt-0.5">{ctxUsed.toLocaleString()}</div>
@@ -1539,42 +1752,42 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
               </div>
 
               {breakdownEntries.length > 0 && (
-                <div className="p-3.5 rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] space-y-3">
-                  <div className="text-[12px] font-medium text-[var(--rok-text-muted)]">
+                <div className="p-3.5 rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] space-y-2.5">
+                  <div className="text-[12px] font-semibold text-[var(--rok-text-secondary)]">
                     {bi('分类构成', 'Breakdown', lang)}
                   </div>
-                  <div className="h-2.5 rounded-full overflow-hidden flex bg-[var(--rok-bg-surface-2)]">
-                    {breakdownEntries.map(([k, v], idx) => (
-                      <div
-                        key={k}
-                        style={{
-                          width: `${Math.max(2, (Number(v) / breakdownTotal) * 100)}%`,
-                          backgroundColor: barShades[idx % barShades.length],
-                        }}
-                      />
-                    ))}
-                  </div>
-                  <div className="space-y-2">
-                    {breakdownEntries
-                      .sort((a, b) => Number(b[1]) - Number(a[1]))
-                      .map(([k, v], idx) => {
-                        const val = Number(v);
-                        const share = Math.round((val / breakdownTotal) * 100);
-                        return (
-                          <div key={k} className="flex items-center justify-between text-[12.5px] gap-2">
-                            <span className="inline-flex items-center gap-2 text-[var(--rok-text-secondary)] truncate">
+                  <div className="space-y-2.5">
+                    {breakdownEntries.map(([k, v], idx) => {
+                      const val = Number(v);
+                      const style = resolveContextCategoryStyle(k, idx);
+                      const sharePct = Math.round((val / breakdownTotal) * 1000) / 10;
+                      return (
+                        <div key={k} className="space-y-1">
+                          <div className="flex items-center justify-between text-[12px] gap-2">
+                            <span className="inline-flex items-center gap-2 text-[var(--rok-text-primary)] truncate">
                               <span
-                                className="w-2.5 h-2.5 rounded-full shrink-0"
-                                style={{ backgroundColor: barShades[idx % barShades.length] }}
+                                className="w-2.5 h-2.5 rounded-[3px] shrink-0"
+                                style={{ backgroundColor: style.solid }}
                               />
-                              <span className="truncate">{categoryLabel(k)}</span>
+                              <span className="truncate font-medium">{lang === 'zh' ? style.zh : style.en}</span>
                             </span>
                             <span className="font-mono tabular-nums text-[var(--rok-text-primary)] shrink-0">
-                              {val.toLocaleString()} <span className="text-[var(--rok-text-muted)]">({share}%)</span>
+                              {val.toLocaleString()}{' '}
+                              <span className="text-[var(--rok-text-muted)]">({sharePct}%)</span>
                             </span>
                           </div>
-                        );
-                      })}
+                          <div className="h-1.5 rounded-full bg-[var(--rok-bg-surface-2)] overflow-hidden">
+                            <div
+                              className="h-full rounded-full"
+                              style={{
+                                width: `${Math.max(2, sharePct)}%`,
+                                backgroundColor: style.solid,
+                              }}
+                            />
+                          </div>
+                        </div>
+                      );
+                    })}
                   </div>
                 </div>
               )}
@@ -1875,8 +2088,8 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
                 avatarDataUrl={agent.avatarDataUrl}
                 isGroup={agent.isGroup}
                 memberAgents={members}
-                size={64}
-                thinking
+                size={68}
+                thinking={avatarBusy}
               />
               {avatarBusy && (
                 <span className="absolute inset-0 rounded-full bg-black/40 flex items-center justify-center">
@@ -1936,8 +2149,8 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
                 </span>
               </div>
 
-              {/* 20 Icon-only Organic Shapes in 4x5 grid */}
-              <div data-testid="avatar-studio-shapes-grid" className="grid grid-cols-5 gap-2">
+              {/* 20 Icon-only Organic Shapes (4x5 grid, mobile-aligned borderless + carved halo ring) */}
+              <div data-testid="avatar-studio-shapes-grid" className="grid grid-cols-5 gap-2 justify-items-center py-0.5">
                 {PICKER_AVATAR_SHAPES.map((sh) => {
                   const normCur = resolveAvatarShape(currentAvatarShape)?.id ?? 'blob';
                   const selected = normCur === sh.id || (normCur === 'tile' && sh.id === 'square');
@@ -1949,10 +2162,11 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
                       aria-pressed={selected}
                       aria-label={lang === 'zh' ? sh.zh : sh.en}
                       onClick={() => void handleShapeChange(sh.id)}
-                      className={`h-12 rounded-[14px] border flex items-center justify-center cursor-pointer transition ${
+                      style={selected ? ({ '--tw-ring-color': currentAvatarColor } as React.CSSProperties) : undefined}
+                      className={`w-14 h-14 rounded-full flex items-center justify-center cursor-pointer transition-transform duration-150 hover:scale-105 active:scale-95 ${
                         selected
-                          ? 'border-[var(--rok-text-primary)] bg-[var(--rok-bg-surface-2)] ring-1 ring-[var(--rok-text-primary)]'
-                          : 'border-[var(--rok-border-subtle)] hover:border-[var(--rok-text-muted)] hover:bg-[var(--rok-bg-surface-2)]/50'
+                          ? 'ring-2 ring-offset-2 ring-offset-[var(--rok-bg-card)]'
+                          : ''
                       }`}
                     >
                       <RokBotLivingAvatar
@@ -1961,7 +2175,7 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
                         avatarStyle={currentAvatarStyle}
                         avatarShape={sh.id}
                         avatarColor={currentAvatarColor}
-                        size={32}
+                        size={40}
                       />
                     </button>
                   );

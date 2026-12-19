@@ -1563,8 +1563,8 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
               <>
                 {(['pending', 'running', 'unread', 'read'] as RosterGroupKey[]).map((groupKey) => {
                   const items = grouped[groupKey].filter((a) => !pinnedIdSet.has(a.id));
+                  if (items.length === 0) return null;
                   const isPendingDropZone = groupKey === 'pending';
-                  if (items.length === 0 && !isPendingDropZone) return null;
                   const collapsed = collapsedSections[groupKey];
                   const label = bi(GROUP_TITLES[groupKey].zh, GROUP_TITLES[groupKey].en, lang);
 

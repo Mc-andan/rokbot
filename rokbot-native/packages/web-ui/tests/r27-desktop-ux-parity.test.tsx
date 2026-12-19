@@ -186,7 +186,7 @@ describe('Round 27 Desktop & Web UX Parity', () => {
 
     render(<BotDetailPanel />);
     await waitFor(() => {
-      expect(usageSpy).toHaveBeenCalledWith(expect.objectContaining({ agent: 'bot-r27', range: '7d' }));
+      expect(usageSpy).toHaveBeenCalledWith(expect.objectContaining({ agent: 'bot-r27', range: 'today' }));
     });
 
     // Model view omits appearance picker
@@ -208,8 +208,8 @@ describe('Round 27 Desktop & Web UX Parity', () => {
     // Context Window card opens detailed inspector
     await userEvent.click(screen.getByTestId('detail-nav-context'));
     expect(screen.getByTestId('detail-context-subview')).toBeInTheDocument();
-    expect(screen.getByText('系统提示词')).toBeInTheDocument();
-    expect(screen.getByText('助手回复')).toBeInTheDocument();
+    expect(screen.getAllByText('系统提示词').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText('助手回复').length).toBeGreaterThanOrEqual(1);
   });
 
   it('CanvasViewerModal opens official Share popover, toggles public visibility, and exposes copy link', async () => {

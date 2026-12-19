@@ -1,0 +1,253 @@
+/**
+ * Semantic colorful palettes and formatting helpers for Usage & Context Window views,
+ * matching Android `UsageModel.java` (`usage-charts.css --rok-usage-c0..c7`) and
+ * `BotContextChartView.java` (Magpie category palette).
+ */
+
+/** Light theme 8-slot usage series palette (`c0` = Other models, `c1..c7` = ranked series). */
+export const USAGE_SERIES_LIGHT = [
+  '#A9A8A2', // c0 Other
+  '#2A78D6', // c1 Blue (Uncached input)
+  '#EB6834', // c2 Coral Orange (Output)
+  '#1BAF7A', // c3 Emerald (Cache read)
+  '#EDA100', // c4 Amber Gold
+  '#E87BA4', // c5 Rose Pink
+  '#008300', // c6 Forest Green
+  '#6250D6', // c7 Indigo Purple (Reasoning)
+] as const;
+
+/** Dark theme 8-slot usage series palette (`c0` = Other models, `c1..c7` = ranked series). */
+export const USAGE_SERIES_DARK = [
+  '#6B6A65',
+  '#3987E5',
+  '#D95926',
+  '#199E70',
+  '#C98500',
+  '#D55181',
+  '#008300',
+  '#9085E9',
+] as const;
+
+export const USAGE_COMPOSITION_COLORS = {
+  uncachedInput: '#2A78D6',
+  cacheRead: '#1BAF7A',
+  output: '#EB6834',
+  reasoning: '#6250D6',
+  failed: '#E5484D',
+} as const;
+
+export function usageSeriesColor(index: number, dark = false): string {
+  const palette = dark ? USAGE_SERIES_DARK : USAGE_SERIES_LIGHT;
+  if (index <= 0) return palette[0];
+  const slot = ((index - 1) % 7) + 1;
+  return palette[slot]!;
+}
+
+export interface ContextCategoryStyle {
+  stroke: string;
+  fill: string;
+  solid: string;
+  zh: string;
+  en: string;
+}
+
+export const CONTEXT_CATEGORY_COLORS: Record<string, ContextCategoryStyle> = {
+  system: {
+    stroke: '#9333EA',
+    fill: 'rgba(147, 51, 234, 0.16)',
+    solid: '#9333EA',
+    zh: '系统提示词',
+    en: 'System Prompt',
+  },
+  instructions: {
+    stroke: '#7C3AED',
+    fill: 'rgba(124, 58, 237, 0.15)',
+    solid: '#7C3AED',
+    zh: '指令与人设',
+    en: 'Instructions',
+  },
+  memory: {
+    stroke: '#0D9488',
+    fill: 'rgba(13, 148, 136, 0.15)',
+    solid: '#0D9488',
+    zh: '持久记忆',
+    en: 'Memory',
+  },
+  tools: {
+    stroke: '#0284C7',
+    fill: 'rgba(14, 165, 233, 0.16)',
+    solid: '#0284C7',
+    zh: '工具',
+    en: 'Tools',
+  },
+  toolResults: {
+    stroke: '#EA580C',
+    fill: 'rgba(234, 88, 12, 0.17)',
+    solid: '#EA580C',
+    zh: '工具结果',
+    en: 'Tool Results',
+  },
+  tool_results: {
+    stroke: '#EA580C',
+    fill: 'rgba(234, 88, 12, 0.17)',
+    solid: '#EA580C',
+    zh: '工具结果',
+    en: 'Tool Results',
+  },
+  conversation: {
+    stroke: '#4F46E5',
+    fill: 'rgba(79, 70, 229, 0.16)',
+    solid: '#4F46E5',
+    zh: '会话内容',
+    en: 'Conversation',
+  },
+  user: {
+    stroke: '#4F46E5',
+    fill: 'rgba(79, 70, 229, 0.16)',
+    solid: '#4F46E5',
+    zh: '用户消息',
+    en: 'User Messages',
+  },
+  assistant: {
+    stroke: '#2563EB',
+    fill: 'rgba(37, 99, 235, 0.15)',
+    solid: '#2563EB',
+    zh: '助手回复',
+    en: 'Assistant Replies',
+  },
+  reasoning: {
+    stroke: '#D97706',
+    fill: 'rgba(217, 119, 6, 0.16)',
+    solid: '#D97706',
+    zh: '推理过程',
+    en: 'Reasoning',
+  },
+  attachments: {
+    stroke: '#E11D48',
+    fill: 'rgba(225, 29, 72, 0.15)',
+    solid: '#E11D48',
+    zh: '附件',
+    en: 'Attachments',
+  },
+};
+
+const CONTEXT_FALLBACK_ORDER: ContextCategoryStyle[] = [
+  CONTEXT_CATEGORY_COLORS.system!,
+  CONTEXT_CATEGORY_COLORS.tools!,
+  CONTEXT_CATEGORY_COLORS.toolResults!,
+  CONTEXT_CATEGORY_COLORS.conversation!,
+  CONTEXT_CATEGORY_COLORS.memory!,
+  CONTEXT_CATEGORY_COLORS.reasoning!,
+  CONTEXT_CATEGORY_COLORS.attachments!,
+];
+
+export function resolveContextCategoryStyle(key: string, fallbackIndex = 0): ContextCategoryStyle {
+  const direct = CONTEXT_CATEGORY_COLORS[key];
+  if (direct) return direct;
+  const lower = key.toLowerCase();
+  if (CONTEXT_CATEGORY_COLORS[lower]) return CONTEXT_CATEGORY_COLORS[lower]!;
+  if (lower.includes('tool') && lower.includes('result')) return CONTEXT_CATEGORY_COLORS.toolResults!;
+  if (lower.includes('tool')) return CONTEXT_CATEGORY_COLORS.tools!;
+  if (lower.includes('sys')) return CONTEXT_CATEGORY_COLORS.system!;
+  if (lower.includes('mem')) return CONTEXT_CATEGORY_COLORS.memory!;
+  if (lower.includes('instruct')) return CONTEXT_CATEGORY_COLORS.instructions!;
+  if (lower.includes('reason')) return CONTEXT_CATEGORY_COLORS.reasoning!;
+  if (lower.includes('attach')) return CONTEXT_CATEGORY_COLORS.attachments!;
+  if (lower.includes('conv')) return CONTEXT_CATEGORY_COLORS.conversation!;
+  if (lower.includes('user')) return CONTEXT_CATEGORY_COLORS.user!;
+  if (lower.includes('assist')) return CONTEXT_CATEGORY_COLORS.assistant!;
+  const fb = CONTEXT_FALLBACK_ORDER[fallbackIndex % CONTEXT_FALLBACK_ORDER.length]!;
+  return { ...fb, zh: key, en: key };
+}
+
+export function contextHealthColor(pct: number): string {
+  if (pct > 85) return '#E5484D';
+  if (pct >= 65) return '#EDA100';
+  return '#1BAF7A';
+}
+
+export function formatCompactCount(n: number, lang: 'zh' | 'en'): string {
+  const abs = Math.abs(n);
+  if (!Number.isFinite(n)) return '0';
+  if (abs < 1000) return Math.round(n).toLocaleString();
+  if (lang === 'zh') {
+    if (abs >= 100_000_000) return `${(n / 100_000_000).toFixed(2).replace(/\.?0+$/, '')}亿`;
+    if (abs >= 10_000) return `${(n / 10_000).toFixed(abs >= 1_000_000 ? 0 : 1).replace(/\.0$/, '')}万`;
+    return Math.round(n).toLocaleString();
+  }
+  if (abs >= 1_000_000_000) return `${(n / 1_000_000_000).toFixed(2).replace(/\.?0+$/, '')}B`;
+  if (abs >= 1_000_000) return `${(n / 1_000_000).toFixed(abs >= 100_000_000 ? 0 : 1).replace(/\.0$/, '')}M`;
+  return `${(n / 1_000).toFixed(abs >= 100_000 ? 0 : 1).replace(/\.0$/, '')}K`;
+}
+
+export function formatLatencyMs(ms?: number | null): string {
+  if (ms === null || ms === undefined || !Number.isFinite(ms) || ms < 0) return '—';
+  if (ms < 1000) return `${Math.round(ms)}ms`;
+  if (ms < 60_000) return `${(ms / 1000).toFixed(ms >= 10_000 ? 1 : 2).replace(/\.?0+$/, '')}s`;
+  const mins = Math.floor(ms / 60_000);
+  const secs = Math.round((ms % 60_000) / 1000);
+  return `${mins}m${secs}s`;
+}
+
+export function formatDeltaPct(delta?: number | null): string | null {
+  if (delta === null || delta === undefined || !Number.isFinite(delta)) return null;
+  const pct = Math.round(delta * 1000) / 10;
+  if (pct === 0) return '0%';
+  return `${pct > 0 ? '+' : ''}${pct.toFixed(Math.abs(pct) >= 10 ? 0 : 1).replace(/\.0$/, '')}%`;
+}
+
+export function formatBucketTick(start: string, unit?: string): string {
+  if (!start) return '';
+  if (unit === 'hour' || start.includes('T')) {
+    const tIdx = start.indexOf('T');
+    if (tIdx >= 0 && start.length >= tIdx + 3) {
+      return `${start.slice(tIdx + 1, tIdx + 3)}:00`;
+    }
+    const d = new Date(start);
+    if (!Number.isNaN(d.getTime())) {
+      return `${String(d.getHours()).padStart(2, '0')}:00`;
+    }
+  }
+  if (/^\d{4}-\d{2}-\d{2}/.test(start)) {
+    return start.slice(5, 10);
+  }
+  return start.slice(0, 6);
+}
+
+export function formatKindLabel(kind: string, lang: 'zh' | 'en'): string {
+  const k = (kind || 'chat').toLowerCase();
+  switch (k) {
+    case 'chat':
+      return lang === 'zh' ? '对话' : 'Chat';
+    case 'voice':
+    case 'voice-call':
+    case 'voice_call':
+      return lang === 'zh' ? '语音' : 'Voice';
+    case 'suggestions':
+    case 'suggestion':
+      return lang === 'zh' ? '建议' : 'Suggest';
+    case 'compaction':
+    case 'compact':
+    case 'summary':
+      return lang === 'zh' ? '压缩' : 'Compact';
+    case 'automation':
+    case 'routine':
+    case 'cron':
+      return lang === 'zh' ? '例行' : 'Routine';
+    case 'proactive':
+      return lang === 'zh' ? '主动' : 'Proactive';
+    case 'title':
+      return lang === 'zh' ? '标题' : 'Title';
+    case 'image':
+      return lang === 'zh' ? '生图' : 'Image';
+    default:
+      return kind || (lang === 'zh' ? '其他' : 'Other');
+  }
+}
+
+export function formatClockTime(isoOrMs?: string | number | null): string {
+  if (!isoOrMs) return '';
+  const d = typeof isoOrMs === 'number' ? new Date(isoOrMs) : new Date(isoOrMs);
+  if (Number.isNaN(d.getTime())) return '';
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+}

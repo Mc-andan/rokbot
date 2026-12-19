@@ -207,10 +207,48 @@ body,
 
 @keyframes rok-orb-breathe-idle {
   0%, 100% {
-    transform: scale(1) rotate(-1deg);
+    transform: scale(1, 1) rotate(0deg);
+  }
+  33% {
+    transform: scale(1.032, 0.972) rotate(0.9deg);
+  }
+  66% {
+    transform: scale(0.976, 1.028) rotate(-0.9deg);
+  }
+}
+
+@keyframes rok-orb-core-drift {
+  0%, 100% {
+    transform: translate(-5px, -4px) scale(0.96);
+    opacity: 0.78;
+  }
+  33% {
+    transform: translate(6px, -2px) scale(1.06);
+    opacity: 0.96;
+  }
+  66% {
+    transform: translate(1px, 6px) scale(0.98);
+    opacity: 0.84;
+  }
+}
+
+@keyframes rok-orb-specular-pulse {
+  0%, 100% {
+    opacity: 0.82;
+    transform: scale(1);
   }
   50% {
-    transform: scale(1.022) rotate(1deg);
+    opacity: 1;
+    transform: scale(1.06);
+  }
+}
+
+@keyframes rok-orb-satellite-orbit {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
   }
 }
 
@@ -286,6 +324,33 @@ body,
 .rok-living-breathe-idle {
   transform-box: view-box;
   transform-origin: 50% 50%;
+  animation: rok-orb-breathe-idle 4.0s ease-in-out infinite;
+}
+
+.rok-orb-core-drift {
+  transform-box: view-box;
+  transform-origin: 50% 50%;
+  animation: rok-orb-core-drift 4.6s ease-in-out infinite;
+}
+
+.rok-orb-core-drift-active {
+  animation-duration: 2.1s;
+}
+
+.rok-orb-specular {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: rok-orb-specular-pulse 3.8s ease-in-out infinite;
+}
+
+.rok-orb-satellite {
+  transform-box: view-box;
+  transform-origin: 50% 50%;
+  animation: rok-orb-satellite-orbit 7.2s linear infinite;
+}
+
+.rok-orb-satellite-active {
+  animation-duration: 2.6s;
 }
 
 .rok-living-sway {
@@ -348,6 +413,9 @@ body,
   .rok-settings-pane-in,
   .rok-living-breathe,
   .rok-living-breathe-idle,
+  .rok-orb-core-drift,
+  .rok-orb-specular,
+  .rok-orb-satellite,
   .rok-living-sway,
   .rok-living-blink,
   .rok-living-dot-1,
@@ -759,20 +827,27 @@ body,
 }
 
 .rok-pop-glass {
-  background: color-mix(in srgb, var(--rok-bg-card) 82%, transparent);
-  -webkit-backdrop-filter: blur(18px) saturate(1.5);
-  backdrop-filter: blur(18px) saturate(1.5);
-  border: 1px solid var(--rok-glass-stroke);
-  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.08), 0 2px 8px rgba(0, 0, 0, 0.04);
+  background: rgba(255, 255, 255, 0.96);
+  background: color-mix(in srgb, var(--rok-bg-card) 96%, transparent);
+  -webkit-backdrop-filter: blur(20px) saturate(1.4);
+  backdrop-filter: blur(20px) saturate(1.4);
+  border: 1px solid var(--rok-border);
+  box-shadow: 0 12px 34px rgba(0, 0, 0, 0.14), 0 2px 8px rgba(0, 0, 0, 0.06);
 }
 
 :is([data-theme="dark"], .dark) .rok-pop-glass {
-  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.14), 0 2px 8px rgba(0, 0, 0, 0.07);
+  background: rgba(32, 32, 36, 0.96);
+  background: color-mix(in srgb, var(--rok-bg-card) 95%, transparent);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 14px 38px rgba(0, 0, 0, 0.55), 0 2px 10px rgba(0, 0, 0, 0.28);
 }
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) .rok-pop-glass {
-    box-shadow: 0 8px 28px rgba(0, 0, 0, 0.14), 0 2px 8px rgba(0, 0, 0, 0.07);
+    background: rgba(32, 32, 36, 0.96);
+    background: color-mix(in srgb, var(--rok-bg-card) 95%, transparent);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    box-shadow: 0 14px 38px rgba(0, 0, 0, 0.55), 0 2px 10px rgba(0, 0, 0, 0.28);
   }
 }
 
@@ -856,10 +931,30 @@ body,
   animation: rok-vnc-hold-shimmer 1.8s cubic-bezier(0.22, 1, 0.36, 1) infinite;
 }
 
-/* Smooth accordion expand/collapse (0fr <-> 1fr), modal, drawer, find bar & transcript scroller */
+/* Smooth accordion expand/collapse (0fr <-> 1fr), modal, drawer, find bar & calm zero-flicker transcript scroller */
 .rok-transcript-scroller {
   overscroll-behavior-y: contain;
   overflow-anchor: none;
+  scrollbar-gutter: stable;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(128, 128, 134, 0.28) transparent;
+}
+
+.rok-transcript-scroller::-webkit-scrollbar {
+  width: 6px;
+}
+
+.rok-transcript-scroller::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.rok-transcript-scroller::-webkit-scrollbar-thumb {
+  background-color: rgba(128, 128, 134, 0.28);
+  border-radius: 999px;
+}
+
+.rok-transcript-scroller::-webkit-scrollbar-thumb:hover {
+  background-color: rgba(128, 128, 134, 0.48);
 }
 
 .rok-accordion {
@@ -1156,7 +1251,7 @@ body,
 
 @keyframes rok-enter-new-transform {
   from {
-    transform: translateY(14px) scale(0.975);
+    transform: translateY(3px) scale(0.988);
   }
   to {
     transform: translateY(0) scale(1);
@@ -1175,7 +1270,7 @@ body,
 @keyframes rok-enter-user {
   from {
     opacity: 0;
-    transform: translateY(12px) scale(0.96);
+    transform: translateY(3px) scale(0.988);
   }
   to {
     opacity: 1;
@@ -1186,7 +1281,7 @@ body,
 @keyframes rok-enter-inline-card {
   from {
     opacity: 0;
-    transform: translateY(8px) scale(0.985);
+    transform: translateY(4px) scale(0.99);
   }
   to {
     opacity: 1;
@@ -1197,7 +1292,7 @@ body,
 @keyframes rok-enter-after-collapse {
   from {
     opacity: 0;
-    transform: scale(0.94);
+    transform: scale(0.988);
   }
   to {
     opacity: 1;
@@ -1218,17 +1313,17 @@ body,
 
 [data-enter="new"] {
   animation:
-    rok-enter-new-transform 280ms cubic-bezier(0.22, 1, 0.36, 1) both,
-    rok-enter-new-opacity 150ms ease-out both;
+    rok-enter-new-transform 180ms cubic-bezier(0.22, 1, 0.36, 1) both,
+    rok-enter-new-opacity 140ms ease-out both;
 }
 
 [data-enter="user"] {
   transform-origin: right bottom;
-  animation: rok-enter-user 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: rok-enter-user 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 .rok-enter-inline-card {
-  animation: rok-enter-inline-card 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: rok-enter-inline-card 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 .rok-lightbox-enter {
@@ -1237,11 +1332,11 @@ body,
 
 [data-enter="after-collapse"] {
   transform-origin: 0% 100%;
-  animation: rok-enter-after-collapse 220ms cubic-bezier(0.23, 1, 0.32, 1) both;
+  animation: rok-enter-after-collapse 160ms cubic-bezier(0.23, 1, 0.32, 1) both;
 }
 
 .rok-streaming-height {
-  transition: height 200ms cubic-bezier(0.2, 0, 0, 1);
+  transition: none;
 }
 
 @media (prefers-reduced-motion: reduce) {

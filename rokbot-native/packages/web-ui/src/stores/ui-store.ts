@@ -123,6 +123,7 @@ interface UiState {
   taskProgressRevision: number;
   settingsOpen: boolean;
   settingsSection: SettingsAnchor;
+  usageFilterAgentId: string | null;
   connectorsOpen: boolean;
   connectorsTab: ConnectorsTab;
   cuaStatus: CuaDriverSnapshot | null;
@@ -177,6 +178,8 @@ interface UiState {
   bumpSkillsReviewRevision: () => void;
   bumpTaskProgressRevision: () => void;
   openSettings: (section?: SettingsAnchor) => void;
+  setUsageFilterAgentId: (agentId: string | null) => void;
+  openFullUsage: (agentId?: string | null) => void;
   closeSettings: () => void;
   openConnectors: (tab?: ConnectorsTab) => void;
   closeConnectors: () => void;
@@ -252,6 +255,7 @@ export const useUiStore = create<UiState>((set) => ({
   taskProgressRevision: 0,
   settingsOpen: false,
   settingsSection: 'account',
+  usageFilterAgentId: null,
   connectorsOpen: false,
   connectorsTab: 'catalog',
   cuaStatus: null,
@@ -325,6 +329,13 @@ export const useUiStore = create<UiState>((set) => ({
   bumpTaskProgressRevision: () =>
     set((s) => ({ taskProgressRevision: s.taskProgressRevision + 1 })),
   openSettings: (section = 'account') => set({ settingsOpen: true, settingsSection: section }),
+  setUsageFilterAgentId: (usageFilterAgentId) => set({ usageFilterAgentId }),
+  openFullUsage: (agentId = null) =>
+    set({
+      usageFilterAgentId: agentId ?? null,
+      settingsSection: 'usage',
+      settingsOpen: true,
+    }),
   closeSettings: () => set({ settingsOpen: false }),
   openConnectors: (tab = 'catalog') => set({ connectorsOpen: true, connectorsTab: tab }),
   closeConnectors: () => set({ connectorsOpen: false }),

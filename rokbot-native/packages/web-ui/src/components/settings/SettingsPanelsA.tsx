@@ -30,6 +30,21 @@ import type {
   ScenarioKey,
   UsageReportResponse,
 } from '@rokbot/protocol';
+import {
+  USAGE_COMPOSITION_COLORS,
+  formatClockTime,
+  formatCompactCount,
+  formatDeltaPct,
+  formatKindLabel,
+  formatLatencyMs,
+  usageSeriesColor,
+} from '@/lib/usage-palette';
+import {
+  TokenCompositionBar,
+  UsageStackedTrendChart,
+  type UsageBucketLike,
+  type UsageTrendMode,
+} from '@/components/usage/UsageCharts';
 import { bi } from '@/lib/i18n';
 import { playNotificationSound, SOUND_OPTIONS, triggerHaptic } from '@/lib/sounds';
 import type { AppearanceMode, LocaleMode } from '@/lib/theme';
@@ -2275,219 +2290,390 @@ export const ModelsSettingsPanel: React.FC = () => {
 
 export const UsageSettingsPanel: React.FC = () => {
   const lang = useSessionStore((s) => s.lang);
-  const [range, setRange] = useState<'today' | '7d' | '30d'>('7d');
+  const agents = useRosterStore((s) => s.agents);
+  const usageFilterAgentId = useUiStore((s) => s.usageFilterAgentId);
+  const setUsageFilterAgentId = useUiStore((s) => s.setUsageFilterAgentId);
+  const [range, setRange] = useState<'today' | '7d' | '30d' | 'all'>('today');
+  const [trendMode, setTrendMode] = useState<UsageTrendMode>('type');
   const [report, setReport] = useState<UsageReportResponse | null>(null);
-  const [activeBarIdx, setActiveBarIdx] = useState<number | null>(null);
-  const [scrubbing, setScrubbing] = useState(false);
-  const svgRef = useRef<SVGSVGElement>(null);
 
   useEffect(() => {
     void api
-      .getUsageReport({ range, limit: 20 })
+      .getUsageReport({
+        range,
+        ...(usageFilterAgentId ? { agent: usageFilterAgentId } : {}),
+        limit: 50,
+      })
       .then(setReport)
       .catch(() => setReport(null));
-    setActiveBarIdx(null);
-  }, [range]);
+  }, [range, usageFilterAgentId]);
 
-  const totals = report?.totals;
-  const buckets = report?.buckets ?? [];
-  const maxVal = Math.max(1, ...buckets.map((c) => c.total ?? c.input + c.output));
-  const byModel = report?.dimensions?.model ?? [];
-
-  const resolveBarIndexFromPointer = (clientX: number, target?: EventTarget | null): number | null => {
-    if (buckets.length === 0) return null;
-    if (target instanceof Element) {
-      const barAttr = target.closest('[data-bar-index]')?.getAttribute('data-bar-index');
-      if (barAttr !== null && barAttr !== undefined) {
-        const parsed = Number(barAttr);
-        if (Number.isInteger(parsed) && parsed >= 0 && parsed < buckets.length) {
-          return parsed;
-        }
-      }
-    }
-    const rect = svgRef.current?.getBoundingClientRect();
-    if (!rect || rect.width <= 0) return null;
-    const relX = Math.max(0, Math.min(rect.width - 1, clientX - rect.left));
-    const idx = Math.floor((relX / rect.width) * buckets.length);
-    return Math.max(0, Math.min(buckets.length - 1, idx));
+  const totals = (report?.totals ?? {}) as {
+    total?: number;
+    input?: number;
+    output?: number;
+    cached?: number;
+    cacheWrite?: number;
+    reasoning?: number;
+    requests?: number;
+    failed?: number;
+    failureRate?: number | null;
+    cacheHitRate?: number | null;
+    avgDurationMs?: number | null;
+    avgTtftMs?: number | null;
+    cost?: number | null;
   };
+  const changes = (report as {
+    changes?: {
+      totalTokens?: number | null;
+      requests?: number | null;
+      inputTokens?: number | null;
+      outputTokens?: number | null;
+    } | null;
+  } | null)?.changes;
+  const buckets = ((report?.buckets ?? []) as UsageBucketLike[]);
+  const reportUnit = (report as { range?: { unit?: string } } | null)?.range?.unit ?? (range === 'today' ? 'hour' : 'day');
+  const reportSeries = ((report as { series?: string[] } | null)?.series ?? []);
+  const byModel = report?.dimensions?.model ?? [];
+  const byAgent = report?.dimensions?.agent ?? [];
+  const byKind = report?.dimensions?.kind ?? [];
+  const recentItems = ((report as { items?: Array<Record<string, unknown>> } | null)?.items ?? []).slice(0, 15);
+  const botList = agents.filter((a) => !a.isGroup);
 
-  const activeBucket =
-    activeBarIdx !== null && activeBarIdx >= 0 && activeBarIdx < buckets.length
-      ? buckets[activeBarIdx]!
-      : null;
+  const deltaTotal = formatDeltaPct(changes?.totalTokens);
+  const deltaReqs = formatDeltaPct(changes?.requests);
+  const maxModel = Math.max(1, ...byModel.map((m) => m.total));
+  const maxAgent = Math.max(1, ...byAgent.map((a) => a.total));
+  const maxKind = Math.max(1, ...byKind.map((k) => k.total));
+  const totalTok = totals.total ?? 0;
 
   return (
     <div data-testid="settings-panel-usage" className="space-y-4">
-      <div className="flex gap-2">
-        {(['today', '7d', '30d'] as const).map((r) => (
-          <button
-            key={r}
-            type="button"
-            data-testid={`usage-range-${r}`}
-            onClick={() => setRange(r)}
-            className={`h-8 px-4 rounded-full text-xs font-semibold cursor-pointer ${
-              range === r
-                ? 'bg-[var(--rok-accent)] text-[var(--rok-accent-text)]'
-                : 'bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-secondary)]'
-            }`}
-          >
-            {r === 'today' ? bi('今天', 'Today', lang) : r === '7d' ? bi('近 7 天', '7 Days', lang) : bi('近 30 天', '30 Days', lang)}
-          </button>
-        ))}
-      </div>
-
-      {/* KPI cards */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-        <div className="p-3 rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)]">
-          <div className="text-[11px] text-[var(--rok-text-muted)]">{bi('总 Token', 'Total Tokens', lang)}</div>
-          <div className="text-[18px] font-bold font-mono mt-0.5">
-            {(totals?.total ?? 0).toLocaleString()}
-          </div>
-        </div>
-        <div className="p-3 rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)]">
-          <div className="text-[11px] text-[var(--rok-text-muted)]">{bi('输入', 'Input', lang)}</div>
-          <div className="text-[18px] font-bold font-mono mt-0.5">
-            {(totals?.input ?? 0).toLocaleString()}
-          </div>
-        </div>
-        <div className="p-3 rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)]">
-          <div className="text-[11px] text-[var(--rok-text-muted)]">{bi('输出', 'Output', lang)}</div>
-          <div className="text-[18px] font-bold font-mono mt-0.5">
-            {(totals?.output ?? 0).toLocaleString()}
-          </div>
-        </div>
-        <div className="p-3 rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)]">
-          <div className="text-[11px] text-[var(--rok-text-muted)]">{bi('缓存命中率', 'Cache Hit', lang)}</div>
-          <div className="text-[18px] font-bold font-mono mt-0.5">
-            {totals?.cacheHitRate != null ? `${Math.round(totals.cacheHitRate * 100)}%` : '—'}
-          </div>
-        </div>
-      </div>
-
-      {/* Interactive SVG bar chart with pointer hover/drag scrub tooltip */}
-      <div className="p-4 rounded-[18px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] relative">
-        <div className="flex items-center justify-between gap-2 mb-3">
-          <div className="flex items-center gap-2 text-xs font-bold text-[var(--rok-text-secondary)] uppercase">
-            <Activity className="w-3.5 h-3.5" />
-            <span>{bi('用量趋势', 'Token Trend', lang)}</span>
-          </div>
-          {activeBucket && (
-            <div
-              data-testid="usage-scrub-tooltip"
-              className="px-2.5 py-1 rounded-full bg-[var(--rok-bg-surface-2)] border border-[var(--rok-border)] text-[11px] font-mono tabular-nums flex items-center gap-2"
+      {/* Range tabs + Bot filter */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="inline-flex flex-wrap gap-1.5">
+          {(['today', '7d', '30d', 'all'] as const).map((r) => (
+            <button
+              key={r}
+              type="button"
+              data-testid={`usage-range-${r}`}
+              onClick={() => setRange(r)}
+              className={`h-8 px-3.5 rounded-full text-xs font-semibold cursor-pointer transition ${
+                range === r
+                  ? 'bg-[var(--rok-accent)] text-[var(--rok-accent-text)]'
+                  : 'bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-secondary)] hover:text-[var(--rok-text-primary)]'
+              }`}
             >
-              <span className="font-semibold text-[var(--rok-text-primary)]">
-                {activeBucket.start.slice(0, 10)}
+              {r === 'today'
+                ? bi('今天', 'Today', lang)
+                : r === '7d'
+                  ? bi('近 7 天', '7 Days', lang)
+                  : r === '30d'
+                    ? bi('近 30 天', '30 Days', lang)
+                    : bi('全部', 'All', lang)}
+            </button>
+          ))}
+        </div>
+
+        <select
+          data-testid="usage-agent-filter"
+          aria-label={bi('筛选 Bot', 'Filter Bot', lang)}
+          value={usageFilterAgentId ?? ''}
+          onChange={(e) => setUsageFilterAgentId(e.target.value || null)}
+          className="h-8 px-3 rounded-full bg-[var(--rok-bg-surface-2)] border border-[var(--rok-border-subtle)] text-xs font-medium text-[var(--rok-text-primary)] outline-none cursor-pointer"
+        >
+          <option value="">{bi('全部 Bot', 'All Bots', lang)}</option>
+          {botList.map((b) => (
+            <option key={b.id} value={b.id}>
+              {b.name}
+            </option>
+          ))}
+        </select>
+      </div>
+
+      {/* Rich KPI grid */}
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+        <div className="p-3 rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)]">
+          <div className="flex items-center justify-between gap-1 text-[11px] text-[var(--rok-text-muted)]">
+            <span>{bi('总 Token', 'Total Tokens', lang)}</span>
+            {deltaTotal && (
+              <span className="px-1.5 py-0.5 rounded-full text-[10px] font-semibold bg-[#2A78D6]/12 text-[#2A78D6]">
+                {deltaTotal}
               </span>
-              <span className="text-[var(--rok-text-primary)] font-bold">
-                {(activeBucket.total ?? activeBucket.input + activeBucket.output).toLocaleString()}
+            )}
+          </div>
+          <div className="text-[18px] font-bold font-mono tabular-nums mt-0.5">
+            {totalTok.toLocaleString()}
+          </div>
+        </div>
+
+        <div className="p-3 rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)]">
+          <div className="flex items-center justify-between gap-1 text-[11px] text-[var(--rok-text-muted)]">
+            <span>{bi('请求次数', 'Requests', lang)}</span>
+            {deltaReqs && (
+              <span className="px-1.5 py-0.5 rounded-full text-[10px] font-semibold bg-[#1BAF7A]/12 text-[#1BAF7A]">
+                {deltaReqs}
               </span>
-              <span className="text-[var(--rok-text-muted)]">
-                ({bi('入', 'In', lang)} {activeBucket.input.toLocaleString()} · {bi('出', 'Out', lang)}{' '}
-                {activeBucket.output.toLocaleString()})
-              </span>
+            )}
+          </div>
+          <div className="text-[18px] font-bold font-mono tabular-nums mt-0.5">
+            {(totals.requests ?? 0).toLocaleString()}
+          </div>
+          {(totals.failed ?? 0) > 0 && (
+            <div className="text-[10.5px] font-medium text-[#E5484D] mt-0.5">
+              {bi(`失败 ${totals.failed} 次`, `${totals.failed} failed`, lang)}
             </div>
           )}
         </div>
-        {buckets.length === 0 ? (
-          <div className="py-8 text-center text-xs text-[var(--rok-text-muted)]">
-            {bi('暂无统计数据', 'No usage data yet', lang)}
+
+        <div className="p-3 rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)]">
+          <div className="text-[11px] text-[var(--rok-text-muted)]">{bi('缓存命中率', 'Cache Hit', lang)}</div>
+          <div className="text-[18px] font-bold font-mono tabular-nums mt-0.5 text-[#1BAF7A]">
+            {totals.cacheHitRate != null ? `${Math.round(totals.cacheHitRate * 100)}%` : '—'}
           </div>
-        ) : (
-          <svg
-            ref={svgRef}
-            data-testid="usage-svg-chart"
-            viewBox={`0 0 ${Math.max(240, buckets.length * 28)} 120`}
-            className="w-full h-36 touch-none select-none cursor-crosshair"
-            onPointerDown={(e) => {
-              setScrubbing(true);
-              const idx = resolveBarIndexFromPointer(e.clientX, e.target);
-              if (idx !== null) setActiveBarIdx(idx);
-            }}
-            onPointerMove={(e) => {
-              const idx = resolveBarIndexFromPointer(e.clientX, e.target);
-              if (idx !== null && (scrubbing || e.pointerType === 'mouse')) {
-                setActiveBarIdx(idx);
-              }
-            }}
-            onPointerUp={() => setScrubbing(false)}
-            onPointerCancel={() => setScrubbing(false)}
-            onPointerLeave={() => {
-              setScrubbing(false);
-              setActiveBarIdx(null);
+          <div className="text-[10.5px] text-[var(--rok-text-muted)] tabular-nums mt-0.5">
+            {bi(`命中 ${formatCompactCount(totals.cached ?? 0, lang)}`, `Read ${formatCompactCount(totals.cached ?? 0, lang)}`, lang)}
+          </div>
+        </div>
+
+        <div className="p-3 rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)]">
+          <div className="text-[11px] text-[var(--rok-text-muted)]">{bi('平均耗时', 'Avg. Duration', lang)}</div>
+          <div className="text-[18px] font-bold font-mono tabular-nums mt-0.5">
+            {formatLatencyMs(totals.avgDurationMs)}
+          </div>
+          {totals.avgTtftMs != null && (
+            <div className="text-[10.5px] text-[var(--rok-text-muted)] tabular-nums mt-0.5">
+              TTFT {formatLatencyMs(totals.avgTtftMs)}
+            </div>
+          )}
+        </div>
+
+        <div className="p-3 rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)]">
+          <div className="flex items-center gap-1.5 text-[11px] text-[var(--rok-text-muted)]">
+            <span className="w-2 h-2 rounded-full" style={{ backgroundColor: USAGE_COMPOSITION_COLORS.uncachedInput }} />
+            <span>{bi('输入 Token', 'Input', lang)}</span>
+          </div>
+          <div className="text-[16px] font-bold font-mono tabular-nums mt-0.5">
+            {(totals.input ?? 0).toLocaleString()}
+          </div>
+        </div>
+
+        <div className="p-3 rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)]">
+          <div className="flex items-center gap-1.5 text-[11px] text-[var(--rok-text-muted)]">
+            <span className="w-2 h-2 rounded-full" style={{ backgroundColor: USAGE_COMPOSITION_COLORS.output }} />
+            <span>{bi('输出 Token', 'Output', lang)}</span>
+          </div>
+          <div className="text-[16px] font-bold font-mono tabular-nums mt-0.5">
+            {(totals.output ?? 0).toLocaleString()}
+          </div>
+        </div>
+
+        <div className="p-3 rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)]">
+          <div className="flex items-center gap-1.5 text-[11px] text-[var(--rok-text-muted)]">
+            <span className="w-2 h-2 rounded-full" style={{ backgroundColor: USAGE_COMPOSITION_COLORS.reasoning }} />
+            <span>{bi('推理 Token', 'Reasoning', lang)}</span>
+          </div>
+          <div className="text-[16px] font-bold font-mono tabular-nums mt-0.5">
+            {(totals.reasoning ?? 0).toLocaleString()}
+          </div>
+        </div>
+
+        <div className="p-3 rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)]">
+          <div className="text-[11px] text-[var(--rok-text-muted)]">
+            {totals.cost != null ? bi('总花费', 'Total Cost', lang) : bi('失败率', 'Failure Rate', lang)}
+          </div>
+          <div
+            className="text-[16px] font-bold font-mono tabular-nums mt-0.5"
+            style={{
+              color:
+                totals.cost != null
+                  ? undefined
+                  : (totals.failureRate ?? 0) > 0
+                    ? USAGE_COMPOSITION_COLORS.failed
+                    : USAGE_COMPOSITION_COLORS.cacheRead,
             }}
           >
-            {buckets.map((pt, i) => {
-              const total = pt.total ?? pt.input + pt.output;
-              const h = Math.max(4, Math.round((total / maxVal) * 86));
-              const x = i * 28 + 6;
-              const isActive = activeBarIdx === i;
+            {totals.cost != null
+              ? `$${totals.cost.toFixed(totals.cost >= 1 ? 2 : 4)}`
+              : totals.failureRate != null
+                ? `${Math.round(totals.failureRate * 1000) / 10}%`
+                : '0%'}
+          </div>
+        </div>
+      </div>
+
+      {/* Colorful 4-segment Token composition */}
+      <TokenCompositionBar
+        input={totals.input ?? 0}
+        output={totals.output ?? 0}
+        cached={totals.cached ?? 0}
+        reasoning={totals.reasoning ?? 0}
+        cacheWrite={totals.cacheWrite ?? 0}
+        lang={lang}
+      />
+
+      {/* Colorful interactive stacked trend chart */}
+      <UsageStackedTrendChart
+        buckets={buckets}
+        unit={reportUnit}
+        series={reportSeries.length > 0 ? reportSeries : byModel.map((m) => m.label || m.key)}
+        mode={trendMode}
+        onModeChange={setTrendMode}
+        lang={lang}
+      />
+
+      {/* Colorful Model + Bot + Kind breakdowns */}
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+        {byModel.length > 0 && (
+          <div className="p-4 rounded-[16px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] space-y-2.5">
+            <div className="text-xs font-semibold text-[var(--rok-text-secondary)]">
+              {bi('按模型分布', 'By Model', lang)}
+            </div>
+            {byModel.map((row, idx) => {
+              const color = usageSeriesColor(idx + 1);
+              const share = totalTok > 0 ? Math.round((row.total / totalTok) * 100) : 0;
               return (
-                <g
-                  key={pt.start}
-                  data-bar-index={i}
-                  onMouseEnter={() => setActiveBarIdx(i)}
-                  onPointerEnter={() => setActiveBarIdx(i)}
-                >
-                  {isActive && (
-                    <line
-                      x1={x + 8}
-                      y1={6}
-                      x2={x + 8}
-                      y2={98}
-                      stroke="var(--rok-border)"
-                      strokeDasharray="2 2"
+                <div key={row.key} className="space-y-1">
+                  <div className="flex items-center justify-between text-xs gap-2">
+                    <span className="inline-flex items-center gap-1.5 min-w-0">
+                      <span className="w-2.5 h-2.5 rounded-[3px] shrink-0" style={{ backgroundColor: color }} />
+                      <span className="font-mono truncate">{row.label || row.key}</span>
+                    </span>
+                    <span className="font-mono tabular-nums text-[var(--rok-text-secondary)] shrink-0">
+                      {formatCompactCount(row.total, lang)} · {share}% · {row.requests}
+                    </span>
+                  </div>
+                  <div className="h-1.5 rounded-full bg-[var(--rok-bg-surface-2)] overflow-hidden">
+                    <div
+                      className="h-full rounded-full"
+                      style={{
+                        width: `${Math.max(3, Math.round((row.total / maxModel) * 100))}%`,
+                        backgroundColor: color,
+                      }}
                     />
-                  )}
-                  <rect
-                    data-testid={`usage-bar-${i}`}
-                    x={x}
-                    y={96 - h}
-                    width={16}
-                    height={h}
-                    rx={4}
-                    fill="var(--rok-accent)"
-                    opacity={activeBarIdx === null || isActive ? 1 : 0.45}
-                  />
-                  <rect
-                    x={i * 28}
-                    y={0}
-                    width={28}
-                    height={100}
-                    fill="transparent"
-                  />
-                  <text
-                    x={x + 8}
-                    y={112}
-                    textAnchor="middle"
-                    fontSize="8"
-                    fill={isActive ? 'var(--rok-text-primary)' : 'var(--rok-text-muted)'}
-                    fontWeight={isActive ? '700' : '400'}
-                  >
-                    {pt.start.slice(5, 10)}
-                  </text>
-                </g>
+                  </div>
+                </div>
               );
             })}
-          </svg>
+          </div>
+        )}
+
+        {(byAgent.length > 0 || byKind.length > 0) && (
+          <div className="space-y-3">
+            {byAgent.length > 0 && (
+              <div className="p-4 rounded-[16px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] space-y-2.5">
+                <div className="text-xs font-semibold text-[var(--rok-text-secondary)]">
+                  {bi('按 Bot 分布', 'By Bot', lang)}
+                </div>
+                {byAgent.map((row, idx) => {
+                  const color = usageSeriesColor(idx + 2);
+                  return (
+                    <div key={row.key} className="space-y-1">
+                      <div className="flex items-center justify-between text-xs gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setUsageFilterAgentId(usageFilterAgentId === row.key ? null : row.key)}
+                          className="inline-flex items-center gap-1.5 min-w-0 hover:underline cursor-pointer text-left"
+                        >
+                          <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: color }} />
+                          <span className="truncate font-medium">{row.label || row.key}</span>
+                        </button>
+                        <span className="font-mono tabular-nums text-[var(--rok-text-secondary)] shrink-0">
+                          {formatCompactCount(row.total, lang)} · {row.requests}
+                        </span>
+                      </div>
+                      <div className="h-1.5 rounded-full bg-[var(--rok-bg-surface-2)] overflow-hidden">
+                        <div
+                          className="h-full rounded-full"
+                          style={{
+                            width: `${Math.max(3, Math.round((row.total / maxAgent) * 100))}%`,
+                            backgroundColor: color,
+                          }}
+                        />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {byKind.length > 0 && (
+              <div className="p-4 rounded-[16px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] space-y-2">
+                <div className="text-xs font-semibold text-[var(--rok-text-secondary)]">
+                  {bi('按场景分布', 'By Kind', lang)}
+                </div>
+                {byKind.map((row, idx) => {
+                  const color = usageSeriesColor(idx + 3);
+                  return (
+                    <div key={row.key} className="space-y-1">
+                      <div className="flex items-center justify-between text-xs gap-2">
+                        <span className="inline-flex items-center gap-1.5">
+                          <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: color }} />
+                          <span>{formatKindLabel(row.key, lang)}</span>
+                        </span>
+                        <span className="font-mono tabular-nums text-[var(--rok-text-secondary)] shrink-0">
+                          {formatCompactCount(row.total, lang)} · {row.requests}
+                        </span>
+                      </div>
+                      <div className="h-1.5 rounded-full bg-[var(--rok-bg-surface-2)] overflow-hidden">
+                        <div
+                          className="h-full rounded-full"
+                          style={{
+                            width: `${Math.max(3, Math.round((row.total / maxKind) * 100))}%`,
+                            backgroundColor: color,
+                          }}
+                        />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
         )}
       </div>
 
-      {/* Model breakdown */}
-      {byModel.length > 0 && (
-        <div className="p-4 rounded-[18px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] space-y-2">
-          <div className="text-xs font-bold text-[var(--rok-text-secondary)] uppercase">
-            {bi('按模型分布', 'By Model', lang)}
+      {/* Recent calls table */}
+      {recentItems.length > 0 && (
+        <div className="p-4 rounded-[16px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] space-y-2">
+          <div className="text-xs font-semibold text-[var(--rok-text-secondary)]">
+            {bi('最近调用记录', 'Recent Calls', lang)}
           </div>
-          {byModel.map((row) => (
-            <div key={row.key} className="flex items-center justify-between text-xs py-1">
-              <span className="font-mono truncate pr-2">{row.label || row.key}</span>
-              <span className="font-mono text-[var(--rok-text-secondary)]">
-                {row.total.toLocaleString()} ({row.requests})
-              </span>
-            </div>
-          ))}
+          <div className="divide-y divide-[var(--rok-border-subtle)]">
+            {recentItems.map((it, idx) => {
+              const failed = String(it.status ?? '').toLowerCase() === 'error' || String(it.status ?? '').toLowerCase() === 'failed';
+              return (
+                <div
+                  key={String(it.id ?? idx)}
+                  className="py-2 first:pt-0 last:pb-0 flex flex-wrap items-center justify-between gap-2 text-[11.5px]"
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span
+                      className="w-2 h-2 rounded-full shrink-0"
+                      style={{ backgroundColor: failed ? USAGE_COMPOSITION_COLORS.failed : USAGE_COMPOSITION_COLORS.cacheRead }}
+                    />
+                    <span className="font-mono truncate text-[var(--rok-text-primary)]">
+                      {String(it.model ?? '—')}
+                    </span>
+                    <span className="px-1.5 py-0.5 rounded-full bg-[var(--rok-bg-surface-2)] text-[10px] text-[var(--rok-text-secondary)] shrink-0">
+                      {formatKindLabel(String(it.kind ?? 'chat'), lang)}
+                    </span>
+                    {Boolean(it.agent) && (
+                      <span className="text-[11px] text-[var(--rok-text-muted)] truncate">
+                        {String(it.agent)}
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2.5 font-mono tabular-nums text-[var(--rok-text-muted)] shrink-0">
+                    <span>{formatLatencyMs(typeof it.durationMs === 'number' ? it.durationMs : null)}</span>
+                    <span className="text-[#2A78D6]">{Number(it.input ?? 0).toLocaleString()}↑</span>
+                    <span className="text-[#EB6834]">{Number(it.output ?? 0).toLocaleString()}↓</span>
+                    <span>{formatClockTime((it.at as string | undefined) ?? (it.createdAtMs as number | undefined))}</span>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
         </div>
       )}
     </div>

@@ -758,8 +758,8 @@ describe('Wave 21B 1:1 Desktop Shell, Sidebar, Cmd-K Search, Floating Chat Heade
       </>,
     );
 
-    // Sidebar 1:1: pending drop hint + pinned grid without label + unread dot without timestamp
-    expect(screen.getByTestId('sidebar-pending-drop-hint')).toHaveTextContent('将 Bot 拖到这里');
+    // Sidebar 1:1: empty pending group hidden + pinned grid without label + unread dot without timestamp
+    expect(screen.queryByTestId('sidebar-group-pending')).not.toBeInTheDocument();
     expect(screen.queryByTestId('sidebar-section-toggle-pinned')).not.toBeInTheDocument();
     expect(screen.getByTestId('sidebar-unread-dot-bot-row')).toBeInTheDocument();
 

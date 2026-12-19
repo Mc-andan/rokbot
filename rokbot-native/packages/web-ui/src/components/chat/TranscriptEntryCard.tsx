@@ -624,56 +624,11 @@ const StreamingHeightBubble: React.FC<{
   style?: React.CSSProperties;
   'data-bot-color'?: string;
   children: React.ReactNode;
-}> = ({ streaming, className, style, 'data-bot-color': dataBotColor, children }) => {
-  const innerRef = useRef<HTMLDivElement>(null);
-  const [measuredHeight, setMeasuredHeight] = useState<number | null>(null);
-  const [activeTransition, setActiveTransition] = useState(streaming);
-
-  useEffect(() => {
-    if (streaming) {
-      setActiveTransition(true);
-      return;
-    }
-    const timer = setTimeout(() => {
-      setActiveTransition(false);
-      setMeasuredHeight(null);
-    }, 220);
-    return () => clearTimeout(timer);
-  }, [streaming]);
-
-  useEffect(() => {
-    if (!activeTransition) return;
-    const el = innerRef.current;
-    if (!el) return;
-    const update = () => {
-      const h = el.scrollHeight;
-      if (h > 0) setMeasuredHeight(h);
-    };
-    update();
-    if (typeof ResizeObserver !== 'undefined') {
-      const ro = new ResizeObserver(update);
-      ro.observe(el);
-      return () => ro.disconnect();
-    }
-  }, [activeTransition, children]);
-
-  const combinedStyle: React.CSSProperties = {
-    ...style,
-    ...(activeTransition && measuredHeight !== null && measuredHeight > 0
-      ? { height: `${measuredHeight}px`, overflow: 'hidden' }
-      : {}),
-  };
-
-  return (
-    <div
-      data-bot-color={dataBotColor}
-      style={combinedStyle}
-      className={`${className} ${activeTransition ? 'rok-streaming-height' : ''}`}
-    >
-      <div ref={innerRef}>{children}</div>
-    </div>
-  );
-};
+}> = ({ className, style, 'data-bot-color': dataBotColor, children }) => (
+  <div data-bot-color={dataBotColor} style={style} className={`${className} select-text cursor-text`}>
+    {children}
+  </div>
+);
 
 const AttachmentImage: React.FC<{
   agentId: string;
@@ -2364,7 +2319,8 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
       data-highlighted={isHighlighted ? 'true' : undefined}
       data-enter={enterAnimation}
       onClick={() => {
-        if (multiSelectMode && deletable && entry.id) {
+        if (!multiSelectMode) return;
+        if (deletable && entry.id) {
           toggleSelectEntry(entry.id);
         }
       }}
@@ -2458,15 +2414,14 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
       )}
 
       <div
-        style={{
-          transform:
-            swipeX > 0
-              ? `translateX(${swipeX}px)`
-              : swipeX < 0
-                ? `translateX(${swipeX}px)`
-                : 'translateX(var(--rok-peek-x, 0px))',
-          transition: isSwiping ? 'none' : 'transform 435ms cubic-bezier(0.22, 1, 0.36, 1)',
-        }}
+        style={
+          swipeX !== 0 || isSwiping
+            ? {
+                transform: `translateX(${swipeX}px)`,
+                transition: isSwiping ? 'none' : 'transform 435ms cubic-bezier(0.22, 1, 0.36, 1)',
+              }
+            : undefined
+        }
         className={`flex items-end gap-2 w-full ${
           isUser ? 'justify-end' : 'justify-start'
         }`}
@@ -2653,7 +2608,7 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
                     </div>
                   ) : (
                     textContent && (
-                      <div className="text-[17px] leading-[24px] md:text-[15px] md:leading-[22px] tracking-[0.01em] whitespace-pre-wrap break-words">
+                      <div className="text-[17px] leading-[24px] md:text-[15px] md:leading-[22px] tracking-[0.01em] whitespace-pre-wrap break-words select-text cursor-text">
                         <UserTextWithMentions text={textContent} highlightQuery={highlightQuery} />
                       </div>
                     )
@@ -2741,7 +2696,7 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
                               } as React.CSSProperties)
                             : undefined
                         }
-                        className={`rok-go-bubble max-w-full min-w-0 ${bubbleCornersClass} ${effectiveBotColorInChat && botColorHex ? 'rok-bot-tint border' : ''} px-3.5 py-2 bg-[var(--sand-transcript-bubble-agent-fill,var(--rok-assistant-bubble))] text-[var(--rok-assistant-bubble-text)]`}
+                        className={`rok-go-bubble max-w-full min-w-0 ${bubbleCornersClass} ${effectiveBotColorInChat && botColorHex ? 'rok-bot-tint border' : ''} px-3.5 py-2 bg-[var(--sand-transcript-bubble-agent-fill,var(--rok-assistant-bubble))] text-[var(--rok-assistant-bubble-text)] select-text cursor-text`}
                       >
                         <MarkdownContent
                           content={seg.content}

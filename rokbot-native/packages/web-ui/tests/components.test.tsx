@@ -426,7 +426,9 @@ describe('UI components', () => {
     expect(orbAvatar.querySelector('svg')).toHaveAttribute('viewBox', '0 0 100 100');
     expect(orbAvatar.innerHTML).not.toContain('rotate(-24)');
     expect(orbAvatar.innerHTML).not.toContain('rok-living-orbit');
-    expect(orbAvatar.innerHTML).toContain('width="8.4" height="18.4"');
+    expect(orbAvatar.innerHTML).toContain('width="12" height="26.4"');
+    expect(orbAvatar.innerHTML).toContain('rok-orb-core-drift');
+    expect(orbAvatar.innerHTML).toContain('rok-orb-satellite');
     expect(orbAvatar.innerHTML).toContain('-orb-fluid');
     expect(screen.getByTestId('group-avatar-g1')).toBeInTheDocument();
   });

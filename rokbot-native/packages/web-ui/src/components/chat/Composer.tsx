@@ -365,8 +365,19 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
     const merged = draft.text ? `${draft.text}\n${pendingComposerQuote}` : pendingComposerQuote;
     setDraftText(agent.id, merged);
     setPendingComposerQuote(null);
-    textareaRef.current?.focus();
+    textareaRef.current?.focus({ preventScroll: true });
   }, [pendingComposerQuote, agent.id, draft.text, setDraftText, setPendingComposerQuote]);
+
+  const prevQuoteEntryIdRef = useRef<string | undefined>(draft.quote?.entryId);
+  useEffect(() => {
+    const nextQuoteId = draft.quote?.entryId;
+    if (nextQuoteId && nextQuoteId !== prevQuoteEntryIdRef.current) {
+      requestAnimationFrame(() => {
+        textareaRef.current?.focus({ preventScroll: true });
+      });
+    }
+    prevQuoteEntryIdRef.current = nextQuoteId;
+  }, [draft.quote?.entryId]);
   const mirrorOverlayRef = useRef<HTMLDivElement>(null);
   const lastTextareaHeightRef = useRef<number | null>(null);
   const attachContainerRef = useRef<HTMLDivElement>(null);
@@ -771,7 +782,7 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
     const next = `${prefix}@${memberName} `;
     setDraftText(agent.id, next);
     setCaretPos(next.length);
-    textareaRef.current?.focus();
+    textareaRef.current?.focus({ preventScroll: true });
   };
 
   const slashCandidates = useMemo(() => {
@@ -857,7 +868,7 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
           .catch((err) =>
             pushToast(err instanceof Error ? err.message : 'Action failed', 'danger'),
           );
-        textareaRef.current?.focus();
+        textareaRef.current?.focus({ preventScroll: true });
       } else if (c.insertText) {
         replaceTriggerRange(c.insertText);
       } else {
@@ -1459,7 +1470,7 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
                             .catch(() => undefined);
                           if (e.shiftKey || e.altKey || hasUploading) {
                             setDraftText(agent.id, chip.text);
-                            textareaRef.current?.focus();
+                            textareaRef.current?.focus({ preventScroll: true });
                             return;
                           }
                           recordRecentSent(agent.id, chip.text);
@@ -1469,7 +1480,7 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
                           setSuggestionsSuppressed(true);
                           setDraftText(agent.id, chip.text);
                           void sendMessage(agent.id);
-                          textareaRef.current?.focus();
+                          textareaRef.current?.focus({ preventScroll: true });
                         }}
                         className={`rok-chip-in h-[26px] max-w-[280px] px-2.5 rounded-full border text-[12px] font-medium tracking-normal whitespace-nowrap inline-flex items-center gap-1.5 shrink-0 transition cursor-pointer ${
                           isPhrase
@@ -1831,7 +1842,7 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
         compact
         onInsertText={(text) => {
           setDraftText(agent.id, draft.text ? `${draft.text}\n${text}` : text);
-          textareaRef.current?.focus();
+          textareaRef.current?.focus({ preventScroll: true });
         }}
         className="mb-1.5"
       />
@@ -2057,7 +2068,7 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
                   setAttachOpen(false);
                   const starter = bi('教它做一项任务：', 'Teach it a task: ', lang);
                   setDraftText(agent.id, draft.text ? `${draft.text}\n${starter}` : starter);
-                  textareaRef.current?.focus();
+                  textareaRef.current?.focus({ preventScroll: true });
                 }}
                 className="w-full px-2.5 py-2 rounded-[10px] flex items-center gap-2.5 hover:bg-[#1c1c1c0d] dark:hover:bg-white/10 text-left cursor-pointer transition"
               >

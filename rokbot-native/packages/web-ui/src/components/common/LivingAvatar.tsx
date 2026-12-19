@@ -62,31 +62,31 @@ const SHAPE_EYE_CALIBRATION: Record<
   OrganicAvatarShapeId,
   { cx: number; cy: number; gap: number; scale: number }
 > = {
-  blob: { cx: 50, cy: 50, gap: 19, scale: 1 },
-  cloud: { cx: 50, cy: 52, gap: 18.5, scale: 0.95 },
-  square: { cx: 50, cy: 50, gap: 18.5, scale: 0.95 },
-  sparkle: { cx: 50, cy: 50, gap: 16.5, scale: 0.85 },
-  clover: { cx: 50, cy: 50, gap: 18, scale: 0.92 },
-  heart: { cx: 50, cy: 46, gap: 18, scale: 0.9 },
-  flower: { cx: 50, cy: 50, gap: 17.5, scale: 0.9 },
-  teardrop: { cx: 50, cy: 56, gap: 17.5, scale: 0.9 },
-  tablet: { cx: 50, cy: 50, gap: 17.5, scale: 0.9 },
-  wedge: { cx: 54, cy: 58, gap: 16.5, scale: 0.86 },
-  house: { cx: 52, cy: 54, gap: 17.5, scale: 0.9 },
-  star: { cx: 50, cy: 50, gap: 16, scale: 0.82 },
-  hex: { cx: 50, cy: 50, gap: 18, scale: 0.94 },
-  squircle: { cx: 50, cy: 50, gap: 19, scale: 0.98 },
-  pebble: { cx: 49, cy: 50, gap: 18.5, scale: 0.95 },
-  shield: { cx: 50, cy: 46, gap: 18, scale: 0.92 },
-  gem: { cx: 50, cy: 50, gap: 17.5, scale: 0.9 },
-  dome: { cx: 50, cy: 53, gap: 18.5, scale: 0.95 },
-  leaf: { cx: 52, cy: 50, gap: 17.5, scale: 0.88 },
-  egg: { cx: 50, cy: 54, gap: 18, scale: 0.92 },
-  tile: { cx: 50, cy: 50, gap: 18.5, scale: 0.95 },
+  blob: { cx: 50, cy: 45, gap: 29, scale: 0.98 },
+  cloud: { cx: 50, cy: 48, gap: 28, scale: 0.88 },
+  square: { cx: 50, cy: 45, gap: 29, scale: 0.96 },
+  sparkle: { cx: 50, cy: 48, gap: 25, scale: 0.78 },
+  clover: { cx: 50, cy: 48, gap: 28, scale: 0.88 },
+  heart: { cx: 48, cy: 43, gap: 26, scale: 0.85 },
+  flower: { cx: 50, cy: 48, gap: 28, scale: 0.88 },
+  teardrop: { cx: 50, cy: 56, gap: 26, scale: 0.84 },
+  tablet: { cx: 50, cy: 46, gap: 28, scale: 0.92 },
+  wedge: { cx: 54, cy: 55, gap: 25, scale: 0.82 },
+  house: { cx: 52, cy: 52, gap: 26, scale: 0.86 },
+  star: { cx: 50, cy: 48, gap: 25, scale: 0.78 },
+  hex: { cx: 50, cy: 46, gap: 28, scale: 0.90 },
+  squircle: { cx: 50, cy: 45, gap: 29, scale: 0.98 },
+  pebble: { cx: 49, cy: 45, gap: 29, scale: 0.96 },
+  shield: { cx: 50, cy: 44, gap: 27, scale: 0.88 },
+  gem: { cx: 50, cy: 48, gap: 26, scale: 0.85 },
+  dome: { cx: 50, cy: 52, gap: 28, scale: 0.90 },
+  leaf: { cx: 52, cy: 48, gap: 26, scale: 0.84 },
+  egg: { cx: 50, cy: 52, gap: 27, scale: 0.88 },
+  tile: { cx: 50, cy: 45, gap: 29, scale: 0.96 },
 };
 
-const EYE_WIDTH = 8.4;
-const EYE_HEIGHT = Number((EYE_WIDTH * 2.19).toFixed(2)); // 18.40 -> exact 1:2.19 ratio
+const EYE_WIDTH = 12.0;
+const EYE_HEIGHT = 26.4; // Plump Android-aligned pill proportions (~1:2.2)
 const EYE_RX = EYE_WIDTH / 2;
 
 function hashSeed(seed: string): number {
@@ -239,10 +239,21 @@ const LivingStyleSvg: React.FC<{
         <stop offset="52%" stopColor={baseColor} />
         <stop offset="100%" stopColor={botColor} />
       </linearGradient>
-      <linearGradient id={`${uid}-orb-fluid`} x1="15" y1="15" x2="85" y2="85" gradientUnits="userSpaceOnUse">
+      <linearGradient id={`${uid}-orb-fluid`} x1="12" y1="8" x2="88" y2="92" gradientUnits="userSpaceOnUse">
         <stop offset="0%" stopColor={orbStart} />
+        <stop offset="52%" stopColor={baseColor} />
         <stop offset="100%" stopColor={orbEnd} />
       </linearGradient>
+      <radialGradient id={`${uid}-orb-core`} cx="50%" cy="50%" r="50%">
+        <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.46" />
+        <stop offset="48%" stopColor={highlight} stopOpacity="0.22" />
+        <stop offset="100%" stopColor="#FFFFFF" stopOpacity="0" />
+      </radialGradient>
+      <radialGradient id={`${uid}-orb-sat-glow`} cx="50%" cy="50%" r="50%">
+        <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.95" />
+        <stop offset="42%" stopColor="#FFFFFF" stopOpacity="0.45" />
+        <stop offset="100%" stopColor="#FFFFFF" stopOpacity="0" />
+      </radialGradient>
       <radialGradient id={`${uid}-gloss`} cx="36%" cy="30%" r="48%">
         <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.36" />
         <stop offset="55%" stopColor={highlight} stopOpacity="0.14" />
@@ -488,13 +499,52 @@ const LivingStyleSvg: React.FC<{
     );
   }
 
-  // Canonical #1 Official Default: 'orb' (2-stop 135° fluid gradient, upright symmetric pill eyes)
+  // Canonical #1 Official Default: 'orb' (3-stop fluid gradient, drifting core, specular gloss, orbiting satellite)
+  const isOrbActive = isThinkingAnim || livingState === 'streaming' || livingState === 'listening';
   return (
-    <svg width={size} height={size} viewBox="0 0 100 100" fill="none" aria-hidden="true">
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 100 100"
+      fill="none"
+      aria-hidden="true"
+      style={{ overflow: 'clip' }}
+    >
       {sharedDefs}
       <g className={motionClass}>
-        <path d={shapePath} fill={`url(#${uid}-orb-fluid)`} />
+        <g clipPath={`url(#${uid}-clip)`}>
+          <path d={shapePath} fill={`url(#${uid}-orb-fluid)`} />
+          <circle
+            cx="46"
+            cy="42"
+            r="38"
+            fill={`url(#${uid}-orb-core)`}
+            className={isOrbActive ? 'rok-orb-core-drift rok-orb-core-drift-active' : 'rok-orb-core-drift'}
+          />
+          <ellipse
+            cx="34"
+            cy="24"
+            rx="24"
+            ry="15"
+            transform="rotate(-22 34 24)"
+            fill={`url(#${uid}-gloss)`}
+            className="rok-orb-specular"
+          />
+        </g>
+        <path
+          d={shapePath}
+          fill="none"
+          stroke="rgba(255,255,255,0.28)"
+          strokeWidth="1.8"
+          strokeLinejoin="round"
+        />
         {renderCalibratedFace()}
+        {size >= 24 && (
+          <g className={isOrbActive ? 'rok-orb-satellite rok-orb-satellite-active' : 'rok-orb-satellite'}>
+            <circle cx="50" cy="12" r="9" fill={`url(#${uid}-orb-sat-glow)`} opacity="0.88" />
+            <circle cx="50" cy="12" r="2.8" fill="#FFFFFF" />
+          </g>
+        )}
       </g>
     </svg>
   );
@@ -717,10 +767,10 @@ export const RokBotLivingAvatar: React.FC<LivingAvatarProps> = ({
       data-living-state={effectiveLivingState}
       data-poke-effect={activePoke ?? undefined}
       onClick={handleInternalPoke}
-      className={`relative shrink-0 select-none inline-flex items-center justify-center ${pokeClass} ${
+      className={`relative shrink-0 select-none inline-flex items-center justify-center overflow-hidden ${pokeClass} ${
         dimmed ? 'opacity-60' : ''
       } ${className}`}
-      style={{ width: size, height: size }}
+      style={{ width: size, height: size, contain: 'layout' }}
       aria-label={name}
     >
       <LivingStyleSvg

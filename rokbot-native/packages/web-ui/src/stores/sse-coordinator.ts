@@ -3,14 +3,23 @@ import { api } from '@/transport';
 import { getDesktopBridge, type Unsub } from '@/transport/desktop-bridge';
 import { useChatStore } from './chat-store';
 import { useOutboxStore } from './outbox-store';
-import { classifyAgentGroup, useRosterStore } from './roster-store';
+import { classifyAgentGroup, isAgentActivelyViewed, useRosterStore } from './roster-store';
 import { sanitizeDiskPressure, useSessionStore } from './session-store';
 import { useUiStore } from './ui-store';
 
 let activeUnsub: Unsub | null = null;
 let resumeUnsub: Unsub | null = null;
+let focusCleanup: (() => void) | null = null;
 let storeUnsubRoster: (() => void) | null = null;
 let storeUnsubSession: (() => void) | null = null;
+let lastMarkReadSentAt = 0;
+
+function markViewedAgentReadDebounced(agentId: string): void {
+  const now = Date.now();
+  if (now - lastMarkReadSentAt < 600) return;
+  lastMarkReadSentAt = now;
+  void api.markAgentRead?.(agentId)?.catch?.(() => undefined);
+}
 
 function resolveNotificationAgentId(n: { agentId?: string; deepLink?: string }): string | null {
   if (n.agentId) return n.agentId;
@@ -147,25 +156,38 @@ export function startRealtimeSync(): Unsub {
     onEvent: (env) => {
       switch (env.channel) {
         case 'agents': {
-          useRosterStore.getState().replaceAgents(env.payload.agents);
+          const incoming = env.payload.agents;
+          useRosterStore.getState().replaceAgents(incoming);
+          const selectedId = useRosterStore.getState().selectedAgentId;
+          if (selectedId && isAgentActivelyViewed(selectedId)) {
+            const rawMatch = incoming.find((a) => a.id === selectedId);
+            if (
+              rawMatch &&
+              (rawMatch.hasUnread ||
+                (rawMatch.unreadCount ?? 0) > 0 ||
+                (rawMatch.lastMessageAt ?? 0) > (rawMatch.lastViewedAt ?? 0))
+            ) {
+              markViewedAgentReadDebounced(selectedId);
+            }
+          }
           syncUnreadBadge();
           break;
         }
         case 'agent-upserted': {
           const incomingAgent = env.payload.agent;
-          const selectedId = useRosterStore.getState().selectedAgentId;
-          const isFocusedView =
-            typeof document !== 'undefined' &&
-            !document.hidden &&
-            (typeof document.hasFocus !== 'function' || document.hasFocus());
-          if (incomingAgent.id === selectedId && isFocusedView && (incomingAgent.hasUnread || (incomingAgent.unreadCount ?? 0) > 0)) {
+          if (
+            isAgentActivelyViewed(incomingAgent.id) &&
+            (incomingAgent.hasUnread ||
+              (incomingAgent.unreadCount ?? 0) > 0 ||
+              (incomingAgent.lastMessageAt ?? 0) > (incomingAgent.lastViewedAt ?? 0))
+          ) {
             useRosterStore.getState().upsertAgent({
               ...incomingAgent,
               hasUnread: false,
               unreadCount: 0,
-              lastViewedAt: Date.now(),
+              lastViewedAt: Math.max(Date.now(), incomingAgent.lastViewedAt ?? 0, incomingAgent.lastMessageAt ?? 0),
             });
-            void api.markAgentRead(selectedId).catch(() => undefined);
+            markViewedAgentReadDebounced(incomingAgent.id);
           } else {
             useRosterStore.getState().upsertAgent(incomingAgent);
           }
@@ -181,6 +203,21 @@ export function startRealtimeSync(): Unsub {
           const p = env.payload;
           if (p.type === 'appended' || p.type === 'updated') {
             useChatStore.getState().queueStreamingEntry(p.agentId, p.type, p.entry);
+            if (p.type === 'appended' && isAgentActivelyViewed(p.agentId)) {
+              const roster = useRosterStore.getState();
+              const cur = roster.agents.find((a) => a.id === p.agentId);
+              if (cur) {
+                const ts = Math.max(Date.now(), cur.lastViewedAt ?? 0, cur.lastMessageAt ?? 0, p.entry.timestampMs ?? 0);
+                roster.upsertAgent({
+                  ...cur,
+                  hasUnread: false,
+                  unreadCount: 0,
+                  lastViewedAt: ts,
+                });
+              }
+              markViewedAgentReadDebounced(p.agentId);
+              syncUnreadBadge();
+            }
           } else if (p.type === 'snapshot') {
             useChatStore.getState().applyTranscriptSnapshot(p.activeAgentId, p.entries);
           } else if (p.type === 'removed') {
@@ -318,11 +355,39 @@ export function startRealtimeSync(): Unsub {
     });
   }
 
+  const clearViewedOnActivate = () => {
+    const selectedId = useRosterStore.getState().selectedAgentId;
+    if (!selectedId || !isAgentActivelyViewed(selectedId)) return;
+    const cur = useRosterStore.getState().agents.find((a) => a.id === selectedId);
+    if (
+      cur &&
+      (cur.hasUnread ||
+        (cur.unreadCount ?? 0) > 0 ||
+        (cur.lastMessageAt ?? 0) > (cur.lastViewedAt ?? 0))
+    ) {
+      useRosterStore.getState().upsertAgent(cur);
+      markViewedAgentReadDebounced(selectedId);
+      syncUnreadBadge();
+    }
+  };
+  if (typeof window !== 'undefined' && typeof document !== 'undefined') {
+    window.addEventListener('focus', clearViewedOnActivate);
+    document.addEventListener('visibilitychange', clearViewedOnActivate);
+    focusCleanup = () => {
+      window.removeEventListener('focus', clearViewedOnActivate);
+      document.removeEventListener('visibilitychange', clearViewedOnActivate);
+    };
+  }
+
   activeUnsub = unsub;
   return unsub;
 }
 
 export function stopRealtimeSync(): void {
+  if (focusCleanup) {
+    focusCleanup();
+    focusCleanup = null;
+  }
   if (resumeUnsub) {
     resumeUnsub();
     resumeUnsub = null;

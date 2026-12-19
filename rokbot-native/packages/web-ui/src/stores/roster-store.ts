@@ -224,6 +224,7 @@ export function buildOfficialBotSections(
 interface RosterState {
   agents: AgentSummary[];
   selectedAgentId: string | null;
+  manualUnreadAgentIds: Record<string, boolean>;
   collapsedSections: SectionCollapseState;
   draftPreviews: Record<string, string>;
   loading: boolean;
@@ -238,6 +239,7 @@ interface RosterState {
   upsertAgent: (agent: AgentSummary) => void;
   removeAgent: (id: string) => void;
   selectAgent: (id: string | null) => void;
+  setAgentManualUnread: (id: string, unread: boolean) => void;
   toggleSection: (key: RosterGroupKey) => void;
   toggleCustomSection: (sectionKey: string, currentCollapsed?: boolean) => void;
   pruneCustomSectionCollapse: (sectionKey: string) => void;
@@ -279,9 +281,40 @@ function scheduleSnapshotWrite(agents: AgentSummary[]): void {
   }, 1000);
 }
 
+export function isAgentActivelyViewed(
+  agentId: string | null | undefined,
+  state?: { selectedAgentId: string | null; manualUnreadAgentIds?: Record<string, boolean> },
+): boolean {
+  if (!agentId) return false;
+  const s = state ?? useRosterStore.getState();
+  if (s.selectedAgentId !== agentId) return false;
+  if (s.manualUnreadAgentIds?.[agentId]) return false;
+  if (typeof document !== 'undefined' && document.hidden) return false;
+  if (typeof window !== 'undefined' && window.innerWidth < 768) {
+    if (useUiStore.getState().mobileView !== 'chat') return false;
+  }
+  return true;
+}
+
+export function sanitizeViewedAgent(agent: AgentSummary, isViewed: boolean): AgentSummary {
+  if (!isViewed) return agent;
+  const needsClear =
+    Boolean(agent.hasUnread) ||
+    (agent.unreadCount ?? 0) > 0 ||
+    (agent.lastMessageAt ?? 0) > (agent.lastViewedAt ?? 0);
+  if (!needsClear) return agent;
+  return {
+    ...agent,
+    hasUnread: false,
+    unreadCount: 0,
+    lastViewedAt: Math.max(Date.now(), agent.lastViewedAt ?? 0, agent.lastMessageAt ?? 0),
+  };
+}
+
 export const useRosterStore = create<RosterState>((set, get) => ({
   agents: [],
   selectedAgentId: null,
+  manualUnreadAgentIds: {},
   collapsedSections: {
     pending: false,
     running: false,
@@ -338,40 +371,59 @@ export const useRosterStore = create<RosterState>((set, get) => ({
         ? cache.readSections(readCount)
         : get().collapsedSections;
 
-      set((s) => ({
-        agents,
-        loading: false,
-        offline: false,
-        snapshotStale: false,
-        collapsedSections,
-        draftPreviews: cache ? cache.listDraftPreviews() : s.draftPreviews,
-        selectedAgentId:
+      set((s) => {
+        const nextSelected =
           s.selectedAgentId && agents.some((a) => a.id === s.selectedAgentId)
             ? s.selectedAgentId
-            : agents.find((a) => a.isActive)?.id ?? agents[0]?.id ?? null,
-      }));
-      scheduleSnapshotWrite(agents);
+            : agents.find((a) => a.isActive)?.id ?? agents[0]?.id ?? null;
+        const sanitized = agents.map((a) =>
+          sanitizeViewedAgent(a, isAgentActivelyViewed(a.id, { selectedAgentId: nextSelected, manualUnreadAgentIds: s.manualUnreadAgentIds })),
+        );
+        scheduleSnapshotWrite(sanitized);
+        return {
+          agents: sanitized,
+          loading: false,
+          offline: false,
+          snapshotStale: false,
+          collapsedSections,
+          draftPreviews: cache ? cache.listDraftPreviews() : s.draftPreviews,
+          selectedAgentId: nextSelected,
+        };
+      });
     } catch {
       set({ loading: false, offline: true });
     }
   },
 
   replaceAgents: (agents) => {
-    set((s) => ({
-      agents,
-      offline: false,
-      selectedAgentId:
+    set((s) => {
+      const nextSelected =
         s.selectedAgentId && agents.some((a) => a.id === s.selectedAgentId)
           ? s.selectedAgentId
-          : agents[0]?.id ?? null,
-    }));
-    scheduleSnapshotWrite(agents);
+          : agents[0]?.id ?? null;
+      const sanitized = agents.map((a) =>
+        sanitizeViewedAgent(a, isAgentActivelyViewed(a.id, { selectedAgentId: nextSelected, manualUnreadAgentIds: s.manualUnreadAgentIds })),
+      );
+      scheduleSnapshotWrite(sanitized);
+      return {
+        agents: sanitized,
+        offline: false,
+        selectedAgentId: nextSelected,
+      };
+    });
   },
 
   upsertAgent: (agent) => {
     set((s) => {
-      const idx = s.agents.findIndex((a) => a.id === agent.id);
-      const next = idx === -1 ? [agent, ...s.agents] : s.agents.map((a) => (a.id === agent.id ? agent : a));
+      const cleanAgent = sanitizeViewedAgent(
+        agent,
+        isAgentActivelyViewed(agent.id, {
+          selectedAgentId: s.selectedAgentId,
+          manualUnreadAgentIds: s.manualUnreadAgentIds,
+        }),
+      );
+      const idx = s.agents.findIndex((a) => a.id === cleanAgent.id);
+      const next = idx === -1 ? [cleanAgent, ...s.agents] : s.agents.map((a) => (a.id === cleanAgent.id ? cleanAgent : a));
       scheduleSnapshotWrite(next);
       return { agents: next, offline: false };
     });
@@ -393,14 +445,38 @@ export const useRosterStore = create<RosterState>((set, get) => ({
   },
 
   selectAgent: (id) => {
-    set({ selectedAgentId: id });
+    set((s) => {
+      const nextManual = id && s.manualUnreadAgentIds[id]
+        ? Object.fromEntries(Object.entries(s.manualUnreadAgentIds).filter(([k]) => k !== id))
+        : s.manualUnreadAgentIds;
+      const nextAgents = id
+        ? s.agents.map((a) => (a.id === id ? sanitizeViewedAgent(a, true) : a))
+        : s.agents;
+      return {
+        selectedAgentId: id,
+        manualUnreadAgentIds: nextManual,
+        agents: nextAgents,
+      };
+    });
     notifyDesktopViewingAgent(id);
     if (id) {
       useSessionStore.getState().clearAgentNotifications(id);
       useUiStore.getState().setMobileView('chat');
+      void api.markAgentRead?.(id)?.catch?.(() => undefined);
     } else {
       useUiStore.getState().setMobileView('list');
     }
+  },
+
+  setAgentManualUnread: (id, unread) => {
+    set((s) => {
+      if (unread) {
+        return { manualUnreadAgentIds: { ...s.manualUnreadAgentIds, [id]: true } };
+      }
+      if (!s.manualUnreadAgentIds[id]) return s;
+      const { [id]: _removed, ...rest } = s.manualUnreadAgentIds;
+      return { manualUnreadAgentIds: rest };
+    });
   },
 
   toggleSection: (key) => {
@@ -502,9 +578,10 @@ export const useRosterStore = create<RosterState>((set, get) => ({
     const prev = get().agents;
     const now = Date.now();
     set({
+      manualUnreadAgentIds: {},
       agents: prev.map((a) =>
         a.hasUnread || (a.unreadCount ?? 0) > 0
-          ? { ...a, hasUnread: false, unreadCount: 0, lastViewedAt: now }
+          ? { ...a, hasUnread: false, unreadCount: 0, lastViewedAt: Math.max(now, a.lastMessageAt ?? 0) }
           : a,
       ),
     });

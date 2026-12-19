@@ -133,8 +133,8 @@ export const NewBotDialog: React.FC = () => {
               avatarStyle={avatarStyle}
               avatarShape={avatarShape}
               avatarColor={avatarColor}
-              size={84}
-              thinking
+              size={88}
+              thinking={saving}
             />
           </div>
           <span className="text-[12px] text-[var(--rok-text-muted)]">
@@ -155,34 +155,38 @@ export const NewBotDialog: React.FC = () => {
           />
         </div>
 
-        {/* Icon-only 20 organic shapes (4x5 grid, no visible text names) */}
+        {/* Icon-only 20 organic shapes (4x5 grid, mobile-aligned borderless + carved halo ring) */}
         <div>
           <label className={labelCls}>{bi('形状', 'Shape', lang)}</label>
-          <div className="grid grid-cols-5 gap-2" data-testid="new-bot-shapes">
-            {PICKER_AVATAR_SHAPES.map((sh) => (
-              <button
-                key={sh.id}
-                type="button"
-                data-testid={`new-bot-shape-${sh.id}`}
-                aria-pressed={avatarShape === sh.id}
-                aria-label={lang === 'zh' ? sh.zh : sh.en}
-                onClick={() => setAvatarShape(sh.id)}
-                className={`h-12 rounded-[14px] border flex items-center justify-center cursor-pointer transition-all duration-150 ${
-                  avatarShape === sh.id
-                    ? 'border-[var(--rok-text-primary)] bg-[var(--rok-bg-surface-2)] ring-1 ring-[var(--rok-text-primary)]'
-                    : 'border-[var(--rok-border)] hover:border-[var(--rok-text-muted)]'
-                }`}
-              >
-                <RokBotLivingAvatar
-                  id={`shape-${sh.id}`}
-                  name={name.trim() || 'Bot'}
-                  avatarStyle={avatarStyle}
-                  avatarShape={sh.id}
-                  avatarColor={avatarColor}
-                  size={32}
-                />
-              </button>
-            ))}
+          <div className="grid grid-cols-5 gap-2 justify-items-center py-0.5" data-testid="new-bot-shapes">
+            {PICKER_AVATAR_SHAPES.map((sh) => {
+              const selected = avatarShape === sh.id;
+              return (
+                <button
+                  key={sh.id}
+                  type="button"
+                  data-testid={`new-bot-shape-${sh.id}`}
+                  aria-pressed={selected}
+                  aria-label={lang === 'zh' ? sh.zh : sh.en}
+                  onClick={() => setAvatarShape(sh.id)}
+                  style={selected ? ({ '--tw-ring-color': avatarColor } as React.CSSProperties) : undefined}
+                  className={`w-14 h-14 rounded-full flex items-center justify-center cursor-pointer transition-transform duration-150 hover:scale-105 active:scale-95 ${
+                    selected
+                      ? 'ring-2 ring-offset-2 ring-offset-[var(--rok-bg-card)]'
+                      : ''
+                  }`}
+                >
+                  <RokBotLivingAvatar
+                    id={`shape-${sh.id}`}
+                    name={name.trim() || 'Bot'}
+                    avatarStyle={avatarStyle}
+                    avatarShape={sh.id}
+                    avatarColor={avatarColor}
+                    size={40}
+                  />
+                </button>
+              );
+            })}
           </div>
         </div>
 

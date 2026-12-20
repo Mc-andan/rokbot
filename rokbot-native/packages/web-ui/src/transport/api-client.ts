@@ -1,3 +1,59 @@
+export interface HostUpdatesPlatformUrls {
+  android?: string;
+  macos?: string;
+  windows?: string;
+  linux?: string;
+  web?: string;
+}
+
+export interface HostUpdatesConfig {
+  enabled: boolean;
+  upstreamBaseUrl: string;
+  track: 'stable' | 'beta';
+  autoCheckEnabled: boolean;
+  autoCheckIntervalMinutes: number;
+  autoPushEnabled: boolean;
+  allowProxyDownload: boolean;
+  platformUrls: HostUpdatesPlatformUrls;
+  updatedAt: string;
+}
+
+export type HostUpdatesConfigPatch = Partial<
+  Omit<HostUpdatesConfig, 'updatedAt' | 'platformUrls'>
+> & {
+  platformUrls?: HostUpdatesPlatformUrls;
+};
+
+export interface PlatformManifestStatus {
+  platform: 'android' | 'mac' | 'win' | 'linux' | 'web';
+  upstreamUrl: string;
+  fetchedAt: string | null;
+  lastError: string | null;
+  versionName: string | null;
+  versionCode: number | null;
+  downloadUrl: string | null;
+  releaseNotes: string | null;
+  deltaCount: number;
+  size: number | null;
+  publishedAt: string | null;
+  lastPushedVersion: string | null;
+}
+
+export interface HostUpdatesStatus {
+  enabled: boolean;
+  upstreamBaseUrl: string;
+  track: 'stable' | 'beta';
+  lastSyncedAt: string | null;
+  platforms: Record<'android' | 'mac' | 'win' | 'linux' | 'web', PlatformManifestStatus>;
+}
+
+export interface HostUpdatesConfigResponse {
+  ok: boolean;
+  canEdit: boolean;
+  config: HostUpdatesConfig;
+  status: HostUpdatesStatus;
+}
+
 import type { BotAvatarStyleId } from '@rokbot/design-tokens';
 import type {
   AgentProgressSnapshotResponse,
@@ -2407,6 +2463,81 @@ export class RokBotApi {
     } catch {
       return null;
     }
+  }
+
+  async getUpdatesConfig(): Promise<HostUpdatesConfigResponse> {
+    const r = await this.transport.request<HostUpdatesConfigResponse>({
+      method: 'GET',
+      path: '/local/updates/config',
+    });
+    return r.data;
+  }
+
+  async updateUpdatesConfig(patch: HostUpdatesConfigPatch): Promise<HostUpdatesConfigResponse> {
+    const r = await this.transport.request<HostUpdatesConfigResponse>({
+      method: 'PUT',
+      path: '/local/updates/config',
+      body: patch,
+    });
+    return r.data;
+  }
+
+  async syncUpdates(opts: { notify?: boolean; platforms?: string[] } = {}): Promise<{
+    ok: boolean;
+    notified: boolean;
+    results: Array<{
+      platform: string;
+      ok: boolean;
+      upstreamUrl: string;
+      versionName: string | null;
+      versionCode: number | null;
+      isNewVersion: boolean;
+      notified: boolean;
+      stale?: boolean;
+      error?: string;
+    }>;
+    status: HostUpdatesStatus;
+  }> {
+    const r = await this.transport.request<{
+      ok: boolean;
+      notified: boolean;
+      results: Array<{
+        platform: string;
+        ok: boolean;
+        upstreamUrl: string;
+        versionName: string | null;
+        versionCode: number | null;
+        isNewVersion: boolean;
+        notified: boolean;
+        stale?: boolean;
+        error?: string;
+      }>;
+      status: HostUpdatesStatus;
+    }>({
+      method: 'POST',
+      path: '/local/updates/sync',
+      body: opts,
+    });
+    return r.data;
+  }
+
+  async notifyUpdates(opts: { platform?: string; force?: boolean } = {}): Promise<{
+    ok: boolean;
+    deliveredUsers: number;
+    platforms: string[];
+    status: HostUpdatesStatus;
+  }> {
+    const r = await this.transport.request<{
+      ok: boolean;
+      deliveredUsers: number;
+      platforms: string[];
+      status: HostUpdatesStatus;
+    }>({
+      method: 'POST',
+      path: '/local/updates/notify',
+      body: opts,
+    });
+    return r.data;
   }
 
   // Round 24 Wave 3 Parity APIs: Vault Secrets, Main Agent, Trays, Skills Diff/Review,

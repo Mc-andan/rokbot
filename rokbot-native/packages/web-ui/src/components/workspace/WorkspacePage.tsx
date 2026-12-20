@@ -1,5 +1,5 @@
 import React, { Suspense, lazy, useEffect, useRef, useState } from 'react';
-import { AlertTriangle, Loader2, RefreshCw, X } from 'lucide-react';
+import { AlertTriangle, Download, Loader2, RefreshCw, X } from 'lucide-react';
 import { bi, formatBytes } from '@/lib/i18n';
 import { useChatStore } from '@/stores/chat-store';
 import { useOutboxStore } from '@/stores/outbox-store';
@@ -116,6 +116,9 @@ export const WorkspacePage: React.FC = () => {
   const setNewBotOpen = useUiStore((s) => s.setNewBotOpen);
   const setNewGroupOpen = useUiStore((s) => s.setNewGroupOpen);
   const setSearchOpen = useUiStore((s) => s.setSearchOpen);
+  const appUpdateNotice = useUiStore((s) => s.appUpdateNotice);
+  const setAppUpdateNotice = useUiStore((s) => s.setAppUpdateNotice);
+  const dismissAppUpdateNotice = useUiStore((s) => s.dismissAppUpdateNotice);
   const activeAccount = useSessionStore((s) => s.activeAccount);
 
   const width = useWindowWidth();
@@ -181,6 +184,87 @@ export const WorkspacePage: React.FC = () => {
       stopRealtimeSync();
     };
   }, [hydrateFromCache, loadAgents, refreshHostContext]);
+
+  // Quiet background update check on session mount (Electron + Web)
+  useEffect(() => {
+    const bridge = getDesktopBridge();
+    let unsubUpdater: (() => void) | undefined;
+    if (bridge?.updater) {
+      unsubUpdater = bridge.updater.onStateChanged?.((st) => {
+        if (st.available && st.latestVersion) {
+          setAppUpdateNotice({
+            platform: 'mac',
+            versionName: st.latestVersion,
+            releaseNotes: st.notes,
+            downloadUrl: st.downloadUrl,
+            source: 'auto-check',
+          });
+        }
+      });
+    }
+    const timer = window.setTimeout(() => {
+      if (bridge?.updater?.check) {
+        void bridge.updater
+          .check()
+          .then((st) => {
+            if (st.available && st.latestVersion) {
+              setAppUpdateNotice({
+                platform: 'mac',
+                versionName: st.latestVersion,
+                releaseNotes: st.notes,
+                downloadUrl: st.downloadUrl,
+                source: 'auto-check',
+              });
+            }
+          })
+          .catch(() => undefined);
+      } else {
+        void api
+          .getUpdatesManifest('web')
+          .then((manifest) => {
+            const ver =
+              manifest && typeof manifest.version === 'string'
+                ? manifest.version.trim()
+                : manifest && typeof manifest.versionName === 'string'
+                  ? manifest.versionName.trim()
+                  : '';
+            if (!ver) return;
+            const parse = (v: string) =>
+              v
+                .replace(/^v/i, '')
+                .split('-')[0]!
+                .split('.')
+                .map((n) => Number.parseInt(n, 10) || 0);
+            const cur = parse('0.1.1');
+            const next = parse(ver);
+            const newer =
+              next[0]! > cur[0]! ||
+              (next[0] === cur[0] && next[1]! > cur[1]!) ||
+              (next[0] === cur[0] && next[1] === cur[1] && next[2]! > cur[2]!);
+            if (newer) {
+              setAppUpdateNotice({
+                platform: 'web',
+                versionName: ver,
+                releaseNotes:
+                  typeof manifest?.notes === 'string' ? manifest.notes : undefined,
+                downloadUrl:
+                  typeof manifest?.downloadUrl === 'string'
+                    ? manifest.downloadUrl
+                    : typeof manifest?.url === 'string'
+                      ? manifest.url
+                      : undefined,
+                source: 'auto-check',
+              });
+            }
+          })
+          .catch(() => undefined);
+      }
+    }, 3000);
+    return () => {
+      window.clearTimeout(timer);
+      unsubUpdater?.();
+    };
+  }, [setAppUpdateNotice]);
 
   // Desktop menu commands and window focus (deep links are handled at App root)
   useEffect(() => {
@@ -365,6 +449,52 @@ export const WorkspacePage: React.FC = () => {
               ? ` (${formatBytes(boxDiskPressure.freeBytes)} free)`
               : ''}
           </span>
+        </div>
+      )}
+
+      {appUpdateNotice && !appUpdateNotice.dismissed && (
+        <div
+          data-testid="app-update-banner"
+          className="px-4 py-2 bg-[var(--rok-bg-card)] border-b border-[var(--rok-border)] text-xs flex items-center justify-between gap-3"
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <Download className="w-3.5 h-3.5 shrink-0 text-[var(--rok-text-primary)]" />
+            <span className="font-semibold shrink-0">
+              {bi(
+                `发现新版本 v${appUpdateNotice.versionName}`,
+                `Update v${appUpdateNotice.versionName} available`,
+                lang,
+              )}
+            </span>
+            {appUpdateNotice.platform && appUpdateNotice.platform !== 'all' && (
+              <span className="px-1.5 py-0.5 rounded-full bg-[var(--rok-bg-surface-2)] text-[10px] font-medium uppercase shrink-0">
+                {appUpdateNotice.platform}
+              </span>
+            )}
+            {appUpdateNotice.releaseNotes && (
+              <span className="truncate text-[var(--rok-text-muted)]">
+                {appUpdateNotice.releaseNotes}
+              </span>
+            )}
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              data-testid="app-update-banner-action"
+              onClick={() => openSettings('updates')}
+              className="h-6 px-3 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-[11px] font-semibold cursor-pointer"
+            >
+              {bi('查看与下载', 'View & Download', lang)}
+            </button>
+            <button
+              type="button"
+              data-testid="app-update-banner-dismiss"
+              onClick={dismissAppUpdateNotice}
+              className="text-[var(--rok-text-muted)] hover:text-[var(--rok-text-primary)] cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
         </div>
       )}
 

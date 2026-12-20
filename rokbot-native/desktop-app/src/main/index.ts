@@ -455,6 +455,7 @@ async function main(): Promise<void> {
       'activity-inbox',
       'notifications-read',
       'voice-call-nudge',
+      'app-update',
     ],
     onConnectionChange: (state) => {
       if (state.stream === 'events') {
@@ -519,6 +520,12 @@ async function main(): Promise<void> {
         applyBadgeCount(trayBadgeCoordinator.clearFromSseNotificationsRead());
       } else if (stream === 'notifications') {
         applyBadgeCount(trayBadgeCoordinator.bumpFromSseNotification());
+        const nType = (event.payload as { type?: unknown } | undefined)?.type;
+        if (nType === 'update') {
+          void updater.checkForUpdates().catch(() => undefined);
+        }
+      } else if (stream === 'events' && event.channel === 'app-update') {
+        void updater.checkForUpdates().catch(() => undefined);
       }
       if (stream === 'events' && event.channel === 'host-settings' && event.payload && typeof event.payload === 'object') {
         const payload = event.payload as { localToolPermission?: unknown; fields?: unknown };

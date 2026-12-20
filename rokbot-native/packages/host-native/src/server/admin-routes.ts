@@ -34,6 +34,7 @@ import { newToken, uuid } from '../util/ids.js';
 import type { HotReloadResult, HotReloadScope } from './app.js';
 import { clearExternalServiceConfigCache } from './external-services.js';
 import { HOST_VERSION } from './rpc.js';
+import type { HostUpdatesService } from './updates.js';
 
 export interface AdminDeps {
   db: HostDatabase;
@@ -47,6 +48,7 @@ export interface AdminDeps {
   scheduler: AutomationScheduler;
   connectors: ConnectorsManager;
   cuaRelay: CuaRelay;
+  updates?: HostUpdatesService;
   origin?: string;
   webDistDir?: string;
 }
@@ -1793,6 +1795,52 @@ export async function handleAdminApi(
     const next = invites.map((i) => (i.id === targetId ? { ...i, revokedAtMs: Date.now() } : i));
     deps.db.setJsonScope('invite_tokens', next);
     sendJson(res, 200, { ok: true, id: targetId });
+    return true;
+  }
+
+  if (sub === '/updates/config' && method === 'GET') {
+    if (!deps.updates) throw new HttpError(503, 'updates service unavailable');
+    sendJson(res, 200, {
+      ok: true,
+      canEdit: true,
+      config: deps.updates.getConfig(),
+      status: deps.updates.getStatus(),
+    });
+    return true;
+  }
+
+  if (sub === '/updates/config' && (method === 'PUT' || method === 'POST')) {
+    if (!deps.updates) throw new HttpError(503, 'updates service unavailable');
+    const body = (await readJson(req, 32 * 1024)) as Record<string, unknown>;
+    const config = deps.updates.updateConfig(body ?? {});
+    sendJson(res, 200, {
+      ok: true,
+      canEdit: true,
+      config,
+      status: deps.updates.getStatus(),
+    });
+    return true;
+  }
+
+  if (sub === '/updates/sync' && method === 'POST') {
+    if (!deps.updates) throw new HttpError(503, 'updates service unavailable');
+    const body = (await readJson(req, 16 * 1024).catch(() => ({}))) as Record<string, unknown>;
+    const result = await deps.updates.syncNow({
+      notify: body.notify === true,
+      platforms: Array.isArray(body.platforms)
+        ? body.platforms.filter((p): p is string => typeof p === 'string' && Boolean(p.trim()))
+        : undefined,
+    });
+    sendJson(res, 200, { ok: true, ...result });
+    return true;
+  }
+
+  if (sub === '/updates/notify' && method === 'POST') {
+    if (!deps.updates) throw new HttpError(503, 'updates service unavailable');
+    const body = (await readJson(req, 16 * 1024).catch(() => ({}))) as Record<string, unknown>;
+    const platform = typeof body.platform === 'string' && body.platform.trim() ? body.platform.trim() : 'all';
+    const result = await deps.updates.broadcastUpdateNotification(platform, undefined, { force: body.force !== false });
+    sendJson(res, 200, { ok: true, ...result, status: deps.updates.getStatus() });
     return true;
   }
 

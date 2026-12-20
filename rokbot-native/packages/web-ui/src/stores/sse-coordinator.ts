@@ -121,6 +121,31 @@ export function startRealtimeSync(): Unsub {
       session.pushNotification(notif);
       syncUnreadBadge();
 
+      if (notif.type === 'update') {
+        const extra = notif as unknown as {
+          targetPlatform?: string;
+          versionName?: string;
+          versionCode?: number;
+          downloadUrl?: string;
+          releaseNotes?: string;
+        };
+        if (extra.versionName) {
+          useUiStore.getState().setAppUpdateNotice({
+            platform: extra.targetPlatform || 'all',
+            versionName: extra.versionName,
+            versionCode: extra.versionCode,
+            downloadUrl: extra.downloadUrl,
+            releaseNotes: extra.releaseNotes || notif.body,
+            source: 'push',
+          });
+        }
+        useUiStore.getState().bumpUpdatesRevision();
+        const b = getDesktopBridge();
+        if (b?.updater?.check) {
+          void b.updater.check().catch(() => undefined);
+        }
+      }
+
       const bridge = getDesktopBridge();
       if (bridge?.notify?.show) {
         // Main-process NotificationDecider already handles incoming Host SSE notifications
@@ -233,6 +258,10 @@ export function startRealtimeSync(): Unsub {
         }
         case 'host-settings': {
           if ('fields' in env.payload) {
+            const fields = Array.isArray(env.payload.fields) ? env.payload.fields : [];
+            if (fields.includes('updates')) {
+              useUiStore.getState().bumpUpdatesRevision();
+            }
             void api.getHostSettings().then((s) => {
               useSessionStore.getState().setHostSettingsLocal(s);
             });
@@ -316,14 +345,49 @@ export function startRealtimeSync(): Unsub {
           });
           break;
         }
-        default:
-          if ((env as { channel?: string }).channel === 'task-progress') {
+        default: {
+          const rawChannel = (env as { channel?: string }).channel;
+          if (rawChannel === 'task-progress') {
             useUiStore.getState().bumpTaskProgressRevision();
-          } else if ((env as { channel?: string }).channel === 'notifications-read') {
+          } else if (rawChannel === 'notifications-read') {
             useSessionStore.getState().clearUnreadNotifications();
             syncUnreadBadge();
+          } else if (rawChannel === 'app-update') {
+            const p = ((env as { payload?: unknown }).payload ?? {}) as {
+              platform?: unknown;
+              versionName?: unknown;
+              versionCode?: unknown;
+              downloadUrl?: unknown;
+              releaseNotes?: unknown;
+              deltaCount?: unknown;
+            };
+            const versionName = typeof p.versionName === 'string' ? p.versionName.trim() : '';
+            const platform = typeof p.platform === 'string' ? p.platform.trim() : 'all';
+            if (versionName) {
+              useUiStore.getState().setAppUpdateNotice({
+                platform,
+                versionName,
+                ...(typeof p.versionCode === 'number' ? { versionCode: p.versionCode } : {}),
+                ...(typeof p.downloadUrl === 'string' ? { downloadUrl: p.downloadUrl } : {}),
+                ...(typeof p.releaseNotes === 'string' ? { releaseNotes: p.releaseNotes } : {}),
+                ...(typeof p.deltaCount === 'number' ? { deltaCount: p.deltaCount } : {}),
+                source: 'push',
+              });
+              useUiStore
+                .getState()
+                .pushToast(
+                  `发现新版本 v${versionName} / Update v${versionName} available`,
+                  'info',
+                );
+            }
+            useUiStore.getState().bumpUpdatesRevision();
+            const b = getDesktopBridge();
+            if (b?.updater?.check) {
+              void b.updater.check().catch(() => undefined);
+            }
           }
           break;
+        }
       }
     },
   });

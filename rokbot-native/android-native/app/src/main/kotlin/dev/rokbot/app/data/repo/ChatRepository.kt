@@ -2753,6 +2753,16 @@ class ChatRepository(
     private fun observeNotifications() {
         scope.launch {
             eventStream.notifications.collect { notif ->
+                if (notif.type.equals("update", ignoreCase = true)) {
+                    val pushObj = org.json.JSONObject().apply {
+                        put("id", notif.id)
+                        put("type", "update")
+                        put("title", notif.title)
+                        put("body", notif.body)
+                        put("deepLink", notif.deepLink ?: "rokbot://settings/updates")
+                    }
+                    runCatching { AppUpdater.onUpdatePushReceived(context, pushObj) }
+                }
                 val lastReadAtMs = getLastNotificationReadAt(currentHostId)
                 _homeState.update { st ->
                     val existingIds = st.notifications.mapNotNull { it.id.takeIf(String::isNotBlank) }.toSet()
@@ -2793,6 +2803,21 @@ class ChatRepository(
         scope.launch {
             eventStream.events.collect { ev ->
                 when (ev) {
+                    is HostEvent.AppUpdateAvailable -> {
+                        val plat = ev.platform.orEmpty()
+                        if (plat.isBlank() || plat.equals("android", ignoreCase = true) || plat.equals("all", ignoreCase = true)) {
+                            val pushObj = org.json.JSONObject().apply {
+                                put("type", "update")
+                                put("platform", plat.ifBlank { "android" })
+                                ev.versionName?.let { put("versionName", it) }
+                                ev.versionCode?.let { put("versionCode", it) }
+                                ev.downloadUrl?.let { put("downloadUrl", it) }
+                                ev.releaseNotes?.let { put("releaseNotes", it) }
+                                put("deepLink", "rokbot://settings/updates")
+                            }
+                            runCatching { AppUpdater.onUpdatePushReceived(context, pushObj) }
+                        }
+                    }
                     is HostEvent.AgentsReplaced -> {
                         val cleaned = ev.agents.map {
                             sanitizeAgentReadState(

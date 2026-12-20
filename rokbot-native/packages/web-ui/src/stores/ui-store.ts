@@ -111,6 +111,17 @@ export interface ComputerModalState {
   windowIndex?: number;
 }
 
+export interface AppUpdateNotice {
+  platform: string;
+  versionName: string;
+  versionCode?: number;
+  releaseNotes?: string;
+  downloadUrl?: string;
+  deltaCount?: number;
+  dismissed?: boolean;
+  source: 'push' | 'auto-check';
+}
+
 interface UiState {
   route: AppRoute;
   mobileView: MobileView;
@@ -128,6 +139,8 @@ interface UiState {
   hiddenDrawerOpen: boolean;
   skillsReviewRevision: number;
   taskProgressRevision: number;
+  updatesRevision: number;
+  appUpdateNotice: AppUpdateNotice | null;
   settingsOpen: boolean;
   settingsSection: SettingsAnchor;
   usageFilterAgentId: string | null;
@@ -185,6 +198,9 @@ interface UiState {
   setHiddenDrawerOpen: (open: boolean) => void;
   bumpSkillsReviewRevision: () => void;
   bumpTaskProgressRevision: () => void;
+  bumpUpdatesRevision: () => void;
+  setAppUpdateNotice: (notice: AppUpdateNotice | null) => void;
+  dismissAppUpdateNotice: () => void;
   openSettings: (section?: SettingsAnchor) => void;
   setUsageFilterAgentId: (agentId: string | null) => void;
   openFullUsage: (agentId?: string | null) => void;
@@ -263,6 +279,8 @@ export const useUiStore = create<UiState>((set) => ({
   hiddenDrawerOpen: false,
   skillsReviewRevision: 0,
   taskProgressRevision: 0,
+  updatesRevision: 0,
+  appUpdateNotice: null,
   settingsOpen: false,
   settingsSection: 'account',
   usageFilterAgentId: null,
@@ -339,6 +357,13 @@ export const useUiStore = create<UiState>((set) => ({
     set((s) => ({ skillsReviewRevision: s.skillsReviewRevision + 1 })),
   bumpTaskProgressRevision: () =>
     set((s) => ({ taskProgressRevision: s.taskProgressRevision + 1 })),
+  bumpUpdatesRevision: () =>
+    set((s) => ({ updatesRevision: s.updatesRevision + 1 })),
+  setAppUpdateNotice: (appUpdateNotice) => set({ appUpdateNotice }),
+  dismissAppUpdateNotice: () =>
+    set((s) =>
+      s.appUpdateNotice ? { appUpdateNotice: { ...s.appUpdateNotice, dismissed: true } } : s,
+    ),
   openSettings: (section = 'account') => set({ settingsOpen: true, settingsSection: section }),
   setUsageFilterAgentId: (usageFilterAgentId) => set({ usageFilterAgentId }),
   openFullUsage: (agentId = null) =>

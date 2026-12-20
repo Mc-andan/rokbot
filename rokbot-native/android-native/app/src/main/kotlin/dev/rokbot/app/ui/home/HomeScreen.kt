@@ -397,7 +397,11 @@ fun HomeScreen(
     val searchListState = rememberLazyListState()
     val searchCacheSnapshot = remember { HomeSearchCacheSnapshot() }
 
-    // Observe AppUpdater availability for subtle dot badge on top-left Account avatar
+    // Observe AppUpdater availability for avatar badge & dismissible update banner
+    var updateState by remember { mutableIntStateOf(AppUpdater.state()) }
+    var updateInfo by remember { mutableStateOf(AppUpdater.info()) }
+    var updateProgress by remember { mutableIntStateOf(AppUpdater.progress()) }
+    var dismissedUpdateCode by rememberSaveable { mutableLongStateOf(-1L) }
     var hasAppUpdate by remember {
         mutableStateOf(
             AppUpdater.state().let {
@@ -408,11 +412,15 @@ fun HomeScreen(
     DisposableEffect(Unit) {
         val listener = Runnable {
             val s = AppUpdater.state()
+            updateState = s
+            updateInfo = AppUpdater.info()
+            updateProgress = AppUpdater.progress()
             hasAppUpdate = s == AppUpdater.STATE_AVAILABLE || s == AppUpdater.STATE_DOWNLOADING || s == AppUpdater.STATE_READY
         }
         AppUpdater.addListener(listener)
         onDispose { AppUpdater.removeListener(listener) }
     }
+    val showUpdateBanner = hasAppUpdate && (updateInfo?.availableVersionCode ?: 0L) != dismissedUpdateCode
 
     val allVisibleAgents = remember(state.agents) {
         state.agents.filter { !it.isHiddenFromSidebar }
@@ -440,7 +448,7 @@ fun HomeScreen(
             openSwipeAgentId = null
         }
     }
-    val hasBanners = state.isOffline || state.isStaleSnapshot || state.needsModel || (state.diskPressure?.isActiveWarning == true)
+    val hasBanners = showUpdateBanner || state.isOffline || state.isStaleSnapshot || state.needsModel || (state.diskPressure?.isActiveWarning == true)
 
     val isStatusGroupedMode = state.listArrangement == "lastMessage"
     val (pinnedAgents, unpinnedFilteredAgents) = remember(filteredAgents, state.hostSettings.pinnedAgentIds) {
@@ -529,6 +537,32 @@ fun HomeScreen(
 
     val totalFailedSends = remember(state.outboxCountByAgent, state.trays) {
         state.outboxCountByAgent.values.sum() + state.trays.size
+    }
+
+    val renderHomeBanners: @Composable () -> Unit = {
+        HomeBanners(
+            state = state,
+            showUpdateBanner = showUpdateBanner,
+            updateState = updateState,
+            updateInfo = updateInfo,
+            updateProgress = updateProgress,
+            onOpenUpdate = {
+                runCatching {
+                    context.startActivity(
+                        android.content.Intent(context, dev.rokbot.nativeapp.UpdateActivity::class.java)
+                    )
+                }
+            },
+            onDismissUpdate = {
+                dismissedUpdateCode = updateInfo?.availableVersionCode ?: 0L
+            },
+            onRetryConnect = {
+                repository.eventStream.triggerReconnect()
+                scope.launch { repository.refreshHomeFromHost() }
+            },
+            onOpenModels = { showModelSettingsOverlay = true },
+            onSwitchAccount = { showAccountSwitcherSheet = true }
+        )
     }
 
     val snackbarHostState = remember { SnackbarHostState() }
@@ -689,15 +723,7 @@ fun HomeScreen(
                                     .padding(top = headerTopInset + 4.dp, bottom = bottomInset)
                             ) {
                                 if (hasBanners) {
-                                    HomeBanners(
-                                        state = state,
-                                        onRetryConnect = {
-                                            repository.eventStream.triggerReconnect()
-                                            scope.launch { repository.refreshHomeFromHost() }
-                                        },
-                                        onOpenModels = { showModelSettingsOverlay = true },
-                                        onSwitchAccount = { showAccountSwitcherSheet = true }
-                                    )
+                                    renderHomeBanners()
                                 }
                                 UnreadFilterBar(
                                     activeFilter = state.unreadFilter,
@@ -733,15 +759,7 @@ fun HomeScreen(
                                     .padding(top = headerTopInset + 4.dp, bottom = bottomInset)
                             ) {
                                 if (hasBanners) {
-                                    HomeBanners(
-                                        state = state,
-                                        onRetryConnect = {
-                                            repository.eventStream.triggerReconnect()
-                                            scope.launch { repository.refreshHomeFromHost() }
-                                        },
-                                        onOpenModels = { showModelSettingsOverlay = true },
-                                        onSwitchAccount = { showAccountSwitcherSheet = true }
-                                    )
+                                    renderHomeBanners()
                                 }
                                 Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                                     AllHiddenEmptyState(
@@ -760,15 +778,7 @@ fun HomeScreen(
                                     .padding(top = headerTopInset + 4.dp, bottom = bottomInset)
                             ) {
                                 if (hasBanners) {
-                                    HomeBanners(
-                                        state = state,
-                                        onRetryConnect = {
-                                            repository.eventStream.triggerReconnect()
-                                            scope.launch { repository.refreshHomeFromHost() }
-                                        },
-                                        onOpenModels = { showModelSettingsOverlay = true },
-                                        onSwitchAccount = { showAccountSwitcherSheet = true }
-                                    )
+                                    renderHomeBanners()
                                 }
                                 Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                                     OfflineErrorEmptyState(
@@ -788,15 +798,7 @@ fun HomeScreen(
                                     .padding(top = headerTopInset + 4.dp, bottom = bottomInset)
                             ) {
                                 if (hasBanners) {
-                                    HomeBanners(
-                                        state = state,
-                                        onRetryConnect = {
-                                            repository.eventStream.triggerReconnect()
-                                            scope.launch { repository.refreshHomeFromHost() }
-                                        },
-                                        onOpenModels = { showModelSettingsOverlay = true },
-                                        onSwitchAccount = { showAccountSwitcherSheet = true }
-                                    )
+                                    renderHomeBanners()
                                 }
                                 Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                                     HomeEmptyState(onCreateBot = { showCreateBotDialog = true })
@@ -815,15 +817,7 @@ fun HomeScreen(
                                     if (hasBanners) {
                                         item(key = "home_banners") {
                                             Column(modifier = Modifier.fillMaxWidth()) {
-                                                HomeBanners(
-                                                    state = state,
-                                                    onRetryConnect = {
-                                                        repository.eventStream.triggerReconnect()
-                                                        scope.launch { repository.refreshHomeFromHost() }
-                                                    },
-                                                    onOpenModels = { showModelSettingsOverlay = true },
-                                                    onSwitchAccount = { showAccountSwitcherSheet = true }
-                                                )
+                                                renderHomeBanners()
                                             }
                                         }
                                     }
@@ -2262,11 +2256,92 @@ private fun UnreadJumpPill(
 @Composable
 private fun HomeBanners(
     state: HomeUiState,
+    showUpdateBanner: Boolean = false,
+    updateState: Int = AppUpdater.STATE_IDLE,
+    updateInfo: dev.rokbot.nativeapp.UpdateManager.UpdateManifestInfo? = null,
+    updateProgress: Int = -1,
+    onOpenUpdate: () -> Unit = {},
+    onDismissUpdate: () -> Unit = {},
     onRetryConnect: () -> Unit,
     onOpenModels: () -> Unit,
     onSwitchAccount: () -> Unit
 ) {
     val colors = RokBotPalette
+    AnimatedVisibility(visible = showUpdateBanner) {
+        val verName = updateInfo?.availableVersionName?.takeIf { it.isNotBlank() } ?: ""
+        val deltaBadge = if (updateInfo?.hasDelta == true && updateInfo.deltaSize > 0) {
+            dev.rokbot.nativeapp.UpdateManager.formatBytes(updateInfo.deltaSize)
+        } else null
+        val subtitle = when (updateState) {
+            AppUpdater.STATE_READY -> tr("已下载完成，点击立即安装", "Ready to install · Tap to update")
+            AppUpdater.STATE_DOWNLOADING -> if (updateProgress in 0..100) {
+                tr("正在下载更新 $updateProgress%", "Downloading update $updateProgress%")
+            } else {
+                tr("正在后台下载更新…", "Downloading update…")
+            }
+            else -> if (deltaBadge != null) {
+                tr("增量更新仅 $deltaBadge · 点击升级", "Delta update $deltaBadge · Tap to upgrade")
+            } else {
+                tr("点击查看更新说明并升级", "Tap to view details and update")
+            }
+        }
+        Surface(
+            onClick = onOpenUpdate,
+            color = colors.bgCard,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 4.dp),
+            shape = SquircleShape(RokBotRadius.card),
+            border = BorderStroke(RokBotSize.border, colors.border)
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.SystemUpdate,
+                    contentDescription = null,
+                    tint = colors.textPrimary,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = if (verName.isNotEmpty()) {
+                            tr("发现新版本 v$verName", "Update v$verName available")
+                        } else {
+                            tr("发现 RokBot 新版本", "RokBot update available")
+                        },
+                        color = colors.textPrimary,
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = subtitle,
+                        color = colors.textSecondary,
+                        fontSize = 11.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Spacer(Modifier.width(6.dp))
+                IconButton(
+                    onClick = onDismissUpdate,
+                    modifier = Modifier.size(28.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = tr("关闭", "Dismiss"),
+                        tint = colors.textMuted,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
+        }
+    }
+
     AnimatedVisibility(visible = state.isOffline || state.isStaleSnapshot) {
         Surface(
             onClick = onRetryConnect,

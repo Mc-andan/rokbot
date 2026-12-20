@@ -106,6 +106,13 @@ sealed interface HostEvent {
     data class ReasoningDelta(val agentId: String, val entryId: String, val delta: String) : HostEvent
     data class TaskProgressUpdated(val agentId: String, val progress: ActiveProgress?) : HostEvent
     data class ModelConfigChanged(val revision: String?, val updatedAt: String?, val changedAgentId: String?) : HostEvent
+    data class AppUpdateAvailable(
+        val platform: String?,
+        val versionName: String?,
+        val versionCode: Long?,
+        val downloadUrl: String?,
+        val releaseNotes: String?
+    ) : HostEvent
     data class ActivityInboxChanged(val action: String?, val itemId: String?, val agentId: String?) : HostEvent
     data class VoiceCallNudge(
         val agentId: String,
@@ -194,6 +201,19 @@ object HostEventDecoder {
                 val updatedAt = obj?.get("updatedAt")?.jsonPrimitive?.contentOrNull
                 val changedAgentId = obj?.get("changedAgentId")?.jsonPrimitive?.contentOrNull
                 HostEvent.ModelConfigChanged(revision, updatedAt, changedAgentId)
+            }
+            "app-update" -> {
+                val obj = payload as? JsonObject
+                val platform = obj?.get("platform")?.jsonPrimitive?.contentOrNull
+                val versionName = obj?.get("versionName")?.jsonPrimitive?.contentOrNull
+                    ?: obj?.get("version")?.jsonPrimitive?.contentOrNull
+                val versionCode = obj?.get("versionCode")?.jsonPrimitive?.longOrNull
+                val downloadUrl = obj?.get("downloadUrl")?.jsonPrimitive?.contentOrNull
+                    ?: obj?.get("apkUrl")?.jsonPrimitive?.contentOrNull
+                    ?: obj?.get("url")?.jsonPrimitive?.contentOrNull
+                val releaseNotes = obj?.get("releaseNotes")?.jsonPrimitive?.contentOrNull
+                    ?: obj?.get("notes")?.jsonPrimitive?.contentOrNull
+                HostEvent.AppUpdateAvailable(platform, versionName, versionCode, downloadUrl, releaseNotes)
             }
             "activity-inbox" -> {
                 val obj = payload as? JsonObject

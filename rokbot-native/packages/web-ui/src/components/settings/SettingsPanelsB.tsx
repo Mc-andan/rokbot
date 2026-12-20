@@ -9,6 +9,7 @@ import {
   Download,
   HardDrive,
   Laptop,
+  Loader2,
   Pencil,
   Plug,
   Plus,
@@ -1539,6 +1540,8 @@ export const UpdatesAboutSettingsPanel: React.FC = () => {
   const activeAccount = useSessionStore((s) => s.activeAccount);
   const closeSettings = useUiStore((s) => s.closeSettings);
   const setOnboardingOpen = useUiStore((s) => s.setOnboardingOpen);
+  const updatesRevision = useUiStore((s) => s.updatesRevision);
+  const pushToast = useUiStore((s) => s.pushToast);
   const bridge = getDesktopBridge();
   const [desktopVersion, setDesktopVersion] = useState<string | null>(
     () => bridge?.bootSnapshot?.appVersion ?? null,
@@ -1551,6 +1554,115 @@ export const UpdatesAboutSettingsPanel: React.FC = () => {
     autoUpdateWhenIdle: bridge?.bootSnapshot?.preferences?.update?.autoUpdateWhenIdle ?? true,
   }));
   const [updateInfo, setUpdateInfo] = useState<string | null>(null);
+
+  // Host update backend config state
+  const [hostCfgLoading, setHostCfgLoading] = useState(true);
+  const [hostCfgSaving, setHostCfgSaving] = useState(false);
+  const [hostCfgSyncing, setHostCfgSyncing] = useState(false);
+  const [hostCfgNotifying, setHostCfgNotifying] = useState(false);
+  const [canEditHostCfg, setCanEditHostCfg] = useState(false);
+  const [hostCfg, setHostCfg] = useState<import('@/transport/api-client').HostUpdatesConfig | null>(null);
+  const [hostStatus, setHostStatus] = useState<import('@/transport/api-client').HostUpdatesStatus | null>(null);
+  const [upstreamBaseUrl, setUpstreamBaseUrl] = useState('https://updates.rokbot.cosfoc.com');
+  const [androidFeedOverride, setAndroidFeedOverride] = useState('');
+  const [intervalMin, setIntervalMin] = useState('30');
+
+  const loadHostUpdatesConfig = async () => {
+    setHostCfgLoading(true);
+    try {
+      const res = await api.getUpdatesConfig();
+      setCanEditHostCfg(Boolean(res.canEdit));
+      setHostCfg(res.config);
+      setHostStatus(res.status);
+      setUpstreamBaseUrl(res.config.upstreamBaseUrl);
+      setAndroidFeedOverride(res.config.platformUrls?.android ?? '');
+      setIntervalMin(String(res.config.autoCheckIntervalMinutes ?? 30));
+    } catch {
+      // Older host may not support /local/updates/config
+    } finally {
+      setHostCfgLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    void loadHostUpdatesConfig();
+  }, [updatesRevision]);
+
+  const saveHostUpdatesConfig = async () => {
+    if (!hostCfg) return;
+    setHostCfgSaving(true);
+    try {
+      const parsedInterval = Math.max(5, Math.min(1440, Number.parseInt(intervalMin, 10) || 30));
+      const res = await api.updateUpdatesConfig({
+        enabled: hostCfg.enabled,
+        upstreamBaseUrl: upstreamBaseUrl.trim(),
+        track: hostCfg.track,
+        autoCheckEnabled: hostCfg.autoCheckEnabled,
+        autoCheckIntervalMinutes: parsedInterval,
+        autoPushEnabled: hostCfg.autoPushEnabled,
+        allowProxyDownload: hostCfg.allowProxyDownload,
+        platformUrls: {
+          ...hostCfg.platformUrls,
+          android: androidFeedOverride.trim(),
+        },
+      });
+      setHostCfg(res.config);
+      setHostStatus(res.status);
+      setUpstreamBaseUrl(res.config.upstreamBaseUrl);
+      setAndroidFeedOverride(res.config.platformUrls?.android ?? '');
+      setIntervalMin(String(res.config.autoCheckIntervalMinutes));
+      pushToast(bi('更新源配置已保存并热生效', 'Update backend config saved live', lang), 'success');
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : String(err), 'danger');
+    } finally {
+      setHostCfgSaving(false);
+    }
+  };
+
+  const syncHostUpdates = async () => {
+    setHostCfgSyncing(true);
+    try {
+      const res = await api.syncUpdates({ notify: false });
+      setHostStatus(res.status);
+      const androidRes = res.results.find((r) => r.platform === 'android');
+      if (androidRes?.ok && androidRes.versionName) {
+        pushToast(
+          bi(
+            `已同步最新清单：Android v${androidRes.versionName}`,
+            `Synced: Android v${androidRes.versionName}`,
+            lang,
+          ),
+          'success',
+        );
+      } else {
+        pushToast(bi('清单同步完成', 'Manifest sync completed', lang), 'info');
+      }
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : String(err), 'danger');
+    } finally {
+      setHostCfgSyncing(false);
+    }
+  };
+
+  const pushHostUpdateAlert = async () => {
+    setHostCfgNotifying(true);
+    try {
+      const res = await api.notifyUpdates({ platform: 'all', force: true });
+      setHostStatus(res.status);
+      pushToast(
+        bi(
+          `已向 ${res.deliveredUsers} 个账号推送更新提醒`,
+          `Pushed update alert to ${res.deliveredUsers} user(s)`,
+          lang,
+        ),
+        'success',
+      );
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : String(err), 'danger');
+    } finally {
+      setHostCfgNotifying(false);
+    }
+  };
 
   useEffect(() => {
     if (!bridge) return;
@@ -1714,6 +1826,241 @@ export const UpdatesAboutSettingsPanel: React.FC = () => {
             <CheckCircle2 className="w-3.5 h-3.5 text-[var(--rok-success)]" />
             <span>{updateInfo}</span>
           </div>
+        )}
+      </div>
+
+      <div
+        data-testid="host-updates-config-card"
+        className="p-5 rounded-[18px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] space-y-4 text-xs"
+      >
+        <div className="flex items-start justify-between gap-3">
+          <div>
+            <div className="text-[14px] font-semibold text-[var(--rok-text-primary)]">
+              {bi('Host 更新后端配置', 'Host Update Backend', lang)}
+            </div>
+            <p className="text-[var(--rok-text-muted)] mt-0.5">
+              {bi(
+                '统一配置 Cloudflare 更新域名、增量更新清单同步与实时推送提醒，修改后热生效无需重启 Host。',
+                'Configure Cloudflare update origin, incremental delta sync, and live push alerts with zero Host restart.',
+                lang,
+              )}
+            </p>
+          </div>
+          {hostCfg && canEditHostCfg && (
+            <RokBotSwitch
+              testId="host-updates-enabled-switch"
+              checked={hostCfg.enabled}
+              onChange={(checked) => setHostCfg((prev) => (prev ? { ...prev, enabled: checked } : prev))}
+            />
+          )}
+        </div>
+
+        {hostCfgLoading ? (
+          <div className="flex items-center gap-2 text-[var(--rok-text-muted)] py-2">
+            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            <span>{bi('正在读取更新配置…', 'Loading update backend config…', lang)}</span>
+          </div>
+        ) : !hostCfg ? (
+          <div className="text-[var(--rok-text-muted)]">
+            {bi(
+              '当前 Host 暂不支持动态更新配置（客户端将自动回退至 Cloudflare 默认源）。',
+              'Connected Host does not support dynamic update config yet (clients fall back to Cloudflare feed).',
+              lang,
+            )}
+          </div>
+        ) : (
+          <>
+            {/* Live platform status cards */}
+            {hostStatus && (
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                {(['android', 'mac', 'web'] as const).map((plat) => {
+                  const st = hostStatus.platforms[plat];
+                  const label = plat === 'android' ? 'Android' : plat === 'mac' ? 'macOS' : 'Web';
+                  return (
+                    <div
+                      key={plat}
+                      data-testid={`host-updates-status-${plat}`}
+                      className="p-3 rounded-xl bg-[var(--rok-bg-surface-2)] border border-[var(--rok-border-subtle)] space-y-1"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-semibold text-[var(--rok-text-primary)]">{label}</span>
+                        <span className="text-[11px] font-mono text-[var(--rok-text-secondary)]">
+                          {st?.versionName
+                            ? `v${st.versionName}${st.versionCode ? ` (${st.versionCode})` : ''}`
+                            : '—'}
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-[var(--rok-text-muted)]">
+                        {plat === 'android' && (st?.deltaCount ?? 0) > 0
+                          ? bi(`${st.deltaCount} 个 RBDELTA1 增量包`, `${st.deltaCount} RBDELTA1 delta(s)`, lang)
+                          : st?.fetchedAt
+                            ? bi(`已同步`, `Synced`, lang)
+                            : bi('待同步', 'Not synced', lang)}
+                      </div>
+                      {st?.downloadUrl && (
+                        <a
+                          href={st.downloadUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex items-center gap-1 text-[11px] font-medium underline underline-offset-2 text-[var(--rok-text-primary)]"
+                        >
+                          <Download className="w-3 h-3" />
+                          <span>{bi('直链下载', 'Direct Download', lang)}</span>
+                        </a>
+                      )}
+                      {st?.lastError && (
+                        <div className="text-[10px] text-amber-600 truncate" title={st.lastError}>
+                          {st.lastError}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {canEditHostCfg ? (
+              <div className="space-y-3 pt-1">
+                <div className="space-y-1">
+                  <label className="font-medium text-[var(--rok-text-secondary)]">
+                    {bi('上游更新域名 (Cloudflare R2 / 自定义)', 'Upstream Update Base URL', lang)}
+                  </label>
+                  <div className="flex gap-2">
+                    <input
+                      data-testid="host-updates-upstream-input"
+                      type="url"
+                      value={upstreamBaseUrl}
+                      onChange={(e) => setUpstreamBaseUrl(e.target.value)}
+                      placeholder="https://updates.rokbot.cosfoc.com"
+                      className="flex-1 h-9 px-3 rounded-xl bg-[var(--rok-bg-surface-2)] border border-[var(--rok-border-subtle)] outline-none font-mono text-[12px]"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setUpstreamBaseUrl('https://updates.rokbot.cosfoc.com')}
+                      className="h-9 px-3 rounded-xl border border-[var(--rok-border)] hover:bg-[var(--rok-bg-surface-2)] text-[11px] font-medium shrink-0 cursor-pointer"
+                    >
+                      {bi('默认 CF', 'CF Default', lang)}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="space-y-1">
+                  <label className="font-medium text-[var(--rok-text-secondary)]">
+                    {bi('Android 清单自定义 URL（可选覆盖）', 'Android Manifest Override (optional)', lang)}
+                  </label>
+                  <input
+                    data-testid="host-updates-android-url-input"
+                    type="url"
+                    value={androidFeedOverride}
+                    onChange={(e) => setAndroidFeedOverride(e.target.value)}
+                    placeholder={`${upstreamBaseUrl.replace(/\/+$/, '')}/android.json`}
+                    className="w-full h-9 px-3 rounded-xl bg-[var(--rok-bg-surface-2)] border border-[var(--rok-border-subtle)] outline-none font-mono text-[12px]"
+                  />
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-medium">{bi('发布频道', 'Channel', lang)}</span>
+                    <select
+                      data-testid="host-updates-track-select"
+                      value={hostCfg.track}
+                      onChange={(e) =>
+                        setHostCfg((prev) =>
+                          prev ? { ...prev, track: e.target.value === 'beta' ? 'beta' : 'stable' } : prev,
+                        )
+                      }
+                      className="h-8 px-2.5 rounded-lg bg-[var(--rok-bg-surface-2)] outline-none"
+                    >
+                      <option value="stable">Stable</option>
+                      <option value="beta">Beta</option>
+                    </select>
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-medium">{bi('轮询间隔 (分钟)', 'Poll Interval (min)', lang)}</span>
+                    <input
+                      data-testid="host-updates-interval-input"
+                      type="number"
+                      min={5}
+                      max={1440}
+                      value={intervalMin}
+                      onChange={(e) => setIntervalMin(e.target.value)}
+                      className="w-20 h-8 px-2.5 rounded-lg bg-[var(--rok-bg-surface-2)] outline-none text-right font-mono"
+                    />
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-medium">{bi('自动检测更新', 'Auto-check Upstream', lang)}</span>
+                    <RokBotSwitch
+                      testId="host-updates-autocheck-switch"
+                      checked={hostCfg.autoCheckEnabled}
+                      onChange={(checked) =>
+                        setHostCfg((prev) => (prev ? { ...prev, autoCheckEnabled: checked } : prev))
+                      }
+                    />
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-medium">{bi('发现新版本自动推送', 'Auto-push Update Alerts', lang)}</span>
+                    <RokBotSwitch
+                      testId="host-updates-autopush-switch"
+                      checked={hostCfg.autoPushEnabled}
+                      onChange={(checked) =>
+                        setHostCfg((prev) => (prev ? { ...prev, autoPushEnabled: checked } : prev))
+                      }
+                    />
+                  </div>
+                  <div className="flex items-center justify-between gap-2 sm:col-span-2">
+                    <span className="font-medium">
+                      {bi('允许 Host/Tailcat 代理下载安装包', 'Allow Host/Tailcat Download Proxy', lang)}
+                    </span>
+                    <RokBotSwitch
+                      testId="host-updates-proxy-switch"
+                      checked={hostCfg.allowProxyDownload}
+                      onChange={(checked) =>
+                        setHostCfg((prev) => (prev ? { ...prev, allowProxyDownload: checked } : prev))
+                      }
+                    />
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-[var(--rok-border-subtle)]">
+                  <button
+                    type="button"
+                    data-testid="host-updates-save-btn"
+                    disabled={hostCfgSaving}
+                    onClick={() => void saveHostUpdatesConfig()}
+                    className="h-8 px-4 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] font-semibold cursor-pointer disabled:opacity-60"
+                  >
+                    {hostCfgSaving ? bi('保存中…', 'Saving…', lang) : bi('保存配置', 'Save Config', lang)}
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="host-updates-sync-btn"
+                    disabled={hostCfgSyncing}
+                    onClick={() => void syncHostUpdates()}
+                    className="h-8 px-4 rounded-full border border-[var(--rok-border)] hover:bg-[var(--rok-bg-surface-2)] font-semibold cursor-pointer disabled:opacity-60"
+                  >
+                    {hostCfgSyncing ? bi('同步中…', 'Syncing…', lang) : bi('立即检测同步', 'Sync Now', lang)}
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="host-updates-notify-btn"
+                    disabled={hostCfgNotifying}
+                    onClick={() => void pushHostUpdateAlert()}
+                    className="h-8 px-4 rounded-full border border-[var(--rok-border)] hover:bg-[var(--rok-bg-surface-2)] font-semibold cursor-pointer disabled:opacity-60"
+                  >
+                    {hostCfgNotifying ? bi('推送中…', 'Pushing…', lang) : bi('推送更新通知', 'Push Alert', lang)}
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="text-[var(--rok-text-muted)]">
+                {bi(
+                  `当前上游源：${hostCfg.upstreamBaseUrl}（仅管理员可修改）`,
+                  `Upstream: ${hostCfg.upstreamBaseUrl} (admin required to edit)`,
+                  lang,
+                )}
+              </div>
+            )}
+          </>
         )}
       </div>
 

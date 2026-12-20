@@ -392,6 +392,10 @@ public final class UpdateManager {
         String rawJson = new String(manifestBytes, StandardCharsets.UTF_8);
         JSONObject manifest = new JSONObject(rawJson);
 
+        if (manifest.optBoolean("disabled", false)) {
+            return new ParsedManifest(true, installedSha.substring(0, Math.min(8, installedSha.length())), null);
+        }
+
         String schema = UiChrome.jsonStr(manifest, "schema");
         JSONObject latest = manifest.optJSONObject("latest");
         JSONObject meta = latest != null ? latest : manifest;
@@ -907,6 +911,15 @@ public final class UpdateManager {
                 return "";
             }
             if (isLocalUpdatesPath(targetUrl)) {
+                URI targetUri = URI.create(targetUrl.trim());
+                String path = targetUri.getRawPath();
+                if (path != null && path.endsWith("/android.json")) {
+                    String query = targetUri.getRawQuery();
+                    if (query != null && !query.isEmpty() && !externalFeed.contains("?")) {
+                        return externalFeed + "?" + query;
+                    }
+                    return externalFeed;
+                }
                 return rewriteUrlToBase(targetUrl, externalFeed);
             }
         } catch (Throwable ignored) {}
@@ -916,7 +929,10 @@ public final class UpdateManager {
     private static boolean isTerminalHostStatus(IOException err) {
         if (!(err instanceof HttpStatusException)) return false;
         int status = ((HttpStatusException) err).status;
-        return status == 401 || status == 403 || status == 404;
+        // 404 is NOT terminal: an older Host without /local/updates/android.json should
+        // fall back cleanly to the bundled Cloudflare update feed (while our new Host
+        // returns HTTP 200 with manifest or { disabled: true }).
+        return status == 401 || status == 403;
     }
 
     private static byte[] fetchBytesWithHostFallback(Context ctx, String targetUrl, int maxBytes) throws IOException {

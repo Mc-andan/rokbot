@@ -10,8 +10,12 @@ import type {
 import type { HostBridge } from './host-bridge.js';
 
 export interface UpdateManifest {
-  version: string;
+  ok?: boolean;
+  disabled?: boolean;
+  version?: string;
+  versionName?: string;
   notes?: string;
+  releaseNotes?: string;
   url?: string;
   downloadUrl?: string;
   pubDate?: string;
@@ -145,16 +149,17 @@ export async function checkUpdateManifest(options: {
     }
   }
 
-  if (!manifest || typeof manifest.version !== 'string') {
+  const resolvedVersion = manifest?.version ?? manifest?.versionName;
+  if (!manifest || manifest.disabled === true || typeof resolvedVersion !== 'string' || !resolvedVersion.trim()) {
     return { available: false, currentVersion: options.currentVersion, track, status: 'idle' };
   }
 
-  const newer = compareSemver(manifest.version, options.currentVersion) > 0;
+  const newer = compareSemver(resolvedVersion, options.currentVersion) > 0;
   return {
     available: newer,
     currentVersion: options.currentVersion,
-    latestVersion: manifest.version,
-    notes: manifest.notes,
+    latestVersion: resolvedVersion,
+    notes: manifest.notes ?? manifest.releaseNotes,
     downloadUrl: manifest.downloadUrl ?? manifest.url,
     track,
     status: newer ? 'available' : 'idle',
@@ -226,6 +231,10 @@ export class UpdaterController {
   startPeriodicChecks(intervalMs: number = UPDATE_CHECK_INTERVAL_MS): void {
     this.stopPeriodicChecks();
     const boundedMs = Math.max(60_000, Math.round(intervalMs));
+    const initial = setTimeout(() => {
+      void this.checkForUpdates().catch(() => undefined);
+    }, 5_000);
+    initial.unref?.();
     this.periodicTimer = setInterval(() => {
       void this.checkForUpdates().catch(() => undefined);
     }, boundedMs);

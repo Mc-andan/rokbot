@@ -49,6 +49,7 @@ import { LocalExecBridge } from './local-exec.js';
 import { handleLocalRoute } from './local-routes.js';
 import { handlePublicMigrationInbox } from './migrate.js';
 import { HOST_VERSION, RpcRouter } from './rpc.js';
+import { HostUpdatesService } from './updates.js';
 import { VncProxy } from './vnc.js';
 import { VoiceGateway } from './voice.js';
 
@@ -116,6 +117,7 @@ export interface HostServerOptions {
   boxDesktopVncUrl?: string;
   boxToken?: string;
   linkPreviewLookupFn?: DnsLookupFn;
+  allowPrivateUpdateUpstream?: boolean;
 }
 
 export type HotReloadScope = 'all' | 'models' | 'api' | 'media';
@@ -154,6 +156,7 @@ export class HostServer {
   readonly push: PushDispatcher;
   readonly oauth: OAuthPkceManager;
   readonly linkPreview: LinkPreviewService;
+  readonly updates: HostUpdatesService;
   readonly rpc: RpcRouter;
   readonly httpServer: http.Server;
 
@@ -245,6 +248,12 @@ export class HostServer {
     this.oauth = new OAuthPkceManager(this.db, this.connectors, opts.fetchImpl);
     this.linkPreview = new LinkPreviewService(this.db.linkPreviewCacheDir, {
       lookupFn: opts.linkPreviewLookupFn,
+    });
+    this.updates = new HostUpdatesService(this.db, this.bus, {
+      push: this.push,
+      fetchImpl: opts.fetchImpl,
+      lookupFn: opts.linkPreviewLookupFn,
+      allowPrivateUpstream: opts.allowPrivateUpdateUpstream,
     });
     this.rpc = new RpcRouter({
       db: this.db,
@@ -341,6 +350,7 @@ export class HostServer {
       recoverInterruptedRuns(this.db, this.bus);
       this.scheduler.start();
       this.kernel.proactive.start();
+      this.updates.start();
     }
     if (!this.maintenanceTimer) {
       this.maintenanceTimer = setInterval(() => {
@@ -361,6 +371,7 @@ export class HostServer {
     }
     this.scheduler.stop();
     this.kernel.proactive.stop();
+    this.updates.stop();
     await this.kernel.stopAll();
     this.bus.closeAll();
     this.voice.closeAll();
@@ -484,6 +495,7 @@ export class HostServer {
           scheduler: this.scheduler,
           connectors: this.connectors,
           cuaRelay: this.cuaRelay,
+          updates: this.updates,
           origin: publicOrigin,
           webDistDir: this.webDistDir,
         });
@@ -1305,6 +1317,7 @@ export class HostServer {
             oauth: this.oauth,
             modelOAuth: this.modelOAuth,
             linkPreview: this.linkPreview,
+            updates: this.updates,
             rpc: this.rpc,
             push: this.push,
             fetchImpl: this.fetchImpl,

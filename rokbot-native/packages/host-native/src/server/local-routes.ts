@@ -43,6 +43,7 @@ import { handleLocalExecRoutes, type LocalExecBridge } from './local-exec.js';
 import { executeMigrationImport, parseMigrationPayload, type ParsedMigrationPackage } from './migrate.js';
 import { handleShareRoutes } from './sharing.js';
 import { HOST_VERSION, type RpcRouter } from './rpc.js';
+import type { HostUpdatesService } from './updates.js';
 import * as voiceModule from './voice.js';
 import { handleR24ParityRoute } from './r24-routes.js';
 import { normalizeVoicePreference, synthesizeDemoWav, type VoiceGateway } from './voice.js';
@@ -72,6 +73,7 @@ export interface LocalDeps {
   oauth?: OAuthPkceManager;
   modelOAuth?: ModelOAuthManager;
   linkPreview: LinkPreviewService;
+  updates?: HostUpdatesService;
   rpc: RpcRouter;
   push?: PushDispatcher;
   fetchImpl?: FetchLike;
@@ -2765,28 +2767,76 @@ export async function handleLocalRoute(
   }
 
   /* ---------------------- 76-82. Updates, Migrate, Agents, Skills, Automations, Connectors, RPC bridges ---------------------- */
-  if (pathname === '/local/updates/android.json' && method === 'GET') {
+  if (pathname === '/local/updates/config' && method === 'GET') {
+    if (!deps.updates) throw new HttpError(503, 'updates service unavailable');
     sendJson(res, 200, {
       ok: true,
-      schema: 'rokbot-android-native-update/v1',
-      packageName: 'dev.rokbot.app',
-      versionName: '1.0.0',
-      versionCode: 1,
-      buildId: 'host-native',
-      apkSha256: '0'.repeat(64),
-      apkSize: 1,
-      apkUrl: '',
-      releaseNotes: 'Up to date',
-      deltas: [],
-      publishedAt: new Date().toISOString(),
+      canEdit: auth.user.role === 'admin',
+      config: deps.updates.getConfig(),
+      status: deps.updates.getStatus(),
+    });
+    return true;
+  }
+
+  if (pathname === '/local/updates/config' && (method === 'PUT' || method === 'POST')) {
+    if (!deps.updates) throw new HttpError(503, 'updates service unavailable');
+    if (auth.user.role !== 'admin') throw forbidden('admin role required to modify update configuration');
+    const body = (await readJson(req, 32 * 1024)) as Record<string, unknown>;
+    const config = deps.updates.updateConfig(body ?? {});
+    sendJson(res, 200, {
+      ok: true,
+      canEdit: true,
+      config,
+      status: deps.updates.getStatus(),
+    });
+    return true;
+  }
+
+  if (pathname === '/local/updates/sync' && method === 'POST') {
+    if (!deps.updates) throw new HttpError(503, 'updates service unavailable');
+    if (auth.user.role !== 'admin') throw forbidden('admin role required to sync updates');
+    const body = (await readJson(req, 16 * 1024).catch(() => ({}))) as Record<string, unknown>;
+    const notify = body.notify === true;
+    const platforms = Array.isArray(body.platforms)
+      ? body.platforms.filter((p): p is string => typeof p === 'string' && Boolean(p.trim()))
+      : undefined;
+    const result = await deps.updates.syncNow({ notify, platforms });
+    sendJson(res, 200, { ok: true, ...result });
+    return true;
+  }
+
+  if (pathname === '/local/updates/notify' && method === 'POST') {
+    if (!deps.updates) throw new HttpError(503, 'updates service unavailable');
+    if (auth.user.role !== 'admin') throw forbidden('admin role required to push update notifications');
+    const body = (await readJson(req, 16 * 1024).catch(() => ({}))) as Record<string, unknown>;
+    const platform = typeof body.platform === 'string' && body.platform.trim() ? body.platform.trim() : 'all';
+    const force = body.force !== false;
+    const result = await deps.updates.broadcastUpdateNotification(platform, undefined, { force });
+    sendJson(res, 200, { ok: true, ...result, status: deps.updates.getStatus() });
+    return true;
+  }
+
+  if (pathname === '/local/updates/fetch' && (method === 'GET' || method === 'HEAD')) {
+    if (!deps.updates) throw new HttpError(503, 'updates service unavailable');
+    const targetUrl = url.searchParams.get('url') ?? '';
+    await deps.updates.proxyDownload(req, res, targetUrl);
+    return true;
+  }
+
+  const updateManifestMatch = /^\/local\/updates\/([a-z0-9_-]+)\.json$/i.exec(pathname);
+  if (updateManifestMatch && method === 'GET') {
+    if (!deps.updates) throw new HttpError(503, 'updates service unavailable');
+    const platform = updateManifestMatch[1]!;
+    const refresh = url.searchParams.get('refresh') === '1' || url.searchParams.has('t');
+    const track = url.searchParams.get('track') ?? undefined;
+    const fetched = await deps.updates.getManifest(platform, { refresh, track });
+    sendJson(res, 200, fetched.stale ? { ...fetched.manifest, stale: true } : fetched.manifest, {
+      'Cache-Control': 'no-store',
     });
     return true;
   }
 
   if (pathname.startsWith('/local/updates/')) {
-    if (pathname === '/local/updates/fetch' && method === 'GET') {
-      throw new HttpError(502, 'update proxy disabled in standalone host');
-    }
     throw notFound('no update manifest published');
   }
 

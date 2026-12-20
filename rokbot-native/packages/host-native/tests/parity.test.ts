@@ -17,7 +17,31 @@ describe('Schema Migration, Admin Analytics, Skills/Automations/Proactive & Andr
 
   beforeEach(async () => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rokbot-parity-'));
-    server = createHostServer({ dataDir: tmpDir, port: 0, forceDemoLlm: true });
+    server = createHostServer({
+      dataDir: tmpDir,
+      port: 0,
+      forceDemoLlm: true,
+      fetchImpl: async (url) => {
+        if (String(url).endsWith('/android.json')) {
+          return new Response(
+            JSON.stringify({
+              ok: true,
+              schema: 'rokbot-android-native-update/v1',
+              packageName: 'dev.rokbot.app',
+              versionName: '0.1.34',
+              versionCode: 34,
+              apkSha256: 'a'.repeat(64),
+              apkSize: 1234,
+              apkUrl: 'https://updates.rokbot.cosfoc.com/latest/RokBot-android-latest.apk',
+              deltas: [],
+              publishedAt: new Date().toISOString(),
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        return new Response('not mocked', { status: 404 });
+      },
+    });
     server.auth.setupFirstRun({ username: 'admin', password: 'password123' });
     await server.start(false);
     const loginRes = await fetch(`${server.url}/admin/api/login`, {

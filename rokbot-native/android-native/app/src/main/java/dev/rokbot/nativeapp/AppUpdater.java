@@ -270,7 +270,7 @@ public final class AppUpdater {
         final Context app = context.getApplicationContext();
         int st = sState;
         if (st == STATE_CHECKING || st == STATE_DOWNLOADING) return;
-        if (!Storage.isPaired(app)) {
+        if (!Storage.isPaired(app) && UpdateManager.resolveDefaultFeedUrl(app).isEmpty()) {
             publish(STATE_ERROR, Localize.t(app, "尚未连接 Host，无法检查更新", "Not paired with a Host"), -1);
             return;
         }

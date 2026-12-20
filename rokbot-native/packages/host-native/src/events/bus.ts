@@ -146,6 +146,7 @@ export class EventBus {
       body: string;
       createdAt: string;
       deepLink: string;
+      [key: string]: unknown;
     },
   ): void {
     const frame =

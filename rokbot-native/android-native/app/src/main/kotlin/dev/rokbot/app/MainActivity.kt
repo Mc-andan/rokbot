@@ -495,6 +495,11 @@ class MainActivity : ComponentActivity() {
             return
         }
 
+        if (host == "updates" || host == "update") {
+            startActivity(Intent(this, dev.rokbot.nativeapp.UpdateActivity::class.java))
+            return
+        }
+
         if (host == "agent") {
             val agentId = AppContextHolder.parseAgentId(parsed) ?: parsed.pathSegments.firstOrNull()
             if (!agentId.isNullOrBlank()) {
@@ -581,6 +586,10 @@ class MainActivity : ComponentActivity() {
                 }
                 "push", "push-settings" -> {
                     navController.navigate("push-settings")
+                    return
+                }
+                "update", "updates" -> {
+                    startActivity(Intent(this, dev.rokbot.nativeapp.UpdateActivity::class.java))
                     return
                 }
                 "notifications" -> {

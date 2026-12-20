@@ -4,6 +4,7 @@ import android.util.Base64
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.SpringSpec
@@ -379,9 +380,43 @@ private fun BotAvatarLeaf(
     val shapeKey = remember(agent.id, agent.avatarShape) {
         resolveShapeKey(agent.id, agent.avatarShape)
     }
-    val clipShape = remember(shapeKey) { BotAvatarClipShape(shapeKey) }
+    val reducedMotion = LocalReducedMotion.current
+    val shouldWiggle = !reducedMotion && (
+        isActive ||
+            livingState == BotLivingState.WORKING ||
+            livingState == BotLivingState.THINKING ||
+            livingState == BotLivingState.STREAMING
+        )
+    val wigglePhase = if (shouldWiggle) {
+        val transition = rememberInfiniteTransition(label = "avatar_wiggle_${agent.id}")
+        val p by transition.animateFloat(
+            initialValue = 0f,
+            targetValue = (2.0 * kotlin.math.PI).toFloat(),
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1150, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "wiggle_phase"
+        )
+        p
+    } else {
+        0f
+    }
     val coilModel = rememberAvatarCoilModel(avatarUrl)
-    Box(modifier = Modifier.fillMaxSize()) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .graphicsLayer {
+                if (shouldWiggle) {
+                    val s = kotlin.math.sin(wigglePhase.toDouble()).toFloat()
+                    val s2 = kotlin.math.sin((wigglePhase * 2f).toDouble()).toFloat()
+                    rotationZ = s * 6.5f
+                    translationY = -kotlin.math.abs(s) * (this.size.minDimension * 0.045f)
+                    scaleX = 1f + s2 * 0.035f
+                    scaleY = 1f - s2 * 0.035f
+                }
+            }
+    ) {
         RokBotLivingAvatar(
             id = agent.id,
             style = style,
@@ -401,7 +436,7 @@ private fun BotAvatarLeaf(
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
                         .fillMaxSize()
-                        .clip(clipShape)
+                        .clip(CircleShape)
                 )
             }
         }
@@ -573,21 +608,31 @@ fun RunningStatusDot(modifier: Modifier = Modifier) {
 fun resolveAvatarUrl(agent: AgentSummary, gatewayUrl: String?): String? {
     val dataUrl = agent.avatarDataUrl?.trim()?.takeIf { it.isNotEmpty() }
     if (dataUrl != null) return dataUrl
-    val raw = agent.avatarUrl?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-    val resolved = when {
-        raw.startsWith("http://") || raw.startsWith("https://") || raw.startsWith("data:") -> raw
-        else -> {
-            val base = gatewayUrl?.trimEnd('/') ?: return null
-            val path = if (raw.startsWith("/")) raw else "/$raw"
-            "$base$path"
+    val version = agent.avatarVersion?.trim()?.takeIf { it.isNotEmpty() && it != "0" }
+    val raw = agent.avatarUrl?.trim()?.takeIf { it.isNotEmpty() }
+    if (raw != null) {
+        val resolved = when {
+            raw.startsWith("http://") || raw.startsWith("https://") || raw.startsWith("data:") -> raw
+            else -> {
+                val base = gatewayUrl?.trimEnd('/') ?: return null
+                val path = if (raw.startsWith("/")) raw else "/$raw"
+                "$base$path"
+            }
         }
+        if (version != null && !resolved.startsWith("data:") && !resolved.contains("v=")) {
+            val sep = if (resolved.contains("?")) "&" else "?"
+            val encodedVer = java.net.URLEncoder.encode(version, "UTF-8").replace("+", "%20")
+            return "$resolved${sep}v=$encodedVer"
+        }
+        return resolved
     }
-    val version = agent.avatarVersion
-    if (version != null && !resolved.startsWith("data:") && !resolved.contains("v=")) {
-        val sep = if (resolved.contains("?")) "&" else "?"
-        return "$resolved${sep}v=$version"
+    if (version != null && agent.id.isNotBlank()) {
+        val base = gatewayUrl?.trimEnd('/')?.takeIf { it.isNotEmpty() } ?: return null
+        val encodedId = java.net.URLEncoder.encode(agent.id, "UTF-8").replace("+", "%20")
+        val encodedVer = java.net.URLEncoder.encode(version, "UTF-8").replace("+", "%20")
+        return "$base/avatars/$encodedId?v=$encodedVer"
     }
-    return resolved
+    return null
 }
 
 @Composable

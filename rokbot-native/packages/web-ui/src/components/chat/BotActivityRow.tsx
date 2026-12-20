@@ -196,6 +196,7 @@ export interface BotActivityRowProps {
   avatarColor?: string | null;
   avatarUrl?: string | null;
   avatarDataUrl?: string | null;
+  avatarVersion?: string | number | null;
   entries: readonly TolerantTranscriptEntry[];
   isRunning: boolean;
   isComposingMessage?: boolean;
@@ -214,6 +215,7 @@ export const BotActivityRow: React.FC<BotActivityRowProps> = ({
   avatarColor,
   avatarUrl,
   avatarDataUrl,
+  avatarVersion,
   entries,
   isRunning,
   isComposingMessage = false,

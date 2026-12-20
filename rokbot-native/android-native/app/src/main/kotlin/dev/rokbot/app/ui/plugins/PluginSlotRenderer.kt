@@ -3,7 +3,17 @@ package dev.rokbot.app.ui.plugins
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.webkit.CookieManager
+import android.webkit.WebChromeClient
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import android.widget.Toast
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -282,6 +292,7 @@ fun PluginSlotHost(
 
     val widgetOverrides = remember(slotName, agentId) { mutableStateMapOf<String, JsonObject>() }
     var sheetWidgetState by remember { mutableStateOf<Triple<String, PluginI18nText, JsonObject>?>(null) }
+    var webPanelState by remember { mutableStateOf<Pair<String, String>?>(null) }
     var busySlotKey by remember { mutableStateOf<String?>(null) }
 
     fun handleActionResult(
@@ -296,6 +307,19 @@ fun PluginSlotHost(
         }
         if (!result.insertText.isNullOrBlank()) {
             onInsertText?.invoke(result.insertText)
+        }
+        val rawPanelUrl = result.openPanelUrl?.trim().orEmpty()
+        if (rawPanelUrl.isNotEmpty()) {
+            scope.launch {
+                val base = repository.api.currentGatewayUrl()?.trimEnd('/')
+                    ?: repository.api.resolveGatewayUrl()?.trimEnd('/')
+                val resolved = when {
+                    rawPanelUrl.startsWith("http://") || rawPanelUrl.startsWith("https://") -> rawPanelUrl
+                    !base.isNullOrBlank() -> if (rawPanelUrl.startsWith("/")) "$base$rawPanelUrl" else "$base/$rawPanelUrl"
+                    else -> rawPanelUrl
+                }
+                webPanelState = title.resolve(isZh).ifBlank { pluginId } to resolved
+            }
         }
         if (result.widget != null) {
             if (openInSheet || slotKey == null) {
@@ -644,6 +668,90 @@ fun PluginSlotHost(
                     )
                     Spacer(Modifier.height(24.dp))
                 }
+            }
+        }
+    }
+
+    webPanelState?.let { (panelTitle, panelUrl) ->
+        PluginWebPanelDialog(
+            title = panelTitle,
+            url = panelUrl,
+            onDismiss = { webPanelState = null }
+        )
+    }
+}
+
+@Composable
+fun PluginWebPanelDialog(
+    title: String,
+    url: String,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val colors = RokBotPalette
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnBackPress = true)
+    ) {
+        Surface(
+            modifier = Modifier.fillMaxSize(),
+            color = colors.bgPaper
+        ) {
+            Column(modifier = Modifier.fillMaxSize().statusBarsPadding()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .padding(horizontal = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(onClick = onDismiss) {
+                        Icon(Icons.Rounded.Close, contentDescription = tr("关闭", "Close"), tint = colors.textPrimary)
+                    }
+                    Text(
+                        text = title,
+                        color = colors.textPrimary,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    IconButton(onClick = {
+                        runCatching {
+                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                        }
+                    }) {
+                        Icon(Icons.Rounded.OpenInBrowser, contentDescription = tr("在浏览器打开", "Open in browser"), tint = colors.textPrimary)
+                    }
+                }
+                HorizontalDivider(color = colors.borderSubtle, thickness = 0.5.dp)
+                AndroidView(
+                    modifier = Modifier.fillMaxSize().imePadding(),
+                    factory = { ctx ->
+                        WebView(ctx).apply {
+                            settings.javaScriptEnabled = true
+                            settings.domStorageEnabled = true
+                            settings.databaseEnabled = true
+                            settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                            settings.useWideViewPort = true
+                            settings.loadWithOverviewMode = true
+                            settings.setSupportZoom(true)
+                            settings.builtInZoomControls = true
+                            settings.displayZoomControls = false
+                            CookieManager.getInstance().setAcceptCookie(true)
+                            CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                            webViewClient = WebViewClient()
+                            webChromeClient = WebChromeClient()
+                            loadUrl(url)
+                        }
+                    },
+                    update = { view ->
+                        if (view.url != url) {
+                            view.loadUrl(url)
+                        }
+                    }
+                )
             }
         }
     }

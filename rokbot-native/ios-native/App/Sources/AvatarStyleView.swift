@@ -351,7 +351,9 @@ struct AvatarStyleView: View {
         defer { isSaving = false }
         if let agentId = targetAgentId {
             do {
-                let hasPhoto = (targetAgent?.avatarUrl?.isEmpty == false) || (targetAgent?.avatarDataUrl?.isEmpty == false)
+                let hasPhoto = (targetAgent?.avatarUrl?.isEmpty == false)
+                    || (targetAgent?.avatarDataUrl?.isEmpty == false)
+                    || (targetAgent?.avatarVersion.map { let v = $0.trimmingCharacters(in: .whitespacesAndNewlines); return !v.isEmpty && v != "0" && v.lowercased() != "null" } ?? false)
                 if let updated = try await session.http.patchAgentAppearance(
                     id: agentId,
                     avatarStyle: selectedStyle,

@@ -21,10 +21,11 @@ const MAX_REDIRECTS = 5;
 const INITIAL_POLL_DELAY_MS = 15_000;
 
 export type UpdateTrack = 'stable' | 'beta';
-export type UpdatePlatformKey = 'android' | 'mac' | 'win' | 'linux' | 'web';
+export type UpdatePlatformKey = 'android' | 'ios' | 'mac' | 'win' | 'linux' | 'web';
 
 export interface HostUpdatesPlatformUrls {
   android?: string;
+  ios?: string;
   macos?: string;
   windows?: string;
   linux?: string;
@@ -112,12 +113,13 @@ export const DEFAULT_UPDATES_CONFIG: HostUpdatesConfig = {
   updatedAt: new Date(0).toISOString(),
 };
 
-const ALL_PLATFORMS: UpdatePlatformKey[] = ['android', 'mac', 'win', 'linux', 'web'];
-const DEFAULT_SYNC_PLATFORMS: UpdatePlatformKey[] = ['android', 'mac', 'web'];
+const ALL_PLATFORMS: UpdatePlatformKey[] = ['android', 'ios', 'mac', 'win', 'linux', 'web'];
+const DEFAULT_SYNC_PLATFORMS: UpdatePlatformKey[] = ['android', 'ios', 'mac', 'win', 'web'];
 
 export function normalizeUpdatePlatform(raw: string): UpdatePlatformKey | null {
   const s = raw.trim().toLowerCase().replace(/\.json$/i, '');
   if (s === 'android') return 'android';
+  if (s === 'ios' || s === 'iphoneos' || s === 'ipad') return 'ios';
   if (s === 'mac' || s === 'macos' || s === 'darwin' || s === 'osx') return 'mac';
   if (s === 'win' || s === 'windows' || s === 'win32') return 'win';
   if (s === 'linux') return 'linux';
@@ -209,7 +211,7 @@ function extractManifestSummary(manifest: Record<string, unknown>) {
 }
 
 function versionKeyFor(platform: UpdatePlatformKey, entry: { versionName?: string; versionCode?: number }): string | null {
-  if (platform === 'android' && typeof entry.versionCode === 'number' && entry.versionCode > 0) {
+  if ((platform === 'android' || platform === 'ios') && typeof entry.versionCode === 'number' && entry.versionCode > 0) {
     return `${entry.versionName ?? ''}:${entry.versionCode}`;
   }
   if (entry.versionName) return entry.versionName;
@@ -225,7 +227,7 @@ function isNewerThanPushed(
   if (!nextKey) return false;
   if (!lastPushed) return true;
   if (nextKey === lastPushed) return false;
-  if (platform === 'android') {
+  if (platform === 'android' || platform === 'ios') {
     const prevCode = Number(lastPushed.split(':').pop() ?? '0') || 0;
     const nextCode = entry.versionCode ?? 0;
     if (nextCode > 0 && prevCode > 0) return nextCode > prevCode;
@@ -294,7 +296,7 @@ export class HostUpdatesService {
     const rawUrls =
       raw.platformUrls && typeof raw.platformUrls === 'object' ? raw.platformUrls : {};
     const platformUrls: HostUpdatesPlatformUrls = {};
-    for (const k of ['android', 'macos', 'windows', 'linux', 'web'] as const) {
+    for (const k of ['android', 'ios', 'macos', 'windows', 'linux', 'web'] as const) {
       const v = rawUrls[k];
       if (typeof v === 'string' && v.trim()) platformUrls[k] = v.trim();
     }
@@ -344,7 +346,7 @@ export class HostUpdatesService {
     const platformUrls: HostUpdatesPlatformUrls = { ...current.platformUrls };
     if (patch.platformUrls && typeof patch.platformUrls === 'object' && !Array.isArray(patch.platformUrls)) {
       const incoming = patch.platformUrls as Record<string, unknown>;
-      for (const k of ['android', 'macos', 'windows', 'linux', 'web'] as const) {
+      for (const k of ['android', 'ios', 'macos', 'windows', 'linux', 'web'] as const) {
         if (!(k in incoming)) continue;
         const val = typeof incoming[k] === 'string' ? (incoming[k] as string).trim() : '';
         if (!val) {
@@ -762,11 +764,18 @@ export class HostUpdatesService {
       };
       this.bus.publish('app-update', eventPayload);
 
-      const label = platform === 'android' ? 'Android' : platform === 'mac' ? 'macOS' : platform.toUpperCase();
+      const label =
+        platform === 'android'
+          ? 'Android'
+          : platform === 'ios'
+            ? 'iOS'
+            : platform === 'mac'
+              ? 'macOS'
+              : platform.toUpperCase();
       const title = `发现 RokBot ${label} 新版本 v${versionName}`;
       const body =
         (summary.releaseNotes ? summary.releaseNotes.slice(0, 160) : '') ||
-        (platform === 'android' && (summary.deltaCount ?? 0) > 0
+        ((platform === 'android' || platform === 'ios') && (summary.deltaCount ?? 0) > 0
           ? `支持 RBDELTA1 增量更新，点击查看并下载安装。`
           : `点击查看更新详情并升级。`);
       const deepLink = 'rokbot://settings/updates';

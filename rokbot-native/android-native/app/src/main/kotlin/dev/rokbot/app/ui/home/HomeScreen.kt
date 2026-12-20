@@ -2757,7 +2757,6 @@ private fun PinnedStrip(
 
                     val groupKey = TranscriptNormalizer.classifyGroup(agent)
                     val isUnread = groupKey == HomeGroupKey.UNREAD || agent.hasUnread || agent.unreadCount > 0
-                    val isTyping = agent.isRunning || agent.isComposingMessage
                     val mainBot = isMainBot(agent, allAgents.firstOrNull { it.isMain }?.id)
                     val anchorBounds = remember(agent.id) { object { var value: Rect = Rect.Zero } }
                     val tileInteraction = remember(agent.id) { MutableInteractionSource() }
@@ -2795,15 +2794,7 @@ private fun PinnedStrip(
                                 dimmed = isOffline
                             )
 
-                            if (isTyping) {
-                                // Typing pill (right: -4.dp, bottom: 2.dp, 5.dp dots, mutually exclusive with main star)
-                                PinnedTypingPill(
-                                    reducedMotion = reducedMotion,
-                                    modifier = Modifier
-                                        .align(Alignment.BottomEnd)
-                                        .offset(x = 4.dp, y = (-2).dp)
-                                )
-                            } else if (mainBot) {
+                            if (mainBot) {
                                 // 22.dp #FF9800 notched main star (right: 3.dp, bottom: 3.dp)
                                 Box(
                                     modifier = Modifier
@@ -2859,38 +2850,6 @@ private fun PinnedStrip(
                     }
                 }
             }
-        }
-    }
-}
-
-@Composable
-private fun PinnedTypingPill(
-    reducedMotion: Boolean,
-    modifier: Modifier = Modifier
-) {
-    val colors = RokBotPalette
-    Surface(
-        shape = CircleShape,
-        color = colors.glassSurface,
-        border = BorderStroke(1.dp, colors.glassStroke),
-        shadowElevation = 0.dp,
-        tonalElevation = 0.dp,
-        modifier = modifier.rokBotSoftShadow(
-            shapeRadiusDp = 12.dp,
-            offsetY = 2.dp,
-            blurRadius = 8.dp,
-            alpha = 0.08f
-        )
-    ) {
-        Box(
-            modifier = Modifier.padding(horizontal = 9.dp, vertical = 7.5.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            TypingDots(
-                mode = "typing",
-                color = colors.textPrimary,
-                reducedMotion = reducedMotion
-            )
         }
     }
 }
@@ -3297,7 +3256,7 @@ private fun HomeAgentRow(
                     allAgents = allAgents,
                     gatewayUrl = gatewayUrl,
                     size = 48.dp,
-                    showRunningDot = groupKey == HomeGroupKey.RUNNING,
+                    showRunningDot = false,
                     dimmed = isOffline
                 )
                 if (isMain) {

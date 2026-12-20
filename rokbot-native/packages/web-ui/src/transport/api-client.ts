@@ -1,5 +1,6 @@
 export interface HostUpdatesPlatformUrls {
   android?: string;
+  ios?: string;
   macos?: string;
   windows?: string;
   linux?: string;
@@ -25,7 +26,7 @@ export type HostUpdatesConfigPatch = Partial<
 };
 
 export interface PlatformManifestStatus {
-  platform: 'android' | 'mac' | 'win' | 'linux' | 'web';
+  platform: 'android' | 'ios' | 'mac' | 'win' | 'linux' | 'web';
   upstreamUrl: string;
   fetchedAt: string | null;
   lastError: string | null;
@@ -44,7 +45,7 @@ export interface HostUpdatesStatus {
   upstreamBaseUrl: string;
   track: 'stable' | 'beta';
   lastSyncedAt: string | null;
-  platforms: Record<'android' | 'mac' | 'win' | 'linux' | 'web', PlatformManifestStatus>;
+  platforms: Record<'android' | 'ios' | 'mac' | 'win' | 'linux' | 'web', PlatformManifestStatus>;
 }
 
 export interface HostUpdatesConfigResponse {

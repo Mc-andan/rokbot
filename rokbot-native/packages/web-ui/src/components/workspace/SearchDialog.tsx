@@ -662,6 +662,7 @@ export const SearchDialog: React.FC = () => {
           avatarColor={(bot as { avatarColor?: string }).avatarColor}
           avatarUrl={bot.avatarUrl}
           avatarDataUrl={bot.avatarDataUrl}
+          avatarVersion={(bot as { avatarVersion?: string | number | null }).avatarVersion}
           isGroup={bot.isGroup}
           memberAgents={members}
           size={28}

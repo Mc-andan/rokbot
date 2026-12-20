@@ -1,20 +1,12 @@
 #!/usr/bin/env node
 /**
- * RokBot Cloudflare R2 Release Publisher & Incremental Delta Generator (RBDELTA1).
+ * RokBot Multi-Platform Cloudflare R2 Release Publisher & Incremental Delta Generator (RBDELTA1).
  *
- * Generates byte-verified RBDELTA1 incremental patches compatible with
- * android-native/app/src/main/java/dev/rokbot/nativeapp/DeltaPatcher.java,
- * builds update manifests (android.json, mac.json, win.json, linux.json, web.json,
- * releases.json) and a clean monochrome index.html download page, and uploads
- * them to Cloudflare R2 via `wrangler r2 object put --remote`.
+ * Supports Android (.apk), macOS (.dmg + .zip), iOS (.ipa + OTA manifest.plist),
+ * Web UI (.tar.gz), Windows, and Linux releases hosted on Cloudflare R2.
  *
- * Usage:
- *   node scripts/publish-cf-release.mjs \
- *     --apk dist/RokBot-android-v0.1.34-release-signed.apk \
- *     --baseline-dir dist --max-baselines 5 \
- *     --bucket rokbot-updates \
- *     --domain https://updates.rokbot.cosfoc.com \
- *     --notes "Release notes..."
+ * Generates byte-verified RBDELTA1 incremental patches compatible with both
+ * android-native DeltaPatcher.java and desktop-app applyRbDeltaBuffer().
  */
 
 import crypto from 'node:crypto';
@@ -37,9 +29,14 @@ const BLOCK_SIZE = 4096;
 const MIN_MATCH = 64;
 const MAX_OP_LEN = 0x7fffffff;
 const MAX_DELTA_RATIO = 0.92;
+const PK_HEADER = Buffer.from([0x50, 0x4b, 0x03, 0x04]);
 
 function sha256Hex(buf) {
   return crypto.createHash('sha256').update(buf).digest('hex');
+}
+
+function sha256File(filePath) {
+  return sha256Hex(fs.readFileSync(filePath));
 }
 
 function formatBytes(bytes) {
@@ -56,6 +53,10 @@ function escapeHtml(raw) {
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;');
+}
+
+function escapeXml(raw) {
+  return escapeHtml(raw);
 }
 
 function hashSlice32(buf, off, len) {
@@ -231,9 +232,12 @@ export function generateDelta(baseBuf, targetBuf) {
       if (pendingInsertStart < 0) pendingInsertStart = tPos;
       const nextAlign = Math.min(tLen, (tPos & ~63) + 64);
       let step = Math.max(1, nextAlign - tPos);
-      const pkIdx = targetBuf.indexOf(Buffer.from([0x50, 0x4b, 0x03, 0x04]), tPos + 1);
-      if (pkIdx > tPos && pkIdx < tPos + step) {
-        step = pkIdx - tPos;
+      const searchEnd = Math.min(tLen, tPos + step + 4);
+      if (searchEnd > tPos + 1) {
+        const pkIdx = targetBuf.subarray(tPos + 1, searchEnd).indexOf(PK_HEADER);
+        if (pkIdx >= 0 && pkIdx + 1 < step) {
+          step = pkIdx + 1;
+        }
       }
       tPos += step;
       pendingInsertEnd = tPos;
@@ -415,6 +419,35 @@ function inspectApkMetadata(apkPath, buildToolsDir) {
   };
 }
 
+function inspectIpaMetadata(ipaPath) {
+  const entriesOut = execFileSync('unzip', ['-Z1', ipaPath], { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 });
+  const entries = entriesOut.split(/\r?\n/).filter(Boolean);
+  const plistEntry = entries.find((e) => /^Payload\/[^/]+\.app\/Info\.plist$/.test(e));
+  if (!plistEntry) {
+    throw new Error(`Could not locate Info.plist inside IPA: ${ipaPath}`);
+  }
+  const hasProfile = entries.some((e) => /^Payload\/[^/]+\.app\/embedded\.mobileprovision$/.test(e));
+  const rawPlist = execFileSync('unzip', ['-p', ipaPath, plistEntry], { maxBuffer: 4 * 1024 * 1024 });
+  const jsonText = execFileSync('plutil', ['-convert', 'json', '-o', '-', '-'], {
+    input: rawPlist,
+    encoding: 'utf8',
+    maxBuffer: 4 * 1024 * 1024,
+  });
+  const info = JSON.parse(jsonText);
+  const buf = fs.readFileSync(ipaPath);
+  return {
+    filePath: path.resolve(ipaPath),
+    fileName: path.basename(ipaPath),
+    bundleId: String(info.CFBundleIdentifier ?? 'dev.rokbot.app'),
+    versionName: String(info.CFBundleShortVersionString ?? '0.1.0'),
+    versionCode: Number.parseInt(String(info.CFBundleVersion ?? '1'), 10) || 1,
+    provisioned: hasProfile,
+    sha256: sha256Hex(buf),
+    size: buf.length,
+    buf,
+  };
+}
+
 function readPackageVersion(relPath, fallback = '0.1.0') {
   try {
     const full = path.join(REPO_ROOT, relPath);
@@ -425,19 +458,83 @@ function readPackageVersion(relPath, fallback = '0.1.0') {
   }
 }
 
+async function fetchExistingManifest(url) {
+  try {
+    const res = await fetch(url, { headers: { Accept: 'application/json' } });
+    if (!res.ok) return null;
+    const json = await res.json();
+    return json && typeof json === 'object' ? json : null;
+  } catch {
+    return null;
+  }
+}
+
+function renderOtaManifestPlist({ ipaUrl, bundleId, versionName, title = 'RokBot' }) {
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>items</key>
+  <array>
+    <dict>
+      <key>assets</key>
+      <array>
+        <dict>
+          <key>kind</key>
+          <string>software-package</string>
+          <key>url</key>
+          <string>${escapeXml(ipaUrl)}</string>
+        </dict>
+      </array>
+      <key>metadata</key>
+      <dict>
+        <key>bundle-identifier</key>
+        <string>${escapeXml(bundleId)}</string>
+        <key>bundle-version</key>
+        <string>${escapeXml(versionName)}</string>
+        <key>kind</key>
+        <string>software</string>
+        <key>title</key>
+        <string>${escapeXml(title)}</string>
+      </dict>
+    </dict>
+  </array>
+</dict>
+</plist>
+`;
+}
+
 function parseArgs(argv) {
   const args = {
     apk: '',
     baselines: [],
     baselineDir: '',
     maxBaselines: 5,
+    macDmg: '',
+    macZip: '',
+    macVersion: '',
+    macNotarized: false,
+    macTeamId: '33R6USA42W',
+    macBaselines: [],
+    winExe: '',
+    winPortable: '',
+    winZip: '',
+    winVersion: '',
+    winBaselines: [],
+    iosIpa: '',
+    iosVersion: '',
+    iosBuild: 0,
+    iosBundleId: '',
+    iosTeamId: '33R6USA42W',
+    iosProvisioned: null,
+    iosBaselines: [],
+    webDist: '',
+    webVersion: '',
     bucket: 'rokbot-updates',
     domain: 'https://updates.rokbot.cosfoc.com',
     channel: 'stable',
     notes: '',
     notesFile: '',
-    desktopVersion: '',
-    webVersion: '',
     stageDir: '',
     dryRun: false,
     notifyHost: '',
@@ -455,16 +552,74 @@ function parseArgs(argv) {
         args.apk = next();
         break;
       case '--baselines':
-        args.baselines = next()
-          .split(',')
-          .map((s) => s.trim())
-          .filter(Boolean);
+        args.baselines = next().split(',').map((s) => s.trim()).filter(Boolean);
         break;
       case '--baseline-dir':
         args.baselineDir = next();
         break;
       case '--max-baselines':
         args.maxBaselines = Math.max(0, Number(next()) || 0);
+        break;
+      case '--mac-dmg':
+        args.macDmg = next();
+        break;
+      case '--mac-zip':
+        args.macZip = next();
+        break;
+      case '--mac-version':
+      case '--desktop-version':
+        args.macVersion = next();
+        break;
+      case '--mac-notarized':
+        args.macNotarized = true;
+        break;
+      case '--mac-team-id':
+        args.macTeamId = next();
+        break;
+      case '--mac-baselines':
+        args.macBaselines = next().split(',').map((s) => s.trim()).filter(Boolean);
+        break;
+      case '--win-exe':
+        args.winExe = next();
+        break;
+      case '--win-portable':
+        args.winPortable = next();
+        break;
+      case '--win-zip':
+        args.winZip = next();
+        break;
+      case '--win-version':
+        args.winVersion = next();
+        break;
+      case '--win-baselines':
+        args.winBaselines = next().split(',').map((s) => s.trim()).filter(Boolean);
+        break;
+      case '--ios-ipa':
+        args.iosIpa = next();
+        break;
+      case '--ios-version':
+        args.iosVersion = next();
+        break;
+      case '--ios-build':
+        args.iosBuild = Number(next()) || 0;
+        break;
+      case '--ios-bundle-id':
+        args.iosBundleId = next();
+        break;
+      case '--ios-team-id':
+        args.iosTeamId = next();
+        break;
+      case '--ios-provisioned':
+        args.iosProvisioned = next() === '1';
+        break;
+      case '--ios-baselines':
+        args.iosBaselines = next().split(',').map((s) => s.trim()).filter(Boolean);
+        break;
+      case '--web-dist':
+        args.webDist = next();
+        break;
+      case '--web-version':
+        args.webVersion = next();
         break;
       case '--bucket':
         args.bucket = next();
@@ -481,12 +636,6 @@ function parseArgs(argv) {
       case '--notes-file':
         args.notesFile = next();
         break;
-      case '--desktop-version':
-        args.desktopVersion = next();
-        break;
-      case '--web-version':
-        args.webVersion = next();
-        break;
       case '--stage-dir':
         args.stageDir = next();
         break;
@@ -501,9 +650,7 @@ function parseArgs(argv) {
         break;
       case '--help':
       case '-h':
-        console.log(
-          'Usage: node scripts/publish-cf-release.mjs --apk <path> [--baseline-dir <dir>] [--max-baselines 5] [--bucket rokbot-updates] [--domain https://updates.rokbot.cosfoc.com] [--channel stable|beta] [--notes "..."] [--dry-run] [--notify-host <url> --host-token <token>]',
-        );
+        console.log('Usage: node scripts/publish-cf-release.mjs [--apk ...] [--mac-dmg ... --mac-zip ...] [--ios-ipa ...] [--web-dist ...] [--dry-run]');
         process.exit(0);
       default:
         throw new Error(`Unknown flag: ${k}`);
@@ -512,174 +659,220 @@ function parseArgs(argv) {
   return args;
 }
 
-function renderLandingHtml({ target, androidManifest, deltas, domain, publishedAt }) {
-  const deltaRows =
-    deltas.length === 0
-      ? `<tr><td colspan="4" class="empty">暂无历史增量补丁（下次发版自动生成）</td></tr>`
-      : deltas
-          .map((d) => {
-            const savings = ((1 - d.size / target.size) * 100).toFixed(1);
-            return `<tr>
-              <td>v${escapeHtml(d.fromVersionName)} <span class="muted">(${d.fromVersionCode})</span></td>
-              <td class="mono">${escapeHtml(d.fromApkSha256.slice(0, 10))}…</td>
-              <td>${formatBytes(d.size)} <span class="badge">-${savings}%</span></td>
-              <td><a href="${escapeHtml(d.url)}">下载补丁</a></td>
-            </tr>`;
-          })
-          .join('\n');
+function renderDeltaTable(deltas, targetSize, label) {
+  if (!Array.isArray(deltas) || deltas.length === 0) return '';
+  const rows = deltas
+    .map((d) => {
+      const fromLabel = d.fromVersionName
+        ? `v${escapeHtml(d.fromVersionName)}${d.fromVersionCode ? ` (${d.fromVersionCode})` : ''}`
+        : d.fromVersion
+          ? `v${escapeHtml(d.fromVersion)}`
+          : 'baseline';
+      const baseSha = String(d.fromApkSha256 ?? d.fromSha256 ?? '');
+      const savings = targetSize > 0 ? ((1 - d.size / targetSize) * 100).toFixed(1) : '0.0';
+      return `<tr>
+        <td>${fromLabel}</td>
+        <td class="mono">${escapeHtml(baseSha.slice(0, 10))}…</td>
+        <td>${formatBytes(d.size)} <span class="badge">-${savings}%</span></td>
+        <td><a href="${escapeHtml(d.url)}">下载补丁</a></td>
+      </tr>`;
+    })
+    .join('\n');
+  return `<div class="delta-block">
+    <h3>${escapeHtml(label)} 增量补丁 (RBDELTA1)</h3>
+    <table>
+      <thead><tr><th>起始版本</th><th>基准 SHA-256</th><th>补丁大小</th><th>操作</th></tr></thead>
+      <tbody>${rows}</tbody>
+    </table>
+  </div>`;
+}
+
+function renderLandingHtml({ domain, publishedAt, channel, releaseNotes, android, mac, win, ios, web }) {
+  const macCard = mac
+    ? `<div class="card">
+        <div class="card-head">
+          <h2>macOS Desktop</h2>
+          <span class="pill">v${escapeHtml(mac.version ?? mac.versionName ?? '-')} · arm64</span>
+        </div>
+        <div class="meta">
+          ${mac.teamId ? `<span class="pill">Team ${escapeHtml(mac.teamId)}</span>` : ''}
+          ${mac.notarized ? `<span class="pill">Developer ID · 已公证</span>` : `<span class="pill">Developer ID 签名</span>`}
+          ${mac.dmgSize ? `<span class="pill">DMG ${formatBytes(mac.dmgSize)}</span>` : ''}
+        </div>
+        <div class="actions">
+          <a class="btn primary" href="${escapeHtml(mac.dmgUrl || mac.downloadUrl)}">下载 macOS DMG</a>
+          ${mac.zipUrl ? `<a class="btn" href="${escapeHtml(mac.zipUrl)}">下载 App ZIP</a>` : ''}
+          <a class="btn" href="${escapeHtml(domain)}/mac.json">mac.json</a>
+        </div>
+        ${mac.dmgSha256 ? `<p class="mono sha">DMG SHA-256: ${escapeHtml(mac.dmgSha256)}</p>` : ''}
+        ${renderDeltaTable(mac.deltas, mac.size || 0, 'macOS')}
+      </div>`
+    : '';
+
+  const winCard = win && (win.exeUrl || win.zipUrl || win.portableUrl || win.sha256)
+    ? `<div class="card">
+        <div class="card-head">
+          <h2>Windows Desktop</h2>
+          <span class="pill">v${escapeHtml(win.version ?? win.versionName ?? '-')} · x64</span>
+        </div>
+        <div class="meta">
+          ${win.exeSize ? `<span class="pill">安装包 ${formatBytes(win.exeSize)}</span>` : ''}
+          ${win.size ? `<span class="pill">ZIP ${formatBytes(win.size)}</span>` : ''}
+          <span class="pill">${escapeHtml(win.track || channel)}</span>
+        </div>
+        <div class="actions">
+          ${win.exeUrl ? `<a class="btn primary" href="${escapeHtml(win.exeUrl)}">下载 Windows 安装包 (.exe)</a>` : ''}
+          ${win.zipUrl ? `<a class="btn ${win.exeUrl ? '' : 'primary'}" href="${escapeHtml(win.zipUrl)}">下载便携包 (.zip)</a>` : ''}
+          ${win.portableUrl ? `<a class="btn" href="${escapeHtml(win.portableUrl)}">Portable (.exe)</a>` : ''}
+          <a class="btn" href="${escapeHtml(domain)}/win.json">win.json</a>
+        </div>
+        ${win.exeSha256 ? `<p class="mono sha">EXE SHA-256: ${escapeHtml(win.exeSha256)}</p>` : ''}
+        ${win.sha256 && win.sha256 !== win.exeSha256 ? `<p class="mono sha">ZIP SHA-256: ${escapeHtml(win.sha256)}</p>` : ''}
+        ${renderDeltaTable(win.deltas, win.size || 0, 'Windows')}
+      </div>`
+    : '';
+
+  const iosCard = ios
+    ? `<div class="card">
+        <div class="card-head">
+          <h2>iOS Native</h2>
+          <span class="pill">v${escapeHtml(ios.versionName ?? ios.version ?? '-')}${ios.versionCode ? ` (${ios.versionCode})` : ''}</span>
+        </div>
+        <div class="meta">
+          ${ios.teamId ? `<span class="pill">Team ${escapeHtml(ios.teamId)}</span>` : ''}
+          <span class="pill">${ios.provisioned ? '已含描述文件 · 支持 OTA' : '开发签名归档 (待登记设备描述文件)'}</span>
+          ${ios.size ? `<span class="pill">IPA ${formatBytes(ios.size)}</span>` : ''}
+        </div>
+        <div class="actions">
+          ${ios.provisioned && ios.itmsServicesUrl ? `<a class="btn primary" href="${escapeHtml(ios.itmsServicesUrl)}">Safari 一键 OTA 安装</a>` : ''}
+          <a class="btn ${ios.provisioned ? '' : 'primary'}" href="${escapeHtml(ios.ipaUrl || ios.downloadUrl)}">下载 IPA</a>
+          ${ios.otaManifestUrl ? `<a class="btn" href="${escapeHtml(ios.otaManifestUrl)}">manifest.plist</a>` : ''}
+          <a class="btn" href="${escapeHtml(domain)}/ios.json">ios.json</a>
+        </div>
+        ${ios.sha256 ? `<p class="mono sha">IPA SHA-256: ${escapeHtml(ios.sha256)}</p>` : ''}
+        ${renderDeltaTable(ios.deltas, ios.size || 0, 'iOS')}
+      </div>`
+    : '';
+
+  const androidCard = android
+    ? `<div class="card">
+        <div class="card-head">
+          <h2>Android Native</h2>
+          <span class="pill">v${escapeHtml(android.versionName ?? '-')}${android.versionCode ? ` (${android.versionCode})` : ''}</span>
+        </div>
+        <div class="meta">
+          <span class="pill">APK v3 签名</span>
+          ${android.apkSize || android.size ? `<span class="pill">${formatBytes(android.apkSize || android.size)}</span>` : ''}
+          <span class="pill">${escapeHtml(android.channel || channel)}</span>
+        </div>
+        <div class="actions">
+          <a class="btn primary" href="${escapeHtml(domain)}/latest/RokBot-android-latest.apk">下载最新 APK</a>
+          ${android.apkUrl ? `<a class="btn" href="${escapeHtml(android.apkUrl)}">固定版本包</a>` : ''}
+          <a class="btn" href="${escapeHtml(domain)}/android.json">android.json</a>
+        </div>
+        ${android.apkSha256 || android.sha256 ? `<p class="mono sha">APK SHA-256: ${escapeHtml(android.apkSha256 || android.sha256)}</p>` : ''}
+        ${renderDeltaTable(android.deltas, android.apkSize || android.size || 0, 'Android')}
+      </div>`
+    : '';
+
+  const webCard = web
+    ? `<div class="card">
+        <div class="card-head">
+          <h2>Web UI 静态包</h2>
+          <span class="pill">v${escapeHtml(web.version ?? web.versionName ?? '-')}</span>
+        </div>
+        <div class="meta">
+          ${web.size ? `<span class="pill">${formatBytes(web.size)}</span>` : ''}
+          <span class="pill">${escapeHtml(web.track || channel)}</span>
+        </div>
+        <div class="actions">
+          <a class="btn primary" href="${escapeHtml(web.downloadUrl || web.url)}">下载 Web 静态包 (.tar.gz)</a>
+          <a class="btn" href="${escapeHtml(domain)}/web.json">web.json</a>
+        </div>
+        ${web.sha256 ? `<p class="mono sha">SHA-256: ${escapeHtml(web.sha256)}</p>` : ''}
+      </div>`
+    : '';
 
   return `<!doctype html>
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>RokBot 更新与下载中心</title>
+  <title>RokBot 全平台更新与下载中心</title>
   <style>
     :root {
       color-scheme: light dark;
-      --bg: #f6f6f7;
-      --card: #ffffff;
-      --text: #111113;
-      --muted: #6b6b73;
-      --border: #e5e5e9;
-      --accent: #111113;
-      --accent-text: #ffffff;
-      --pill: #f0f0f3;
+      --bg: #f6f6f7; --card: #ffffff; --text: #111113; --muted: #6b6b73;
+      --border: #e5e5e9; --accent: #111113; --accent-text: #ffffff; --pill: #f0f0f3;
     }
     @media (prefers-color-scheme: dark) {
       :root {
-        --bg: #0c0c0e;
-        --card: #151518;
-        --text: #f4f4f6;
-        --muted: #9a9aa4;
-        --border: #26262c;
-        --accent: #f4f4f6;
-        --accent-text: #111113;
-        --pill: #202026;
+        --bg: #0c0c0e; --card: #151518; --text: #f4f4f6; --muted: #9a9aa4;
+        --border: #26262c; --accent: #f4f4f6; --accent-text: #111113; --pill: #202026;
       }
     }
     * { box-sizing: border-box; }
     body {
-      margin: 0;
-      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Helvetica Neue", sans-serif;
-      background: var(--bg);
-      color: var(--text);
-      line-height: 1.5;
-      padding: 40px 20px 64px;
+      margin: 0; font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif;
+      background: var(--bg); color: var(--text); line-height: 1.5; padding: 36px 20px 64px;
     }
-    .wrap { max-width: 760px; margin: 0 auto; }
-    .card {
-      background: var(--card);
-      border: 1px solid var(--border);
-      border-radius: 20px;
-      padding: 28px;
-      margin-bottom: 18px;
-    }
-    h1 { margin: 0 0 6px; font-size: 26px; letter-spacing: -0.02em; }
-    h2 { margin: 0 0 12px; font-size: 16px; letter-spacing: -0.01em; }
-    p { margin: 0; color: var(--muted); font-size: 14px; }
-    .meta { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
-    .pill {
-      display: inline-flex;
-      align-items: center;
-      padding: 4px 10px;
-      border-radius: 999px;
-      background: var(--pill);
-      font-size: 12px;
-      color: var(--text);
-    }
-    .actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 22px; }
-    .btn {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      height: 40px;
-      padding: 0 18px;
-      border-radius: 999px;
-      font-size: 14px;
-      font-weight: 600;
-      text-decoration: none;
-      border: 1px solid var(--border);
-      color: var(--text);
-      background: transparent;
-    }
-    .btn.primary {
-      background: var(--accent);
-      color: var(--accent-text);
-      border-color: var(--accent);
-    }
+    .wrap { max-width: 820px; margin: 0 auto; }
+    .hero { margin-bottom: 20px; }
+    .hero h1 { margin: 0 0 6px; font-size: 28px; letter-spacing: -0.02em; }
+    .hero p { margin: 0; color: var(--muted); font-size: 14px; }
     .notes {
-      margin-top: 16px;
-      padding: 12px 14px;
-      border-radius: 12px;
-      background: var(--pill);
-      font-size: 13px;
-      white-space: pre-wrap;
+      margin-top: 14px; padding: 12px 14px; border-radius: 14px;
+      background: var(--card); border: 1px solid var(--border); font-size: 13px; white-space: pre-wrap;
     }
-    table { width: 100%; border-collapse: collapse; font-size: 13px; }
-    th, td { text-align: left; padding: 10px 8px; border-bottom: 1px solid var(--border); }
+    .card {
+      background: var(--card); border: 1px solid var(--border);
+      border-radius: 20px; padding: 24px; margin-bottom: 16px;
+    }
+    .card-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+    h2 { margin: 0; font-size: 18px; letter-spacing: -0.01em; }
+    h3 { margin: 16px 0 8px; font-size: 13px; color: var(--muted); font-weight: 600; }
+    p { margin: 0; color: var(--muted); font-size: 13px; }
+    .meta { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+    .pill {
+      display: inline-flex; align-items: center; padding: 3px 10px;
+      border-radius: 999px; background: var(--pill); font-size: 12px; color: var(--text);
+    }
+    .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
+    .btn {
+      display: inline-flex; align-items: center; justify-content: center; height: 36px; padding: 0 16px;
+      border-radius: 999px; font-size: 13px; font-weight: 600; text-decoration: none;
+      border: 1px solid var(--border); color: var(--text); background: transparent;
+    }
+    .btn.primary { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
+    .sha { margin-top: 12px; word-break: break-all; }
+    .delta-block { margin-top: 12px; border-top: 1px solid var(--border); padding-top: 8px; }
+    table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+    th, td { text-align: left; padding: 8px 6px; border-bottom: 1px solid var(--border); }
     th { color: var(--muted); font-weight: 500; }
     tr:last-child td { border-bottom: 0; }
-    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
-    .muted { color: var(--muted); }
-    .badge {
-      display: inline-block;
-      padding: 1px 6px;
-      border-radius: 999px;
-      background: var(--pill);
-      font-size: 11px;
-      font-weight: 600;
-      margin-left: 4px;
-    }
-    .empty { text-align: center; color: var(--muted); padding: 18px; }
-    code {
-      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-      font-size: 12px;
-      padding: 2px 6px;
-      border-radius: 6px;
-      background: var(--pill);
-    }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; }
+    .badge { display: inline-block; padding: 1px 6px; border-radius: 999px; background: var(--pill); font-size: 11px; font-weight: 600; margin-left: 4px; }
+    code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; padding: 2px 6px; border-radius: 6px; background: var(--pill); }
     a { color: var(--text); }
   </style>
 </head>
 <body>
   <div class="wrap">
-    <div class="card">
-      <h1>RokBot 更新中心</h1>
-      <p>Cloudflare R2 全球分发 · 支持 RBDELTA1 增量更新与断点续传</p>
-      <div class="meta">
-        <span class="pill">Android v${escapeHtml(target.versionName)} (${target.versionCode})</span>
-        <span class="pill">${formatBytes(target.size)}</span>
-        <span class="pill">${escapeHtml(androidManifest.channel)}</span>
-        <span class="pill">${escapeHtml(publishedAt.slice(0, 10))}</span>
-      </div>
-      ${androidManifest.releaseNotes ? `<div class="notes">${escapeHtml(androidManifest.releaseNotes)}</div>` : ''}
-      <div class="actions">
-        <a class="btn primary" href="${escapeHtml(domain)}/latest/RokBot-android-latest.apk">下载最新 Android APK</a>
-        <a class="btn" href="${escapeHtml(androidManifest.apkUrl)}">下载 v${escapeHtml(target.versionName)} 固定包</a>
-        <a class="btn" href="${escapeHtml(domain)}/android.json">android.json</a>
-      </div>
-      <p style="margin-top:16px" class="mono">SHA-256: ${escapeHtml(target.sha256)}</p>
+    <div class="hero">
+      <h1>RokBot 全平台更新中心</h1>
+      <p>Cloudflare R2 全球分发 · 支持 RBDELTA1 增量更新与 Range 断点续传 · 更新于 ${escapeHtml(publishedAt.slice(0, 19).replace('T', ' '))} UTC</p>
+      ${releaseNotes ? `<div class="notes">${escapeHtml(releaseNotes)}</div>` : ''}
     </div>
-
-    <div class="card">
-      <h2>Android 增量更新补丁 (RBDELTA1)</h2>
-      <p style="margin-bottom:12px">已安装旧版本的客户端会自动匹配并仅下载差异补丁，校验 SHA-256 与签名证书后无损还原。</p>
-      <table>
-        <thead>
-          <tr><th>起始版本</th><th>基准 SHA-256</th><th>补丁大小</th><th>操作</th></tr>
-        </thead>
-        <tbody>
-          ${deltaRows}
-        </tbody>
-      </table>
-    </div>
-
+    ${macCard}
+    ${winCard}
+    ${iosCard}
+    ${androidCard}
+    ${webCard}
     <div class="card">
       <h2>Host 更新源配置</h2>
-      <p>在 RokBot 设置 → 关于与更新 → Host 更新后端中填写上游源地址即可热生效（无需重启 Host）：</p>
+      <p>在 RokBot「设置 → 关于与更新 → Host 更新后端」中填写以下地址，保存后热生效（无需重启 Host）：</p>
       <p style="margin-top:10px"><code>${escapeHtml(domain)}</code></p>
-      <p style="margin-top:10px">Manifest: <code>${escapeHtml(domain)}/android.json</code> · <code>${escapeHtml(domain)}/mac.json</code> · <code>${escapeHtml(domain)}/web.json</code></p>
+      <p style="margin-top:8px">清单元数据：<code>android.json</code> · <code>ios.json</code> · <code>mac.json</code> · <code>win.json</code> · <code>web.json</code> · <code>releases.json</code></p>
     </div>
   </div>
 </body>
@@ -688,74 +881,78 @@ function renderLandingHtml({ target, androidManifest, deltas, domain, publishedA
 }
 
 function r2Put(bucket, key, filePath, contentType, cacheControl) {
-  console.log(`[r2 put] ${bucket}/${key} (${formatBytes(fs.statSync(filePath).size)})`);
-  execFileSync(
-    'wrangler',
-    [
-      'r2',
-      'object',
-      'put',
-      `${bucket}/${key}`,
-      '--file',
-      filePath,
-      '--remote',
-      '--content-type',
-      contentType,
-      '--cache-control',
-      cacheControl,
-    ],
-    { stdio: 'inherit' },
+  const size = fs.statSync(filePath).size;
+  const timeoutMs = size > 50 * 1024 * 1024 ? 300_000 : 120_000;
+  const maxAttempts = 3;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    console.log(`[r2 put${attempt > 1 ? ` retry ${attempt}/${maxAttempts}` : ''}] ${bucket}/${key} (${formatBytes(size)})`);
+    try {
+      execFileSync(
+        'wrangler',
+        [
+          'r2',
+          'object',
+          'put',
+          `${bucket}/${key}`,
+          '--file',
+          filePath,
+          '--remote',
+          '--content-type',
+          contentType,
+          '--cache-control',
+          cacheControl,
+        ],
+        { stdio: 'inherit', timeout: timeoutMs },
+      );
+      return;
+    } catch (err) {
+      if (attempt === maxAttempts) throw err;
+      console.warn(`[r2 put] failed for ${key} (${err?.message || err}), retrying...`);
+    }
+  }
+}
+
+function generateAndVerifyDelta({ basePath, targetBuf, targetSha, targetSize, outDir, fileName, deltaKey, domain, metaExtra }) {
+  const baseBuf = fs.readFileSync(basePath);
+  const baseSha = sha256Hex(baseBuf);
+  if (baseSha === targetSha) return null;
+  const t0 = Date.now();
+  const deltaBuf = generateDelta(baseBuf, targetBuf);
+  const reconstructed = applyDelta(baseBuf, deltaBuf);
+  const reconSha = sha256Hex(reconstructed);
+  if (reconSha !== targetSha) {
+    throw new Error(`Delta verification FAILED for ${path.basename(basePath)}: expected ${targetSha}, got ${reconSha}`);
+  }
+  const ratio = deltaBuf.length / targetSize;
+  if (ratio >= MAX_DELTA_RATIO) {
+    console.log(`  [delta skipped] ${path.basename(basePath)}: ${formatBytes(deltaBuf.length)} (${(ratio * 100).toFixed(1)}%)`);
+    return null;
+  }
+  const deltaOutPath = path.join(outDir, fileName);
+  fs.writeFileSync(deltaOutPath, deltaBuf);
+  console.log(
+    `  [delta ok] ${path.basename(basePath)}: ${formatBytes(deltaBuf.length)} (saved ${((1 - ratio) * 100).toFixed(1)}%, verified in ${Date.now() - t0}ms)`,
   );
+  return {
+    upload: { key: deltaKey, filePath: deltaOutPath },
+    entry: {
+      format: 'RBDELTA1',
+      ...metaExtra,
+      fromSha256: baseSha,
+      baseSha256: baseSha,
+      sha256: sha256Hex(deltaBuf),
+      size: deltaBuf.length,
+      url: `${domain}/${deltaKey}`,
+    },
+  };
 }
 
 async function main() {
   const args = parseArgs(process.argv.slice(2));
-  if (!args.apk) {
-    throw new Error('--apk is required');
-  }
-  const buildToolsDir = findBuildToolsDir();
-  const target = inspectApkMetadata(args.apk, buildToolsDir);
   const publishedAt = new Date().toISOString();
   const releaseNotes = args.notesFile
     ? fs.readFileSync(args.notesFile, 'utf8').trim()
     : args.notes.trim();
-
-  console.log(`Target APK: ${target.fileName}`);
-  console.log(`  package: ${target.packageName}`);
-  console.log(`  version: ${target.versionName} (${target.versionCode})`);
-  console.log(`  size:    ${formatBytes(target.size)}`);
-  console.log(`  sha256:  ${target.sha256}`);
-  console.log(`  cert:    ${target.certificateSha256}`);
-
-  // Collect baseline candidates
-  const candidatePaths = new Set(args.baselines.map((p) => path.resolve(p)));
-  if (args.baselineDir && fs.existsSync(args.baselineDir)) {
-    for (const entry of fs.readdirSync(args.baselineDir)) {
-      if (/^RokBot-android-v.*-release-signed\.apk$/i.test(entry)) {
-        candidatePaths.add(path.resolve(args.baselineDir, entry));
-      }
-    }
-  }
-  candidatePaths.delete(target.filePath);
-
-  const inspectedBaselines = [];
-  const seenBaseSha = new Set([target.sha256]);
-  for (const candPath of candidatePaths) {
-    if (!fs.existsSync(candPath)) continue;
-    try {
-      const meta = inspectApkMetadata(candPath, buildToolsDir);
-      if (meta.packageName !== target.packageName) continue;
-      if (meta.certificateSha256 !== target.certificateSha256) continue;
-      if (meta.versionCode >= target.versionCode) continue;
-      if (seenBaseSha.has(meta.sha256)) continue;
-      seenBaseSha.add(meta.sha256);
-      inspectedBaselines.push(meta);
-    } catch (err) {
-      console.warn(`  [skip baseline] ${path.basename(candPath)}: ${err.message}`);
-    }
-  }
-  inspectedBaselines.sort((a, b) => b.versionCode - a.versionCode || b.mtimeMs - a.mtimeMs);
-  const selectedBaselines = inspectedBaselines.slice(0, args.maxBaselines);
 
   const stageDir = args.stageDir
     ? path.resolve(args.stageDir)
@@ -763,94 +960,474 @@ async function main() {
   const deltaDir = path.join(stageDir, 'deltas');
   fs.mkdirSync(deltaDir, { recursive: true });
 
-  const versionPrefix = `releases/android/v${target.versionName}`;
-  const apkKey = `${versionPrefix}/${target.fileName}`;
-  const latestApkKey = `latest/RokBot-android-latest.apk`;
-  const apkUrl = `${args.domain}/${apkKey}`;
-
-  const deltas = [];
-  const deltaFilesToUpload = [];
-
-  for (const base of selectedBaselines) {
-    const t0 = Date.now();
-    const deltaBuf = generateDelta(base.buf, target.buf);
-    const reconstructed = applyDelta(base.buf, deltaBuf);
-    const reconSha = sha256Hex(reconstructed);
-    if (reconSha !== target.sha256) {
-      throw new Error(`Delta verification FAILED for ${base.fileName}: expected ${target.sha256}, got ${reconSha}`);
-    }
-    const ratio = deltaBuf.length / target.size;
-    if (ratio >= MAX_DELTA_RATIO) {
-      console.log(
-        `  [delta skipped] ${base.fileName}: ${formatBytes(deltaBuf.length)} (${(ratio * 100).toFixed(1)}% of full APK)`,
-      );
-      continue;
-    }
-    const shortBaseSha = base.sha256.slice(0, 10);
-    const deltaFileName = `from-v${base.versionName}-${base.versionCode}-${shortBaseSha}.rbdelta`;
-    const deltaKey = `${versionPrefix}/deltas/${deltaFileName}`;
-    const deltaOutPath = path.join(deltaDir, deltaFileName);
-    fs.writeFileSync(deltaOutPath, deltaBuf);
-    const savings = ((1 - ratio) * 100).toFixed(1);
-    console.log(
-      `  [delta ok] ${base.fileName} -> v${target.versionName}: ${formatBytes(deltaBuf.length)} (saved ${savings}%, verified in ${Date.now() - t0}ms)`,
-    );
-    deltas.push({
-      format: 'RBDELTA1',
-      fromVersionName: base.versionName,
-      fromVersionCode: base.versionCode,
-      fromApkSha256: base.sha256,
-      baseSha256: base.sha256,
-      sha256: sha256Hex(deltaBuf),
-      size: deltaBuf.length,
-      url: `${args.domain}/${deltaKey}`,
-    });
-    deltaFilesToUpload.push({ key: deltaKey, filePath: deltaOutPath });
-  }
-
-  const androidManifest = {
-    ok: true,
-    schema: 'rokbot-android-native-update/v1',
-    channel: args.channel,
-    packageName: target.packageName,
-    versionName: target.versionName,
-    versionCode: target.versionCode,
-    buildId: `cf-${target.versionName}-${target.sha256.slice(0, 8)}`,
-    certificateSha256: target.certificateSha256,
-    sha256: target.sha256,
-    apkSha256: target.sha256,
-    size: target.size,
-    apkSize: target.size,
-    url: apkUrl,
-    apkUrl,
-    latestUrl: `${args.domain}/${latestApkKey}`,
-    releaseNotes,
-    publishedAt,
-    deltas,
+  const uploads = [];
+  const queuePut = (key, filePath, contentType, cacheControl) => {
+    uploads.push({ key, filePath, contentType, cacheControl });
   };
 
-  const desktopVersion = args.desktopVersion || readPackageVersion('desktop-app/package.json', '0.1.0');
-  const webVersion = args.webVersion || readPackageVersion('packages/web-ui/package.json', '0.1.0');
+  let androidManifest = null;
+  let macManifest = null;
+  let winManifest = null;
+  let iosManifest = null;
+  let webManifest = null;
 
-  const buildDesktopManifest = (platform) => ({
-    ok: true,
-    platform,
-    version: desktopVersion,
-    versionName: desktopVersion,
-    notes: releaseNotes,
-    releaseNotes,
-    url: `${args.domain}/index.html`,
-    downloadUrl: `${args.domain}/index.html`,
-    pubDate: publishedAt,
-    publishedAt,
-    track: args.channel,
-  });
+  // ---- Android ----
+  if (args.apk) {
+    const buildToolsDir = findBuildToolsDir();
+    const target = inspectApkMetadata(args.apk, buildToolsDir);
+    console.log(`Android Target: ${target.fileName} v${target.versionName} (${target.versionCode}) ${formatBytes(target.size)}`);
 
-  const webManifest = {
+    const candidatePaths = new Set(args.baselines.map((p) => path.resolve(p)));
+    if (args.baselineDir && fs.existsSync(args.baselineDir)) {
+      for (const entry of fs.readdirSync(args.baselineDir)) {
+        if (/^RokBot-android-v.*-release-signed\.apk$/i.test(entry)) {
+          candidatePaths.add(path.resolve(args.baselineDir, entry));
+        }
+      }
+    }
+    candidatePaths.delete(target.filePath);
+
+    const inspectedBaselines = [];
+    const seenBaseSha = new Set([target.sha256]);
+    for (const candPath of candidatePaths) {
+      if (!fs.existsSync(candPath)) continue;
+      try {
+        const meta = inspectApkMetadata(candPath, buildToolsDir);
+        if (meta.packageName !== target.packageName) continue;
+        if (meta.certificateSha256 !== target.certificateSha256) continue;
+        if (meta.versionCode >= target.versionCode) continue;
+        if (seenBaseSha.has(meta.sha256)) continue;
+        seenBaseSha.add(meta.sha256);
+        inspectedBaselines.push(meta);
+      } catch (err) {
+        console.warn(`  [skip android baseline] ${path.basename(candPath)}: ${err.message}`);
+      }
+    }
+    inspectedBaselines.sort((a, b) => b.versionCode - a.versionCode || b.mtimeMs - a.mtimeMs);
+    const selectedBaselines = inspectedBaselines.slice(0, args.maxBaselines);
+
+    const versionPrefix = `releases/android/v${target.versionName}`;
+    const apkKey = `${versionPrefix}/${target.fileName}`;
+    const latestApkKey = `latest/RokBot-android-latest.apk`;
+    const apkUrl = `${args.domain}/${apkKey}`;
+
+    const deltas = [];
+    for (const base of selectedBaselines) {
+      const shortSha = base.sha256.slice(0, 10);
+      const fileName = `from-v${base.versionName}-${base.versionCode}-${shortSha}.rbdelta`;
+      const deltaKey = `${versionPrefix}/deltas/${fileName}`;
+      const res = generateAndVerifyDelta({
+        basePath: base.filePath,
+        targetBuf: target.buf,
+        targetSha: target.sha256,
+        targetSize: target.size,
+        outDir: deltaDir,
+        fileName,
+        deltaKey,
+        domain: args.domain,
+        metaExtra: {
+          fromVersionName: base.versionName,
+          fromVersionCode: base.versionCode,
+          fromApkSha256: base.sha256,
+        },
+      });
+      if (res) {
+        deltas.push(res.entry);
+        queuePut(res.upload.key, res.upload.filePath, 'application/octet-stream', 'public, max-age=31536000, immutable');
+      }
+    }
+
+    androidManifest = {
+      ok: true,
+      schema: 'rokbot-android-native-update/v1',
+      channel: args.channel,
+      packageName: target.packageName,
+      versionName: target.versionName,
+      versionCode: target.versionCode,
+      buildId: `cf-${target.versionName}-${target.sha256.slice(0, 8)}`,
+      certificateSha256: target.certificateSha256,
+      sha256: target.sha256,
+      apkSha256: target.sha256,
+      size: target.size,
+      apkSize: target.size,
+      url: apkUrl,
+      apkUrl,
+      latestUrl: `${args.domain}/${latestApkKey}`,
+      releaseNotes,
+      publishedAt,
+      deltas,
+    };
+
+    queuePut(apkKey, target.filePath, 'application/vnd.android.package-archive', 'public, max-age=31536000, immutable');
+    queuePut(latestApkKey, target.filePath, 'application/vnd.android.package-archive', 'public, max-age=300');
+  } else {
+    androidManifest = await fetchExistingManifest(`${args.domain}/android.json`);
+  }
+
+  // ---- macOS Desktop ----
+  if (args.macDmg || args.macZip) {
+    const macVersion = args.macVersion || readPackageVersion('desktop-app/package.json', '0.1.2');
+    const versionPrefix = `releases/mac/v${macVersion}`;
+    let dmgUrl = '';
+    let dmgSha256 = '';
+    let dmgSize = 0;
+    let zipUrl = '';
+    let zipSha256 = '';
+    let zipSize = 0;
+    const deltas = [];
+
+    if (args.macDmg) {
+      const dmgBuf = fs.readFileSync(args.macDmg);
+      dmgSha256 = sha256Hex(dmgBuf);
+      dmgSize = dmgBuf.length;
+      const dmgKey = `${versionPrefix}/${path.basename(args.macDmg)}`;
+      dmgUrl = `${args.domain}/${dmgKey}`;
+      console.log(`macOS DMG: ${path.basename(args.macDmg)} v${macVersion} ${formatBytes(dmgSize)}`);
+      queuePut(dmgKey, path.resolve(args.macDmg), 'application/x-apple-diskimage', 'public, max-age=31536000, immutable');
+      queuePut('latest/RokBot-mac-arm64-latest.dmg', path.resolve(args.macDmg), 'application/x-apple-diskimage', 'public, max-age=300');
+    }
+
+    if (args.macZip) {
+      const zipBuf = fs.readFileSync(args.macZip);
+      zipSha256 = sha256Hex(zipBuf);
+      zipSize = zipBuf.length;
+      const zipKey = `${versionPrefix}/${path.basename(args.macZip)}`;
+      zipUrl = `${args.domain}/${zipKey}`;
+      console.log(`macOS ZIP: ${path.basename(args.macZip)} v${macVersion} ${formatBytes(zipSize)}`);
+      queuePut(zipKey, path.resolve(args.macZip), 'application/zip', 'public, max-age=31536000, immutable');
+      queuePut('latest/RokBot-mac-arm64-latest.zip', path.resolve(args.macZip), 'application/zip', 'public, max-age=300');
+
+      const macBaselinePaths = new Set(args.macBaselines.map((p) => path.resolve(p)));
+      if (args.baselineDir && fs.existsSync(args.baselineDir)) {
+        for (const entry of fs.readdirSync(args.baselineDir)) {
+          if (/^RokBot-mac-arm64.*-signed\.zip$/i.test(entry)) {
+            macBaselinePaths.add(path.resolve(args.baselineDir, entry));
+          }
+        }
+      }
+      macBaselinePaths.delete(path.resolve(args.macZip));
+      const seenMacSha = new Set([zipSha256]);
+      for (const basePath of macBaselinePaths) {
+        if (!fs.existsSync(basePath)) continue;
+        const baseSha = sha256File(basePath);
+        if (seenMacSha.has(baseSha)) continue;
+        seenMacSha.add(baseSha);
+        const shortSha = baseSha.slice(0, 10);
+        const fileName = `from-mac-${shortSha}.rbdelta`;
+        const deltaKey = `${versionPrefix}/deltas/${fileName}`;
+        const res = generateAndVerifyDelta({
+          basePath,
+          targetBuf: zipBuf,
+          targetSha: zipSha256,
+          targetSize: zipSize,
+          outDir: deltaDir,
+          fileName,
+          deltaKey,
+          domain: args.domain,
+          metaExtra: { fromFile: path.basename(basePath) },
+        });
+        if (res) {
+          deltas.push(res.entry);
+          queuePut(res.upload.key, res.upload.filePath, 'application/octet-stream', 'public, max-age=31536000, immutable');
+        }
+      }
+    }
+
+    macManifest = {
+      ok: true,
+      platform: 'mac',
+      arch: 'arm64',
+      version: macVersion,
+      versionName: macVersion,
+      teamId: args.macTeamId,
+      notarized: args.macNotarized,
+      sha256: zipSha256 || dmgSha256,
+      size: zipSize || dmgSize,
+      dmgSha256,
+      dmgSize,
+      zipUrl: zipUrl || undefined,
+      dmgUrl: dmgUrl || undefined,
+      url: dmgUrl || zipUrl || `${args.domain}/index.html`,
+      downloadUrl: dmgUrl || zipUrl || `${args.domain}/index.html`,
+      latestDmgUrl: args.macDmg ? `${args.domain}/latest/RokBot-mac-arm64-latest.dmg` : undefined,
+      latestZipUrl: args.macZip ? `${args.domain}/latest/RokBot-mac-arm64-latest.zip` : undefined,
+      notes: releaseNotes,
+      releaseNotes,
+      pubDate: publishedAt,
+      publishedAt,
+      track: args.channel,
+      deltas,
+    };
+  } else {
+    macManifest = await fetchExistingManifest(`${args.domain}/mac.json`);
+  }
+
+  // ---- iOS Native ----
+  if (args.iosIpa) {
+    const ipaMeta = inspectIpaMetadata(args.iosIpa);
+    const versionName = args.iosVersion || ipaMeta.versionName;
+    const versionCode = args.iosBuild || ipaMeta.versionCode;
+    const bundleId = args.iosBundleId || ipaMeta.bundleId;
+    const provisioned = args.iosProvisioned !== null ? args.iosProvisioned : ipaMeta.provisioned;
+    console.log(
+      `iOS Target: ${ipaMeta.fileName} v${versionName} (${versionCode}) bundle=${bundleId} provisioned=${provisioned} ${formatBytes(ipaMeta.size)}`,
+    );
+
+    const versionPrefix = `releases/ios/v${versionName}`;
+    const ipaKey = `${versionPrefix}/${ipaMeta.fileName}`;
+    const latestIpaKey = 'latest/RokBot-ios-latest.ipa';
+    const ipaUrl = `${args.domain}/${ipaKey}`;
+    const otaManifestKey = 'ios/manifest.plist';
+    const otaManifestUrl = `${args.domain}/${otaManifestKey}`;
+    const itmsServicesUrl = `itms-services://?action=download-manifest&url=${encodeURIComponent(otaManifestUrl)}`;
+
+    const deltas = [];
+    const iosBaselinePaths = new Set(args.iosBaselines.map((p) => path.resolve(p)));
+    if (args.baselineDir && fs.existsSync(args.baselineDir)) {
+      for (const entry of fs.readdirSync(args.baselineDir)) {
+        if (/^RokBot-ios-.*\.ipa$/i.test(entry)) {
+          iosBaselinePaths.add(path.resolve(args.baselineDir, entry));
+        }
+      }
+    }
+    iosBaselinePaths.delete(ipaMeta.filePath);
+    const seenIosSha = new Set([ipaMeta.sha256]);
+    for (const basePath of iosBaselinePaths) {
+      if (!fs.existsSync(basePath)) continue;
+      const baseSha = sha256File(basePath);
+      if (seenIosSha.has(baseSha)) continue;
+      seenIosSha.add(baseSha);
+      let baseVer = '';
+      let baseBuild = 0;
+      try {
+        const bMeta = inspectIpaMetadata(basePath);
+        baseVer = bMeta.versionName;
+        baseBuild = bMeta.versionCode;
+      } catch {
+        // ignore optional metadata read
+      }
+      const shortSha = baseSha.slice(0, 10);
+      const fileName = `from-ios-${baseVer || 'old'}-${shortSha}.rbdelta`;
+      const deltaKey = `${versionPrefix}/deltas/${fileName}`;
+      const res = generateAndVerifyDelta({
+        basePath,
+        targetBuf: ipaMeta.buf,
+        targetSha: ipaMeta.sha256,
+        targetSize: ipaMeta.size,
+        outDir: deltaDir,
+        fileName,
+        deltaKey,
+        domain: args.domain,
+        metaExtra: {
+          fromVersionName: baseVer || undefined,
+          fromVersionCode: baseBuild || undefined,
+          fromApkSha256: baseSha,
+        },
+      });
+      if (res) {
+        deltas.push(res.entry);
+        queuePut(res.upload.key, res.upload.filePath, 'application/octet-stream', 'public, max-age=31536000, immutable');
+      }
+    }
+
+    const plistPath = path.join(stageDir, 'manifest.plist');
+    fs.writeFileSync(plistPath, renderOtaManifestPlist({ ipaUrl, bundleId, versionName }));
+
+    queuePut(ipaKey, ipaMeta.filePath, 'application/octet-stream', 'public, max-age=31536000, immutable');
+    queuePut(latestIpaKey, ipaMeta.filePath, 'application/octet-stream', 'public, max-age=300');
+    queuePut(otaManifestKey, plistPath, 'application/xml; charset=utf-8', 'public, max-age=60, must-revalidate');
+
+    iosManifest = {
+      ok: true,
+      schema: 'rokbot-ios-native-update/v1',
+      platform: 'ios',
+      channel: args.channel,
+      bundleId,
+      version: versionName,
+      versionName,
+      versionCode,
+      teamId: args.iosTeamId,
+      provisioned,
+      sha256: ipaMeta.sha256,
+      size: ipaMeta.size,
+      ipaUrl,
+      latestUrl: `${args.domain}/${latestIpaKey}`,
+      otaManifestUrl,
+      itmsServicesUrl,
+      url: ipaUrl,
+      downloadUrl: ipaUrl,
+      releaseNotes,
+      notes: releaseNotes,
+      pubDate: publishedAt,
+      publishedAt,
+      track: args.channel,
+      deltas,
+    };
+  } else {
+    iosManifest = await fetchExistingManifest(`${args.domain}/ios.json`);
+  }
+
+  // ---- Web UI Bundle ----
+  if (args.webDist && fs.existsSync(args.webDist)) {
+    const webVersion = args.webVersion || readPackageVersion('packages/web-ui/package.json', '0.1.2');
+    const tarName = `rokbot-web-v${webVersion}.tar.gz`;
+    const tarPath = path.join(stageDir, tarName);
+    execFileSync('tar', ['-czf', tarPath, '-C', path.resolve(args.webDist), '.']);
+    const tarBuf = fs.readFileSync(tarPath);
+    const tarSha = sha256Hex(tarBuf);
+    const tarKey = `releases/web/v${webVersion}/${tarName}`;
+    const latestTarKey = 'latest/rokbot-web-latest.tar.gz';
+    const tarUrl = `${args.domain}/${tarKey}`;
+    console.log(`Web Bundle: ${tarName} v${webVersion} ${formatBytes(tarBuf.length)}`);
+
+    queuePut(tarKey, tarPath, 'application/gzip', 'public, max-age=31536000, immutable');
+    queuePut(latestTarKey, tarPath, 'application/gzip', 'public, max-age=300');
+
+    webManifest = {
+      ok: true,
+      platform: 'web',
+      version: webVersion,
+      versionName: webVersion,
+      sha256: tarSha,
+      size: tarBuf.length,
+      url: tarUrl,
+      downloadUrl: tarUrl,
+      latestUrl: `${args.domain}/${latestTarKey}`,
+      notes: releaseNotes,
+      releaseNotes,
+      pubDate: publishedAt,
+      publishedAt,
+      track: args.channel,
+    };
+  } else {
+    webManifest = await fetchExistingManifest(`${args.domain}/web.json`);
+  }
+
+  const desktopVer = macManifest?.version || readPackageVersion('desktop-app/package.json', '0.1.2');
+
+  // ---- Windows Desktop ----
+  if (args.winExe || args.winPortable || args.winZip) {
+    const winVersion = args.winVersion || desktopVer;
+    const versionPrefix = `releases/win/v${winVersion}`;
+    let exeUrl = '';
+    let exeSha256 = '';
+    let exeSize = 0;
+    let portableUrl = '';
+    let zipUrl = '';
+    let zipSha256 = '';
+    let zipSize = 0;
+    const deltas = [];
+
+    if (args.winExe && fs.existsSync(args.winExe)) {
+      const exeName = path.basename(args.winExe);
+      const exeKey = `${versionPrefix}/${exeName}`;
+      const latestExeKey = 'latest/RokBot-win-x64-latest-setup.exe';
+      const exeBuf = fs.readFileSync(args.winExe);
+      exeSha256 = sha256Hex(exeBuf);
+      exeSize = exeBuf.length;
+      exeUrl = `${args.domain}/${exeKey}`;
+      console.log(`Windows EXE: ${exeName} v${winVersion} ${formatBytes(exeSize)}`);
+      queuePut(exeKey, args.winExe, 'application/octet-stream', 'public, max-age=31536000, immutable');
+      queuePut(latestExeKey, args.winExe, 'application/octet-stream', 'public, max-age=300');
+    }
+
+    if (args.winPortable && fs.existsSync(args.winPortable)) {
+      const portName = path.basename(args.winPortable);
+      const portKey = `${versionPrefix}/${portName}`;
+      const latestPortKey = 'latest/RokBot-win-x64-latest-portable.exe';
+      portableUrl = `${args.domain}/${portKey}`;
+      console.log(`Windows Portable: ${portName} v${winVersion} ${formatBytes(fs.statSync(args.winPortable).size)}`);
+      queuePut(portKey, args.winPortable, 'application/octet-stream', 'public, max-age=31536000, immutable');
+      queuePut(latestPortKey, args.winPortable, 'application/octet-stream', 'public, max-age=300');
+    }
+
+    if (args.winZip && fs.existsSync(args.winZip)) {
+      const zipName = path.basename(args.winZip);
+      const zipKey = `${versionPrefix}/${zipName}`;
+      const latestZipKey = 'latest/RokBot-win-x64-latest.zip';
+      const zipBuf = fs.readFileSync(args.winZip);
+      zipSha256 = sha256Hex(zipBuf);
+      zipSize = zipBuf.length;
+      zipUrl = `${args.domain}/${zipKey}`;
+      console.log(`Windows ZIP: ${zipName} v${winVersion} ${formatBytes(zipSize)}`);
+      queuePut(zipKey, args.winZip, 'application/zip', 'public, max-age=31536000, immutable');
+      queuePut(latestZipKey, args.winZip, 'application/zip', 'public, max-age=300');
+
+      const winBaselinePaths = new Set(args.winBaselines.map((p) => path.resolve(p)));
+      winBaselinePaths.delete(path.resolve(args.winZip));
+      const seenWinSha = new Set([zipSha256]);
+      for (const basePath of winBaselinePaths) {
+        if (!fs.existsSync(basePath)) continue;
+        const baseSha = sha256File(basePath);
+        if (seenWinSha.has(baseSha)) continue;
+        seenWinSha.add(baseSha);
+        const shortSha = baseSha.slice(0, 10);
+        const fileName = `from-win-${shortSha}.rbdelta`;
+        const deltaKey = `${versionPrefix}/deltas/${fileName}`;
+        const res = generateAndVerifyDelta({
+          basePath,
+          targetBuf: zipBuf,
+          targetSha: zipSha256,
+          targetSize: zipSize,
+          outDir: deltaDir,
+          fileName,
+          deltaKey,
+          domain: args.domain,
+          metaExtra: { fromFile: path.basename(basePath) },
+        });
+        if (res) {
+          deltas.push(res.entry);
+          queuePut(res.upload.key, res.upload.filePath, 'application/octet-stream', 'public, max-age=31536000, immutable');
+        }
+      }
+    }
+
+    winManifest = {
+      ok: true,
+      platform: 'win',
+      arch: 'x64',
+      version: winVersion,
+      versionName: winVersion,
+      sha256: zipSha256 || exeSha256,
+      size: zipSize || exeSize,
+      exeSha256: exeSha256 || undefined,
+      exeSize: exeSize || undefined,
+      exeUrl: exeUrl || undefined,
+      installerUrl: exeUrl || undefined,
+      portableUrl: portableUrl || undefined,
+      zipUrl: zipUrl || undefined,
+      url: exeUrl || zipUrl || portableUrl || `${args.domain}/index.html`,
+      downloadUrl: exeUrl || zipUrl || portableUrl || `${args.domain}/index.html`,
+      latestExeUrl: exeUrl ? `${args.domain}/latest/RokBot-win-x64-latest-setup.exe` : undefined,
+      latestZipUrl: zipUrl ? `${args.domain}/latest/RokBot-win-x64-latest.zip` : undefined,
+      notes: releaseNotes,
+      releaseNotes,
+      pubDate: publishedAt,
+      publishedAt,
+      track: args.channel,
+      deltas,
+    };
+  } else {
+    winManifest = (await fetchExistingManifest(`${args.domain}/win.json`)) || {
+      ok: true,
+      platform: 'win',
+      version: desktopVer,
+      versionName: desktopVer,
+      notes: releaseNotes,
+      releaseNotes,
+      url: `${args.domain}/index.html`,
+      downloadUrl: `${args.domain}/index.html`,
+      pubDate: publishedAt,
+      publishedAt,
+      track: args.channel,
+    };
+  }
+
+  const linuxManifest = {
     ok: true,
-    platform: 'web',
-    version: webVersion,
-    versionName: webVersion,
+    platform: 'linux',
+    version: desktopVer,
+    versionName: desktopVer,
     notes: releaseNotes,
     releaseNotes,
     url: `${args.domain}/index.html`,
@@ -866,64 +1443,91 @@ async function main() {
     domain: args.domain,
     channel: args.channel,
     android: androidManifest,
-    mac: buildDesktopManifest('mac'),
-    win: buildDesktopManifest('win'),
-    linux: buildDesktopManifest('linux'),
+    ios: iosManifest,
+    mac: macManifest,
+    win: winManifest,
+    linux: linuxManifest,
     web: webManifest,
   };
 
-  const androidJsonPath = path.join(stageDir, 'android.json');
-  const macJsonPath = path.join(stageDir, 'mac.json');
-  const winJsonPath = path.join(stageDir, 'win.json');
-  const linuxJsonPath = path.join(stageDir, 'linux.json');
-  const webJsonPath = path.join(stageDir, 'web.json');
-  const releasesJsonPath = path.join(stageDir, 'releases.json');
+  const writeJson = (name, obj) => {
+    const p = path.join(stageDir, name);
+    fs.writeFileSync(p, JSON.stringify(obj, null, 2) + '\n');
+    return p;
+  };
+
+  if (androidManifest) {
+    const p = writeJson('android.json', androidManifest);
+    for (const k of ['android.json', 'local/updates/android.json', 'updates/android.json']) {
+      queuePut(k, p, 'application/json; charset=utf-8', 'public, max-age=60, must-revalidate');
+    }
+  }
+  if (iosManifest) {
+    const p = writeJson('ios.json', iosManifest);
+    for (const k of ['ios.json', 'local/updates/ios.json', 'updates/ios.json']) {
+      queuePut(k, p, 'application/json; charset=utf-8', 'public, max-age=60, must-revalidate');
+    }
+  }
+  if (macManifest) {
+    const p = writeJson('mac.json', macManifest);
+    for (const k of ['mac.json', 'local/updates/mac.json', 'updates/mac.json']) {
+      queuePut(k, p, 'application/json; charset=utf-8', 'public, max-age=60, must-revalidate');
+    }
+  }
+  if (webManifest) {
+    const p = writeJson('web.json', webManifest);
+    for (const k of ['web.json', 'local/updates/web.json']) {
+      queuePut(k, p, 'application/json; charset=utf-8', 'public, max-age=60, must-revalidate');
+    }
+  }
+  if (winManifest) {
+    const p = writeJson('win.json', winManifest);
+    for (const k of ['win.json', 'local/updates/win.json', 'updates/win.json']) {
+      queuePut(k, p, 'application/json; charset=utf-8', 'public, max-age=60, must-revalidate');
+    }
+  }
+  queuePut('linux.json', writeJson('linux.json', linuxManifest), 'application/json; charset=utf-8', 'public, max-age=60, must-revalidate');
+  queuePut('releases.json', writeJson('releases.json', releasesIndex), 'application/json; charset=utf-8', 'public, max-age=60, must-revalidate');
+
   const indexHtmlPath = path.join(stageDir, 'index.html');
+  fs.writeFileSync(
+    indexHtmlPath,
+    renderLandingHtml({
+      domain: args.domain,
+      publishedAt,
+      channel: args.channel,
+      releaseNotes,
+      android: androidManifest,
+      mac: macManifest,
+      win: winManifest,
+      ios: iosManifest,
+      web: webManifest,
+    }),
+  );
+  queuePut('index.html', indexHtmlPath, 'text/html; charset=utf-8', 'public, max-age=60, must-revalidate');
 
-  fs.writeFileSync(androidJsonPath, JSON.stringify(androidManifest, null, 2) + '\n');
-  fs.writeFileSync(macJsonPath, JSON.stringify(releasesIndex.mac, null, 2) + '\n');
-  fs.writeFileSync(winJsonPath, JSON.stringify(releasesIndex.win, null, 2) + '\n');
-  fs.writeFileSync(linuxJsonPath, JSON.stringify(releasesIndex.linux, null, 2) + '\n');
-  fs.writeFileSync(webJsonPath, JSON.stringify(webManifest, null, 2) + '\n');
-  fs.writeFileSync(releasesJsonPath, JSON.stringify(releasesIndex, null, 2) + '\n');
-  fs.writeFileSync(indexHtmlPath, renderLandingHtml({ target, androidManifest, deltas, domain: args.domain, publishedAt }));
-
-  console.log(`Staged artifacts in ${stageDir} (${deltas.length} verified deltas).`);
-
+  console.log(`Staged ${uploads.length} object(s) in ${stageDir}.`);
   if (args.dryRun) {
-    console.log('[dry-run] Skipping R2 upload.');
+    console.log('[dry-run] Skipping R2 uploads.');
     return;
   }
 
-  r2Put(args.bucket, apkKey, target.filePath, 'application/vnd.android.package-archive', 'public, max-age=31536000, immutable');
-  for (const d of deltaFilesToUpload) {
-    r2Put(args.bucket, d.key, d.filePath, 'application/octet-stream', 'public, max-age=31536000, immutable');
+  for (const u of uploads) {
+    r2Put(args.bucket, u.key, u.filePath, u.contentType, u.cacheControl);
   }
-  r2Put(args.bucket, latestApkKey, target.filePath, 'application/vnd.android.package-archive', 'public, max-age=300');
-
-  for (const key of ['android.json', 'local/updates/android.json', 'updates/android.json']) {
-    r2Put(args.bucket, key, androidJsonPath, 'application/json; charset=utf-8', 'public, max-age=60, must-revalidate');
-  }
-  r2Put(args.bucket, 'mac.json', macJsonPath, 'application/json; charset=utf-8', 'public, max-age=60, must-revalidate');
-  r2Put(args.bucket, 'win.json', winJsonPath, 'application/json; charset=utf-8', 'public, max-age=60, must-revalidate');
-  r2Put(args.bucket, 'linux.json', linuxJsonPath, 'application/json; charset=utf-8', 'public, max-age=60, must-revalidate');
-  r2Put(args.bucket, 'web.json', webJsonPath, 'application/json; charset=utf-8', 'public, max-age=60, must-revalidate');
-  r2Put(args.bucket, 'releases.json', releasesJsonPath, 'application/json; charset=utf-8', 'public, max-age=60, must-revalidate');
-  r2Put(args.bucket, 'index.html', indexHtmlPath, 'text/html; charset=utf-8', 'public, max-age=60, must-revalidate');
 
   if (args.notifyHost) {
     const headers = { 'Content-Type': 'application/json' };
     if (args.hostToken) headers.Authorization = `Bearer ${args.hostToken}`;
-    console.log(`[notify host] POST ${args.notifyHost}/local/updates/sync`);
     const resp = await fetch(`${args.notifyHost}/local/updates/sync`, {
       method: 'POST',
       headers,
-      body: JSON.stringify({ notify: true, platforms: ['android', 'mac', 'web'] }),
+      body: JSON.stringify({ notify: true, platforms: ['android', 'ios', 'mac', 'win', 'web'] }),
     });
     console.log(`[notify host] HTTP ${resp.status} ${await resp.text()}`);
   }
 
-  console.log(`\nPublished v${target.versionName} (${target.versionCode}) to ${args.domain}/`);
+  console.log(`\nMulti-platform release published to ${args.domain}/index.html`);
   if (!args.stageDir) {
     fs.rmSync(stageDir, { recursive: true, force: true });
   }

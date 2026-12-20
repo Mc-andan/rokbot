@@ -379,9 +379,35 @@ struct AgentAvatarView: View {
 
     @State private var loadedImage: UIImage?
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var effectiveStyle: BotAvatarStyle {
         styleOverride ?? agent.explicitAvatarStyle ?? globalStyle
+    }
+
+    private var normalizedAvatarVersion: String? {
+        guard let raw = agent.avatarVersion?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty,
+              raw != "0",
+              raw.lowercased() != "null" else { return nil }
+        return raw
+    }
+
+    private var resolvedRemoteAvatarPath: String? {
+        if let rawUrl = agent.avatarUrl?.trimmingCharacters(in: .whitespacesAndNewlines), !rawUrl.isEmpty {
+            if let version = normalizedAvatarVersion, !rawUrl.contains("v=") {
+                let sep = rawUrl.contains("?") ? "&" : "?"
+                let encodedVer = version.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? version
+                return "\(rawUrl)\(sep)v=\(encodedVer)"
+            }
+            return rawUrl
+        }
+        if let version = normalizedAvatarVersion, !agent.id.isEmpty {
+            let encodedId = agent.id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? agent.id
+            let encodedVer = version.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? version
+            return "/avatars/\(encodedId)?v=\(encodedVer)"
+        }
+        return nil
     }
 
     private var dataUrlImage: UIImage? {
@@ -392,36 +418,71 @@ struct AgentAvatarView: View {
 
     private var hasCustomAvatarSource: Bool {
         let hasDataUrl = (agent.avatarDataUrl?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
-        let hasUrl = (agent.avatarUrl?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
-        return hasDataUrl || hasUrl
+        return hasDataUrl || resolvedRemoteAvatarPath != nil
+    }
+
+    private var isWorking: Bool {
+        agent.isRunning || agent.isComposingMessage || livingState == .spawning || livingState == .thinking || livingState == .searching || livingState == .streaming
     }
 
     private var avatarTaskId: String {
-        "\(agent.id)-\(agent.avatarVersion ?? 0)-\(agent.avatarUrl ?? "")-\(agent.avatarDataUrl?.count ?? 0)"
+        "\(agent.id)-\(normalizedAvatarVersion ?? "")-\(agent.avatarUrl ?? "")-\(agent.avatarDataUrl?.count ?? 0)"
     }
 
     var body: some View {
         let p = RokBotPalette.forScheme(scheme)
-        let clipShape = BotAvatarClipShape(kind: BotAvatarShapeKind.from(agent.avatarShape))
         let customImage = hasCustomAvatarSource ? (dataUrlImage ?? loadedImage) : nil
 
+        Group {
+            if isWorking && !reduceMotion {
+                TimelineView(.animation) { context in
+                    let phase = context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1.15) / 1.15 * (.pi * 2.0)
+                    let s = sin(phase)
+                    let s2 = sin(phase * 2.0)
+                    avatarContent(p: p, customImage: customImage)
+                        .rotationEffect(.degrees(s * 6.5))
+                        .offset(y: -abs(s) * size * 0.045)
+                        .scaleEffect(x: 1.0 + s2 * 0.035, y: 1.0 - s2 * 0.035)
+                }
+            } else {
+                avatarContent(p: p, customImage: customImage)
+            }
+        }
+        .task(id: avatarTaskId) {
+            if agent.avatarDataUrl?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false {
+                loadedImage = nil
+                return
+            }
+            guard let fetchPath = resolvedRemoteAvatarPath, let http else {
+                loadedImage = nil
+                return
+            }
+            let key = "\(agent.id)|\(fetchPath)#\(normalizedAvatarVersion ?? "")"
+            if let cached = await AvatarImageCache.shared.image(for: key) {
+                loadedImage = cached
+                return
+            }
+            if let data = try? await http.fetchAuthenticatedBytes(pathOrUrl: fetchPath),
+               let img = UIImage(data: data) {
+                await AvatarImageCache.shared.store(img, for: key)
+                loadedImage = img
+            } else {
+                loadedImage = nil
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func avatarContent(p: RokBotPalette, customImage: UIImage?) -> some View {
         ZStack(alignment: .bottomTrailing) {
             Group {
-                // CRITICAL: Always honor custom avatarDataUrl / avatarUrl FIRST, even on Group chats!
+                // CRITICAL: Always honor custom avatarDataUrl / avatarUrl / synthesized /avatars/:id FIRST, clipped to clean circle!
                 if let img = customImage {
-                    if agent.isGroup {
-                        Image(uiImage: img)
-                            .resizable()
-                            .scaledToFill()
-                            .frame(width: size, height: size)
-                            .clipShape(Circle())
-                    } else {
-                        Image(uiImage: img)
-                            .resizable()
-                            .scaledToFill()
-                            .frame(width: size, height: size)
-                            .clipShape(clipShape)
-                    }
+                    Image(uiImage: img)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: size, height: size)
+                        .clipShape(Circle())
                 } else if agent.isGroup && !members.isEmpty {
                     GroupLivingMosaicView(
                         members: members,
@@ -450,38 +511,6 @@ struct AgentAvatarView: View {
                     .frame(width: RokBotSize.statusDot, height: RokBotSize.statusDot)
                     .overlay(Circle().stroke(p.bgPaper, lineWidth: RokBotSize.statusDotRing))
                     .offset(x: 1, y: 1)
-            }
-        }
-        .task(id: avatarTaskId) {
-            if agent.avatarDataUrl?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false {
-                loadedImage = nil
-                return
-            }
-            guard let rawUrl = agent.avatarUrl?.trimmingCharacters(in: .whitespacesAndNewlines),
-                  !rawUrl.isEmpty,
-                  let http else {
-                loadedImage = nil
-                return
-            }
-            let version = agent.avatarVersion ?? 0
-            let fetchPath: String
-            if version > 0 && !rawUrl.contains("v=") {
-                let sep = rawUrl.contains("?") ? "&" : "?"
-                fetchPath = "\(rawUrl)\(sep)v=\(Int(version))"
-            } else {
-                fetchPath = rawUrl
-            }
-            let key = "\(agent.id)|\(fetchPath)#\(version)"
-            if let cached = await AvatarImageCache.shared.image(for: key) {
-                loadedImage = cached
-                return
-            }
-            if let data = try? await http.fetchAuthenticatedBytes(pathOrUrl: fetchPath),
-               let img = UIImage(data: data) {
-                await AvatarImageCache.shared.store(img, for: key)
-                loadedImage = img
-            } else {
-                loadedImage = nil
             }
         }
     }

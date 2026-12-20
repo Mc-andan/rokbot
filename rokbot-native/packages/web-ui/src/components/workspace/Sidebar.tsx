@@ -831,11 +831,12 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
             avatarColor={(agent as { avatarColor?: string }).avatarColor}
             avatarUrl={agent.avatarUrl}
             avatarDataUrl={agent.avatarDataUrl}
+            avatarVersion={(agent as { avatarVersion?: string | number | null }).avatarVersion}
             isGroup={agent.isGroup}
             memberAgents={members}
-            showRunningDot={groupKey === 'running'}
+            showRunningDot={false}
             showPendingDot={groupKey === 'pending'}
-            thinking={groupKey === 'running'}
+            livingState={groupKey === 'running' || agent.isRunning || agent.isComposingMessage ? 'working' : undefined}
             dimmed={offline}
             size={pinnedIds.length >= 4 ? 56 : 80}
             className="max-w-full h-auto"
@@ -860,9 +861,6 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
           <span className="text-[12.5px] font-medium text-[var(--rok-text-primary)] truncate text-center">
             {agent.name}
           </span>
-          {groupKey === 'running' && (
-            <TypingDots testId={`sidebar-typing-dots-${agent.id}`} />
-          )}
         </span>
       </div>
     );
@@ -970,11 +968,12 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
             avatarColor={(agent as { avatarColor?: string }).avatarColor}
             avatarUrl={agent.avatarUrl}
             avatarDataUrl={agent.avatarDataUrl}
+            avatarVersion={(agent as { avatarVersion?: string | number | null }).avatarVersion}
             isGroup={agent.isGroup}
             memberAgents={members}
-            showRunningDot={groupKey === 'running'}
+            showRunningDot={false}
             showPendingDot={groupKey === 'pending'}
-            thinking={groupKey === 'running'}
+            livingState={groupKey === 'running' || agent.isRunning || agent.isComposingMessage ? 'working' : undefined}
             dimmed={offline}
             size={36}
           />
@@ -1011,9 +1010,6 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
           </p>
         </div>
 
-        {groupKey === 'running' && (
-          <TypingDots testId={`sidebar-typing-dots-${agent.id}`} />
-        )}
         {groupKey === 'pending' && (
           <span className="w-2 h-2 rounded-full bg-[var(--rok-warning)] shrink-0" />
         )}
@@ -1092,10 +1088,11 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
                     avatarColor={(agent as { avatarColor?: string }).avatarColor}
                     avatarUrl={agent.avatarUrl}
                     avatarDataUrl={agent.avatarDataUrl}
+                    avatarVersion={(agent as { avatarVersion?: string | number | null }).avatarVersion}
                     isGroup={agent.isGroup}
-                    showRunningDot={gKey === 'running'}
+                    showRunningDot={false}
                     showPendingDot={gKey === 'pending'}
-                    thinking={gKey === 'running'}
+                    livingState={gKey === 'running' || agent.isRunning || agent.isComposingMessage ? 'working' : undefined}
                     dimmed={offline}
                     size={42}
                   />

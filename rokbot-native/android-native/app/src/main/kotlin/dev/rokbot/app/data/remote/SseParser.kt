@@ -1,9 +1,11 @@
 package dev.rokbot.app.data.remote
 
+import android.util.Log
 import dev.rokbot.app.data.model.ActiveProgress
 import dev.rokbot.app.data.model.AgentSummary
 import dev.rokbot.app.data.model.BoxDiskPressure
 import dev.rokbot.app.data.model.HostSettings
+import dev.rokbot.app.data.model.LastEntry
 import dev.rokbot.app.data.model.NotificationItem
 import dev.rokbot.app.data.model.TranscriptEntry
 import kotlinx.serialization.json.Json
@@ -11,6 +13,7 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.decodeFromJsonElement
@@ -140,6 +143,76 @@ object HostEventDecoder {
         explicitNulls = false
     }
 
+    fun decodeAgentSummaryLenient(element: JsonElement): AgentSummary? {
+        runCatching { json.decodeFromJsonElement<AgentSummary>(element) }.getOrNull()?.let { return it }
+        val obj = element as? JsonObject ?: return null
+        val id = obj["id"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        if (id.isEmpty()) return null
+        Log.w("HostEventDecoder", "Falling back to lenient AgentSummary decoding for agentId=$id")
+        fun str(key: String): String? =
+            (obj[key] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() && !it.equals("null", true) }
+        fun lng(key: String): Long? =
+            (obj[key] as? JsonPrimitive)?.let { it.longOrNull ?: it.doubleOrNull?.toLong() ?: it.contentOrNull?.toLongOrNull() }
+        fun bool(key: String): Boolean? =
+            (obj[key] as? JsonPrimitive)?.let { p ->
+                p.booleanOrNull ?: when (p.contentOrNull?.trim()?.lowercase()) {
+                    "1", "true", "yes" -> true
+                    "0", "false", "no", "" -> false
+                    else -> null
+                }
+            }
+        val memberIds = (obj["memberIds"] as? JsonArray)?.mapNotNull {
+            (it as? JsonPrimitive)?.contentOrNull?.takeIf { s -> s.isNotBlank() }
+        } ?: emptyList()
+        val lastEntry = obj["lastEntry"]?.let {
+            runCatching { json.decodeFromJsonElement<LastEntry>(it) }.getOrNull()
+        }
+        val activeProgress = obj["activeProgress"]?.let {
+            runCatching { json.decodeFromJsonElement<ActiveProgress>(it) }.getOrNull()
+        }
+        val awaiting = obj["awaitingUserResponse"]?.takeUnless { it is JsonNull }
+        return AgentSummary(
+            id = id,
+            name = str("name") ?: id,
+            title = str("title") ?: "",
+            description = str("description") ?: "",
+            role = str("role") ?: "assistant",
+            avatarUrl = str("avatarUrl"),
+            avatarDataUrl = str("avatarDataUrl"),
+            avatarVersion = str("avatarVersion"),
+            avatarShape = str("avatarShape") ?: "circle",
+            avatarColor = str("avatarColor") ?: "",
+            avatarStyle = str("avatarStyle"),
+            createdAt = lng("createdAt") ?: lng("createdAtMs") ?: 0L,
+            createdAtMs = lng("createdAtMs") ?: lng("createdAt") ?: 0L,
+            updatedAt = lng("updatedAt") ?: lng("updatedAtMs") ?: 0L,
+            updatedAtMs = lng("updatedAtMs") ?: lng("updatedAt") ?: 0L,
+            isActive = bool("isActive") ?: false,
+            isRunning = bool("isRunning") ?: false,
+            isComposingMessage = bool("isComposingMessage") ?: false,
+            lastEntry = lastEntry,
+            lastMessageId = str("lastMessageId"),
+            lastMessagePreview = str("lastMessagePreview"),
+            lastMessagePreviewSource = str("lastMessagePreviewSource"),
+            lastMessageAuthorId = str("lastMessageAuthorId"),
+            newestEntryId = str("newestEntryId"),
+            hasUnread = bool("hasUnread") ?: false,
+            unreadCount = lng("unreadCount")?.toInt() ?: 0,
+            lastViewedAt = lng("lastViewedAt") ?: 0L,
+            lastActivityAt = lng("lastActivityAt") ?: 0L,
+            awaitingUserResponse = awaiting,
+            notificationsEnabled = bool("notificationsEnabled") ?: true,
+            notifyOnUpdatesEnabled = bool("notifyOnUpdatesEnabled") ?: true,
+            isHiddenFromSidebar = bool("isHiddenFromSidebar") ?: false,
+            origin = str("origin") ?: "user",
+            isGroup = bool("isGroup") ?: false,
+            memberIds = memberIds,
+            lastMessageAt = lng("lastMessageAt"),
+            activeProgress = activeProgress,
+            isMain = bool("isMain") ?: false
+        )
+    }
+
     fun decodeEventFrame(frame: SseFrame): HostEvent? {
         if (frame.data.isBlank()) return null
         val root = runCatching { json.parseToJsonElement(frame.data).jsonObject }.getOrNull() ?: return null
@@ -149,14 +222,14 @@ object HostEventDecoder {
         return when (channel) {
             "agents" -> {
                 val obj = payload as? JsonObject ?: return null
-                val list = obj["agents"]?.let { json.decodeFromJsonElement<List<AgentSummary>>(it) } ?: emptyList()
+                val list = (obj["agents"] as? JsonArray)?.mapNotNull { decodeAgentSummaryLenient(it) } ?: emptyList()
                 val activeId = obj["activeAgentId"]?.jsonPrimitive?.contentOrNull
                 HostEvent.AgentsReplaced(list, activeId)
             }
             "agent-upserted" -> {
                 val obj = payload as? JsonObject ?: return null
                 val agentElem = obj["agent"] ?: return null
-                val agent = json.decodeFromJsonElement<AgentSummary>(agentElem)
+                val agent = decodeAgentSummaryLenient(agentElem) ?: return null
                 val activeId = obj["activeAgentId"]?.jsonPrimitive?.contentOrNull
                 HostEvent.AgentUpserted(agent, activeId)
             }

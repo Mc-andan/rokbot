@@ -304,7 +304,7 @@ struct HomeArrangementTests {
         ])
         #expect(agent?.avatarDataUrl == "data:image/png;base64,iVBORw0KGgo=")
         #expect(agent?.avatarUrl == "/avatars/bot-av")
-        #expect(agent?.avatarVersion == 3)
+        #expect(agent?.avatarVersion == "3")
 
         let engine = VoiceCallEngine(http: RokBotHTTPClient())
         #expect(engine.isCallActive == false)

@@ -17,6 +17,8 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.floatOrNull
 import kotlinx.serialization.json.jsonObject
 
@@ -485,6 +487,15 @@ object TranscriptNormalizer {
             .trim()
     }
 
+    private fun isAwaitingUserResponse(agent: AgentSummary): Boolean {
+        val elem = agent.awaitingUserResponse ?: return false
+        return when (elem) {
+            is kotlinx.serialization.json.JsonNull -> false
+            is kotlinx.serialization.json.JsonPrimitive -> elem.booleanOrNull ?: elem.contentOrNull?.isNotBlank() == true
+            else -> true
+        }
+    }
+
     /** Builds a clean single-line agent preview with Markdown stripped. */
     fun buildAgentPreview(
         agent: AgentSummary,
@@ -492,7 +503,7 @@ object TranscriptNormalizer {
         allAgents: List<AgentSummary>,
         isZh: Boolean
     ): String {
-        if (groupKey == HomeGroupKey.PENDING || agent.pendingAction != null || agent.awaitingUserResponse != null) {
+        if (groupKey == HomeGroupKey.PENDING || agent.pendingAction != null || isAwaitingUserResponse(agent)) {
             return if (isZh) "等待你的确认或回复" else "Needs your attention"
         }
         val activeStep = agent.activeProgress?.currentStep?.takeIf { it.isNotBlank() }
@@ -656,7 +667,7 @@ object TranscriptNormalizer {
     }
 
     fun classifyGroup(agent: AgentSummary): HomeGroupKey {
-        if (agent.pendingAction != null || agent.awaitingUserResponse != null) {
+        if (agent.pendingAction != null || isAwaitingUserResponse(agent)) {
             return HomeGroupKey.PENDING
         }
         if (agent.isRunning || agent.isComposingMessage) {

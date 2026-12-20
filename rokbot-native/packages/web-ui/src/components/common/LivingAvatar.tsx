@@ -40,6 +40,7 @@ export interface LivingAvatarProps {
   avatarStyle?: BotAvatarStyleId | string | null;
   avatarUrl?: string | null;
   avatarDataUrl?: string | null;
+  avatarVersion?: string | number | null;
   avatarColor?: string | null;
   /** Organic silhouette: blob | cloud | hex | heart | star | tile (default: blob). */
   avatarShape?: string | null;
@@ -556,6 +557,7 @@ export const RokBotLivingAvatar: React.FC<LivingAvatarProps> = ({
   avatarStyle,
   avatarUrl,
   avatarDataUrl,
+  avatarVersion,
   avatarColor,
   avatarShape,
   size = 48,
@@ -575,9 +577,30 @@ export const RokBotLivingAvatar: React.FC<LivingAvatarProps> = ({
   const [activePoke, setActivePoke] = useState<PokeEffect | null>(null);
   const prevPokeTriggerRef = useRef(pokeTrigger);
 
+  const normalizedVersion =
+    avatarVersion != null &&
+    String(avatarVersion).trim() !== '' &&
+    String(avatarVersion).trim() !== '0' &&
+    String(avatarVersion).trim().toLowerCase() !== 'null'
+      ? String(avatarVersion).trim()
+      : null;
+  const effectiveAvatarUrl = (() => {
+    if (avatarUrl && avatarUrl.trim() !== '') {
+      if (normalizedVersion && !avatarUrl.includes('v=')) {
+        const sep = avatarUrl.includes('?') ? '&' : '?';
+        return `${avatarUrl}${sep}v=${encodeURIComponent(normalizedVersion)}`;
+      }
+      return avatarUrl;
+    }
+    if (normalizedVersion && id) {
+      return `/avatars/${encodeURIComponent(id)}?v=${encodeURIComponent(normalizedVersion)}`;
+    }
+    return '';
+  })();
+
   useEffect(() => {
     setImgFailed(false);
-  }, [avatarUrl, avatarDataUrl]);
+  }, [effectiveAvatarUrl, avatarDataUrl]);
 
   const effectiveLivingState: BotLivingState =
     livingState ??
@@ -588,6 +611,12 @@ export const RokBotLivingAvatar: React.FC<LivingAvatarProps> = ({
         : showPendingDot
           ? 'blocked'
           : 'idle');
+
+  const isWiggling =
+    effectiveLivingState === 'working' ||
+    effectiveLivingState === 'thinking' ||
+    effectiveLivingState === 'streaming';
+  const wiggleClass = isWiggling ? 'rok-avatar-wiggle' : '';
 
   const blinking = useSeededIrregularBlink(id || name, effectiveLivingState);
 
@@ -620,7 +649,7 @@ export const RokBotLivingAvatar: React.FC<LivingAvatarProps> = ({
   const pokeClass = activePoke ? `rok-poke-${activePoke}` : '';
 
   const resolvedSrc = !imgFailed
-    ? avatarDataUrl || (avatarUrl ? api.transport.assetUrl(avatarUrl) : '')
+    ? avatarDataUrl || (effectiveAvatarUrl ? api.transport.assetUrl(effectiveAvatarUrl) : '')
     : '';
 
   const styleId = resolveAvatarStyle(avatarStyle);
@@ -628,9 +657,8 @@ export const RokBotLivingAvatar: React.FC<LivingAvatarProps> = ({
   const shape = resolveAvatarShape(avatarShape);
   const shapeId: OrganicAvatarShapeId = shape?.id ?? 'blob';
   const shapePath = getAvatarShapePath(avatarShape);
-  const photoClipId = `rok-photo-${useId().replace(/:/g, '')}`;
 
-  // 1. Always check custom avatarUrl / avatarDataUrl FIRST — even for Group chats
+  // 1. Always check custom avatarUrl / avatarDataUrl / synthesized /avatars/:id FIRST — clean circle crop!
   if (resolvedSrc) {
     return (
       <div
@@ -639,38 +667,18 @@ export const RokBotLivingAvatar: React.FC<LivingAvatarProps> = ({
         data-living-state={effectiveLivingState}
         data-poke-effect={activePoke ?? undefined}
         onClick={handleInternalPoke}
-        className={`relative shrink-0 select-none inline-flex items-center justify-center ${pokeClass} ${
+        className={`relative shrink-0 select-none inline-flex items-center justify-center ${wiggleClass} ${pokeClass} ${
           dimmed ? 'opacity-60' : ''
         } ${className}`}
         style={{ width: size, height: size }}
         aria-label={name}
       >
-        {shape && !isGroup ? (
-          <svg width={size} height={size} viewBox="0 0 100 100" aria-label={name}>
-            <defs>
-              <clipPath id={photoClipId}>
-                <path d={shape.path} />
-              </clipPath>
-            </defs>
-            <image
-              href={resolvedSrc}
-              x="0"
-              y="0"
-              width="100"
-              height="100"
-              preserveAspectRatio="xMidYMid slice"
-              clipPath={`url(#${photoClipId})`}
-              onError={() => setImgFailed(true)}
-            />
-          </svg>
-        ) : (
-          <img
-            src={resolvedSrc}
-            alt={name}
-            onError={() => setImgFailed(true)}
-            className="w-full h-full object-cover rounded-full border border-[var(--rok-border)]"
-          />
-        )}
+        <img
+          src={resolvedSrc}
+          alt={name}
+          onError={() => setImgFailed(true)}
+          className="w-full h-full object-cover rounded-full"
+        />
         {showRunningDot && (
           <span
             data-testid="avatar-running-dot"
@@ -698,7 +706,7 @@ export const RokBotLivingAvatar: React.FC<LivingAvatarProps> = ({
         data-living-state={effectiveLivingState}
         data-poke-effect={activePoke ?? undefined}
         onClick={handleInternalPoke}
-        className={`relative shrink-0 rounded-full overflow-hidden border border-[var(--rok-border)] bg-[var(--rok-bg-surface-2)] p-[2px] grid grid-cols-2 gap-[1px] place-items-center ${pokeClass} ${
+        className={`relative shrink-0 rounded-full overflow-hidden border border-[var(--rok-border)] bg-[var(--rok-bg-surface-2)] p-[2px] grid grid-cols-2 gap-[1px] place-items-center ${wiggleClass} ${pokeClass} ${
           dimmed ? 'opacity-60' : ''
         } ${className}`}
         style={{ width: size, height: size }}
@@ -706,7 +714,13 @@ export const RokBotLivingAvatar: React.FC<LivingAvatarProps> = ({
       >
         {slice.length > 0 ? (
           slice.map((m) => {
-            const mSrc = m.avatarDataUrl || (m.avatarUrl ? api.transport.assetUrl(m.avatarUrl) : '');
+            const mVerRaw = (m as { avatarVersion?: string | number | null }).avatarVersion;
+            const mVer =
+              mVerRaw != null && String(mVerRaw).trim() !== '' && String(mVerRaw).trim() !== '0'
+                ? String(mVerRaw).trim()
+                : null;
+            const mUrl = m.avatarUrl || (mVer && m.id ? `/avatars/${encodeURIComponent(m.id)}?v=${encodeURIComponent(mVer)}` : '');
+            const mSrc = m.avatarDataUrl || (mUrl ? api.transport.assetUrl(mUrl) : '');
             const mStyle = resolveAvatarStyle((m as { avatarStyle?: string }).avatarStyle);
             const mColor = resolveBaseHex((m as { avatarColor?: string }).avatarColor, m.id);
             const mShape = resolveAvatarShape((m as { avatarShape?: string }).avatarShape);
@@ -767,7 +781,7 @@ export const RokBotLivingAvatar: React.FC<LivingAvatarProps> = ({
       data-living-state={effectiveLivingState}
       data-poke-effect={activePoke ?? undefined}
       onClick={handleInternalPoke}
-      className={`relative shrink-0 select-none inline-flex items-center justify-center overflow-hidden ${pokeClass} ${
+      className={`relative shrink-0 select-none inline-flex items-center justify-center overflow-hidden ${wiggleClass} ${pokeClass} ${
         dimmed ? 'opacity-60' : ''
       } ${className}`}
       style={{ width: size, height: size, contain: 'layout' }}

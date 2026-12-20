@@ -579,9 +579,9 @@ private fun DrawScope.drawOrbStyle(
             0f
         )
         else -> Triple(
-            (1.0 + 0.024 * sin(t * 2.0)).toFloat(),
-            (1.0 + 0.024 * cos(t * 2.0)).toFloat(),
-            (sin(t * 1.4) * 2.0).toFloat()
+            (1.0 + 0.018 * sin(t * 2.0)).toFloat(),
+            (1.0 + 0.018 * cos(t * 2.0)).toFloat(),
+            (sin(t * 1.4) * 0.8).toFloat()
         )
     }
 

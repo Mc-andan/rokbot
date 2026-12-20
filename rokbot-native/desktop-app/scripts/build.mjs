@@ -60,6 +60,57 @@ async function ensureMacIcns(logoDir) {
   }
 }
 
+async function ensureWinIco(logoDir) {
+  const icoPath = path.join(logoDir, 'rokbot-icon-win.ico');
+  const entries = [
+    [16, 'rokbot-icon-16.png'],
+    [32, 'rokbot-icon-32.png'],
+    [48, 'rokbot-icon-48.png'],
+    [64, 'rokbot-icon-64.png'],
+    [128, 'rokbot-icon-128.png'],
+    [256, 'rokbot-icon-256.png'],
+  ];
+  const images = [];
+  let maxSrcMtime = 0;
+  for (const [px, name] of entries) {
+    const p = path.join(logoDir, name);
+    try {
+      const st = await fs.stat(p);
+      maxSrcMtime = Math.max(maxSrcMtime, st.mtimeMs);
+      images.push({ px, data: await fs.readFile(p) });
+    } catch {
+      // skip missing icon size
+    }
+  }
+  if (images.length === 0) return;
+  try {
+    const st = await fs.stat(icoPath);
+    if (st.size > 0 && st.mtimeMs >= maxSrcMtime) return;
+  } catch {
+    // Missing: regenerate
+  }
+  const header = Buffer.alloc(6);
+  header.writeUInt16LE(0, 0); // reserved
+  header.writeUInt16LE(1, 2); // type: ICO
+  header.writeUInt16LE(images.length, 4);
+  const dir = Buffer.alloc(16 * images.length);
+  let offset = header.length + dir.length;
+  images.forEach((img, idx) => {
+    const base = idx * 16;
+    dir.writeUInt8(img.px >= 256 ? 0 : img.px, base + 0); // width (0 = 256)
+    dir.writeUInt8(img.px >= 256 ? 0 : img.px, base + 1); // height (0 = 256)
+    dir.writeUInt8(0, base + 2); // palette colors
+    dir.writeUInt8(0, base + 3); // reserved
+    dir.writeUInt16LE(1, base + 4); // planes
+    dir.writeUInt16LE(32, base + 6); // bpp
+    dir.writeUInt32LE(img.data.length, base + 8); // size
+    dir.writeUInt32LE(offset, base + 12); // offset
+    offset += img.data.length;
+  });
+  await fs.writeFile(icoPath, Buffer.concat([header, dir, ...images.map((i) => i.data)]));
+  console.log(`Generated desktop-app/assets/logo/rokbot-icon-win.ico (${images.length} sizes)`);
+}
+
 async function copyDir(src, dst) {
   await fs.mkdir(dst, { recursive: true });
   const entries = await fs.readdir(src, { withFileTypes: true });
@@ -109,17 +160,21 @@ async function run() {
   const localAssets = path.join(root, 'assets');
   await copyDir(tokensAssets, localAssets);
   await ensureMacIcns(path.join(localAssets, 'logo'));
+  await ensureWinIco(path.join(localAssets, 'logo'));
 
-  // Bundle rokbot-tailcat sidecar binary when available on macOS so desktop Tailcat works out of the box.
-  if (process.platform === 'darwin') {
+  // Bundle rokbot-tailcat sidecar binary ONLY when targeting macOS (never ship a Mach-O binary in Windows/Linux builds).
+  const buildTarget = (process.env.ROKBOT_BUILD_TARGET || '').trim().toLowerCase();
+  const destBinDir = path.join(localAssets, 'bin');
+  const destBinPath = path.join(destBinDir, 'rokbot-tailcat');
+  if (buildTarget === 'win' || buildTarget === 'linux') {
+    await fs.rm(destBinPath, { force: true }).catch(() => {});
+  } else if (process.platform === 'darwin') {
     const tailcatCandidates = [
       process.env.ROKBOT_TAILCAT_BIN || '',
       path.resolve(root, '..', 'mac', 'dist', 'network', 'rokbot-tailcat'),
       '/Users/hongfaqiu/workspace/rokbot/mac/dist/network/rokbot-tailcat',
       '/Applications/RokBot.app/Contents/Resources/rokbot-tailcat',
     ].filter(Boolean);
-    const destBinDir = path.join(localAssets, 'bin');
-    const destBinPath = path.join(destBinDir, 'rokbot-tailcat');
     for (const candidate of tailcatCandidates) {
       try {
         const st = await fs.stat(candidate);

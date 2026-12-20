@@ -347,6 +347,7 @@ export const HiddenCallButton: React.FC<{ className?: string }> = ({ className =
         avatarStyle={callAgentStyle}
         avatarUrl={callAgent?.avatarUrl ?? undefined}
         avatarDataUrl={callAgent?.avatarDataUrl ?? undefined}
+        avatarVersion={(callAgent as { avatarVersion?: string | number | null } | undefined)?.avatarVersion}
         size={18}
       />
       <span className="truncate max-w-[96px]">{label}</span>
@@ -1863,6 +1864,7 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
               avatarColor={(agent as { avatarColor?: string }).avatarColor}
               avatarUrl={agent.avatarUrl}
               avatarDataUrl={agent.avatarDataUrl}
+              avatarVersion={(agent as { avatarVersion?: string | number | null }).avatarVersion}
               size={34}
               thinking={phase === 'live'}
             />
@@ -2138,6 +2140,7 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
                 avatarColor={(agent as { avatarColor?: string }).avatarColor}
                 avatarUrl={agent.avatarUrl}
                 avatarDataUrl={agent.avatarDataUrl}
+                avatarVersion={(agent as { avatarVersion?: string | number | null }).avatarVersion}
                 size={84}
                 thinking={phase === 'live'}
               />

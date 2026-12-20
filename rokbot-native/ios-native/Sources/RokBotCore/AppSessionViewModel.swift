@@ -127,6 +127,9 @@ public enum RokBotDeepLink: Sendable, Equatable {
         if host == "home" || (host.isEmpty && comps.first?.lowercased() == "home") {
             return .home
         }
+        if host == "updates" || host == "update" {
+            return .settings(anchor: "updates", agentId: nil)
+        }
         if host == "connectors" || (host.isEmpty && comps.first?.lowercased() == "connectors") {
             return .connectors
         }
@@ -211,6 +214,11 @@ public final class AppSessionViewModel {
     public private(set) var activityInbox: [ActivityInboxItem] = []
     public private(set) var activityInboxRevision: Int = 0
     public private(set) var activeVoiceCallNudge: VoiceCallNudge?
+    public private(set) var availableAppUpdate: AppUpdateManifest?
+    public var isAppUpdateDismissed: Bool = false
+    public private(set) var isCheckingAppUpdate: Bool = false
+    public private(set) var updatesConfigRevision: Int = 0
+    private var lastUpdateCheckAt: Date?
     private var sessionEpoch: Int = 0
 
     public var appearance: AppAppearance = .system
@@ -318,6 +326,9 @@ public final class AppSessionViewModel {
             await startStreams(profile: savedHost, baseURL: baseURL, token: token)
             await refreshAll()
             startNetworkMonitor()
+            Task { [weak self] in
+                await self?.checkAppUpdates(force: false)
+            }
         }
     }
 
@@ -1397,6 +1408,10 @@ public final class AppSessionViewModel {
 
         case "host-settings":
             if event.payload["fields"] != nil {
+                if let fields = event.payload["fields"]?.array,
+                   fields.contains(where: { $0.text == "updates" }) {
+                    updatesConfigRevision += 1
+                }
                 if let settings = try? await http.getHostSettings() {
                     home.updateSettings(settings)
                     scheduleSnapshotSave()
@@ -1405,6 +1420,24 @@ public final class AppSessionViewModel {
                 home.updateSettings(HostSettings(raw: event.payload))
                 scheduleSnapshotSave()
             }
+
+        case "app-update":
+            let targetPlat = (event.payload["platform"]?.text ?? "").lowercased()
+            if targetPlat.isEmpty || targetPlat == "ios" || targetPlat == "all" {
+                if let interim = AppUpdateManifest(json: event.payload, defaultPlatform: "ios") {
+                    let curVer = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.34"
+                    let curBuild = Int(Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "34") ?? 34
+                    if interim.isNewerThan(currentVersion: curVer, currentBuild: curBuild) {
+                        availableAppUpdate = interim
+                        isAppUpdateDismissed = false
+                        showToast(L10n.t("发现新版本 v\(interim.versionName)", "Update v\(interim.versionName) available"))
+                    }
+                }
+                Task { [weak self] in
+                    await self?.checkAppUpdates(force: true)
+                }
+            }
+            updatesConfigRevision += 1
 
         case "box-disk-pressure":
             diskPressureWarning = Self.parseDiskPressureWarning(event.payload)
@@ -1587,6 +1620,11 @@ public final class AppSessionViewModel {
             try? await store.saveLastEventId(id, hostId: hostId, stream: "notifications")
         }
         if let notif = HostNotification(json: event.payload) {
+            if notif.type.lowercased() == "update" {
+                Task { [weak self] in
+                    await self?.checkAppUpdates(force: true)
+                }
+            }
             if !notifications.contains(where: { $0.id == notif.id }) {
                 notifications.insert(notif, at: 0)
             }
@@ -1600,6 +1638,34 @@ public final class AppSessionViewModel {
                 onIncomingNotification?(notif)
             }
         }
+    }
+
+    // MARK: - App Updates & Push (R33)
+
+    public func checkAppUpdates(force: Bool = false) async {
+        if isCheckingAppUpdate { return }
+        if !force, let last = lastUpdateCheckAt, Date().timeIntervalSince(last) < 6 * 3600 {
+            return
+        }
+        isCheckingAppUpdate = true
+        lastUpdateCheckAt = Date()
+        defer { isCheckingAppUpdate = false }
+        let curVer = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.34"
+        let curBuild = Int(Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "34") ?? 34
+        if let manifest = try? await http.getUpdatesManifest(platform: "ios", refresh: force) {
+            if manifest.isNewerThan(currentVersion: curVer, currentBuild: curBuild) {
+                availableAppUpdate = manifest
+                if force {
+                    isAppUpdateDismissed = false
+                }
+            } else {
+                availableAppUpdate = nil
+            }
+        }
+    }
+
+    public func dismissAppUpdateBanner() {
+        isAppUpdateDismissed = true
     }
 
     private func scheduleSnapshotSave() {

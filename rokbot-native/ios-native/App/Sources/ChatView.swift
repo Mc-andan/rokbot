@@ -4370,7 +4370,7 @@ private struct ActiveThinkingStatusRow: View {
                 }
             } label: {
                 ZStack(alignment: .bottomTrailing) {
-                    if let agent, (agent.avatarDataUrl?.isEmpty == false || agent.avatarUrl?.isEmpty == false || agent.isGroup) {
+                    if let agent, (agent.avatarDataUrl?.isEmpty == false || agent.avatarUrl?.isEmpty == false || (agent.avatarVersion.map { let v = $0.trimmingCharacters(in: .whitespacesAndNewlines); return !v.isEmpty && v != "0" && v.lowercased() != "null" } ?? false) || agent.isGroup) {
                         AgentAvatarView(
                             agent: agent,
                             members: members,

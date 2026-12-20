@@ -1051,7 +1051,7 @@ export class HostDatabase {
       role: rec.role,
       avatarDataUrl,
       avatarUrl: hasAvatarFile ? `/avatars/${rec.id}?v=${rec.avatarVersion}` : null,
-      avatarVersion: rec.avatarVersion,
+      avatarVersion: hasAvatarFile ? rec.avatarVersion : null,
       avatarShape: rec.avatarShape,
       avatarColor: rec.avatarColor,
       avatarStyle: normalizeAvatarStyle(rec.avatarStyle),

@@ -1719,7 +1719,7 @@ export const UpdatesAboutSettingsPanel: React.FC = () => {
         <RokBotLivingLogo state="idle" size={64} className="mb-3" />
         <div className="text-[18px] font-bold">RokBot</div>
         <div className="text-xs text-[var(--rok-text-muted)] mt-1">
-          Web UI 0.1.0 {desktopVersion ? `· Desktop ${desktopVersion}` : ''}{' '}
+          Web UI 0.1.2 {desktopVersion ? `· Desktop ${desktopVersion}` : ''}{' '}
           {hostVersion ? `· Host ${hostVersion}` : ''}
         </div>
         <p className="text-xs text-[var(--rok-text-secondary)] mt-3 max-w-sm">
@@ -1872,10 +1872,19 @@ export const UpdatesAboutSettingsPanel: React.FC = () => {
           <>
             {/* Live platform status cards */}
             {hostStatus && (
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                {(['android', 'mac', 'web'] as const).map((plat) => {
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                {(['android', 'ios', 'mac', 'win', 'web'] as const).map((plat) => {
                   const st = hostStatus.platforms[plat];
-                  const label = plat === 'android' ? 'Android' : plat === 'mac' ? 'macOS' : 'Web';
+                  const label =
+                    plat === 'android'
+                      ? 'Android'
+                      : plat === 'ios'
+                        ? 'iOS'
+                        : plat === 'mac'
+                          ? 'macOS'
+                          : plat === 'win'
+                            ? 'Windows'
+                            : 'Web';
                   return (
                     <div
                       key={plat}
@@ -1891,7 +1900,7 @@ export const UpdatesAboutSettingsPanel: React.FC = () => {
                         </span>
                       </div>
                       <div className="text-[11px] text-[var(--rok-text-muted)]">
-                        {plat === 'android' && (st?.deltaCount ?? 0) > 0
+                        {(st?.deltaCount ?? 0) > 0
                           ? bi(`${st.deltaCount} 个 RBDELTA1 增量包`, `${st.deltaCount} RBDELTA1 delta(s)`, lang)
                           : st?.fetchedAt
                             ? bi(`已同步`, `Synced`, lang)

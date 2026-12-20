@@ -4290,20 +4290,206 @@ private struct ConnectionSettingsView: View {
 
 private struct UpdatesSettingsView: View {
     let session: AppSessionViewModel
+    @Environment(\.openURL) private var openURL
     @State private var hostVersion = "-"
-    @State private var latestVersion = "-"
+    @State private var latestManifest: AppUpdateManifest?
+    @State private var isChecking = false
+    @State private var statusText: String?
+
+    @State private var hostCfg: HostUpdatesConfigModel?
+    @State private var platformStatuses: [String: HostUpdatesPlatformStatusModel] = [:]
+    @State private var canEditHostCfg = false
+    @State private var upstreamUrlText = RokBotHTTPClient.defaultCloudflareUpdatesBase
+    @State private var isSavingCfg = false
+    @State private var isSyncing = false
+    @State private var isPushing = false
+
+    private var currentVersion: String {
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.34"
+    }
+    private var currentBuild: Int {
+        Int(Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "34") ?? 34
+    }
 
     var body: some View {
         Form {
-            LabeledContent(L10n.t("Host 版本", "Host version"), value: hostVersion)
-            LabeledContent(L10n.t("最新版本", "Latest version"), value: latestVersion)
+            Section(L10n.t("iOS 客户端更新", "iOS App Update")) {
+                LabeledContent(L10n.t("当前版本", "Current version"), value: "\(currentVersion) (\(currentBuild))")
+                LabeledContent(L10n.t("Host 版本", "Host version"), value: hostVersion)
+                if let m = latestManifest {
+                    LabeledContent(
+                        L10n.t("最新版本", "Latest version"),
+                        value: "\(m.versionName)\(m.versionCode.map { " (\($0))" } ?? "")"
+                    )
+                    if let notes = m.releaseNotes, !notes.isEmpty {
+                        Text(notes)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                    if let targetStr = (m.provisioned ? m.itmsServicesUrl : nil) ?? m.downloadUrl,
+                       let url = URL(string: targetStr) {
+                        Button {
+                            openURL(url)
+                        } label: {
+                            Label(
+                                m.provisioned
+                                    ? L10n.t("OTA 一键安装", "Install OTA")
+                                    : L10n.t("前往下载页面 / IPA", "Download IPA"),
+                                systemImage: "arrow.down.circle.fill"
+                            )
+                        }
+                    }
+                }
+                Button {
+                    Task { await checkNow() }
+                } label: {
+                    HStack {
+                        Text(L10n.t("检查更新", "Check for updates"))
+                        Spacer()
+                        if isChecking { ProgressView() }
+                    }
+                }
+                .disabled(isChecking)
+                if let statusText {
+                    Text(statusText)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            if session.isPaired {
+                Section(L10n.t("Host 更新后端配置", "Host Update Backend")) {
+                    ForEach(["android", "ios", "mac", "web"], id: \.self) { plat in
+                        let st = platformStatuses[plat]
+                        let label = plat == "android" ? "Android" : plat == "ios" ? "iOS" : plat == "mac" ? "macOS" : "Web"
+                        let val = st?.versionName.map { "v\($0)\((st?.deltaCount ?? 0) > 0 ? " · \(st!.deltaCount)Δ" : "")" } ?? "—"
+                        LabeledContent(label, value: val)
+                    }
+
+                    if canEditHostCfg, let cfg = hostCfg {
+                        Toggle(L10n.t("启用更新服务", "Enable Updates"), isOn: Binding(
+                            get: { cfg.enabled },
+                            set: { hostCfg?.enabled = $0 }
+                        ))
+                        TextField(L10n.t("上游 CF 域名", "Upstream URL"), text: $upstreamUrlText)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .keyboardType(.URL)
+                        Picker(L10n.t("频道", "Channel"), selection: Binding(
+                            get: { cfg.track },
+                            set: { hostCfg?.track = $0 }
+                        )) {
+                            Text("Stable").tag("stable")
+                            Text("Beta").tag("beta")
+                        }
+                        Toggle(L10n.t("自动检测上游", "Auto-check"), isOn: Binding(
+                            get: { cfg.autoCheckEnabled },
+                            set: { hostCfg?.autoCheckEnabled = $0 }
+                        ))
+                        Toggle(L10n.t("发现新版自动推送", "Auto-push"), isOn: Binding(
+                            get: { cfg.autoPushEnabled },
+                            set: { hostCfg?.autoPushEnabled = $0 }
+                        ))
+                        Toggle(L10n.t("允许 Host 代理下载", "Proxy Download"), isOn: Binding(
+                            get: { cfg.allowProxyDownload },
+                            set: { hostCfg?.allowProxyDownload = $0 }
+                        ))
+
+                        Button(L10n.t("保存配置（热生效）", "Save Config (Live)")) {
+                            Task { await saveConfig() }
+                        }
+                        .disabled(isSavingCfg)
+
+                        Button(L10n.t("立即检测同步", "Sync Now")) {
+                            Task { await syncNow() }
+                        }
+                        .disabled(isSyncing)
+
+                        Button(L10n.t("推送更新通知给所有账号", "Push Update Alert")) {
+                            Task { await pushAlert() }
+                        }
+                        .disabled(isPushing)
+                    } else if let cfg = hostCfg {
+                        LabeledContent(L10n.t("上游更新源", "Upstream"), value: cfg.upstreamBaseUrl)
+                    }
+                }
+            }
         }
         .navigationTitle(L10n.t("更新", "Updates"))
-        .task {
-            if let st = try? await session.http.getHostStatus() {
-                hostVersion = st["hostVersion"]?.text ?? "-"
-                latestVersion = st["latestHostVersion"]?.text ?? hostVersion
+        .task(id: session.updatesConfigRevision) {
+            await loadInitial()
+        }
+    }
+
+    private func loadInitial() async {
+        if let st = try? await session.http.getHostStatus() {
+            hostVersion = st["hostVersion"]?.text ?? "-"
+        }
+        if let cfgRes = try? await session.http.getUpdatesConfig() {
+            canEditHostCfg = cfgRes.canEdit
+            hostCfg = cfgRes.config
+            platformStatuses = cfgRes.platforms
+            upstreamUrlText = cfgRes.config.upstreamBaseUrl
+        }
+        latestManifest = session.availableAppUpdate
+    }
+
+    private func checkNow() async {
+        isChecking = true
+        defer { isChecking = false }
+        await session.checkAppUpdates(force: true)
+        latestManifest = try? await session.http.getUpdatesManifest(platform: "ios", refresh: true)
+        if let m = latestManifest, m.isNewerThan(currentVersion: currentVersion, currentBuild: currentBuild) {
+            statusText = L10n.t("发现新版本 v\(m.versionName)", "Update available: v\(m.versionName)")
+        } else {
+            statusText = L10n.t("当前已是最新版本", "You're up to date")
+        }
+    }
+
+    private func saveConfig() async {
+        guard let cfg = hostCfg else { return }
+        isSavingCfg = true
+        defer { isSavingCfg = false }
+        do {
+            let res = try await session.http.updateUpdatesConfig([
+                "enabled": .bool(cfg.enabled),
+                "upstreamBaseUrl": .string(upstreamUrlText.trimmingCharacters(in: .whitespacesAndNewlines)),
+                "track": .string(cfg.track),
+                "autoCheckEnabled": .bool(cfg.autoCheckEnabled),
+                "autoPushEnabled": .bool(cfg.autoPushEnabled),
+                "allowProxyDownload": .bool(cfg.allowProxyDownload),
+            ])
+            hostCfg = res.config
+            platformStatuses = res.platforms
+            upstreamUrlText = res.config.upstreamBaseUrl
+            session.showToast(L10n.t("更新配置已保存并热生效", "Update config saved live"))
+        } catch {
+            session.showToast(error.localizedDescription)
+        }
+    }
+
+    private func syncNow() async {
+        isSyncing = true
+        defer { isSyncing = false }
+        do {
+            _ = try await session.http.syncUpdates(notify: false)
+            if let res = try? await session.http.getUpdatesConfig() {
+                platformStatuses = res.platforms
             }
+            session.showToast(L10n.t("已同步最新更新清单", "Manifests synced"))
+        } catch {
+            session.showToast(error.localizedDescription)
+        }
+    }
+
+    private func pushAlert() async {
+        isPushing = true
+        defer { isPushing = false }
+        do {
+            _ = try await session.http.notifyUpdates(platform: "all", force: true)
+            session.showToast(L10n.t("已推送更新通知", "Update alert pushed"))
+        } catch {
+            session.showToast(error.localizedDescription)
         }
     }
 }

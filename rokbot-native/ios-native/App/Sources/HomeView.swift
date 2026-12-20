@@ -634,6 +634,46 @@ struct HomeView: View {
     @ViewBuilder
     private func bannersView(palette p: RokBotPalette) -> some View {
         VStack(spacing: 6) {
+            if let upd = session.availableAppUpdate, !session.isAppUpdateDismissed {
+                HStack(spacing: 10) {
+                    Image(systemName: "arrow.down.circle.fill")
+                        .font(.system(size: 16))
+                        .foregroundStyle(p.textPrimary)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(L10n.t("发现新版本 v\(upd.versionName)", "Update v\(upd.versionName) available"))
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(p.textPrimary)
+                        Text(upd.deltas.isEmpty
+                             ? L10n.t("点击查看更新说明与安装", "Tap to view details and install")
+                             : L10n.t("支持 RBDELTA1 增量更新 · 点击查看", "Delta update available · Tap to view"))
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(p.textSecondary)
+                            .lineLimit(1)
+                    }
+                    Spacer()
+                    Button {
+                        session.dismissAppUpdateBanner()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(p.textMuted)
+                            .padding(4)
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 9)
+                .background(p.bgCard)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(p.border, lineWidth: 0.8))
+                .padding(.horizontal, 16)
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    session.settingsDeepLinkAnchor = "updates"
+                    session.isSettingsPresented = true
+                }
+            }
+
             if session.connectionState != .connected || session.isSnapshotStale {
                 HStack {
                     Image(systemName: "wifi.slash")
@@ -1252,10 +1292,7 @@ private struct PinnedTile<MenuContent: View>: View {
                         http: session.http
                     )
 
-                    if isTyping {
-                        PinnedTypingPill()
-                            .offset(x: 4, y: -2)
-                    } else if agent.isMain {
+                    if agent.isMain {
                         NotchedMainStarBadge(bgColor: p.bgPaper)
                             .offset(x: -3, y: -3)
                     }
@@ -1305,37 +1342,6 @@ private struct NotchedMainStarBadge: View {
                 .foregroundStyle(.white)
         }
         .accessibilityLabel(L10n.t("主助手", "Main Bot"))
-    }
-}
-
-private struct PinnedTypingPill: View {
-    @Environment(\.colorScheme) private var scheme
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
-        let p = RokBotPalette.forScheme(scheme)
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: reduceMotion)) { timeline in
-            let t = timeline.date.timeIntervalSinceReferenceDate
-            HStack(spacing: 3) {
-                ForEach(0..<3, id: \.self) { idx in
-                    let wave: Double = reduceMotion
-                        ? (idx == 1 ? 0.65 : 0.45)
-                        : (0.5 + 0.5 * sin(t * 5.2 - Double(idx) * 0.95))
-                    Circle()
-                        .fill(p.textPrimary)
-                        .frame(width: 5, height: 5)
-                        .opacity(0.32 + 0.68 * wave)
-                        .scaleEffect(0.84 + 0.32 * wave)
-                        .offset(y: reduceMotion ? 0 : CGFloat(-1.4 * wave))
-                }
-            }
-            .padding(.horizontal, 7)
-            .padding(.vertical, 5)
-            .background(p.bgCard)
-            .clipShape(Capsule())
-            .overlay(Capsule().stroke(p.border, lineWidth: 1))
-            .shadow(color: p.shadowAmbient, radius: 3, y: 1)
-        }
     }
 }
 
@@ -1847,7 +1853,7 @@ private struct AgentListRow: View {
                 agent: agent,
                 members: members,
                 size: 48,
-                showRunningDot: groupKey == .running,
+                showRunningDot: false,
                 dimmed: isOffline,
                 globalStyle: globalStyle,
                 http: http

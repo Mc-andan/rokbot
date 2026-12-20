@@ -63,6 +63,28 @@ async function setupEnv(allowPrivate = true): Promise<TestEnv> {
       );
       return;
     }
+    if (url.pathname === '/ios.json') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          ok: true,
+          schema: 'rokbot-ios-native-update/v1',
+          bundleId: 'dev.rokbot.app',
+          versionName: '0.1.34',
+          version: '0.1.34',
+          versionCode: 34,
+          teamId: '33R6USA42W',
+          sha256: 'd'.repeat(64),
+          size: 8000000,
+          url: `${upstreamBase}/app.ipa`,
+          downloadUrl: `${upstreamBase}/app.ipa`,
+          releaseNotes: 'iOS 0.1.34',
+          publishedAt: new Date().toISOString(),
+          deltas: [],
+        }),
+      );
+      return;
+    }
     if (url.pathname === '/mac.json' || url.pathname === '/web.json') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(
@@ -249,6 +271,16 @@ describe('HostUpdatesService', () => {
     expect(mJson.versionName).toBe('0.1.34');
     expect(mJson.versionCode).toBe(34);
     expect(mJson.deltas[0]?.format).toBe('RBDELTA1');
+
+    // iOS manifest proxy
+    const iosRes = await fetch(`${env.server.url}/local/updates/ios.json`, {
+      headers: { Authorization: `Bearer ${env.adminToken}` },
+    });
+    expect(iosRes.status).toBe(200);
+    const iosJson = (await iosRes.json()) as { schema: string; versionName: string; versionCode: number };
+    expect(iosJson.schema).toBe('rokbot-ios-native-update/v1');
+    expect(iosJson.versionName).toBe('0.1.34');
+    expect(iosJson.versionCode).toBe(34);
 
     // Range proxy download
     const proxyRes = await fetch(

@@ -122,13 +122,19 @@ class HostApiService(
             else -> null
         }
         if (arr != null) {
-            arr.mapNotNull { item -> runCatching { json.decodeFromJsonElement<AgentSummary>(item) }.getOrNull() }
+            arr.mapNotNull { item -> HostEventDecoder.decodeAgentSummaryLenient(item) }
         } else {
-            json.decodeFromJsonElement<AgentsEnvelope>(elem).agents
+            val wrapped = runCatching { json.decodeFromJsonElement<AgentsEnvelope>(elem).agents }.getOrNull()
+            wrapped ?: emptyList()
         }
     }
 
-    suspend fun getAgent(id: String): AgentSummary = rpc("getAgent", buildJsonObject { put("id", id) })
+    suspend fun getAgent(id: String): AgentSummary = withContext(Dispatchers.IO) {
+        val raw = rpcRaw("getAgent", buildJsonObject { put("id", id) })
+        val elem = json.parseToJsonElement(raw)
+        HostEventDecoder.decodeAgentSummaryLenient(elem)
+            ?: throw HostHttpException(502, "Invalid agent response for $id")
+    }
 
     suspend fun createAgent(
         name: String,

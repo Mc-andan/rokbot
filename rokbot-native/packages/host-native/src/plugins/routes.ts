@@ -5,6 +5,7 @@ import type { CuaRelay } from '../kernel/cua-relay.js';
 import type { HostDatabase } from '../storage/db.js';
 import { badRequest, readJson, sendJson, unauthorized } from '../util/http.js';
 import { getPluginEngine } from './engine.js';
+import { AGY_REMOTE_MOUNT_PREFIX, AGY_REMOTE_PLUGIN_ID } from './agy-remote.js';
 
 export interface PluginRouteDeps {
   db: HostDatabase;
@@ -41,6 +42,14 @@ export async function handlePluginRoutes(
     const ticketOk = engine.verifyUiTicket(pluginId, ticket);
     if (!ticketOk && !auth) {
       throw unauthorized('valid plugin UI ticket or authentication required');
+    }
+    if (pluginId === AGY_REMOTE_PLUGIN_ID) {
+      const target = ticket
+        ? `${AGY_REMOTE_MOUNT_PREFIX}/?ticket=${encodeURIComponent(ticket)}`
+        : `${AGY_REMOTE_MOUNT_PREFIX}/`;
+      res.writeHead(302, { Location: target, 'Cache-Control': 'no-store' });
+      res.end();
+      return true;
     }
     const theme = url.searchParams.get('theme') === 'dark' ? 'dark' : 'light';
     const { html, csp } = engine.renderPluginUiHtml(pluginId, theme);

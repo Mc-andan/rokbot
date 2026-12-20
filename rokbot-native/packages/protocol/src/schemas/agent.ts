@@ -64,7 +64,7 @@ export const AgentSummarySchema = z.object({
   role: z.string().default('assistant'),
   avatarDataUrl: z.string().nullable().optional(),
   avatarUrl: z.string().nullable().optional(),
-  avatarVersion: z.number().nullable().optional(),
+  avatarVersion: z.union([z.number(), z.string()]).nullable().optional(),
   avatarShape: z.string().optional(),
   avatarColor: z.string().optional(),
   avatarStyle: BotAvatarStyleEnum.optional(),

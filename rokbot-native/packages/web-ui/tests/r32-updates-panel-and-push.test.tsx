@@ -47,6 +47,20 @@ describe('Round 32: Host Update Backend Config & App Update Notice', () => {
             publishedAt: new Date().toISOString(),
             lastPushedVersion: '0.1.34:34',
           },
+          ios: {
+            platform: 'ios',
+            upstreamUrl: 'https://updates.rokbot.cosfoc.com/ios.json',
+            fetchedAt: new Date().toISOString(),
+            lastError: null,
+            versionName: '0.1.34',
+            versionCode: 34,
+            downloadUrl: 'https://updates.rokbot.cosfoc.com/latest/RokBot-ios-latest.ipa',
+            releaseNotes: 'Team 33R6USA42W signed',
+            deltaCount: 1,
+            size: 7900000,
+            publishedAt: new Date().toISOString(),
+            lastPushedVersion: '0.1.34:34',
+          },
           mac: {
             platform: 'mac',
             upstreamUrl: 'https://updates.rokbot.cosfoc.com/mac.json',
@@ -162,6 +176,20 @@ describe('Round 32: Host Update Backend Config & App Update Notice', () => {
             publishedAt: new Date().toISOString(),
             lastPushedVersion: '0.1.34:34',
           },
+          ios: {
+            platform: 'ios',
+            upstreamUrl: 'https://updates.rokbot.cosfoc.com/ios.json',
+            fetchedAt: new Date().toISOString(),
+            lastError: null,
+            versionName: '0.1.34',
+            versionCode: 34,
+            downloadUrl: 'https://updates.rokbot.cosfoc.com/latest/RokBot-ios-latest.ipa',
+            releaseNotes: 'Team 33R6USA42W signed',
+            deltaCount: 1,
+            size: 7900000,
+            publishedAt: new Date().toISOString(),
+            lastPushedVersion: '0.1.34:34',
+          },
           mac: {
             platform: 'mac',
             upstreamUrl: 'https://updates.rokbot.cosfoc.com/mac.json',
@@ -246,6 +274,20 @@ describe('Round 32: Host Update Backend Config & App Update Notice', () => {
             publishedAt: new Date().toISOString(),
             lastPushedVersion: '0.1.34:34',
           },
+          ios: {
+            platform: 'ios',
+            upstreamUrl: 'https://updates.rokbot.cosfoc.com/ios.json',
+            fetchedAt: new Date().toISOString(),
+            lastError: null,
+            versionName: '0.1.34',
+            versionCode: 34,
+            downloadUrl: 'https://updates.rokbot.cosfoc.com/latest/RokBot-ios-latest.ipa',
+            releaseNotes: 'Team 33R6USA42W signed',
+            deltaCount: 1,
+            size: 7900000,
+            publishedAt: new Date().toISOString(),
+            lastPushedVersion: '0.1.34:34',
+          },
           mac: {
             platform: 'mac',
             upstreamUrl: 'https://updates.rokbot.cosfoc.com/mac.json',
@@ -310,6 +352,8 @@ describe('Round 32: Host Update Backend Config & App Update Notice', () => {
     await waitFor(() => expect(screen.getByTestId('host-updates-status-android')).toBeTruthy());
     expect(screen.getByTestId('host-updates-status-android').textContent).toContain('0.1.34');
     expect(screen.getByTestId('host-updates-status-android').textContent).toContain('RBDELTA1');
+    expect(screen.getByTestId('host-updates-status-ios').textContent).toContain('0.1.34');
+    expect(screen.getByTestId('host-updates-status-ios').textContent).toContain('RBDELTA1');
 
     fireEvent.click(screen.getByTestId('host-updates-save-btn'));
     await waitFor(() => expect(putCfg).toHaveBeenCalledTimes(1));

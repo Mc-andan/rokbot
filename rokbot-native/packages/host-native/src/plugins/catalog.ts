@@ -410,6 +410,100 @@ export const BUILTIN_PLUGIN_CATALOG: PluginManifest[] = [
       ],
     },
   },
+  {
+    id: 'agy-remote',
+    name: { zh: '反重力远程 (Antigravity Remote)', en: 'Antigravity Remote' },
+    description: {
+      zh: '通过 RokBot 内网穿透/Host 通道直接转发本机 Antigravity 桌面端界面，完整保留中文汉化、/__lan/ 局域网网关、WebSocket、Mac 防休眠与任务完成通知。',
+      en: 'Proxies your local Antigravity Desktop UI directly through RokBot Host / Tailcat tunnel with Chinese i18n, /__lan/ gateway, WebSockets, Mac caffeinate, and task notifications.',
+    },
+    version: '1.0.0',
+    author: 'RokBot Official',
+    category: 'development',
+    icon: 'monitor',
+    permissions: ['ui:slots', 'tools:register', 'commands:slash', 'network:proxy'],
+    configSchema: [
+      {
+        key: 'upstreamUrl',
+        label: { zh: 'agy-remote 上游地址 (auto 自动探测)', en: 'Upstream URL (auto)' },
+        type: 'string',
+        defaultValue: 'auto',
+      },
+      {
+        key: 'defaultLang',
+        label: { zh: '默认界面语言', en: 'Default Language' },
+        type: 'select',
+        options: ['zh', 'en'],
+        defaultValue: 'zh',
+      },
+      {
+        key: 'showHomeShortcut',
+        label: { zh: '在首页顶部显示快捷入口', en: 'Show Home Shortcut' },
+        type: 'boolean',
+        defaultValue: true,
+      },
+      {
+        key: 'forwardNotificationsToRokBot',
+        label: { zh: '将任务完成通知转发至 RokBot', en: 'Forward Notifications to RokBot' },
+        type: 'boolean',
+        defaultValue: true,
+      },
+    ],
+    slashCommands: [
+      {
+        command: '/agy',
+        title: { zh: '反重力远程', en: 'Antigravity Remote' },
+        description: { zh: '通过 RokBot 通道打开 Antigravity 桌面端', en: 'Open Antigravity Desktop via RokBot tunnel' },
+        actionId: 'open-remote',
+      },
+    ],
+    tools: [
+      {
+        name: 'plugin_agy_remote_status',
+        description: 'Inspect local Antigravity Remote (agy-remote) hub status, running tasks, Mac anti-sleep state, and discovered local LAN ports.',
+        parameters: { type: 'object', properties: {} },
+      },
+      {
+        name: 'plugin_agy_remote_caffeinate',
+        description: 'Toggle or set Mac anti-sleep (caffeinate) via the local agy-remote proxy.',
+        parameters: {
+          type: 'object',
+          properties: {
+            enabled: { type: 'boolean', description: 'Optional desired enabled state; omit to toggle.' },
+          },
+        },
+      },
+    ],
+    ui: {
+      slots: [
+        {
+          id: 'agy-remote-home-btn',
+          slot: 'home.banner',
+          title: { zh: '反重力远程', en: 'Antigravity Remote' },
+          kind: 'button',
+          icon: 'monitor',
+          actionId: 'open-remote',
+        },
+        {
+          id: 'agy-remote-control-card',
+          slot: 'settings.panel',
+          title: { zh: '反重力远程控制台', en: 'Antigravity Remote Control' },
+          kind: 'widget',
+          widget: {
+            type: 'button_row',
+            title: { zh: '直接经由 RokBot 通道转发本机 Antigravity', en: 'Forward local Antigravity via RokBot Host' },
+            buttons: [
+              { id: 'open-remote', label: { zh: '打开反重力远程', en: 'Open Remote' }, actionId: 'open-remote', style: 'primary' },
+              { id: 'inspect-status', label: { zh: '查看状态与端口', en: 'Status & Ports' }, actionId: 'inspect-status', style: 'secondary' },
+              { id: 'toggle-caffeinate', label: { zh: '切换 Mac 防休眠', en: 'Toggle Caffeinate' }, actionId: 'toggle-caffeinate', style: 'secondary' },
+              { id: 'test-push', label: { zh: '测试通知', en: 'Test Push' }, actionId: 'test-push', style: 'secondary' },
+            ],
+          },
+        },
+      ],
+      panelHtml: `<section style="padding:20px;font-family:system-ui,sans-serif"><h2>Antigravity Remote</h2><p>Loading proxied Antigravity interface via <code>/plugins/agy-remote/</code>...</p></section>`,
+    },
+  },
 ];
 
 export const BUILTIN_PLUGIN_MAP = new Map<string, PluginManifest>(

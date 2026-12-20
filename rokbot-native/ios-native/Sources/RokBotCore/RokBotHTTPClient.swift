@@ -2038,4 +2038,249 @@ public actor RokBotHTTPClient {
         }
         return (data, http)
     }
+
+    // MARK: - Updates & Configurable Host Update Backend (R33)
+
+    public static let defaultCloudflareUpdatesBase = "https://updates.rokbot.cosfoc.com"
+
+    public func getUpdatesManifest(platform: String = "ios", refresh: Bool = false) async throws -> AppUpdateManifest? {
+        let slug = platform.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let query = refresh ? "?refresh=1" : ""
+        var hostExplicitlyDisabled = false
+
+        // 1. Prefer paired Host configured update backend.
+        if baseURL != nil, let token, !token.isEmpty {
+            do {
+                let json = try await getJSON("/local/updates/\(urlEscaped(slug)).json\(query)")
+                if json["disabled"]?.bool == true {
+                    hostExplicitlyDisabled = true
+                    return nil
+                }
+                if let parsed = AppUpdateManifest(json: json, defaultPlatform: slug) {
+                    return parsed
+                }
+            } catch {
+                // Fall back to CF domain when Host is older (404) or unreachable.
+            }
+        }
+
+        if hostExplicitlyDisabled {
+            return nil
+        }
+
+        // 2. Fallback to Cloudflare R2 update feed.
+        guard let cfURL = URL(string: "\(Self.defaultCloudflareUpdatesBase)/\(urlEscaped(slug)).json\(refresh ? "?t=\(Int(Date().timeIntervalSince1970))" : "")") else {
+            return nil
+        }
+        var req = URLRequest(url: cfURL, timeoutInterval: 15)
+        req.httpMethod = "GET"
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        let (data, http) = try await transport.data(for: req)
+        guard (200...299).contains(http.statusCode),
+              let json = try? JSONValue.decode(data) else {
+            return nil
+        }
+        return AppUpdateManifest(json: json, defaultPlatform: slug)
+    }
+
+    public func getUpdatesConfig() async throws -> HostUpdatesConfigResponse {
+        let json = try await getJSON("/local/updates/config")
+        return HostUpdatesConfigResponse(json: json)
+    }
+
+    public func updateUpdatesConfig(_ patch: [String: JSONValue]) async throws -> HostUpdatesConfigResponse {
+        let json = try await sendJSON("PUT", path: "/local/updates/config", body: .object(patch), timeout: 15)
+        return HostUpdatesConfigResponse(json: json)
+    }
+
+    public func syncUpdates(notify: Bool = false, platforms: [String]? = nil) async throws -> JSONValue {
+        var body: [String: JSONValue] = ["notify": .bool(notify)]
+        if let platforms {
+            body["platforms"] = .array(platforms.map(JSONValue.string))
+        }
+        return try await sendJSON("POST", path: "/local/updates/sync", body: .object(body), timeout: 30)
+    }
+
+    public func notifyUpdates(platform: String = "all", force: Bool = true) async throws -> JSONValue {
+        return try await sendJSON(
+            "POST",
+            path: "/local/updates/notify",
+            body: .object(["platform": .string(platform), "force": .bool(force)]),
+            timeout: 20
+        )
+    }
+}
+
+public struct AppUpdateDelta: Sendable, Equatable, Identifiable {
+    public var id: String { sha256.isEmpty ? url : sha256 }
+    public var format: String
+    public var fromVersionName: String?
+    public var fromVersionCode: Int?
+    public var fromSha256: String
+    public var sha256: String
+    public var size: Int64
+    public var url: String
+
+    public init?(json: JSONValue) {
+        guard let url = json["url"]?.text, !url.isEmpty else { return nil }
+        self.format = json["format"]?.text ?? "RBDELTA1"
+        self.fromVersionName = json["fromVersionName"]?.text ?? json["fromVersion"]?.text
+        self.fromVersionCode = json["fromVersionCode"]?.double.map(Int.init)
+        self.fromSha256 = json["fromApkSha256"]?.text ?? json["fromSha256"]?.text ?? json["baseSha256"]?.text ?? ""
+        self.sha256 = json["sha256"]?.text ?? ""
+        self.size = Int64(json["size"]?.double ?? 0)
+        self.url = url
+    }
+}
+
+public struct AppUpdateManifest: Sendable, Equatable {
+    public var platform: String
+    public var versionName: String
+    public var versionCode: Int?
+    public var bundleId: String?
+    public var teamId: String?
+    public var provisioned: Bool
+    public var notarized: Bool
+    public var sha256: String?
+    public var size: Int64
+    public var downloadUrl: String?
+    public var otaManifestUrl: String?
+    public var itmsServicesUrl: String?
+    public var releaseNotes: String?
+    public var publishedAt: String?
+    public var deltas: [AppUpdateDelta]
+
+    public init(
+        platform: String,
+        versionName: String,
+        versionCode: Int? = nil,
+        bundleId: String? = nil,
+        teamId: String? = nil,
+        provisioned: Bool = false,
+        notarized: Bool = false,
+        sha256: String? = nil,
+        size: Int64 = 0,
+        downloadUrl: String? = nil,
+        otaManifestUrl: String? = nil,
+        itmsServicesUrl: String? = nil,
+        releaseNotes: String? = nil,
+        publishedAt: String? = nil,
+        deltas: [AppUpdateDelta] = []
+    ) {
+        self.platform = platform
+        self.versionName = versionName
+        self.versionCode = versionCode
+        self.bundleId = bundleId
+        self.teamId = teamId
+        self.provisioned = provisioned
+        self.notarized = notarized
+        self.sha256 = sha256
+        self.size = size
+        self.downloadUrl = downloadUrl
+        self.otaManifestUrl = otaManifestUrl
+        self.itmsServicesUrl = itmsServicesUrl
+        self.releaseNotes = releaseNotes
+        self.publishedAt = publishedAt
+        self.deltas = deltas
+    }
+
+    public init?(json: JSONValue, defaultPlatform: String = "ios") {
+        let ver = json["versionName"]?.text ?? json["version"]?.text ?? ""
+        let trimmed = ver.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        self.platform = json["platform"]?.text ?? defaultPlatform
+        self.versionName = trimmed
+        self.versionCode = json["versionCode"]?.double.map(Int.init)
+        self.bundleId = json["bundleId"]?.text ?? json["packageName"]?.text
+        self.teamId = json["teamId"]?.text
+        self.provisioned = json["provisioned"]?.bool ?? false
+        self.notarized = json["notarized"]?.bool ?? false
+        self.sha256 = json["sha256"]?.text ?? json["apkSha256"]?.text
+        self.size = Int64(json["size"]?.double ?? json["apkSize"]?.double ?? 0)
+        self.downloadUrl = json["downloadUrl"]?.text ?? json["ipaUrl"]?.text ?? json["dmgUrl"]?.text ?? json["apkUrl"]?.text ?? json["url"]?.text
+        self.otaManifestUrl = json["otaManifestUrl"]?.text
+        self.itmsServicesUrl = json["itmsServicesUrl"]?.text
+        self.releaseNotes = json["releaseNotes"]?.text ?? json["notes"]?.text
+        self.publishedAt = json["publishedAt"]?.text ?? json["pubDate"]?.text
+        self.deltas = (json["deltas"]?.array ?? []).compactMap(AppUpdateDelta.init(json:))
+    }
+
+    public static func compareSemver(_ a: String, _ b: String) -> Int {
+        func parts(_ v: String) -> [Int] {
+            let clean = v.trimmingCharacters(in: .whitespacesAndNewlines)
+                .replacingOccurrences(of: "^v", with: "", options: [.regularExpression, .caseInsensitive])
+                .split(separator: "-", maxSplits: 1).first.map(String.init) ?? v
+            let nums = clean.split(separator: ".").map { Int($0) ?? 0 }
+            return [nums.count > 0 ? nums[0] : 0, nums.count > 1 ? nums[1] : 0, nums.count > 2 ? nums[2] : 0]
+        }
+        let pa = parts(a), pb = parts(b)
+        for i in 0..<3 {
+            if pa[i] != pb[i] { return pa[i] > pb[i] ? 1 : -1 }
+        }
+        return 0
+    }
+
+    public func isNewerThan(currentVersion: String, currentBuild: Int) -> Bool {
+        if let code = versionCode, code > 0, currentBuild > 0 {
+            if code != currentBuild { return code > currentBuild }
+        }
+        return Self.compareSemver(versionName, currentVersion) > 0
+    }
+}
+
+public struct HostUpdatesConfigModel: Sendable, Equatable {
+    public var enabled: Bool
+    public var upstreamBaseUrl: String
+    public var track: String
+    public var autoCheckEnabled: Bool
+    public var autoCheckIntervalMinutes: Int
+    public var autoPushEnabled: Bool
+    public var allowProxyDownload: Bool
+
+    public init(json: JSONValue) {
+        self.enabled = json["enabled"]?.bool ?? true
+        self.upstreamBaseUrl = json["upstreamBaseUrl"]?.text ?? RokBotHTTPClient.defaultCloudflareUpdatesBase
+        self.track = json["track"]?.text == "beta" ? "beta" : "stable"
+        self.autoCheckEnabled = json["autoCheckEnabled"]?.bool ?? true
+        self.autoCheckIntervalMinutes = max(5, min(1440, Int(json["autoCheckIntervalMinutes"]?.double ?? 30)))
+        self.autoPushEnabled = json["autoPushEnabled"]?.bool ?? true
+        self.allowProxyDownload = json["allowProxyDownload"]?.bool ?? true
+    }
+}
+
+public struct HostUpdatesPlatformStatusModel: Sendable, Equatable, Identifiable {
+    public var id: String { platform }
+    public var platform: String
+    public var versionName: String?
+    public var versionCode: Int?
+    public var deltaCount: Int
+    public var downloadUrl: String?
+    public var lastError: String?
+
+    public init(platform: String, json: JSONValue) {
+        self.platform = platform
+        self.versionName = json["versionName"]?.text
+        self.versionCode = json["versionCode"]?.double.map(Int.init)
+        self.deltaCount = Int(json["deltaCount"]?.double ?? 0)
+        self.downloadUrl = json["downloadUrl"]?.text
+        self.lastError = json["lastError"]?.text
+    }
+}
+
+public struct HostUpdatesConfigResponse: Sendable, Equatable {
+    public var canEdit: Bool
+    public var config: HostUpdatesConfigModel
+    public var platforms: [String: HostUpdatesPlatformStatusModel]
+
+    public init(json: JSONValue) {
+        self.canEdit = json["canEdit"]?.bool ?? false
+        self.config = HostUpdatesConfigModel(json: json["config"] ?? .object([:]))
+        var map: [String: HostUpdatesPlatformStatusModel] = [:]
+        if let plats = json["status"]?["platforms"]?.object {
+            for (k, v) in plats {
+                map[k] = HostUpdatesPlatformStatusModel(platform: k, json: v)
+            }
+        }
+        self.platforms = map
+    }
 }

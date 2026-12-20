@@ -5,6 +5,7 @@ import {
   Download,
   ExternalLink,
   Languages,
+  Monitor,
   Palette,
   Sparkles,
   Wand2,
@@ -97,6 +98,9 @@ function renderSlotIcon(icon?: string): React.ReactNode {
       return <Download className="w-3.5 h-3.5" />;
     case 'webhook':
       return <Webhook className="w-3.5 h-3.5" />;
+    case 'monitor':
+    case 'desktop':
+      return <Monitor className="w-3.5 h-3.5" />;
     default:
       return <Activity className="w-3.5 h-3.5" />;
   }
@@ -513,7 +517,10 @@ export const PluginSlotRenderer: React.FC<PluginSlotRendererProps> = ({
       }
       if (result.openPanelUrl) {
         let resolvedUrl = result.openPanelUrl;
-        if (resolvedUrl.startsWith('/plugin-ui/') && !resolvedUrl.includes('ticket=')) {
+        if (
+          (resolvedUrl.startsWith('/plugin-ui/') || resolvedUrl.startsWith('/plugins/agy-remote')) &&
+          !resolvedUrl.includes('ticket=')
+        ) {
           try {
             const ticketRes = await api.issuePluginUiTicket(pluginId);
             if (ticketRes.uiUrl) {
@@ -706,10 +713,15 @@ export const PluginSandboxedDrawer: React.FC = () => {
 
   if (!drawer) return null;
 
+  const isInteractiveApp =
+    drawer.pluginId === 'agy-remote' || drawer.url.includes('/plugins/agy-remote');
+
   return (
     <div
       data-testid="plugin-sandboxed-drawer"
-      className="fixed inset-0 z-50 bg-black/40 backdrop-blur-[1px] flex justify-end"
+      className={`fixed inset-0 z-50 bg-black/45 backdrop-blur-[1px] flex ${
+        isInteractiveApp ? 'items-center justify-center p-2 sm:p-4' : 'justify-end'
+      }`}
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) setDrawer(null);
       }}
@@ -717,13 +729,17 @@ export const PluginSandboxedDrawer: React.FC = () => {
       <div
         role="dialog"
         aria-modal="true"
-        className="w-full max-w-[480px] h-full bg-[var(--rok-bg-card)] border-l border-[var(--rok-border)] shadow-2xl flex flex-col"
+        className={
+          isInteractiveApp
+            ? 'w-[96vw] h-[94vh] max-w-[1440px] rounded-2xl overflow-hidden bg-[var(--rok-bg-card)] border border-[var(--rok-border)] shadow-2xl flex flex-col'
+            : 'w-full max-w-[480px] h-full bg-[var(--rok-bg-card)] border-l border-[var(--rok-border)] shadow-2xl flex flex-col'
+        }
       >
-        <div className="h-13 px-4 border-b border-[var(--rok-border-subtle)] flex items-center justify-between gap-2 shrink-0">
+        <div className="h-12 px-4 border-b border-[var(--rok-border-subtle)] flex items-center justify-between gap-2 shrink-0">
           <div className="min-w-0">
             <div className="text-sm font-bold truncate">{drawer.title}</div>
             <div className="text-[11px] font-mono text-[var(--rok-text-muted)] truncate">
-              {drawer.pluginId} · sandboxed
+              {isInteractiveApp ? `${drawer.pluginId} · RokBot Tunnel` : `${drawer.pluginId} · sandboxed`}
             </div>
           </div>
           <div className="flex items-center gap-1.5">
@@ -747,13 +763,23 @@ export const PluginSandboxedDrawer: React.FC = () => {
             </button>
           </div>
         </div>
-        <iframe
-          data-testid="plugin-sandboxed-iframe"
-          title={drawer.title}
-          sandbox=""
-          src={drawer.url}
-          className="flex-1 w-full border-0 bg-[var(--rok-bg-paper)]"
-        />
+        {isInteractiveApp ? (
+          <iframe
+            data-testid="plugin-interactive-iframe"
+            title={drawer.title}
+            allow="clipboard-read; clipboard-write; microphone; camera; fullscreen"
+            src={drawer.url}
+            className="flex-1 w-full border-0 bg-[var(--rok-bg-paper)]"
+          />
+        ) : (
+          <iframe
+            data-testid="plugin-sandboxed-iframe"
+            title={drawer.title}
+            sandbox=""
+            src={drawer.url}
+            className="flex-1 w-full border-0 bg-[var(--rok-bg-paper)]"
+          />
+        )}
       </div>
     </div>
   );

@@ -215,14 +215,14 @@ class CraftParityAndParserTest {
         val urlAgent = AgentSummary(
             id = "b2",
             avatarUrl = "/avatars/b2",
-            avatarVersion = 42L
+            avatarVersion = "42"
         )
         assertEquals("http://127.0.0.1:18990/avatars/b2?v=42", resolveAvatarUrl(urlAgent, "http://127.0.0.1:18990/"))
 
         val versionedAgent = AgentSummary(
             id = "b3",
             avatarUrl = "/avatars/b3?v=7",
-            avatarVersion = 7L
+            avatarVersion = "7"
         )
         assertEquals("http://127.0.0.1:18990/avatars/b3?v=7", resolveAvatarUrl(versionedAgent, "http://127.0.0.1:18990"))
 

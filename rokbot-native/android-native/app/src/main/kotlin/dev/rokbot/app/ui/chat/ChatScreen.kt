@@ -825,6 +825,36 @@ private fun ChatLivingActivityFooterSlot(
     }
 }
 
+internal data class JumpFabScrollSample(
+    val firstVisibleIndex: Int,
+    val firstVisibleOffsetPx: Int
+)
+
+/**
+ * Tracks whether the chat jump-to-bottom FAB should float into view.
+ * In a `reverseLayout = true` LazyColumn, increasing index/offset means scrolling UP toward older
+ * history (hide FAB), while decreasing index/offset means scrolling DOWN toward newest messages
+ * (show FAB while still scrolled past threshold).
+ */
+internal fun computeJumpFabScrollDownState(
+    previous: JumpFabScrollSample,
+    current: JumpFabScrollSample,
+    avgItemHeightPx: Float,
+    wasShowingOnScrollDown: Boolean,
+    isScrolledPastThreshold: Boolean,
+    hysteresisPx: Float = 16f
+): Boolean {
+    if (!isScrolledPastThreshold) return false
+    val safeItemHeight = avgItemHeightPx.coerceAtLeast(1f)
+    val deltaPx = ((current.firstVisibleIndex - previous.firstVisibleIndex) * safeItemHeight) +
+        (current.firstVisibleOffsetPx - previous.firstVisibleOffsetPx)
+    return when {
+        deltaPx > hysteresisPx -> false
+        deltaPx < -hysteresisPx -> true
+        else -> wasShowingOnScrollDown
+    }
+}
+
 @Composable
 private fun ChatJumpToBottomFab(
     listState: androidx.compose.foundation.lazy.LazyListState,
@@ -857,14 +887,54 @@ private fun ChatJumpToBottomFab(
             }
         }
     }
-    val visible = (isScrolledPastThreshold || arrivalCount > 0) && !isMultiSelect
+    var showOnScrollDown by remember(listState) { mutableStateOf(false) }
+    LaunchedEffect(listState, jumpThresholdPx) {
+        var previous = JumpFabScrollSample(
+            firstVisibleIndex = listState.firstVisibleItemIndex,
+            firstVisibleOffsetPx = listState.firstVisibleItemScrollOffset
+        )
+        snapshotFlow {
+            Triple(
+                listState.firstVisibleItemIndex,
+                listState.firstVisibleItemScrollOffset,
+                listState.isScrollInProgress
+            )
+        }.collect { (index, offset, inProgress) ->
+            val current = JumpFabScrollSample(index, offset)
+            val layout = listState.layoutInfo
+            val avgItemHeight = if (layout.visibleItemsInfo.isNotEmpty()) {
+                layout.visibleItemsInfo.sumOf { it.size }.toFloat() / layout.visibleItemsInfo.size
+            } else {
+                120f
+            }
+            if (!isScrolledPastThreshold) {
+                showOnScrollDown = false
+            } else if (inProgress) {
+                showOnScrollDown = computeJumpFabScrollDownState(
+                    previous = previous,
+                    current = current,
+                    avgItemHeightPx = avgItemHeight,
+                    wasShowingOnScrollDown = showOnScrollDown,
+                    isScrolledPastThreshold = true
+                )
+            }
+            previous = current
+        }
+    }
+    val visible = !isMultiSelect && (arrivalCount > 0 || (isScrolledPastThreshold && showOnScrollDown))
     BackUnreadButton(
         visible = visible,
         arrivalCount = arrivalCount,
         unreadCount = unreadCount,
         isZh = isZh,
-        onJumpToFirstArrival = onJumpToFirstArrival,
-        onJumpToBottom = onJumpToBottom,
+        onJumpToFirstArrival = {
+            showOnScrollDown = false
+            onJumpToFirstArrival()
+        },
+        onJumpToBottom = {
+            showOnScrollDown = false
+            onJumpToBottom()
+        },
         modifier = modifier
     )
 }
@@ -2886,27 +2956,6 @@ fun ChatScreen(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalAlignment = Alignment.CenterHorizontally
                             ) {
-                                ChatJumpToBottomFab(
-                                    listState = listState,
-                                    jumpThresholdPx = jumpThresholdPx,
-                                    arrivalCount = unviewedArrivalIds.size,
-                                    unreadCount = 0,
-                                    isMultiSelect = isMultiSelect,
-                                    isZh = isZh,
-                                    onJumpToFirstArrival = {
-                                        val firstArrivalId = unviewedArrivalIds.firstOrNull()
-                                        unviewedArrivalIds.clear()
-                                        if (firstArrivalId != null) {
-                                            scope.launch { jumpToEntry(firstArrivalId, pulseHighlight = true) }
-                                        }
-                                    },
-                                    onJumpToBottom = {
-                                        scrollMode = ChatScrollMode.PINNED_BOTTOM
-                                        unviewedArrivalIds.clear()
-                                        scope.launch { listState.animateScrollToItem(0) }
-                                    },
-                                    modifier = Modifier.padding(bottom = 4.dp)
-                                )
                                 if (!isMultiSelect) {
                                     ComposerFloatingOverlayHost(
                                         state = composerFloatingOverlayState,
@@ -3796,6 +3845,33 @@ fun ChatScreen(
                                         }
                                     }
                                 }
+
+                                // Floating jump-to-bottom FAB kept outside bottom_dock so showing/hiding
+                                // never changes LazyColumn contentPadding or triggers scroll jank.
+                                ChatJumpToBottomFab(
+                                    listState = listState,
+                                    jumpThresholdPx = jumpThresholdPx,
+                                    arrivalCount = unviewedArrivalIds.size,
+                                    unreadCount = 0,
+                                    isMultiSelect = isMultiSelect,
+                                    isZh = isZh,
+                                    onJumpToFirstArrival = {
+                                        val firstArrivalId = unviewedArrivalIds.firstOrNull()
+                                        unviewedArrivalIds.clear()
+                                        if (firstArrivalId != null) {
+                                            scope.launch { jumpToEntry(firstArrivalId, pulseHighlight = true) }
+                                        }
+                                    },
+                                    onJumpToBottom = {
+                                        scrollMode = ChatScrollMode.PINNED_BOTTOM
+                                        unviewedArrivalIds.clear()
+                                        scope.launch { listState.animateScrollToItem(0) }
+                                    },
+                                    modifier = Modifier
+                                        .align(Alignment.BottomCenter)
+                                        .padding(bottom = measuredDockHeightDp + 6.dp)
+                                        .zIndex(2f)
+                                )
                             }
                         }.map { it.measure(constraints) }
 

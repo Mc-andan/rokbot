@@ -1246,7 +1246,7 @@ class ChatRepository(
                         a.copy(
                             avatarUrl = updated.avatarUrl,
                             avatarDataUrl = updated.avatarDataUrl,
-                            avatarVersion = updated.avatarVersion ?: System.currentTimeMillis()
+                            avatarVersion = updated.avatarVersion ?: System.currentTimeMillis().toString()
                         )
                     } else {
                         a.copy(avatarUrl = null, avatarDataUrl = null, avatarVersion = null)

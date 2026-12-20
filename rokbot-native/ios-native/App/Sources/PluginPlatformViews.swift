@@ -828,6 +828,11 @@ struct PluginSandboxedPanelSheet: View {
                     ToolbarItem(placement: .cancellationAction) {
                         Button(L10n.t("关闭", "Close")) { dismiss() }
                     }
+                    ToolbarItem(placement: .primaryAction) {
+                        Link(destination: url) {
+                            Image(systemName: "safari")
+                        }
+                    }
                 }
         }
     }
@@ -838,7 +843,12 @@ private struct PluginSandboxedWebView: UIViewRepresentable {
 
     func makeUIView(context: Context) -> WKWebView {
         let cfg = WKWebViewConfiguration()
-        cfg.websiteDataStore = .nonPersistent()
+        if url.path.contains("/plugins/agy-remote") {
+            cfg.websiteDataStore = .default()
+            cfg.allowsInlineMediaPlayback = true
+        } else {
+            cfg.websiteDataStore = .nonPersistent()
+        }
         let webView = WKWebView(frame: .zero, configuration: cfg)
         webView.load(URLRequest(url: url))
         return webView

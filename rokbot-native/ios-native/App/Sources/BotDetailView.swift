@@ -174,7 +174,8 @@ struct BotDetailView: View {
     private func hasCustomAvatar(_ agent: AgentSummary) -> Bool {
         let hasUrl = agent.avatarUrl?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
         let hasData = agent.avatarDataUrl?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
-        return hasUrl || hasData
+        let hasVer = agent.avatarVersion.map { let v = $0.trimmingCharacters(in: .whitespacesAndNewlines); return !v.isEmpty && v != "0" && v.lowercased() != "null" } ?? false
+        return hasUrl || hasData || hasVer
     }
 
     private var titleRevealAlpha: Double {
@@ -1401,6 +1402,7 @@ private struct BotAvatarEditorSheet: View {
 
         let hasPhoto = (agent.avatarUrl?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
             || (agent.avatarDataUrl?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+            || (agent.avatarVersion.map { let v = $0.trimmingCharacters(in: .whitespacesAndNewlines); return !v.isEmpty && v != "0" && v.lowercased() != "null" } ?? false)
         self.hasSavedCustomPhoto = hasPhoto
 
         let resolvedStyle = session.resolvedAvatarStyle(for: agent)

@@ -45,6 +45,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -956,7 +957,7 @@ internal fun HomeSearchOverlay(
                     Box(
                         modifier = Modifier
                             .weight(1f)
-                            .defaultMinSize(minHeight = 36.dp)
+                            .fillMaxHeight()
                             .clickable(
                                 interactionSource = searchBoxInteraction,
                                 indication = null
@@ -966,14 +967,6 @@ internal fun HomeSearchOverlay(
                             },
                         contentAlignment = Alignment.CenterStart
                     ) {
-                        if (query.isEmpty()) {
-                            Text(
-                                text = tr("搜索", "Search"),
-                                color = colors.textMuted,
-                                fontSize = 16.sp,
-                                maxLines = 1
-                            )
-                        }
                         BasicTextField(
                             value = query,
                             onValueChange = onQueryChange,
@@ -981,7 +974,9 @@ internal fun HomeSearchOverlay(
                             textStyle = TextStyle(
                                 color = colors.textPrimary,
                                 fontSize = 16.sp,
-                                fontWeight = FontWeight.Normal
+                                lineHeight = 20.sp,
+                                fontWeight = FontWeight.Normal,
+                                platformStyle = PlatformTextStyle(includeFontPadding = false)
                             ),
                             cursorBrush = SolidColor(colors.blueAccent),
                             keyboardOptions = KeyboardOptions(
@@ -995,9 +990,29 @@ internal fun HomeSearchOverlay(
                                     focusManager.clearFocus()
                                 }
                             ),
+                            decorationBox = { innerTextField ->
+                                Box(
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentAlignment = Alignment.CenterStart
+                                ) {
+                                    if (query.isEmpty()) {
+                                        Text(
+                                            text = tr("搜索", "Search"),
+                                            color = colors.textMuted,
+                                            fontSize = 16.sp,
+                                            lineHeight = 20.sp,
+                                            maxLines = 1,
+                                            style = TextStyle(
+                                                platformStyle = PlatformTextStyle(includeFontPadding = false)
+                                            )
+                                        )
+                                    }
+                                    innerTextField()
+                                }
+                            },
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .defaultMinSize(minHeight = 36.dp)
+                                .fillMaxHeight()
                                 .focusRequester(focusRequester)
                         )
                     }

@@ -655,6 +655,7 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
                     avatarColor={(agent as { avatarColor?: string }).avatarColor}
                     avatarUrl={agent.avatarUrl}
                     avatarDataUrl={agent.avatarDataUrl}
+                    avatarVersion={(agent as { avatarVersion?: string | number | null }).avatarVersion}
                     size={22}
                   />
                   <span className="truncate max-w-[130px]">{agent.name}</span>
@@ -691,6 +692,7 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
                     }
                     avatarUrl={exchangePeerAgent?.avatarUrl ?? activeExchange.peerAvatar}
                     avatarDataUrl={exchangePeerAgent?.avatarDataUrl}
+                    avatarVersion={(exchangePeerAgent as { avatarVersion?: string | number | null } | null)?.avatarVersion}
                     size={22}
                   />
                   <span className="truncate max-w-[130px]">
@@ -719,6 +721,7 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
                 avatarColor={(agent as { avatarColor?: string }).avatarColor}
                 avatarUrl={agent.avatarUrl}
                 avatarDataUrl={agent.avatarDataUrl}
+                avatarVersion={(agent as { avatarVersion?: string | number | null }).avatarVersion}
                 isGroup={agent.isGroup}
                 memberAgents={members}
                 showRunningDot={isRunning}
@@ -1191,6 +1194,7 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
         avatarColor={(agent as { avatarColor?: string }).avatarColor}
         avatarUrl={agent.avatarUrl}
         avatarDataUrl={agent.avatarDataUrl}
+        avatarVersion={(agent as { avatarVersion?: string | number | null }).avatarVersion}
         isRunning={Boolean(agent.isRunning)}
         isComposingMessage={Boolean(agent.isComposingMessage)}
         needsUser={Boolean(agent.pendingAction || agent.awaitingUserResponse)}
@@ -1281,6 +1285,7 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
                   avatarColor={(target as { avatarColor?: string }).avatarColor}
                   avatarUrl={target.avatarUrl}
                   avatarDataUrl={target.avatarDataUrl}
+                  avatarVersion={(target as { avatarVersion?: string | number | null }).avatarVersion}
                   isGroup={target.isGroup}
                   size={28}
                 />

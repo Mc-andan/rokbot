@@ -13,6 +13,15 @@ import {
   PROMPT_STUDIO_TEMPLATES,
 } from './catalog.js';
 import {
+  AGY_REMOTE_MOUNT_PREFIX,
+  AGY_REMOTE_PLUGIN_ID,
+  discoverAgyLanPorts,
+  fetchAgyHealth,
+  invalidateAgyUpstreamCache,
+  testAgyPush,
+  toggleAgyCaffeinate,
+} from './agy-remote.js';
+import {
   PLUGIN_CATEGORIES,
   PLUGIN_SLOTS,
   sanitizePanelHtml,
@@ -149,6 +158,23 @@ export class PluginEngine {
   ) {
     this.bus = opts.bus;
     this.fetchImpl = opts.fetchImpl ?? fetch;
+    this.ensureDefaultSeededPlugins();
+  }
+
+  private ensureDefaultSeededPlugins(): void {
+    try {
+      const seeded = this.db.getJsonScope<boolean>('agy_remote_seeded', false);
+      if (seeded) return;
+      if (!this.getInstalled(AGY_REMOTE_PLUGIN_ID)) {
+        const manifest = BUILTIN_PLUGIN_MAP.get(AGY_REMOTE_PLUGIN_ID);
+        if (manifest) {
+          this.upsertManifestPlugin(manifest, { source: 'marketplace', enabled: true });
+        }
+      }
+      this.db.setJsonScope('agy_remote_seeded', true);
+    } catch {
+      // ignore on read-only or uninitialized DB
+    }
   }
 
   attachBus(bus: EventBus): void {
@@ -490,6 +516,9 @@ export class PluginEngine {
       .prepare('UPDATE plugins SET config_json = ?, updated_at_ms = ? WHERE id = ?')
       .run(JSON.stringify(nextConfig), now, pluginId);
     const updated = this.getInstalled(pluginId)!;
+    if (pluginId === AGY_REMOTE_PLUGIN_ID) {
+      invalidateAgyUpstreamCache();
+    }
     this.emitPluginEvent({ type: 'configured', ok: true, pluginId, config: updated.config });
     return updated;
   }
@@ -604,6 +633,11 @@ export class PluginEngine {
 
   private hydrateSlotDefs(plugin: InstalledPluginRecord, agentId: string): PluginSlotDef[] {
     const slots = plugin.manifest?.ui?.slots ?? [];
+    if (plugin.id === AGY_REMOTE_PLUGIN_ID) {
+      const showHome = plugin.config.showHomeShortcut !== false;
+      return showHome ? slots : slots.filter((s) => s.slot !== 'home.banner');
+    }
+
     if (plugin.id === 'ui-aurora-theme') {
       const aurora = this.resolveAuroraState(plugin.config);
       if (!aurora.showBannerBadge) return [];
@@ -876,6 +910,33 @@ export class PluginEngine {
       };
     }
 
+    if (toolName === 'plugin_agy_remote_status') {
+      const [health, portsRes] = await Promise.all([
+        fetchAgyHealth(match.plugin.config),
+        discoverAgyLanPorts(match.plugin.config),
+      ]);
+      return {
+        output: {
+          ...health,
+          mountUrl: `${AGY_REMOTE_MOUNT_PREFIX}/`,
+          ports: portsRes.ports.map((p) => ({
+            ...p,
+            proxiedUrl: `${AGY_REMOTE_MOUNT_PREFIX}${p.url}`,
+          })),
+        },
+        isError: !health.online,
+      };
+    }
+
+    if (toolName === 'plugin_agy_remote_caffeinate') {
+      const desired = typeof args.enabled === 'boolean' ? args.enabled : undefined;
+      const res = await toggleAgyCaffeinate(match.plugin.config, desired);
+      return {
+        output: res,
+        isError: !res.ok,
+      };
+    }
+
     return {
       output: {
         ok: true,
@@ -1024,6 +1085,83 @@ export class PluginEngine {
     const agentId = input.agentId?.trim() || 'main';
     const payload = input.payload ?? {};
     const actionId = input.actionId?.trim() || '';
+
+    if (pluginId === AGY_REMOTE_PLUGIN_ID) {
+      if (actionId === 'open-remote' || !actionId) {
+        const ticketRes = this.issueUiTicket(pluginId, 'action');
+        return {
+          ok: true,
+          toast: {
+            zh: '正在通过 RokBot 通道打开反重力远程…',
+            en: 'Opening Antigravity Remote via RokBot tunnel…',
+          },
+          openPanelUrl: ticketRes.url,
+          data: { url: ticketRes.url, ticket: ticketRes.ticket },
+        };
+      }
+      if (actionId === 'toggle-caffeinate') {
+        const desired = typeof payload.enabled === 'boolean' ? payload.enabled : undefined;
+        const caff = await toggleAgyCaffeinate(plugin.config, desired);
+        return {
+          ok: caff.ok,
+          toast: caff.ok
+            ? {
+                zh: caff.enabled ? 'Mac 防休眠已开启' : 'Mac 防休眠已关闭',
+                en: caff.enabled ? 'Mac caffeinate enabled' : 'Mac caffeinate disabled',
+              }
+            : {
+                zh: `操作失败：${caff.error ?? '未连接'}`,
+                en: `Failed: ${caff.error ?? 'offline'}`,
+              },
+          data: caff,
+        };
+      }
+      if (actionId === 'test-push') {
+        const pushRes = await testAgyPush(plugin.config);
+        return {
+          ok: pushRes.ok,
+          toast: pushRes.ok
+            ? { zh: '已发送 agy-remote 测试通知', en: 'Sent agy-remote test notification' }
+            : { zh: `发送失败：${pushRes.error ?? '未连接'}`, en: `Failed: ${pushRes.error ?? 'offline'}` },
+          data: pushRes,
+        };
+      }
+      const [health, portsRes] = await Promise.all([
+        fetchAgyHealth(plugin.config),
+        discoverAgyLanPorts(plugin.config),
+      ]);
+      const portLines = portsRes.ports.slice(0, 12).map((p) => {
+        const label = p.label || p.command || `:${p.port}`;
+        return `- **${label}** (\`:${p.port}\`) — \`${AGY_REMOTE_MOUNT_PREFIX}${p.url}\``;
+      });
+      return {
+        ok: health.online,
+        toast: health.online
+          ? {
+              zh: health.hubOnline ? '反重力远程在线' : '反代在线，等待桌面端启动',
+              en: health.hubOnline ? 'Antigravity Remote online' : 'Proxy online, waiting for Desktop Hub',
+            }
+          : {
+              zh: '未检测到 agy-remote 反代 (55999)',
+              en: 'agy-remote proxy (55999) unreachable',
+            },
+        widget: {
+          type: 'markdown',
+          title: { zh: '反重力远程状态与本地端口', en: 'Antigravity Remote Status & Ports' },
+          content: [
+            `- **反代状态**: ${health.online ? '在线' : '离线'}${health.upstreamUrl ? ` (\`${health.upstreamUrl}\`)` : ''}`,
+            `- **桌面端 Hub**: ${health.hubOnline ? `在线 (PID ${health.hubPid ?? '-'})` : '未运行'}`,
+            `- **运行中任务**: ${health.runningCount}`,
+            `- **Mac 防休眠**: ${health.caffeinate.enabled ? '已开启' : '未开启'}`,
+            ...(health.error ? [`- **错误**: ${health.error}`] : []),
+            '',
+            '### 可通过 RokBot 转发的本地端口',
+            ...(portLines.length > 0 ? portLines : ['- 暂无发现的本地开发服务端口']),
+          ].join('\n'),
+        },
+        data: { health, ports: portsRes.ports },
+      };
+    }
 
     if (pluginId === 'ui-aurora-theme') {
       const presetKeys = Object.keys(AURORA_PRESETS);
@@ -1319,9 +1457,13 @@ export class PluginEngine {
     const ticket = newToken();
     const expiresAt = now + UI_TICKET_TTL_MS;
     this.tickets.set(ticket, { pluginId: cleanId, userId, expiresAtMs: expiresAt });
+    const url =
+      cleanId === AGY_REMOTE_PLUGIN_ID
+        ? `${AGY_REMOTE_MOUNT_PREFIX}/?ticket=${ticket}`
+        : `/plugin-ui/${encodeURIComponent(cleanId)}/?ticket=${ticket}`;
     return {
       ticket,
-      url: `/plugin-ui/${encodeURIComponent(cleanId)}/?ticket=${ticket}`,
+      url,
       expiresAt,
     };
   }

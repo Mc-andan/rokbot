@@ -25,6 +25,26 @@ import kotlinx.serialization.json.longOrNull
  * Decodes booleans tolerantly so legacy/original Host fields such as
  * `"userTimeZoneOverride": ""` or `"1"` never fail [HostSettings] deserialization.
  */
+object FlexibleStringSerializer : KSerializer<String?> {
+    override val descriptor: SerialDescriptor =
+        PrimitiveSerialDescriptor("FlexibleString", PrimitiveKind.STRING)
+
+    override fun deserialize(decoder: Decoder): String? {
+        val jsonDecoder = decoder as? JsonDecoder ?: return decoder.decodeString()
+            .trim()
+            .takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
+        val element = jsonDecoder.decodeJsonElement()
+        if (element is JsonNull) return null
+        val primitive = element as? JsonPrimitive ?: return null
+        val raw = primitive.content.trim()
+        return raw.takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
+    }
+
+    override fun serialize(encoder: Encoder, value: String?) {
+        if (value == null) encoder.encodeNull() else encoder.encodeString(value)
+    }
+}
+
 object LenientBooleanSerializer : KSerializer<Boolean> {
     override val descriptor: SerialDescriptor =
         PrimitiveSerialDescriptor("LenientBoolean", PrimitiveKind.BOOLEAN)
@@ -118,7 +138,8 @@ data class AgentSummary(
     val role: String = "assistant",
     val avatarUrl: String? = null,
     val avatarDataUrl: String? = null,
-    val avatarVersion: Long? = null,
+    @Serializable(with = FlexibleStringSerializer::class)
+    val avatarVersion: String? = null,
     val avatarShape: String = "circle",
     val avatarColor: String = "",
     val avatarStyle: String? = null,
@@ -139,7 +160,7 @@ data class AgentSummary(
     val unreadCount: Int = 0,
     val lastViewedAt: Long = 0L,
     val lastActivityAt: Long = 0L,
-    val awaitingUserResponse: JsonObject? = null,
+    val awaitingUserResponse: JsonElement? = null,
     val notificationsEnabled: Boolean = true,
     val notifyOnUpdatesEnabled: Boolean = true,
     val isHiddenFromSidebar: Boolean = false,

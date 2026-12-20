@@ -139,7 +139,7 @@ public struct AgentSummary: Sendable, Hashable, Identifiable, Codable {
     public var description: String
     public var avatarUrl: String?
     public var avatarDataUrl: String?
-    public var avatarVersion: Double?
+    public var avatarVersion: String?
     public var avatarColor: String?
     public var avatarShape: String?
     public var avatarStyle: BotAvatarStyle
@@ -223,7 +223,13 @@ public struct AgentSummary: Sendable, Hashable, Identifiable, Codable {
         description = json["description"]?.string ?? ""
         avatarUrl = json["avatarUrl"]?.text
         avatarDataUrl = json["avatarDataUrl"]?.text
-        avatarVersion = json["avatarVersion"]?.double
+        if let rawVer = json["avatarVersion"]?.string?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !rawVer.isEmpty,
+           rawVer.lowercased() != "null" {
+            avatarVersion = rawVer
+        } else {
+            avatarVersion = nil
+        }
         avatarColor = json["avatarColor"]?.string
         avatarShape = json["avatarShape"]?.string
         let rawStyle = json["avatarStyle"]?.string

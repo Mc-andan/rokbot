@@ -190,6 +190,7 @@ interface TranscriptListProps {
   avatarColor?: string;
   avatarUrl?: string | null;
   avatarDataUrl?: string | null;
+  avatarVersion?: string | number | null;
   isRunning?: boolean;
   isComposingMessage?: boolean;
   needsUser?: boolean;
@@ -208,6 +209,7 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
   avatarColor,
   avatarUrl,
   avatarDataUrl,
+  avatarVersion,
   isRunning = false,
   isComposingMessage = false,
   needsUser = false,
@@ -1256,6 +1258,7 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
                   avatarColor={avatarColor}
                   avatarUrl={avatarUrl}
                   avatarDataUrl={avatarDataUrl}
+                  avatarVersion={avatarVersion}
                   entries={entries}
                   isRunning={effectiveIsRunning}
                   isComposingMessage={isComposingMessage}

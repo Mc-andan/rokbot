@@ -213,7 +213,7 @@ public final class BotDetailViewModel {
             } else if var current = agent ?? session.home.agent(for: agentId) {
                 current.avatarUrl = nil
                 current.avatarDataUrl = nil
-                current.avatarVersion = (current.avatarVersion ?? 0) + 1
+                current.avatarVersion = String((Int(current.avatarVersion ?? "") ?? 0) + 1)
                 agent = current
                 session.home.upsertAgent(current)
             }

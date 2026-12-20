@@ -48,12 +48,12 @@ dmg:
   title: RokBot
 
 win:
-  icon: assets/logo/rokbot-icon-512.png
+  icon: assets/logo/rokbot-icon-win.ico
   target:
     - target: nsis
       arch:
         - x64
-    - target: portable
+    - target: zip
       arch:
         - x64
 

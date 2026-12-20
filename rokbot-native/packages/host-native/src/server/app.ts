@@ -43,6 +43,13 @@ import { AttachmentService, serveRangeFile } from './attachments.js';
 import { renderCanvasShellHtml, renderSandboxedCanvasFrame } from './canvas-compiler.js';
 import { handleExtRoutes } from './ext-routes.js';
 import { clearExternalServiceConfigCache } from './external-services.js';
+import { getPluginEngine } from '../plugins/engine.js';
+import {
+  AGY_REMOTE_MOUNT_PREFIX,
+  AgyRemoteEventBridge,
+  handleAgyRemoteHttp,
+  handleAgyRemoteUpgrade,
+} from '../plugins/agy-remote.js';
 import { handlePublicFederationIncoming } from './federation.js';
 import { LinkPreviewService, type DnsLookupFn } from './link-preview.js';
 import { LocalExecBridge } from './local-exec.js';
@@ -157,6 +164,7 @@ export class HostServer {
   readonly oauth: OAuthPkceManager;
   readonly linkPreview: LinkPreviewService;
   readonly updates: HostUpdatesService;
+  private readonly agyBridge: AgyRemoteEventBridge;
   readonly rpc: RpcRouter;
   readonly httpServer: http.Server;
 
@@ -255,6 +263,7 @@ export class HostServer {
       lookupFn: opts.linkPreviewLookupFn,
       allowPrivateUpstream: opts.allowPrivateUpdateUpstream,
     });
+    this.agyBridge = new AgyRemoteEventBridge(this.db, this.bus, getPluginEngine(this.db, { bus: this.bus }));
     this.rpc = new RpcRouter({
       db: this.db,
       auth: this.auth,
@@ -284,6 +293,21 @@ export class HostServer {
       }
       if (normPath.startsWith('/vnc/')) {
         this.vnc.handleUpgrade(req, socket, head, url);
+        return;
+      }
+      if (normPath.startsWith(`${AGY_REMOTE_MOUNT_PREFIX}/`)) {
+        void handleAgyRemoteUpgrade(req, socket, head, url, {
+          db: this.db,
+          engine: getPluginEngine(this.db, { bus: this.bus }),
+          bus: this.bus,
+          authenticate: (r) => {
+            try {
+              return this.auth.authenticateDeviceRequest(r);
+            } catch {
+              return null;
+            }
+          },
+        });
         return;
       }
       socket.write('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n');
@@ -351,6 +375,7 @@ export class HostServer {
       this.scheduler.start();
       this.kernel.proactive.start();
       this.updates.start();
+      this.agyBridge.start();
     }
     if (!this.maintenanceTimer) {
       this.maintenanceTimer = setInterval(() => {
@@ -372,6 +397,7 @@ export class HostServer {
     this.scheduler.stop();
     this.kernel.proactive.stop();
     this.updates.stop();
+    this.agyBridge.stop();
     await this.kernel.stopAll();
     this.bus.closeAll();
     this.voice.closeAll();
@@ -1109,6 +1135,22 @@ export class HostServer {
       if (pathname.replace(/^\/+/, '/').startsWith('/vnc/')) {
         await this.vnc.handleHttp(req, res, url);
         return;
+      }
+
+      /* ---------------------- 6a. Built-in Antigravity Remote Proxy ---------------------- */
+      if (pathname === AGY_REMOTE_MOUNT_PREFIX || pathname.startsWith(`${AGY_REMOTE_MOUNT_PREFIX}/`)) {
+        let optionalAuth = null;
+        try {
+          optionalAuth = this.auth.authenticateDeviceRequest(req);
+        } catch {
+          optionalAuth = null;
+        }
+        const handledAgy = await handleAgyRemoteHttp(req, res, url, optionalAuth, {
+          db: this.db,
+          engine: getPluginEngine(this.db, { bus: this.bus }),
+          bus: this.bus,
+        });
+        if (handledAgy) return;
       }
 
       /* ---------------------- 6b. Public/Cookie Agent Avatars ---------------------- */

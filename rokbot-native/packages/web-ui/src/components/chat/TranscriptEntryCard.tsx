@@ -1077,6 +1077,7 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
                     avatarColor={(p.agent as { avatarColor?: string } | undefined)?.avatarColor}
                     avatarUrl={p.agent?.avatarUrl}
                     avatarDataUrl={p.agent?.avatarDataUrl}
+                    avatarVersion={(p.agent as { avatarVersion?: string | number | null } | undefined)?.avatarVersion}
                     size={18}
                   />
                 </span>
@@ -1108,6 +1109,7 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
                     avatarColor={(p.agent as { avatarColor?: string } | undefined)?.avatarColor}
                     avatarUrl={p.agent?.avatarUrl}
                     avatarDataUrl={p.agent?.avatarDataUrl}
+                    avatarVersion={(p.agent as { avatarVersion?: string | number | null } | undefined)?.avatarVersion}
                     size={18}
                   />
                   <span className="truncate font-medium text-[var(--rok-text-primary)]">{p.name}</span>
@@ -2362,6 +2364,7 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
               avatarColor={(interBotPeerAgent as { avatarColor?: string } | undefined)?.avatarColor}
               avatarUrl={interBotPeerAgent?.avatarUrl}
               avatarDataUrl={interBotPeerAgent?.avatarDataUrl}
+              avatarVersion={(interBotPeerAgent as { avatarVersion?: string | number | null } | undefined)?.avatarVersion}
               size={18}
             />
             <span>
@@ -2497,6 +2500,7 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
                   avatarColor={(matchedAuthor as { avatarColor?: string } | undefined)?.avatarColor}
                   avatarUrl={matchedAuthor?.avatarUrl}
                   avatarDataUrl={matchedAuthor?.avatarDataUrl}
+                  avatarVersion={(matchedAuthor as { avatarVersion?: string | number | null } | undefined)?.avatarVersion}
                   size={20}
                 />
               </div>

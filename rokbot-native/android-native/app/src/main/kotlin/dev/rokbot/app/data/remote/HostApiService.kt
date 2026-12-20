@@ -85,6 +85,11 @@ class HostApiService(
         cachedResolvedAtMs = 0L
     }
 
+    fun currentGatewayUrl(): String? =
+        gatewayUrlProvider?.invoke()?.trimEnd('/')?.takeIf { it.isNotBlank() }
+            ?: cachedResolvedGateway
+            ?: Storage.getGatewayUrl(context)?.trimEnd('/')?.takeIf { it.isNotBlank() }
+
     // ---- Health & Connection ----
 
     suspend fun getHealthWithRoute(gatewayUrl: String? = null): Pair<HealthResponse, String?> = withContext(Dispatchers.IO) {
@@ -707,6 +712,17 @@ class HostApiService(
             buildJsonObject { put("path", path) }
         )
         return resp.dataUrl
+    }
+
+    suspend fun readConnectAttachment(fileUrl: String): String {
+        val raw = requestRaw(
+            method = "POST",
+            path = "/connect/attachment",
+            jsonBody = buildJsonObject { put("url", fileUrl) }.toString(),
+            timeoutSeconds = 45L
+        )
+        val obj = json.parseToJsonElement(raw).jsonObject
+        return obj["dataUrl"]?.jsonPrimitive?.contentOrNull.orEmpty()
     }
 
     suspend fun readAttachmentText(agentId: String, path: String, maxBytes: Int = 65536): ReadAttachmentTextResponse {

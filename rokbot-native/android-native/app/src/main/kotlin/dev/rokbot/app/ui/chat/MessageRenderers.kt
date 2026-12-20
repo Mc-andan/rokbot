@@ -457,6 +457,10 @@ fun MessageBubbleView(
                     false
                 } else if (linkLift.omitEmptyBubble && !hasQuote && !hasEditedBadge) {
                     false
+                } else if (displayContent.isBlank() && !hasQuote && !hasEditedBadge && !item.isStreaming &&
+                    (imageAttachments.isNotEmpty() || nonImageAttachments.isNotEmpty())
+                ) {
+                    false
                 } else {
                     (!suppressVoiceMemoText && displayContent.isNotBlank()) || hasQuote || hasEditedBadge || item.attachments.isEmpty() || item.isStreaming
                 }
@@ -503,6 +507,7 @@ fun MessageBubbleView(
                                     ref = textOnlyRef,
                                     agentId = agentId,
                                     repository = repository,
+                                    entryId = item.entryId,
                                     transcript = item.content,
                                     initialDurationMs = textOnlyRef.durationMs,
                                     onOpenTranscript = onOpenVoiceMemoTranscript?.let { cb ->
@@ -529,6 +534,7 @@ fun MessageBubbleView(
                                     repository = repository,
                                     onOpenImage = onOpenImage,
                                     onOpenImageGallery = onOpenImageGallery,
+                                    entryId = item.entryId,
                                     isVoiceMemo = item.voiceMemo,
                                     transcriptOverride = item.content.takeIf { it.isNotBlank() },
                                     onOpenVoiceMemoTranscript = onOpenVoiceMemoTranscript
@@ -1427,6 +1433,7 @@ fun UserAttachmentTileView(
                 repository = repository,
                 onOpenImage = onOpenImage,
                 onOpenImageGallery = onOpenImageGallery,
+                entryId = item.entryId,
                 isVoiceMemo = item.voiceMemo,
                 transcriptOverride = item.transcript,
                 onOpenVoiceMemoTranscript = onOpenVoiceMemoTranscript
@@ -1452,6 +1459,7 @@ private fun AttachmentListSection(
     repository: ChatRepository,
     onOpenImage: (String) -> Unit,
     onOpenImageGallery: ((List<MediaLightboxItem>, Int) -> Unit)? = null,
+    entryId: String? = null,
     isVoiceMemo: Boolean = false,
     transcriptOverride: String? = null,
     onOpenVoiceMemoTranscript: ((AttachmentRef, String?) -> Unit)? = null
@@ -1472,7 +1480,10 @@ private fun AttachmentListSection(
                 name = refItem.resolvedName,
                 mimeType = refItem.resolvedMime ?: "image/png",
                 headers = entry?.second ?: emptyMap(),
-                lazyResolver = { resolveAttachmentImageSource(refItem, agentId, repository) }
+                lazyResolver = {
+                    resolveAttachmentImageSource(refItem, agentId, repository, context = context)
+                        ?: resolveAttachmentImageSource(refItem, agentId, repository, forceRpcFallback = true, context = context)
+                }
             )
         }
         if (onOpenImageGallery != null) {
@@ -1493,22 +1504,29 @@ private fun AttachmentListSection(
             when (imageRefs.size) {
                 1 -> {
                     val img = imageRefs.first()
-                    val ratio = if (img.width != null && img.height != null && img.width > 0 && img.height > 0) {
-                        (img.width.toFloat() / img.height.toFloat()).coerceIn(1f / 3f, 3f)
+                    val explicitRatio = if (img.width != null && img.height != null && img.width > 0 && img.height > 0) {
+                        img.width.toFloat() / img.height.toFloat()
                     } else null
-                    val singleMod = if (ratio != null) {
+                    var naturalRatio by remember(img.resolvedPath, img.dataUrl) { mutableStateOf<Float?>(null) }
+                    val effectiveRatio = (explicitRatio ?: naturalRatio)?.coerceIn(0.45f, 2.2f)
+                    val singleMod = if (effectiveRatio != null) {
                         Modifier
-                            .widthIn(max = 260.dp)
-                            .heightIn(max = 300.dp)
-                            .aspectRatio(ratio)
+                            .widthIn(min = 160.dp, max = 264.dp)
+                            .heightIn(min = 120.dp, max = 300.dp)
+                            .aspectRatio(effectiveRatio)
                     } else {
-                        Modifier.size(width = 200.dp, height = 140.dp)
+                        Modifier.size(width = 240.dp, height = 240.dp)
                     }
                     AttachmentImageCard(
                         ref = img,
                         agentId = agentId,
                         repository = repository,
                         onResolved = { src, headers -> resolvedMap[0] = src to headers },
+                        onIntrinsicAspectRatio = { r ->
+                            if (explicitRatio == null && r.isFinite() && r > 0f) {
+                                naturalRatio = r
+                            }
+                        },
                         onOpenImage = { resolvedSrc ->
                             openGalleryAt(imageRefs, resolvedMap, 0, resolvedSrc)
                         },
@@ -1545,6 +1563,7 @@ private fun AttachmentListSection(
                         ref = ref,
                         agentId = agentId,
                         repository = repository,
+                        entryId = entryId,
                         transcript = resolvedTranscript,
                         initialDurationMs = ref.resolvedDurationMs,
                         peaks = ref.peaks,
@@ -1967,40 +1986,174 @@ fun FileAttachmentCardView(
 }
 
 private val resolvedImageSourceCache = object : LruCache<String, Pair<String, Map<String, String>>>(64) {}
+private val imageStreamUnsupportedHosts: MutableSet<String> =
+    java.util.Collections.synchronizedSet(mutableSetOf<String>())
+
+internal fun stripFileSchemePath(raw: String): String {
+    val trimmed = raw.trim()
+    if (!trimmed.startsWith("file:", ignoreCase = true)) return trimmed
+    val withoutScheme = when {
+        trimmed.startsWith("file://localhost/", ignoreCase = true) -> trimmed.substring("file://localhost".length)
+        trimmed.startsWith("file://", ignoreCase = true) -> trimmed.substring("file://".length)
+        else -> trimmed.substring("file:".length)
+    }
+    return runCatching {
+        java.net.URLDecoder.decode(withoutScheme.replace("+", "%2B"), "UTF-8")
+    }.getOrDefault(withoutScheme)
+}
+
+internal fun isExistingLocalFileUri(raw: String): Boolean {
+    val trimmed = raw.trim()
+    if (!trimmed.startsWith("file:", ignoreCase = true)) return false
+    val decodedPath = stripFileSchemePath(trimmed)
+    if (decodedPath.isBlank()) return false
+    return runCatching {
+        val f = File(decodedPath)
+        f.exists() && f.isFile && f.canRead()
+    }.getOrDefault(false)
+}
+
+private suspend fun persistDataUrlOrBytesToCache(
+    context: Context?,
+    cacheKey: String,
+    dataUrl: String? = null,
+    rawBytes: ByteArray? = null,
+    mimeHint: String? = null
+): Pair<String, Map<String, String>>? = withContext(Dispatchers.IO) {
+    val bytes: ByteArray
+    val mime: String
+    when {
+        rawBytes != null && rawBytes.isNotEmpty() -> {
+            bytes = rawBytes
+            mime = mimeHint?.takeIf { it.isNotBlank() } ?: "image/png"
+        }
+        !dataUrl.isNullOrBlank() && dataUrl.contains("base64,") -> {
+            mime = dataUrl.substringAfter("data:").substringBefore(";").ifBlank { mimeHint ?: "image/png" }
+            val b64 = dataUrl.substringAfter("base64,").replace(Regex("\\s+"), "")
+            bytes = runCatching { Base64.decode(b64, Base64.DEFAULT) }.getOrNull()?.takeIf { it.isNotEmpty() }
+                ?: return@withContext dataUrl to emptyMap()
+        }
+        !dataUrl.isNullOrBlank() -> return@withContext dataUrl to emptyMap()
+        else -> return@withContext null
+    }
+    if (context != null) {
+        val ext = when {
+            mime.contains("jpeg", true) || mime.contains("jpg", true) -> "jpg"
+            mime.contains("webp", true) -> "webp"
+            mime.contains("gif", true) -> "gif"
+            mime.contains("avif", true) -> "avif"
+            mime.contains("bmp", true) -> "bmp"
+            else -> "png"
+        }
+        val written = runCatching {
+            val dir = File(context.cacheDir, "att_img_cache").apply { mkdirs() }
+            val file = File(dir, "${cacheKey.hashCode().toUInt().toString(16)}.$ext")
+            FileOutputStream(file).use { it.write(bytes) }
+            Uri.fromFile(file).toString()
+        }.getOrNull()
+        if (!written.isNullOrBlank()) {
+            return@withContext written to emptyMap()
+        }
+    }
+    if (!dataUrl.isNullOrBlank()) {
+        dataUrl to emptyMap()
+    } else {
+        "data:$mime;base64,${Base64.encodeToString(bytes, Base64.NO_WRAP)}" to emptyMap()
+    }
+}
 
 internal suspend fun resolveAttachmentImageSource(
     ref: AttachmentRef,
     agentId: String,
-    repository: ChatRepository
+    repository: ChatRepository,
+    forceRpcFallback: Boolean = false,
+    context: Context? = null
 ): Pair<String, Map<String, String>>? {
     ref.dataUrl?.takeIf { it.isNotBlank() }?.let { return it to emptyMap() }
     val p = ref.resolvedPath?.takeIf { it.isNotBlank() } ?: return null
     val cacheKey = "$agentId|$p"
-    resolvedImageSourceCache.get(cacheKey)?.let { return it }
+    if (!forceRpcFallback) {
+        resolvedImageSourceCache.get(cacheKey)?.let { return it }
+    }
 
-    if (p.startsWith("data:", true) || p.startsWith("content:", true) || p.startsWith("file:", true)) {
+    if (p.startsWith("data:", true) || p.startsWith("content:", true)) {
         val result: Pair<String, Map<String, String>> = p to emptyMap()
         resolvedImageSourceCache.put(cacheKey, result)
         return result
     }
-    // Prefer direct binary HTTP stream so Coil handles streaming, downsampling, and disk caching
-    // off the main thread without base64 JSON serialization overhead on every scroll-in.
-    val spec = runCatching { repository.api.attachmentStreamSpec(agentId, p) }.getOrNull()
-    if (spec != null && spec.url.isNotBlank()) {
-        val result: Pair<String, Map<String, String>> = spec.url to spec.headers
+    if (isExistingLocalFileUri(p)) {
+        val result: Pair<String, Map<String, String>> = p to emptyMap()
         resolvedImageSourceCache.put(cacheKey, result)
         return result
     }
     if (p.startsWith("http://", true) || p.startsWith("https://", true)) {
-        val result: Pair<String, Map<String, String>> = p to emptyMap()
+        val spec = runCatching { repository.api.attachmentStreamSpec(agentId, p) }.getOrNull()
+        val result: Pair<String, Map<String, String>> = if (spec != null && spec.url.isNotBlank()) {
+            spec.url to spec.headers
+        } else {
+            p to emptyMap()
+        }
         resolvedImageSourceCache.put(cacheKey, result)
         return result
     }
-    val dataUrl = runCatching { repository.api.readAttachmentImage(p) }.getOrNull()
-    if (!dataUrl.isNullOrBlank()) {
-        val result: Pair<String, Map<String, String>> = dataUrl to emptyMap()
-        resolvedImageSourceCache.put(cacheKey, result)
-        return result
+
+    val strippedPath = stripFileSchemePath(p)
+    val hostKey = repository.api.currentGatewayUrl()?.trimEnd('/').orEmpty()
+
+    // Prefer direct binary HTTP stream on Hosts that support image streaming (new host-native).
+    // When forceRpcFallback is true or the host rejected image streaming, fall back to RPC / /connect/attachment.
+    if (!forceRpcFallback && (hostKey.isEmpty() || hostKey !in imageStreamUnsupportedHosts)) {
+        val spec = runCatching { repository.api.attachmentStreamSpec(agentId, strippedPath) }.getOrNull()
+        if (spec != null && spec.url.isNotBlank()) {
+            val result: Pair<String, Map<String, String>> = spec.url to spec.headers
+            resolvedImageSourceCache.put(cacheKey, result)
+            return result
+        }
+    }
+
+    val rpcCandidates = buildList {
+        add(p)
+        if (p.startsWith("file:", true) && strippedPath.isNotBlank() && strippedPath != p) {
+            add(strippedPath)
+        } else if (!p.startsWith("file:", true) && p.startsWith("/")) {
+            add("file://$p")
+        }
+    }
+    for (candidate in rpcCandidates) {
+        val dataUrl = runCatching { repository.api.readAttachmentImage(candidate) }.getOrNull()
+        if (!dataUrl.isNullOrBlank()) {
+            val persisted = persistDataUrlOrBytesToCache(context, cacheKey, dataUrl = dataUrl, mimeHint = ref.resolvedMime)
+            if (persisted != null) {
+                resolvedImageSourceCache.put(cacheKey, persisted)
+                return persisted
+            }
+        }
+    }
+    if (p.startsWith("file:", true)) {
+        val connectDataUrl = runCatching { repository.api.readConnectAttachment(p) }.getOrNull()
+        if (!connectDataUrl.isNullOrBlank()) {
+            val persisted = persistDataUrlOrBytesToCache(context, cacheKey, dataUrl = connectDataUrl, mimeHint = ref.resolvedMime)
+            if (persisted != null) {
+                resolvedImageSourceCache.put(cacheKey, persisted)
+                return persisted
+            }
+        }
+    }
+    val byteCandidates = if (strippedPath != p && strippedPath.isNotBlank()) listOf(strippedPath, p) else listOf(p)
+    for (candidate in byteCandidates) {
+        val fetched = runCatching { repository.api.readAttachmentBytes(agentId, candidate) }.getOrNull()
+        if (fetched != null && fetched.first.isNotEmpty()) {
+            val persisted = persistDataUrlOrBytesToCache(
+                context = context,
+                cacheKey = cacheKey,
+                rawBytes = fetched.first,
+                mimeHint = fetched.second.ifBlank { ref.resolvedMime }
+            )
+            if (persisted != null) {
+                resolvedImageSourceCache.put(cacheKey, persisted)
+                return persisted
+            }
+        }
     }
     return null
 }
@@ -2011,6 +2164,7 @@ private fun AttachmentImageCard(
     agentId: String,
     repository: ChatRepository,
     onResolved: (String, Map<String, String>) -> Unit = { _, _ -> },
+    onIntrinsicAspectRatio: ((Float) -> Unit)? = null,
     onOpenImage: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -2027,16 +2181,23 @@ private fun AttachmentImageCard(
     var streamHeaders by remember(rawPathKey) { mutableStateOf(preResolved?.second ?: emptyMap()) }
     var resolveDone by remember(rawPathKey) { mutableStateOf(preResolved != null) }
     var imageDecodeError by remember(rawPathKey) { mutableStateOf(false) }
+    var triedRpcFallback by remember(rawPathKey) { mutableStateOf(false) }
     var retryNonce by remember { mutableIntStateOf(0) }
 
-    LaunchedEffect(rawPathKey, retryNonce) {
+    LaunchedEffect(rawPathKey, triedRpcFallback, retryNonce) {
         imageDecodeError = false
         if (resolvedSource == null || retryNonce > 0) {
             if (retryNonce > 0) {
                 ref.resolvedPath?.let { resolvedImageSourceCache.remove("$agentId|$it") }
             }
             resolveDone = false
-            val res = resolveAttachmentImageSource(ref, agentId, repository)
+            val res = resolveAttachmentImageSource(
+                ref = ref,
+                agentId = agentId,
+                repository = repository,
+                forceRpcFallback = triedRpcFallback,
+                context = context
+            )
             resolvedSource = res?.first
             streamHeaders = res?.second ?: emptyMap()
             resolveDone = true
@@ -2044,13 +2205,14 @@ private fun AttachmentImageCard(
         resolvedSource?.let { onResolved(it, streamHeaders) }
     }
 
-    val model = remember(resolvedSource, streamHeaders, rawPathKey) {
+    val model = remember(resolvedSource, streamHeaders, rawPathKey, triedRpcFallback) {
         val src = resolvedSource ?: return@remember null
+        val cacheSuffix = if (triedRpcFallback) ":rpc" else ""
         val builder = ImageRequest.Builder(context)
             .data(src)
             .size(720, 720)
-            .memoryCacheKey("att_img:$rawPathKey")
-            .diskCacheKey("att_img:$rawPathKey")
+            .memoryCacheKey("att_img:$rawPathKey$cacheSuffix")
+            .diskCacheKey("att_img:$rawPathKey$cacheSuffix")
         if (streamHeaders.isNotEmpty() && src.startsWith("http", true)) {
             val nh = NetworkHeaders.Builder().apply {
                 streamHeaders.forEach { (k, v) -> set(k, v) }
@@ -2072,6 +2234,7 @@ private fun AttachmentImageCard(
             .clickable(enabled = resolvedSource != null || unavailable) {
                 if (unavailable) {
                     haptics.tick()
+                    triedRpcFallback = false
                     retryNonce++
                 } else {
                     resolvedSource?.let(onOpenImage)
@@ -2113,8 +2276,31 @@ private fun AttachmentImageCard(
                     model = model,
                     contentDescription = ref.resolvedName,
                     contentScale = ContentScale.Crop,
-                    onSuccess = { imageLoaded = true },
-                    onError = { imageDecodeError = true },
+                    onSuccess = { state ->
+                        imageLoaded = true
+                        val w = state.result.image.width
+                        val h = state.result.image.height
+                        if (w > 0 && h > 0) {
+                            onIntrinsicAspectRatio?.invoke(w.toFloat() / h.toFloat())
+                        }
+                    },
+                    onError = {
+                        val failedSrc = resolvedSource.orEmpty()
+                        val isStreamEndpoint = failedSrc.contains("/local/attachments/stream")
+                        if (!triedRpcFallback && isStreamEndpoint) {
+                            val hostKey = repository.api.currentGatewayUrl()?.trimEnd('/').orEmpty()
+                            if (hostKey.isNotEmpty()) {
+                                imageStreamUnsupportedHosts.add(hostKey)
+                            }
+                            ref.resolvedPath?.let { resolvedImageSourceCache.remove("$agentId|$it") }
+                            resolvedSource = null
+                            streamHeaders = emptyMap()
+                            resolveDone = false
+                            triedRpcFallback = true
+                        } else {
+                            imageDecodeError = true
+                        }
+                    },
                     modifier = Modifier.fillMaxSize()
                 )
             }
@@ -2265,20 +2451,21 @@ internal suspend fun resolvePlaybackSpec(
     repository: ChatRepository
 ): Pair<Uri, Map<String, String>>? {
     val p = ref.resolvedPath?.takeIf { it.isNotBlank() } ?: return null
-    if (p.startsWith("content://", true) || p.startsWith("file://", true)) {
+    if (p.startsWith("content://", true) || isExistingLocalFileUri(p)) {
         return Uri.parse(p) to emptyMap()
     }
-    val localFile = File(p)
-    if (localFile.exists() && localFile.canRead()) {
+    val localPath = stripFileSchemePath(p)
+    val localFile = File(localPath)
+    if (localFile.exists() && localFile.isFile && localFile.canRead()) {
         return Uri.fromFile(localFile) to emptyMap()
     }
-    val spec = repository.api.attachmentStreamSpec(agentId, p)
+    val spec = repository.api.attachmentStreamSpec(agentId, localPath)
     if (spec != null) {
         return Uri.parse(spec.url) to spec.headers
     }
     return runCatching<Pair<Uri, Map<String, String>>> {
-        val (bytes, _) = repository.api.readAttachmentBytes(agentId, p)
-        val f = File(context.cacheDir, "media_${p.hashCode()}_${ref.resolvedName.replace(Regex("[^A-Za-z0-9._-]"), "_")}")
+        val (bytes, _) = repository.api.readAttachmentBytes(agentId, localPath)
+        val f = File(context.cacheDir, "media_${localPath.hashCode()}_${ref.resolvedName.replace(Regex("[^A-Za-z0-9._-]"), "_")}")
         FileOutputStream(f).use { it.write(bytes) }
         Pair(Uri.fromFile(f), emptyMap())
     }.getOrNull()
@@ -3483,11 +3670,15 @@ fun FullscreenZoomImageDialog(
 }
 
 fun isImageAttachment(ref: AttachmentRef): Boolean {
-    if (ref.kind == "image") return true
+    if (ref.kind.equals("image", ignoreCase = true)) return true
     val mime = ref.resolvedMime?.lowercase().orEmpty()
     if (mime.startsWith("image/")) return true
-    val name = ref.resolvedName.lowercase()
-    return name.endsWith(".png") || name.endsWith(".jpg") || name.endsWith(".jpeg") || name.endsWith(".webp") || name.endsWith(".gif")
+    if (ref.dataUrl?.startsWith("data:image/", ignoreCase = true) == true) return true
+    val cleanName = ref.resolvedName.substringBefore('?').substringBefore('#').lowercase()
+    return cleanName.endsWith(".png") || cleanName.endsWith(".jpg") || cleanName.endsWith(".jpeg") ||
+        cleanName.endsWith(".jfif") || cleanName.endsWith(".webp") || cleanName.endsWith(".gif") ||
+        cleanName.endsWith(".heic") || cleanName.endsWith(".heif") || cleanName.endsWith(".avif") ||
+        cleanName.endsWith(".bmp")
 }
 
 private fun isAudioAttachment(ref: AttachmentRef): Boolean {

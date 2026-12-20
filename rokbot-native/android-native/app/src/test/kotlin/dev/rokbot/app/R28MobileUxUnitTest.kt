@@ -113,6 +113,7 @@ class R28MobileUxUnitTest {
         assertEquals(12f, ChatTranscriptLayoutRules.computeExtraBottomClearanceDp(hasFloatingOverlay = true, isSendingOrReceiving = true))
         assertEquals(12f, ChatTranscriptLayoutRules.computeExtraBottomClearanceDp(hasFloatingOverlay = false, isSendingOrReceiving = true))
         assertEquals(12f, ChatTranscriptLayoutRules.computeExtraBottomClearanceDp(hasFloatingOverlay = true, isSendingOrReceiving = false))
-        assertEquals(12f, ChatTranscriptLayoutRules.computeExtraBottomClearanceDp(hasFloatingOverlay = false, isSendingOrReceiving = false))
+        assertEquals(12f, ChatTranscriptLayoutRules.computeExtraBottomClearanceDp(hasFloatingOverlay = false, isSendingOrReceiving = false, hasActivityIndicator = true))
+        assertEquals(28f, ChatTranscriptLayoutRules.computeExtraBottomClearanceDp(hasFloatingOverlay = false, isSendingOrReceiving = false))
     }
 }

@@ -1,8 +1,15 @@
 package dev.rokbot.app.ui.chat
 
 import android.net.Uri
+import android.widget.Toast
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.clickable
@@ -13,7 +20,11 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -35,10 +46,13 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.media3.common.PlaybackException
@@ -67,11 +81,13 @@ internal fun buildVoiceMemoKey(
     agentId: String,
     ref: AttachmentRef,
     transcript: String?,
-    estimatedFallbackMs: Long
+    estimatedFallbackMs: Long,
+    entryId: String? = null
 ): String {
     val disambiguator = ref.resolvedPath?.takeIf { it.isNotBlank() }
         ?: "${ref.resolvedName}:${transcript?.hashCode() ?: 0}:$estimatedFallbackMs"
-    return "$agentId:$disambiguator"
+    val cleanEntryId = entryId?.trim()?.takeIf { it.isNotEmpty() }
+    return if (cleanEntryId != null) "$agentId:$cleanEntryId:$disambiguator" else "$agentId:$disambiguator"
 }
 
 internal object AudioBubbleCoordinator {
@@ -83,15 +99,57 @@ internal object AudioBubbleCoordinator {
     private val lock = Any()
     private val entries = LinkedHashMap<String, Entry>()
     private var activeKey: String? = null
+    private var playlistAgentId: String? = null
+    private var playlistKeys: List<String> = emptyList()
+    private var playlistEntryByKey: Map<String, String> = emptyMap()
+    private var pendingAutoStartKey: String? = null
+    private var scrollToEntryCallback: ((String) -> Unit)? = null
     private val _autoAdvanceEnabled = MutableStateFlow(false)
     val autoAdvanceEnabled: StateFlow<Boolean> = _autoAdvanceEnabled.asStateFlow()
     private val _activeMemoKey = MutableStateFlow<String?>(null)
     val activeMemoKey: StateFlow<String?> = _activeMemoKey.asStateFlow()
+    private val _lastInteractedMemoKey = MutableStateFlow<String?>(null)
+    val lastInteractedMemoKey: StateFlow<String?> = _lastInteractedMemoKey.asStateFlow()
+
+    fun updatePlaylistOrder(
+        agentId: String,
+        orderedMemos: List<Pair<String, String>>,
+        onScrollToEntry: ((String) -> Unit)? = null
+    ) {
+        synchronized(lock) {
+            playlistAgentId = agentId
+            playlistKeys = orderedMemos.map { it.first }
+            playlistEntryByKey = orderedMemos.toMap()
+            scrollToEntryCallback = onScrollToEntry
+        }
+    }
+
+    fun clearPlaylist(agentId: String) {
+        synchronized(lock) {
+            if (playlistAgentId == agentId) {
+                playlistAgentId = null
+                playlistKeys = emptyList()
+                playlistEntryByKey = emptyMap()
+                pendingAutoStartKey = null
+                scrollToEntryCallback = null
+            }
+        }
+    }
 
     fun register(memoKey: String, onStart: () -> Unit, onPause: () -> Unit) {
-        synchronized(lock) {
+        val autoStartAction: (() -> Unit)? = synchronized(lock) {
             entries[memoKey] = Entry(onStart = onStart, onPause = onPause)
+            if (pendingAutoStartKey == memoKey && _autoAdvanceEnabled.value) {
+                pendingAutoStartKey = null
+                activeKey = memoKey
+                _activeMemoKey.value = memoKey
+                _lastInteractedMemoKey.value = memoKey
+                onStart
+            } else {
+                null
+            }
         }
+        autoStartAction?.invoke()
     }
 
     fun unregister(memoKey: String) {
@@ -106,10 +164,14 @@ internal object AudioBubbleCoordinator {
 
     fun activate(memoKey: String) {
         val previousPause: (() -> Unit)? = synchronized(lock) {
+            if (pendingAutoStartKey != memoKey) {
+                pendingAutoStartKey = null
+            }
             val prevKey = activeKey
             val pause = if (prevKey != null && prevKey != memoKey) entries[prevKey]?.onPause else null
             activeKey = memoKey
             _activeMemoKey.value = memoKey
+            _lastInteractedMemoKey.value = memoKey
             pause
         }
         previousPause?.invoke()
@@ -117,6 +179,7 @@ internal object AudioBubbleCoordinator {
 
     fun pauseActive(memoKey: String? = null) {
         val pause: (() -> Unit)? = synchronized(lock) {
+            pendingAutoStartKey = null
             val key = activeKey ?: return@synchronized null
             if (memoKey != null && key != memoKey) return@synchronized null
             activeKey = null
@@ -127,45 +190,77 @@ internal object AudioBubbleCoordinator {
     }
 
     fun onPlaybackEnded(memoKey: String): Boolean {
-        val nextAction: (() -> Unit)? = synchronized(lock) {
+        var nextAction: (() -> Unit)? = null
+        var scrollTargetEntryId: String? = null
+        synchronized(lock) {
             if (activeKey == memoKey) {
                 activeKey = null
                 _activeMemoKey.value = null
             }
-            if (!_autoAdvanceEnabled.value) return@synchronized null
-            val keys = entries.keys.toList()
-            val idx = keys.indexOf(memoKey)
-            val nextKey = if (idx >= 0 && idx + 1 < keys.size) keys[idx + 1] else null
-            if (nextKey != null) {
-                activeKey = nextKey
-                _activeMemoKey.value = nextKey
-                entries[nextKey]?.onStart
+            if (!_autoAdvanceEnabled.value) return@synchronized
+            val nextKey: String? = if (playlistKeys.isNotEmpty() && memoKey in playlistKeys) {
+                val pIdx = playlistKeys.indexOf(memoKey)
+                if (pIdx >= 0 && pIdx + 1 < playlistKeys.size) playlistKeys[pIdx + 1] else null
             } else {
-                null
+                val keys = entries.keys.toList()
+                val idx = keys.indexOf(memoKey)
+                if (idx >= 0 && idx + 1 < keys.size) keys[idx + 1] else null
+            }
+            if (nextKey != null) {
+                val registeredNext = entries[nextKey]
+                if (registeredNext != null) {
+                    pendingAutoStartKey = null
+                    activeKey = nextKey
+                    _activeMemoKey.value = nextKey
+                    _lastInteractedMemoKey.value = nextKey
+                    nextAction = registeredNext.onStart
+                } else {
+                    pendingAutoStartKey = nextKey
+                    activeKey = nextKey
+                    _activeMemoKey.value = nextKey
+                    _lastInteractedMemoKey.value = nextKey
+                    scrollTargetEntryId = playlistEntryByKey[nextKey]
+                }
             }
         }
         if (nextAction != null) {
-            nextAction.invoke()
+            nextAction?.invoke()
+            return true
+        }
+        if (!scrollTargetEntryId.isNullOrBlank()) {
+            scrollToEntryCallback?.invoke(scrollTargetEntryId!!)
             return true
         }
         return false
     }
 
     fun setAutoAdvanceEnabled(enabled: Boolean) {
-        _autoAdvanceEnabled.value = enabled
+        synchronized(lock) {
+            _autoAdvanceEnabled.value = enabled
+            if (!enabled) pendingAutoStartKey = null
+        }
     }
 
     fun toggleAutoAdvance(): Boolean {
-        val next = !_autoAdvanceEnabled.value
-        _autoAdvanceEnabled.value = next
-        return next
+        return synchronized(lock) {
+            val next = !_autoAdvanceEnabled.value
+            _autoAdvanceEnabled.value = next
+            if (!next) pendingAutoStartKey = null
+            next
+        }
     }
 
     internal fun resetForTest() {
         synchronized(lock) {
             entries.clear()
             activeKey = null
+            playlistAgentId = null
+            playlistKeys = emptyList()
+            playlistEntryByKey = emptyMap()
+            pendingAutoStartKey = null
+            scrollToEntryCallback = null
             _activeMemoKey.value = null
+            _lastInteractedMemoKey.value = null
             _autoAdvanceEnabled.value = false
         }
     }
@@ -297,6 +392,7 @@ fun VoiceMemoPellet(
     agentId: String,
     repository: ChatRepository,
     modifier: Modifier = Modifier,
+    entryId: String? = null,
     transcript: String? = ref.transcript,
     initialDurationMs: Long? = ref.resolvedDurationMs,
     peaks: List<Float>? = ref.peaks,
@@ -307,6 +403,7 @@ fun VoiceMemoPellet(
         agentId = agentId,
         repository = repository,
         modifier = modifier,
+        entryId = entryId,
         transcript = transcript,
         initialDurationMs = initialDurationMs,
         peaks = peaks,
@@ -320,6 +417,7 @@ fun AudioWaveformBubble(
     agentId: String,
     repository: ChatRepository,
     modifier: Modifier = Modifier,
+    entryId: String? = null,
     transcript: String? = ref.transcript,
     initialDurationMs: Long? = ref.resolvedDurationMs,
     peaks: List<Float>? = ref.peaks,
@@ -357,16 +455,63 @@ fun AudioWaveformBubble(
     var playerInstance by remember { mutableStateOf<ExoPlayer?>(null) }
     var isScrubbing by remember { mutableStateOf(false) }
     var scrubFraction by remember { mutableFloatStateOf(0f) }
-    var inlineKaraokeOpen by remember { mutableStateOf(false) }
+    var inlineTranscriptOpen by remember { mutableStateOf(false) }
+    var transcriptReloadNonce by remember { mutableIntStateOf(0) }
+    var transcriptCopied by remember { mutableStateOf(false) }
+    var endDispatchedForPlay by remember { mutableStateOf(false) }
     val karaokeSegments = remember(transcript) {
         val raw = transcript?.trim().orEmpty()
         if (raw.isEmpty()) emptyList() else segmentTranscriptForKaraoke(raw)
     }
-    val memoKey = remember(agentId, ref, transcript, estimatedFallbackMs) {
-        buildVoiceMemoKey(agentId, ref, transcript, estimatedFallbackMs)
+    val memoKey = remember(agentId, entryId, ref, transcript, estimatedFallbackMs) {
+        buildVoiceMemoKey(agentId, ref, transcript, estimatedFallbackMs, entryId = entryId)
     }
-    val latestOnOpenTranscript by rememberUpdatedState(onOpenTranscript)
+    val transcriptCacheKey = remember(agentId, ref) {
+        "$agentId:${ref.resolvedPath ?: ref.resolvedName}"
+    }
+    var transcriptState by remember(memoKey, transcriptReloadNonce) {
+        mutableStateOf(
+            resolveInitialVoiceMemoTranscriptState(
+                target = VoiceMemoTranscriptTarget(
+                    ref = ref,
+                    initialTranscript = transcript,
+                    durationMs = estimatedFallbackMs
+                ),
+                cachedText = VoiceMemoTranscriptCache.get(transcriptCacheKey)
+            )
+        )
+    }
+    LaunchedEffect(transcriptCopied) {
+        if (transcriptCopied) {
+            delay(1500L)
+            transcriptCopied = false
+        }
+    }
+    LaunchedEffect(inlineTranscriptOpen, memoKey, transcriptReloadNonce) {
+        if (!inlineTranscriptOpen || transcriptState !is VoiceMemoTranscriptState.Loading) return@LaunchedEffect
+        val nextState = withContext(Dispatchers.IO) {
+            runCatching {
+                val (bytes, mime) = resolveAudioBytesForTranscription(context, ref, agentId, repository)
+                    ?: throw java.io.FileNotFoundException("Audio missing")
+                val res = repository.api.transcribeAudio(bytes, mime)
+                val text = res.text.trim()
+                if (text.isEmpty()) {
+                    VoiceMemoTranscriptState.Failed(
+                        if (isZh) "未能识别出语音内容" else "No speech detected in audio"
+                    )
+                } else {
+                    VoiceMemoTranscriptCache.put(transcriptCacheKey, text)
+                    VoiceMemoTranscriptState.Ready(text)
+                }
+            }.getOrElse { err ->
+                mapTranscriptionFailure(err, isZh)
+            }
+        }
+        transcriptState = nextState
+    }
     val autoAdvanceEnabled by AudioBubbleCoordinator.autoAdvanceEnabled.collectAsState()
+    val activeMemoKey by AudioBubbleCoordinator.activeMemoKey.collectAsState()
+    val lastInteractedMemoKey by AudioBubbleCoordinator.lastInteractedMemoKey.collectAsState()
     val latestPlayerInstance by rememberUpdatedState(playerInstance)
     val latestLoading by rememberUpdatedState(loading)
 
@@ -410,18 +555,29 @@ fun AudioWaveformBubble(
         }
     }
 
+    fun startOrResumePlayback() {
+        endDispatchedForPlay = false
+        AudioBubbleCoordinator.activate(memoKey)
+        val p = latestPlayerInstance
+        if (p != null) {
+            if (p.playbackState == Player.STATE_IDLE) {
+                p.prepare()
+            }
+            if (p.playbackState == Player.STATE_ENDED || (p.duration > 0L && p.currentPosition >= p.duration - 150L)) {
+                p.seekTo(0L)
+                positionMs = 0L
+            }
+            p.playWhenReady = true
+            p.play()
+        } else if (!latestLoading) {
+            scope.launch { loadOrSynthesizeAudio() }
+        }
+    }
+
     DisposableEffect(memoKey) {
         AudioBubbleCoordinator.register(
             memoKey = memoKey,
-            onStart = {
-                AudioBubbleCoordinator.activate(memoKey)
-                val p = latestPlayerInstance
-                if (p != null) {
-                    p.play()
-                } else if (!latestLoading) {
-                    scope.launch { loadOrSynthesizeAudio() }
-                }
-            },
+            onStart = { startOrResumePlayback() },
             onPause = {
                 latestPlayerInstance?.let { p ->
                     if (p.isPlaying) p.pause()
@@ -447,6 +603,7 @@ fun AudioWaveformBubble(
                 override fun onIsPlayingChanged(playing: Boolean) {
                     isPlaying = playing
                     if (playing) {
+                        endDispatchedForPlay = false
                         AudioBubbleCoordinator.activate(memoKey)
                     }
                 }
@@ -457,7 +614,10 @@ fun AudioWaveformBubble(
                         player.seekTo(0)
                         player.pause()
                         positionMs = 0L
-                        AudioBubbleCoordinator.onPlaybackEnded(memoKey)
+                        if (!endDispatchedForPlay) {
+                            endDispatchedForPlay = true
+                            AudioBubbleCoordinator.onPlaybackEnded(memoKey)
+                        }
                     }
                     if (player.duration > 0) durationMs = player.duration
                 }
@@ -540,17 +700,11 @@ fun AudioWaveformBubble(
                         ) {
                             haptics.tick()
                             val p = playerInstance
-                            if (p != null) {
-                                if (p.isPlaying) {
-                                    p.pause()
-                                    AudioBubbleCoordinator.pauseActive(memoKey)
-                                } else {
-                                    AudioBubbleCoordinator.activate(memoKey)
-                                    p.play()
-                                }
-                            } else if (!loading) {
-                                AudioBubbleCoordinator.activate(memoKey)
-                                scope.launch { loadOrSynthesizeAudio() }
+                            if (p != null && p.isPlaying) {
+                                p.pause()
+                                AudioBubbleCoordinator.pauseActive(memoKey)
+                            } else {
+                                startOrResumePlayback()
                             }
                         },
                     contentAlignment = Alignment.Center
@@ -611,7 +765,8 @@ fun AudioWaveformBubble(
                                             val elapsed = ch.uptimeMillis - downTime
                                             val dist = (ch.position - downPos).getDistance()
                                             if (elapsed <= 400L && dist <= tapTravelPx) {
-                                                latestOnOpenTranscript?.invoke()
+                                                haptics.tick()
+                                                inlineTranscriptOpen = !inlineTranscriptOpen
                                             }
                                         }
                                         break
@@ -724,95 +879,211 @@ fun AudioWaveformBubble(
                         overflow = TextOverflow.Clip
                     )
                 }
+            }
+        }
 
-                if (karaokeSegments.isNotEmpty()) {
-                    Surface(
-                        onClick = {
-                            haptics.tick()
-                            inlineKaraokeOpen = !inlineKaraokeOpen
-                        },
-                        shape = CircleShape,
-                        color = if (inlineKaraokeOpen) colors.blueAccent.copy(alpha = 0.14f) else sand.quaternaryFill
-                    ) {
+        // Inline expandable transcription directly below the voice bar (with small copy icon)
+        AnimatedVisibility(
+            visible = inlineTranscriptOpen,
+            enter = expandVertically(
+                expandFrom = Alignment.Top,
+                animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing)
+            ) + fadeIn(tween(durationMillis = 180)),
+            exit = shrinkVertically(
+                shrinkTowards = Alignment.Top,
+                animationSpec = tween(durationMillis = 160)
+            ) + fadeOut(tween(durationMillis = 130))
+        ) {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = colors.bgSurface2.copy(alpha = 0.72f),
+                border = null,
+                shadowElevation = 0.dp,
+                tonalElevation = 0.dp,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                when (val st = transcriptState) {
+                    is VoiceMemoTranscriptState.Loading -> {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            CircularProgressIndicator(
+                                color = colors.textMuted,
+                                strokeWidth = 1.6.dp,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Text(
+                                text = tr("正在转文字…", "Transcribing…"),
+                                color = colors.textMuted,
+                                fontSize = 12.5.sp
+                            )
+                        }
+                    }
+                    is VoiceMemoTranscriptState.Ready -> {
+                        val activeKaraokeIdx = if (karaokeSegments.isNotEmpty() && (isActivePlayback || displayProgress > 0f)) {
+                            resolveActiveKaraokeIndex(karaokeSegments, displayProgress)
+                        } else {
+                            -1
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 12.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+                            verticalAlignment = Alignment.Top,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            SelectionContainer(modifier = Modifier.weight(1f)) {
+                                if (activeKaraokeIdx >= 0 && karaokeSegments.isNotEmpty()) {
+                                    val annotated = buildAnnotatedString {
+                                        karaokeSegments.forEachIndexed { idx, seg ->
+                                            val spoken = idx <= activeKaraokeIdx
+                                            val needsSpace = idx > 0 && seg.text.firstOrNull()?.code?.let { it < 0x2E80 } == true &&
+                                                karaokeSegments[idx - 1].text.lastOrNull()?.code?.let { it < 0x2E80 } == true
+                                            if (needsSpace) append(' ')
+                                            withStyle(
+                                                SpanStyle(
+                                                    color = if (spoken) colors.textPrimary else colors.textSecondary,
+                                                    fontWeight = if (spoken) FontWeight.Medium else FontWeight.Normal
+                                                )
+                                            ) {
+                                                append(seg.text)
+                                            }
+                                        }
+                                    }
+                                    Text(
+                                        text = annotated,
+                                        fontSize = 13.5.sp,
+                                        lineHeight = 19.sp
+                                    )
+                                } else {
+                                    Text(
+                                        text = st.text,
+                                        color = colors.textPrimary,
+                                        fontSize = 13.5.sp,
+                                        lineHeight = 19.sp
+                                    )
+                                }
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .size(28.dp)
+                                    .clip(CircleShape)
+                                    .clickable {
+                                        copyToClipboard(context, st.text)
+                                        haptics.confirm()
+                                        transcriptCopied = true
+                                        Toast.makeText(
+                                            context,
+                                            if (isZh) "已复制" else "Copied",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = if (transcriptCopied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                                    contentDescription = tr("复制转写文本", "Copy transcript"),
+                                    tint = if (transcriptCopied) colors.textPrimary else colors.textSecondary,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                            }
+                        }
+                    }
+                    is VoiceMemoTranscriptState.Gone -> {
                         Text(
-                            text = "CC",
-                            color = if (inlineKaraokeOpen) colors.blueAccent else colors.textSecondary,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp)
+                            text = tr("语音文件已不可用", "Audio file unavailable"),
+                            color = colors.textMuted,
+                            fontSize = 12.5.sp,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 9.dp)
                         )
                     }
-                }
-            }
-
-            if (inlineKaraokeOpen && karaokeSegments.isNotEmpty()) {
-                val activeKaraokeIdx = resolveActiveKaraokeIndex(karaokeSegments, displayProgress)
-                androidx.compose.material3.HorizontalDivider(color = colors.borderSubtle)
-                @OptIn(ExperimentalLayoutApi::class)
-                FlowRow(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    karaokeSegments.forEachIndexed { idx, seg ->
-                        val spoken = idx <= activeKaraokeIdx && (isActivePlayback || displayProgress > 0f)
-                        val targetMs = if (durationMs > 0L) {
-                            (seg.midpointFraction * durationMs).toLong()
-                        } else 0L
-                        Text(
-                            text = seg.text,
-                            color = if (spoken) colors.textPrimary else colors.textSecondary,
-                            fontSize = 12.5.sp,
-                            fontWeight = if (spoken) FontWeight.SemiBold else FontWeight.Normal,
+                    is VoiceMemoTranscriptState.Failed -> {
+                        Row(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(4.dp))
-                                .clickable {
-                                    haptics.tick()
-                                    val p = playerInstance
-                                    if (p != null) {
-                                        p.seekTo(targetMs)
-                                        positionMs = targetMs
-                                    } else {
-                                        scrubFraction = seg.midpointFraction
-                                        VoiceMemoPlaybackRegistry.seekTo(memoKey, targetMs)
-                                    }
-                                }
-                                .padding(horizontal = 2.dp, vertical = 1.dp)
-                        )
+                                .fillMaxWidth()
+                                .padding(start = 12.dp, end = 6.dp, top = 7.dp, bottom = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = st.message,
+                                color = colors.textMuted,
+                                fontSize = 12.5.sp,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(28.dp)
+                                    .clip(CircleShape)
+                                    .clickable {
+                                        haptics.tick()
+                                        transcriptReloadNonce++
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Refresh,
+                                    contentDescription = tr("重试", "Retry"),
+                                    tint = colors.textSecondary,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                            }
+                        }
                     }
                 }
             }
         }
 
-        // Auto-play next compact toggle while active
-        if (isActivePlayback) {
+        // Auto-play next compact monochrome chip ONLY on active / playing / last-interacted voice memo
+        val showAutoAdvanceChip = isPlaying || activeMemoKey == memoKey || (isPaused && lastInteractedMemoKey == memoKey)
+        if (showAutoAdvanceChip) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 10.dp),
+                    .padding(horizontal = 4.dp),
                 horizontalArrangement = Arrangement.End
             ) {
                 Surface(
                     onClick = {
                         haptics.tick()
-                        AudioBubbleCoordinator.toggleAutoAdvance()
+                        val enabledNow = AudioBubbleCoordinator.toggleAutoAdvance()
+                        if (enabledNow && !isPlaying) {
+                            startOrResumePlayback()
+                        }
                     },
                     shape = RoundedCornerShape(999.dp),
-                    color = if (autoAdvanceEnabled) colors.blueAccent.copy(alpha = 0.14f) else colors.bgSurface2
+                    color = if (autoAdvanceEnabled) colors.textPrimary else colors.bgSurface2
                 ) {
-                    Text(
-                        text = if (autoAdvanceEnabled) {
-                            tr("自动连播：开", "Auto-play next: On")
-                        } else {
-                            tr("自动连播", "Auto-play next")
-                        },
-                        color = if (autoAdvanceEnabled) colors.blueAccent else colors.textSecondary,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Medium,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                    )
+                    Row(
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.PlaylistPlay,
+                            contentDescription = null,
+                            tint = if (autoAdvanceEnabled) colors.bgCard else colors.textSecondary,
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Text(
+                            text = if (autoAdvanceEnabled) {
+                                tr("自动连播 · 开", "Auto-play · On")
+                            } else {
+                                tr("自动连播", "Auto-play")
+                            },
+                            color = if (autoAdvanceEnabled) colors.bgCard else colors.textSecondary,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
                 }
             }
         }

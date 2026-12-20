@@ -899,6 +899,20 @@ object TranscriptNormalizer {
                                 ?: entry.content
                             val richElem = entry.richText ?: entry.richTextSnake ?: msg?.get("richText") ?: msg?.get("rich_text")
                             val txt = resolveEntryContent(rawTxt, richElem)
+                            val parsedAttachments = entry.allAttachments()
+                            val msgTypeLower = msgType.lowercase()
+                            val resolvedTxt = if (msgTypeLower == "attachment" && txt.isBlank() && parsedAttachments.isEmpty()) {
+                                val rawLinkUrl = msg?.get("url")?.str?.trim().orEmpty()
+                                if (rawLinkUrl.startsWith("http://", ignoreCase = true) ||
+                                    rawLinkUrl.startsWith("https://", ignoreCase = true)
+                                ) {
+                                    rawLinkUrl
+                                } else {
+                                    continue
+                                }
+                            } else {
+                                txt
+                            }
                             val (parsedFromAgent, parsedFromName) = parseAgentRef(entry.fromAgent ?: msg?.get("fromAgent"))
                             val parsedToAgent = entry.toAgent ?: parseAgentRef(msg?.get("toAgent")).first
                             out.add(
@@ -907,11 +921,11 @@ object TranscriptNormalizer {
                                     seq = entry.seq,
                                     timestampMs = entry.effectiveTimestampMs,
                                     isUser = false,
-                                    content = txt,
+                                    content = resolvedTxt,
                                     isStreaming = entry.streaming == true,
                                     author = entry.author,
                                     senderName = entry.senderName,
-                                    attachments = entry.allAttachments(),
+                                    attachments = parsedAttachments,
                                     replyTo = entry.replyTo,
                                     localStatus = null,
                                     localError = null,
@@ -927,7 +941,8 @@ object TranscriptNormalizer {
                                     toAgent = parsedToAgent,
                                     voiceMemo = entry.voiceMemo || entry.voiceMemoCamel ||
                                         (msg?.get("voice_memo")?.boolVal == true) ||
-                                        (msg?.get("voiceMemo")?.boolVal == true)
+                                        (msg?.get("voiceMemo")?.boolVal == true) ||
+                                        msgTypeLower in setOf("voice", "voice-memo", "voice_memo")
                                 )
                             )
                         }

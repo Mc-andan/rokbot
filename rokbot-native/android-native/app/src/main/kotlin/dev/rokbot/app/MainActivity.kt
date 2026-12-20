@@ -657,6 +657,7 @@ private fun RokBotNavHost(
         }
     }
     val quickOpenChatFromCompletingBack: (fromEntryId: String, tappedAgentId: String) -> Unit = { fromEntryId, tappedAgentId ->
+        repository.primeChatFromMemoryCache(tappedAgentId)
         quickNavigateFromCompletingBack(fromEntryId, buildChatNavRoute(tappedAgentId))
     }
 
@@ -699,6 +700,7 @@ private fun RokBotNavHost(
                 repository = repository,
                 gatewayUrl = gatewayUrl,
                 onOpenChat = { agentId ->
+                    repository.primeChatFromMemoryCache(agentId)
                     navController.navigate(buildChatNavRoute(agentId)) {
                         launchSingleTop = true
                     }

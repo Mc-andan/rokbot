@@ -163,6 +163,7 @@ class ChatRepository(
     private var textLaneRetryJob: Job? = null
     private var uploadLaneRetryJob: Job? = null
     private val agentTranscriptCache = ConcurrentHashMap<String, List<TranscriptEntry>>()
+    private val agentThreadCountsCache = ConcurrentHashMap<String, Map<String, Int>>()
     private val prewarmTimestamps = ConcurrentHashMap<String, Long>()
     private val explicitlyUnreadAgents = ConcurrentHashMap.newKeySet<String>()
     private val localReadWatermarks = ConcurrentHashMap<String, Long>()
@@ -1598,6 +1599,44 @@ class ChatRepository(
         }
     }
 
+    /**
+     * Synchronously primes chatState from in-memory transcript cache before navigation/Frame 0
+     * so entering or returning to a chat never flashes a loading spinner or drops cached layout.
+     */
+    fun primeChatFromMemoryCache(agentId: String) {
+        if (agentId.isBlank()) return
+        val current = _chatState.value
+        if (current.agentId == agentId && current.entries.isNotEmpty()) return
+        val cached = agentTranscriptCache[agentId] ?: return
+        val cachedThreadCounts = agentThreadCountsCache[agentId].orEmpty()
+        val agent = _homeState.value.agents.find { it.id == agentId }
+        val lastViewedAt = agent?.lastViewedAt ?: 0L
+        val persistedPos = getPersistedChatPosition(agentId)
+        val agentActuallyUnread = agent != null && (
+            agent.hasUnread ||
+                agent.unreadCount > 0 ||
+                (lastViewedAt > 0L && (agent.lastMessageAt ?: 0L) > lastViewedAt && agent.lastMessageAuthorId == null)
+            )
+        val effectiveLastViewedAt = if (agentActuallyUnread) lastViewedAt else 0L
+        val initialUnreadAnchor = if (agentActuallyUnread) {
+            resolveUnreadAnchorFromLastRead(cached, persistedPos.lastReadEntryId, effectiveLastViewedAt)
+        } else {
+            null
+        }
+        _chatState.value = ChatSessionState(
+            agentId = agentId,
+            entries = cached,
+            normalizedItems = TranscriptNormalizer.normalizeTranscript(cached, threadCounts = cachedThreadCounts),
+            threadCounts = cachedThreadCounts,
+            isLoadingInitial = false,
+            hasLoadedServerWindow = false,
+            initialLastViewedAt = effectiveLastViewedAt,
+            windowReachesBoundary = TranscriptNormalizer.windowReachesBoundary(cached, null, effectiveLastViewedAt),
+            unreadAnchorEntryId = initialUnreadAnchor,
+            suggestionsDismissed = isSuggestionsDismissed(agentId)
+        )
+    }
+
     suspend fun openChat(agentId: String) {
         activeAgentId = agentId
         explicitlyUnreadAgents.remove(agentId)
@@ -1655,17 +1694,32 @@ class ChatRepository(
             null
         }
 
-        _chatState.value = ChatSessionState(
-            agentId = agentId,
-            entries = withOutbox,
-            normalizedItems = TranscriptNormalizer.normalizeTranscript(withOutbox),
-            isLoadingInitial = withOutbox.isEmpty(),
-            hasLoadedServerWindow = false,
-            initialLastViewedAt = effectiveLastViewedAt,
-            windowReachesBoundary = TranscriptNormalizer.windowReachesBoundary(withOutbox, null, effectiveLastViewedAt),
-            unreadAnchorEntryId = initialUnreadAnchor,
-            suggestionsDismissed = isSuggestionsDismissed(agentId)
-        )
+        val cachedThreadCounts = agentThreadCountsCache[agentId].orEmpty()
+        val existingChat = _chatState.value
+        val sameEntriesAlreadyShown = existingChat.agentId == agentId &&
+            existingChat.entries == withOutbox &&
+            existingChat.threadCounts == cachedThreadCounts
+        if (!sameEntriesAlreadyShown) {
+            _chatState.value = ChatSessionState(
+                agentId = agentId,
+                entries = withOutbox,
+                normalizedItems = TranscriptNormalizer.normalizeTranscript(withOutbox, threadCounts = cachedThreadCounts),
+                threadCounts = cachedThreadCounts,
+                isLoadingInitial = withOutbox.isEmpty(),
+                hasLoadedServerWindow = false,
+                initialLastViewedAt = effectiveLastViewedAt,
+                windowReachesBoundary = TranscriptNormalizer.windowReachesBoundary(withOutbox, null, effectiveLastViewedAt),
+                unreadAnchorEntryId = initialUnreadAnchor,
+                suggestionsDismissed = isSuggestionsDismissed(agentId)
+            )
+        } else if (existingChat.isLoadingInitial || existingChat.unreadAnchorEntryId != initialUnreadAnchor) {
+            _chatState.update {
+                it.copy(
+                    isLoadingInitial = false,
+                    unreadAnchorEntryId = initialUnreadAnchor
+                )
+            }
+        }
 
         // Prefetch suggestions and plugin runtime in parallel
         scope.launch {
@@ -1684,6 +1738,7 @@ class ChatRepository(
                 merged.forEach { pendingTranscriptMap[it.id] = it }
             }
             agentTranscriptCache[agentId] = window.entries.takeLast(80)
+            agentThreadCountsCache[agentId] = window.threadCounts
             val reachesBoundary = TranscriptNormalizer.windowReachesBoundary(merged, window.nextBeforeSeq, effectiveLastViewedAt)
             val resolvedAnchor = if (agentActuallyUnread) {
                 _chatState.value.unreadAnchorEntryId
@@ -1691,17 +1746,30 @@ class ChatRepository(
             } else {
                 null
             }
-            _chatState.update {
-                it.copy(
-                    entries = merged,
-                    normalizedItems = TranscriptNormalizer.normalizeTranscript(merged, threadCounts = window.threadCounts),
-                    nextBeforeSeq = window.nextBeforeSeq,
-                    threadCounts = window.threadCounts,
-                    windowReachesBoundary = reachesBoundary,
-                    unreadAnchorEntryId = resolvedAnchor,
-                    isLoadingInitial = false,
-                    hasLoadedServerWindow = true
-                )
+            _chatState.update { cur ->
+                val unchanged = cur.agentId == agentId &&
+                    cur.entries == merged &&
+                    cur.threadCounts == window.threadCounts &&
+                    cur.unreadAnchorEntryId == resolvedAnchor
+                if (unchanged) {
+                    cur.copy(
+                        nextBeforeSeq = window.nextBeforeSeq,
+                        windowReachesBoundary = reachesBoundary,
+                        isLoadingInitial = false,
+                        hasLoadedServerWindow = true
+                    )
+                } else {
+                    cur.copy(
+                        entries = merged,
+                        normalizedItems = TranscriptNormalizer.normalizeTranscript(merged, threadCounts = window.threadCounts),
+                        nextBeforeSeq = window.nextBeforeSeq,
+                        threadCounts = window.threadCounts,
+                        windowReachesBoundary = reachesBoundary,
+                        unreadAnchorEntryId = resolvedAnchor,
+                        isLoadingInitial = false,
+                        hasLoadedServerWindow = true
+                    )
+                }
             }
             persistTranscriptTail(agentId, window.entries.takeLast(80))
             val latestServerEntryId = window.entries.lastOrNull()?.id

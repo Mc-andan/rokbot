@@ -464,7 +464,7 @@ fun VoiceMemoTranscriptSheet(
     }
 }
 
-private suspend fun resolveAudioBytesForTranscription(
+internal suspend fun resolveAudioBytesForTranscription(
     context: android.content.Context,
     ref: AttachmentRef,
     agentId: String,
@@ -476,15 +476,16 @@ private suspend fun resolveAudioBytesForTranscription(
         return Base64.decode(dUrl.substringAfter("base64,"), Base64.DEFAULT) to mime
     }
     val p = ref.resolvedPath?.takeIf { it.isNotBlank() } ?: return null
-    if (p.startsWith("content://", ignoreCase = true) || p.startsWith("file://", ignoreCase = true)) {
+    if (p.startsWith("content://", ignoreCase = true) || isExistingLocalFileUri(p)) {
         val uri = Uri.parse(p)
         val mime = context.contentResolver.getType(uri) ?: ref.resolvedMime ?: "audio/wav"
         val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return null
         return bytes to mime
     }
-    val localFile = File(p)
-    if (localFile.exists() && localFile.canRead()) {
+    val localPath = stripFileSchemePath(p)
+    val localFile = File(localPath)
+    if (localFile.exists() && localFile.isFile && localFile.canRead()) {
         return localFile.readBytes() to (ref.resolvedMime ?: "audio/wav")
     }
-    return repository.api.readAttachmentBytes(agentId, p)
+    return repository.api.readAttachmentBytes(agentId, localPath)
 }

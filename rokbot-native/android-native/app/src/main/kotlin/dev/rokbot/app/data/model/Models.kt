@@ -197,12 +197,16 @@ data class EntryAgentRef(
 data class AttachmentRef(
     val kind: String? = null,
     val path: String? = null,
+    val filePath: String? = null,
     @SerialName("file_path") val filePathSnake: String? = null,
     val url: String? = null,
+    val imageUrl: String? = null,
+    @SerialName("image_url") val imageUrlSnake: String? = null,
     val dataUrl: String? = null,
     val fileName: String? = null,
     @SerialName("file_name") val fileNameSnake: String? = null,
     val name: String? = null,
+    val alt: String? = null,
     val mimeType: String? = null,
     @SerialName("mime_type") val mimeTypeSnake: String? = null,
     val type: String? = null,
@@ -215,9 +219,27 @@ data class AttachmentRef(
     @SerialName("duration_ms") val durationMsSnake: Long? = null,
     val peaks: List<Float>? = null
 ) {
-    val resolvedPath: String? get() = path ?: filePathSnake ?: url ?: dataUrl
-    val resolvedName: String get() = fileName ?: fileNameSnake ?: name ?: resolvedPath?.substringAfterLast('/') ?: "file"
-    val resolvedMime: String? get() = mimeType ?: mimeTypeSnake ?: type
+    val resolvedPath: String?
+        get() = path ?: filePath ?: filePathSnake ?: url ?: imageUrl ?: imageUrlSnake ?: dataUrl
+
+    val resolvedName: String
+        get() {
+            val explicit = fileName ?: fileNameSnake ?: name
+            if (!explicit.isNullOrBlank()) return explicit
+            val fromPath = resolvedPath
+                ?.substringBefore('?')
+                ?.substringBefore('#')
+                ?.substringAfterLast('/')
+                ?.takeIf { it.isNotBlank() }
+                ?: return "file"
+            return runCatching {
+                java.net.URLDecoder.decode(fromPath.replace("+", "%2B"), "UTF-8")
+            }.getOrDefault(fromPath)
+        }
+
+    val resolvedMime: String?
+        get() = mimeType ?: mimeTypeSnake ?: type?.takeIf { it.contains('/') }
+
     val resolvedSizeBytes: Long? get() = sizeBytes ?: sizeBytesSnake
     val resolvedDurationMs: Long? get() = durationMs ?: durationMsSnake
 }
@@ -333,6 +355,69 @@ data class TranscriptEntry(
         get() = durationMs ?: durationMsSnake
 
     fun allAttachments(): List<AttachmentRef> {
+        fun parseAttachmentObject(obj: JsonObject, fallbackKind: String? = null): AttachmentRef? {
+            val resolvedObjPath = obj["path"]?.str
+                ?: obj["filePath"]?.str
+                ?: obj["file_path"]?.str
+                ?: obj["url"]?.str
+                ?: obj["imageUrl"]?.str
+                ?: obj["image_url"]?.str
+                ?: obj["audioUrl"]?.str
+                ?: obj["videoUrl"]?.str
+                ?: obj["dataUrl"]?.str
+            val rawMime = obj["mimeType"]?.str
+                ?: obj["mime_type"]?.str
+                ?: obj["contentType"]?.str
+                ?: obj["type"]?.str?.takeIf { it.contains('/') }
+            val rawName = obj["fileName"]?.str
+                ?: obj["file_name"]?.str
+                ?: obj["name"]?.str
+                ?: obj["alt"]?.str?.takeIf { !resolvedObjPath.isNullOrBlank() && it.contains('.') }
+            if (resolvedObjPath.isNullOrBlank() && rawName.isNullOrBlank()) return null
+            val kind = obj["kind"]?.str?.takeIf { it.isNotBlank() } ?: fallbackKind
+            return AttachmentRef(
+                kind = kind,
+                path = obj["path"]?.str ?: obj["filePath"]?.str ?: obj["file_path"]?.str,
+                filePath = obj["filePath"]?.str,
+                filePathSnake = obj["file_path"]?.str,
+                url = obj["url"]?.str ?: obj["audioUrl"]?.str ?: obj["videoUrl"]?.str,
+                imageUrl = obj["imageUrl"]?.str,
+                imageUrlSnake = obj["image_url"]?.str,
+                dataUrl = obj["dataUrl"]?.str,
+                fileName = obj["fileName"]?.str ?: obj["file_name"]?.str ?: obj["name"]?.str,
+                alt = obj["alt"]?.str,
+                mimeType = rawMime,
+                width = obj["width"]?.intVal,
+                height = obj["height"]?.intVal,
+                sizeBytes = obj["sizeBytes"]?.longVal ?: obj["size_bytes"]?.longVal,
+                transcript = obj["transcript"]?.str,
+                durationMs = obj["durationMs"]?.longVal ?: obj["duration_ms"]?.longVal,
+                peaks = (obj["peaks"] as? JsonArray)?.mapNotNull { it.floatVal }
+            )
+        }
+
+        fun mapMsgTypeToKind(msgType: String): String? = when (msgType.lowercase()) {
+            "image", "photo" -> "image"
+            "audio", "voice", "voice-memo", "voice_memo" -> "audio"
+            "video" -> "video"
+            else -> null
+        }
+
+        fun isLikelyPlainWebPageUrl(url: String, mime: String?): Boolean {
+            if (!mime.isNullOrBlank() && mime.contains('/')) return false
+            val lower = url.trim().lowercase()
+            if (!lower.startsWith("http://") && !lower.startsWith("https://")) return false
+            val pathPart = lower.substringBefore('?').substringBefore('#')
+            val ext = pathPart.substringAfterLast('/', "").substringAfterLast('.', "")
+            val knownMediaOrDocExts = setOf(
+                "png", "jpg", "jpeg", "jfif", "webp", "gif", "heic", "heif", "avif", "bmp", "svg",
+                "mp3", "wav", "m4a", "ogg", "oga", "opus", "aac", "flac", "weba",
+                "mp4", "mov", "webm", "mkv", "avi", "m4v", "ogv",
+                "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "csv", "txt", "md", "json", "zip", "tar", "gz"
+            )
+            return ext !in knownMediaOrDocExts
+        }
+
         val combined = buildList {
             attachments?.let { addAll(it) }
             selectedImages?.let { addAll(it) }
@@ -342,31 +427,65 @@ data class TranscriptEntry(
             val msgObj = message
             if (msgObj != null) {
                 listOf("attachments", "selectedImages", "images", "media", "files").forEach { key ->
-                    val arr = msgObj[key] as? JsonArray
-                    arr?.forEach { elem ->
-                        (elem as? JsonObject)?.let { obj ->
-                            add(
-                                AttachmentRef(
-                                    kind = obj["kind"]?.str,
-                                    path = obj["path"]?.str ?: obj["file_path"]?.str,
-                                    url = obj["url"]?.str,
-                                    dataUrl = obj["dataUrl"]?.str,
-                                    fileName = obj["fileName"]?.str ?: obj["file_name"]?.str ?: obj["name"]?.str,
-                                    mimeType = obj["mimeType"]?.str ?: obj["mime_type"]?.str ?: obj["type"]?.str,
-                                    width = obj["width"]?.intVal,
-                                    height = obj["height"]?.intVal,
-                                    sizeBytes = obj["sizeBytes"]?.longVal ?: obj["size_bytes"]?.longVal,
-                                    transcript = obj["transcript"]?.str,
-                                    durationMs = obj["durationMs"]?.longVal ?: obj["duration_ms"]?.longVal,
-                                    peaks = (obj["peaks"] as? JsonArray)?.mapNotNull { it.floatVal }
-                                )
-                            )
+                    val arr = msgObj[key] as? JsonArray ?: return@forEach
+                    val inferredKind = when (key) {
+                        "selectedImages", "images" -> "image"
+                        else -> null
+                    }
+                    arr.forEach { elem ->
+                        when (elem) {
+                            is JsonObject -> parseAttachmentObject(elem, inferredKind)?.let { add(it) }
+                            is JsonPrimitive -> {
+                                val s = elem.contentOrNull?.trim().orEmpty()
+                                if (s.isNotEmpty()) {
+                                    add(
+                                        AttachmentRef(
+                                            kind = inferredKind,
+                                            url = if (s.contains("://") || s.startsWith("data:")) s else null,
+                                            path = if (!s.contains("://") && !s.startsWith("data:")) s else null
+                                        )
+                                    )
+                                }
+                            }
+                            else -> Unit
+                        }
+                    }
+                }
+                listOf("attachment", "image", "file", "audio", "video", "media").forEach { key ->
+                    val singular = msgObj[key] as? JsonObject ?: return@forEach
+                    val inferredKind = mapMsgTypeToKind(key)
+                    parseAttachmentObject(singular, inferredKind)?.let { add(it) }
+                }
+                val msgType = msgObj["type"]?.str?.trim().orEmpty().lowercase()
+                val directAttachmentTypes = setOf(
+                    "attachment", "image", "photo", "file", "audio", "video",
+                    "voice", "voice-memo", "voice_memo", "media"
+                )
+                val structuredCardTypes = setOf(
+                    "render-card", "widget", "user-form", "voice-call", "voice-call-receipt",
+                    "routine-suggestion", "auto-review-approval", "approval", "secret-request",
+                    "credential-request", "handoff", "box-handoff", "permission-request"
+                )
+                if (msgType in directAttachmentTypes || (msgType !in structuredCardTypes && msgType != "text")) {
+                    val directRef = parseAttachmentObject(msgObj, mapMsgTypeToKind(msgType))
+                    val directPath = directRef?.resolvedPath?.trim().orEmpty()
+                    if (directRef != null && directPath.isNotEmpty()) {
+                        val isPlainWebLink = msgType == "attachment" && isLikelyPlainWebPageUrl(directPath, directRef.resolvedMime)
+                        if (!isPlainWebLink) {
+                            add(directRef)
                         }
                     }
                 }
             }
         }
-        return combined
+        if (combined.size <= 1) return combined
+        val seen = LinkedHashSet<String>()
+        return combined.filter { ref ->
+            val key = ref.resolvedPath?.takeIf { it.isNotBlank() }
+                ?: ref.dataUrl?.takeIf { it.isNotBlank() }
+                ?: "${ref.resolvedName}:${ref.resolvedSizeBytes ?: -1L}"
+            seen.add(key)
+        }
     }
 }
 

@@ -1205,30 +1205,37 @@ fun ChatScreen(
     LaunchedEffect(agentId, isBackSwipePreview) {
         if (isBackSwipePreview) return@LaunchedEffect
         AppContextHolder.setViewingAgentId(agentId)
-        val draft = repository.loadDraft(agentId)
+        val (draft, decodedAttachments) = withContext(Dispatchers.IO) {
+            val loaded = repository.loadDraft(agentId)
+            val atts = if (loaded != null) {
+                runCatching { HostEventDecoder.json.decodeFromString<List<DraftAttachment>>(loaded.attachmentsJson) }
+                    .getOrDefault(emptyList())
+            } else {
+                emptyList()
+            }
+            loaded to atts
+        }
         if (draft != null) {
             textValue = TextFieldValue(draft.text, TextRange(draft.text.length))
             if (!draft.quoteEntryId.isNullOrBlank() && !draft.quoteExcerpt.isNullOrBlank()) {
                 quoteState = QuoteState(draft.quoteEntryId, draft.quoteExcerpt)
             }
-            runCatching { HostEventDecoder.json.decodeFromString<List<DraftAttachment>>(draft.attachmentsJson) }
-                .getOrDefault(emptyList())
-                .forEach { da ->
-                    composerAttachments.add(
-                        ComposerAttachmentItem(
-                            id = da.uploadId.ifBlank { UUID.randomUUID().toString() },
-                            localUri = da.localUri,
-                            name = da.name,
-                            size = da.size,
-                            mimeType = da.mimeType,
-                            progress = if (da.committedPath != null) 1f else 0f,
-                            committedPath = da.committedPath,
-                            durationMs = da.durationMs,
-                            width = da.width,
-                            height = da.height
-                        )
+            decodedAttachments.forEach { da ->
+                composerAttachments.add(
+                    ComposerAttachmentItem(
+                        id = da.uploadId.ifBlank { UUID.randomUUID().toString() },
+                        localUri = da.localUri,
+                        name = da.name,
+                        size = da.size,
+                        mimeType = da.mimeType,
+                        progress = if (da.committedPath != null) 1f else 0f,
+                        committedPath = da.committedPath,
+                        durationMs = da.durationMs,
+                        width = da.width,
+                        height = da.height
                     )
-                }
+                )
+            }
         }
         try {
             repository.openChat(agentId)

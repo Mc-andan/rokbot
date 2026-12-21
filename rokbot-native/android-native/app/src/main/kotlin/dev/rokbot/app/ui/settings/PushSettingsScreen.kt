@@ -161,6 +161,7 @@ fun PushSettingsScreen(
                         scope.launch {
                             runCatching {
                                 Storage.setBackgroundNotificationsEnabled(context, bgEnabled)
+                                repository.syncLocalNotificationPreference(bgEnabled)
                                 Storage.setTaskCapsuleEnabled(context, taskCapsuleEnabled)
                                 val hostFreq = if (frequency == "attention-only") "attention-only" else frequency
                                 runCatching { repository.api.updateNotificationSettings(frequency = hostFreq) }

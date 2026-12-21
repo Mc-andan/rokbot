@@ -113,7 +113,23 @@ class HostApiService(
     suspend fun getHostStatus(): HostStatusResponse = rpc("getHostStatus", JsonObject(emptyMap()))
     suspend fun getHostSettings(): HostSettings = rpc("getHostSettings", JsonObject(emptyMap()))
 
-    suspend fun setHostSettings(patch: JsonObject): HostSettings = rpc("setHostSettings", patch)
+    suspend fun setHostSettings(patch: JsonObject): HostSettings {
+        val raw = rpcRaw("setHostSettings", patch)
+        val obj = runCatching { json.parseToJsonElement(raw) as? JsonObject }.getOrNull()
+        val hasKnownSettingsKey = obj != null && obj.keys.any {
+            it == "notifications" ||
+                it == "autoReviewInstructions" ||
+                it == "localToolPermission" ||
+                it == "pinnedAgentIds" ||
+                it == "sidebarSections" ||
+                it == "userTimeZone"
+        }
+        return if (hasKnownSettingsKey) {
+            json.decodeFromJsonElement<HostSettings>(obj!!)
+        } else {
+            getHostSettings()
+        }
+    }
 
     // ---- Agents & Groups ----
 

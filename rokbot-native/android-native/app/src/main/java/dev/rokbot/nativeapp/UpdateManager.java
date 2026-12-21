@@ -40,6 +40,8 @@ public final class UpdateManager {
     private static final String TAG = "RokBotUpdater";
     private static final String EXPECTED_SCHEMA = "rokbot-android-native-update/v1";
     private static final String LEGACY_SCHEMA = "grokbot-android-native-update/v1";
+    public static final String DEFAULT_PUBLIC_FEED_URL = "https://updates.rokbot.cosfoc.com/android.json";
+    private static final String UPDATER_USER_AGENT = "RokBot-Updater/1.0";
     private static final long MAX_APK_BYTES = 512L * 1024L * 1024L;
 
     public interface Callback {
@@ -197,36 +199,43 @@ public final class UpdateManager {
         }
     }
 
+    public static boolean isCompatibleManifestPackage(String installedPkg, String manifestPkg) {
+        if (installedPkg == null || manifestPkg == null) return false;
+        String a = installedPkg.trim();
+        String b = manifestPkg.trim();
+        return !a.isEmpty() && a.equals(b);
+    }
+
+    public static boolean shouldFallbackFromPairedHost(
+            boolean isPairedHostFeed,
+            String primaryFeedUrl,
+            String externalFallbackUrl) {
+        if (!isPairedHostFeed) return false;
+        if (externalFallbackUrl == null || externalFallbackUrl.trim().isEmpty()) return false;
+        String ext = externalFallbackUrl.trim();
+        if (!ext.startsWith("http://") && !ext.startsWith("https://")) return false;
+        if (primaryFeedUrl == null || primaryFeedUrl.trim().isEmpty()) return true;
+        try {
+            return !sameOrigin(URI.create(primaryFeedUrl.trim()), URI.create(ext));
+        } catch (Throwable ignored) {
+            return !primaryFeedUrl.trim().equals(ext);
+        }
+    }
+
     private static String resolveExternalFallbackFeedUrl(Context context) {
-        if (context == null) return "";
+        if (context == null) return DEFAULT_PUBLIC_FEED_URL;
         String saved = Storage.getUpdateFeedUrl(context);
         if (saved != null) {
             String trimmed = saved.trim();
-            if ((trimmed.startsWith("http://") || trimmed.startsWith("https://")) && !isLoopbackHttpUrl(trimmed)) {
+            if ((trimmed.startsWith("http://") || trimmed.startsWith("https://"))
+                    && !isLoopbackHttpUrl(trimmed)
+                    && !isPairedHostUrl(context, trimmed)) {
                 return trimmed;
             }
         }
         String bundled = readBundledUpdateConfigUrl(context);
         if (!bundled.isEmpty()) return bundled;
-        if (!Storage.isTailcatEnabled(context)) {
-            String gw = Storage.getGatewayUrl(context);
-            if (gw != null) {
-                String trimmed = gw.trim();
-                if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
-                    while (trimmed.endsWith("/")) trimmed = trimmed.substring(0, trimmed.length() - 1);
-                    return trimmed + "/local/updates/android.json";
-                }
-            }
-        }
-        String reported = Storage.getReportedGatewayUrl(context);
-        if (reported != null) {
-            String trimmed = reported.trim();
-            if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
-                while (trimmed.endsWith("/")) trimmed = trimmed.substring(0, trimmed.length() - 1);
-                return trimmed + "/local/updates/android.json";
-            }
-        }
-        return "";
+        return DEFAULT_PUBLIC_FEED_URL;
     }
 
     public static String resolveDefaultFeedUrl(Context context) {
@@ -376,6 +385,24 @@ public final class UpdateManager {
             throw new IllegalArgumentException(Localize.t(ctx, "请先填写有效的更新源地址（http/https）", "Enter a valid update feed URL (http/https)"));
         }
 
+        try {
+            return fetchAndParseSingleManifest(ctx, feedUrl);
+        } catch (Exception primaryErr) {
+            String fallbackUrl = resolveExternalFallbackFeedUrl(ctx);
+            if (shouldFallbackFromPairedHost(isPairedHostUrl(ctx, feedUrl), feedUrl, fallbackUrl)) {
+                Log.w(TAG, "Paired Host manifest rejected/unavailable (" + primaryErr.getMessage()
+                        + "); falling back to public feed: " + fallbackUrl);
+                return fetchAndParseSingleManifest(ctx, fallbackUrl);
+            }
+            throw primaryErr;
+        }
+    }
+
+    private static ParsedManifest fetchAndParseSingleManifest(Context ctx, String feedUrl) throws Exception {
+        if (feedUrl == null || feedUrl.isEmpty() || (!feedUrl.startsWith("https://") && !feedUrl.startsWith("http://"))) {
+            throw new IllegalArgumentException(Localize.t(ctx, "请先填写有效的更新源地址（http/https）", "Enter a valid update feed URL (http/https)"));
+        }
+
         File baseApk = new File(ctx.getApplicationInfo().sourceDir);
         if (!baseApk.isFile()) {
             throw new IOException(Localize.t(ctx, "无法读取当前安装包路径", "Cannot read installed APK"));
@@ -414,7 +441,7 @@ public final class UpdateManager {
                 || targetSha.length() != 64 || targetSize <= 0 || targetSize > MAX_APK_BYTES) {
             throw new IOException(Localize.t(ctx, "更新清单格式无效", "Malformed update manifest"));
         }
-        if (!pkgName.equals(ctx.getPackageName())) {
+        if (!isCompatibleManifestPackage(ctx.getPackageName(), pkgName)) {
             throw new IOException(Localize.t(ctx,
                     "包名不匹配：当前为 " + ctx.getPackageName() + "，更新包为 " + pkgName,
                     "Package mismatch: installed " + ctx.getPackageName() + ", update " + pkgName));
@@ -964,23 +991,17 @@ public final class UpdateManager {
             }
             throw new IOException("Paired Host unavailable");
         }
-        IOException lastErr = null;
-        if (Storage.isPaired(ctx) && Storage.isTailcatEnabled(ctx)) {
-            try {
-                return fetchBytesViaHostProxy(ctx, targetUrl, maxBytes);
-            } catch (IOException e) {
-                lastErr = e;
-            }
-        }
+        // For external public feeds (e.g. Cloudflare R2), always try direct HTTPS first so an
+        // older paired Host without /local/updates/fetch never adds latency or returns 404/HTML.
         try {
-            return fetchBytesDirect(targetUrl, isPairedHostUrl(ctx, targetUrl) ? Storage.getToken(ctx) : null, maxBytes);
+            return fetchBytesDirect(targetUrl, null, maxBytes);
         } catch (IOException directErr) {
-            if (Storage.isPaired(ctx) && !Storage.isTailcatEnabled(ctx)) {
+            if (Storage.isPaired(ctx)) {
                 try {
                     return fetchBytesViaHostProxy(ctx, targetUrl, maxBytes);
                 } catch (IOException ignored) {}
             }
-            throw lastErr != null ? lastErr : directErr;
+            throw directErr;
         }
     }
 
@@ -1018,25 +1039,19 @@ public final class UpdateManager {
             }
             throw new IOException("Paired Host unavailable");
         }
-        IOException lastErr = null;
-        if (Storage.isPaired(ctx) && Storage.isTailcatEnabled(ctx)) {
-            try {
-                downloadViaHostProxy(ctx, targetUrl, expectedSize, outFile, listener);
-                return;
-            } catch (IOException e) {
-                lastErr = e;
-            }
-        }
+        // For external public feeds (e.g. Cloudflare R2), always try direct HTTPS first so an
+        // older paired Host without /local/updates/fetch never adds latency or returns 404/HTML.
         try {
-            downloadDirect(targetUrl, isPairedHostUrl(ctx, targetUrl) ? Storage.getToken(ctx) : null, expectedSize, outFile, listener);
+            downloadDirect(targetUrl, null, expectedSize, outFile, listener);
+            return;
         } catch (IOException directErr) {
-            if (Storage.isPaired(ctx) && !Storage.isTailcatEnabled(ctx)) {
+            if (Storage.isPaired(ctx)) {
                 try {
                     downloadViaHostProxy(ctx, targetUrl, expectedSize, outFile, listener);
                     return;
                 } catch (IOException ignored) {}
             }
-            throw lastErr != null ? lastErr : directErr;
+            throw directErr;
         }
     }
 
@@ -1155,6 +1170,7 @@ public final class UpdateManager {
         conn.setReadTimeout(60000);
         conn.setInstanceFollowRedirects(true);
         conn.setRequestProperty("Cache-Control", "no-store");
+        conn.setRequestProperty("User-Agent", UPDATER_USER_AGENT);
         conn.setRequestProperty("x-rokbot-client", "android-native/1.26.0");
         if (bearerToken != null && !bearerToken.isEmpty()) {
             conn.setRequestProperty("Authorization", "Bearer " + bearerToken);

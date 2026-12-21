@@ -1452,6 +1452,31 @@ fun UserAttachmentTileView(
     }
 }
 
+/**
+ * Computes an exact bounded dp size for a single chat image so `Modifier.clip(RoundedCornerShape(16.dp))`
+ * always rounds all four corners inside the rendered box (never overflowing `heightIn`/`widthIn`
+ * via Compose's unconstrained `aspectRatio` fallback on tall portrait phone screenshots).
+ */
+internal fun computeSingleImageSizeDp(
+    aspectRatio: Float?,
+    maxWidthDp: Float = 264f,
+    maxHeightDp: Float = 300f,
+    minWidthDp: Float = 140f,
+    minHeightDp: Float = 120f
+): Pair<Float, Float> {
+    if (aspectRatio == null || !aspectRatio.isFinite() || aspectRatio <= 0f) {
+        return 240f to 240f
+    }
+    val r = aspectRatio.coerceIn(0.45f, 2.2f)
+    var w = maxWidthDp
+    var h = w / r
+    if (h > maxHeightDp) {
+        h = maxHeightDp
+        w = h * r
+    }
+    return w.coerceIn(minWidthDp, maxWidthDp) to h.coerceIn(minHeightDp, maxHeightDp)
+}
+
 @Composable
 private fun AttachmentListSection(
     attachments: List<AttachmentRef>,
@@ -1509,15 +1534,8 @@ private fun AttachmentListSection(
                         img.width.toFloat() / img.height.toFloat()
                     } else null
                     var naturalRatio by remember(img.resolvedPath, img.dataUrl) { mutableStateOf<Float?>(null) }
-                    val effectiveRatio = (explicitRatio ?: naturalRatio)?.coerceIn(0.45f, 2.2f)
-                    val singleMod = if (effectiveRatio != null) {
-                        Modifier
-                            .widthIn(min = 160.dp, max = 264.dp)
-                            .heightIn(min = 120.dp, max = 300.dp)
-                            .aspectRatio(effectiveRatio)
-                    } else {
-                        Modifier.size(width = 240.dp, height = 240.dp)
-                    }
+                    val (wDp, hDp) = computeSingleImageSizeDp(explicitRatio ?: naturalRatio)
+                    val singleMod = Modifier.size(width = wDp.dp, height = hDp.dp)
                     AttachmentImageCard(
                         ref = img,
                         agentId = agentId,
@@ -1642,7 +1660,7 @@ private fun ImagePairPile(
                 onOpenImage = { resolvedSrc -> onOpenAt(idx, resolvedSrc) },
                 modifier = Modifier
                     .weight(1f)
-                    .heightIn(min = 120.dp, max = 190.dp)
+                    .height(168.dp)
             )
         }
     }

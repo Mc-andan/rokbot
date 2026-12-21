@@ -1,7 +1,13 @@
 package dev.rokbot.app.ui.settings
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -29,6 +35,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.rokbot.app.BuildConfig
 import dev.rokbot.app.NativeActivityLauncher
+import dev.rokbot.app.data.model.AutoReviewInstructions
 import dev.rokbot.app.data.repo.ChatRepository
 import dev.rokbot.app.ui.components.*
 import dev.rokbot.app.ui.pairing.PairingScreen
@@ -47,10 +54,28 @@ import dev.rokbot.nativeapp.Storage
 import dev.rokbot.nativeapp.UpdateManager
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.add
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
 import java.time.ZoneId
+
+internal fun buildAutoReviewSettingsPatch(
+    enabled: Boolean,
+    current: AutoReviewInstructions
+): JsonObject = buildJsonObject {
+    putJsonObject("autoReviewInstructions") {
+        put("isEnabled", enabled)
+        putJsonArray("allowInstructions") {
+            current.allowInstructions.forEach { add(it) }
+        }
+        putJsonArray("blockInstructions") {
+            current.blockInstructions.forEach { add(it) }
+        }
+    }
+}
 
 @Composable
 fun SettingsHomeScreen(
@@ -88,6 +113,9 @@ fun SettingsHomeScreen(
     var highlightedSection by remember(initialAnchor) { mutableStateOf(initialAnchor?.lowercase()) }
 
     var savingTz by remember { mutableStateOf(false) }
+    val notificationPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { /* Result is reflected via OS notification settings / NotificationService. */ }
     var savingAutoReview by remember { mutableStateOf(false) }
     var savingNotif by remember { mutableStateOf(false) }
     var savingFreq by remember { mutableStateOf(false) }
@@ -403,11 +431,9 @@ fun SettingsHomeScreen(
                         savingAutoReview = true
                         scope.launch {
                             runCatching {
-                                repository.updateHostSettingsPatch(buildJsonObject {
-                                    putJsonObject("autoReviewInstructions") {
-                                        put("isEnabled", enabled)
-                                    }
-                                })
+                                repository.updateHostSettingsPatch(
+                                    buildAutoReviewSettingsPatch(enabled, state.hostSettings.autoReviewInstructions)
+                                )
                             }.onSuccess {
                                 haptics.confirm()
                             }.onFailure { err ->
@@ -435,12 +461,15 @@ fun SettingsHomeScreen(
                     leadingIcon = Icons.Rounded.NotificationsNone,
                     enabled = !savingNotif,
                     onCheckedChange = { enabled ->
+                        if (enabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                        ) {
+                            notificationPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        }
                         savingNotif = true
                         scope.launch {
                             runCatching {
-                                repository.updateHostSettingsPatch(buildJsonObject {
-                                    putJsonObject("notifications") { put("isEnabled", enabled) }
-                                })
+                                repository.setGlobalNotificationsEnabled(enabled)
                             }.onSuccess {
                                 haptics.confirm()
                             }.onFailure { err ->

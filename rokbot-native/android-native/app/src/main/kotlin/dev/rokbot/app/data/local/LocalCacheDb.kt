@@ -576,25 +576,35 @@ object ChatReadStateStore {
     private const val MAX_TRACKED_AGENTS = 200
     private val lock = Any()
     private val json = HostEventDecoder.json
+    private val memoryByHost = HashMap<String, LinkedHashMap<String, PersistedChatPosition>>()
 
     private fun prefKey(hostId: String): String =
         "chat_read_state_v1_${hostId.ifBlank { "default" }}"
 
     private fun readMapLocked(context: Context, hostId: String): LinkedHashMap<String, PersistedChatPosition> {
-        val raw = runCatching { Storage.getStringPref(context, prefKey(hostId), "") }.getOrDefault("")
-        if (raw.isNullOrBlank()) return LinkedHashMap()
-        return runCatching {
-            LinkedHashMap(json.decodeFromString<Map<String, PersistedChatPosition>>(raw))
-        }.getOrDefault(LinkedHashMap())
+        val key = hostId.ifBlank { "default" }
+        memoryByHost[key]?.let { return it }
+        val raw = runCatching { Storage.getStringPref(context, prefKey(key), "") }.getOrDefault("")
+        val loaded = if (raw.isNullOrBlank()) {
+            LinkedHashMap()
+        } else {
+            runCatching {
+                LinkedHashMap(json.decodeFromString<Map<String, PersistedChatPosition>>(raw))
+            }.getOrDefault(LinkedHashMap())
+        }
+        memoryByHost[key] = loaded
+        return loaded
     }
 
     private fun writeMapLocked(context: Context, hostId: String, map: LinkedHashMap<String, PersistedChatPosition>) {
+        val key = hostId.ifBlank { "default" }
         while (map.size > MAX_TRACKED_AGENTS) {
             val oldestKey = map.entries.minByOrNull { it.value.updatedAtMs }?.key ?: break
             map.remove(oldestKey)
         }
+        memoryByHost[key] = map
         runCatching {
-            Storage.setStringPref(context, prefKey(hostId), json.encodeToString<Map<String, PersistedChatPosition>>(map))
+            Storage.setStringPref(context, prefKey(key), json.encodeToString<Map<String, PersistedChatPosition>>(map))
         }
     }
 

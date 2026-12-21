@@ -41,6 +41,7 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -2886,6 +2887,13 @@ private fun PinnedStrip(
                     val mainBot = isMainBot(agent, allAgents.firstOrNull { it.isMain }?.id)
                     val anchorBounds = remember(agent.id) { object { var value: Rect = Rect.Zero } }
                     val tileInteraction = remember(agent.id) { MutableInteractionSource() }
+                    LaunchedEffect(tileInteraction, agent.id) {
+                        tileInteraction.interactions.collect { interaction ->
+                            if (interaction is PressInteraction.Press) {
+                                onPrewarmAgent(agent)
+                            }
+                        }
+                    }
 
                     Column(
                         modifier = Modifier
@@ -3344,6 +3352,13 @@ private fun HomeAgentRow(
         }
 
         // Foreground row content: 80.dp height, 48.dp avatar, 10.dp unread red dot, marginH=12, padStart=8, padEnd=10, gap=14
+        LaunchedEffect(rowInteraction, agent.id) {
+            rowInteraction.interactions.collect { interaction ->
+                if (interaction is PressInteraction.Press) {
+                    onPrewarm()
+                }
+            }
+        }
         Row(
             modifier = Modifier
                 .fillMaxWidth()

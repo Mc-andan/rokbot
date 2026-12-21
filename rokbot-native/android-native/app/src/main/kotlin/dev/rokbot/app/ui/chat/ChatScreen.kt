@@ -711,6 +711,32 @@ internal fun shouldShowJumpToUnreadPill(
     )
 }
 
+internal fun shouldMaskTranscriptForInitialScroll(
+    expectsUnreadAnchorOnEntry: Boolean,
+    initialScrollSettled: Boolean,
+    isBackSwipePreview: Boolean,
+    hasShownNonEmptyTranscript: Boolean,
+    displayRowsCount: Int,
+    lazyDividerIdx: Int
+): Boolean {
+    if (isBackSwipePreview || !expectsUnreadAnchorOnEntry || initialScrollSettled || hasShownNonEmptyTranscript) {
+        return false
+    }
+    return displayRowsCount > 0 && lazyDividerIdx > 0
+}
+
+internal fun shouldShowInitialChatLoadingSpinner(
+    chatAgentId: String,
+    targetAgentId: String,
+    isLoadingInitial: Boolean,
+    hasLoadedServerWindow: Boolean,
+    openChatFinished: Boolean,
+    displayRowsCount: Int
+): Boolean {
+    if (displayRowsCount > 0) return false
+    return chatAgentId != targetAgentId || isLoadingInitial || (!hasLoadedServerWindow && !openChatFinished)
+}
+
 internal fun resolveScrollModeAfterJumpToUnread(): ChatScrollMode = ChatScrollMode.FREE
 
 internal sealed interface ChatLinkRoute {
@@ -1253,24 +1279,31 @@ fun ChatScreen(
         mutableStateOf(if (expectsUnreadAnchorOnEntry) ChatScrollMode.FREE else ChatScrollMode.PINNED_BOTTOM)
     }
     var initialScrollSettled by remember(agentId) { mutableStateOf(!expectsUnreadAnchorOnEntry) }
+    var hasShownNonEmptyTranscript by remember(agentId) { mutableStateOf(false) }
+    var userScrolledBeforeSettle by remember(agentId) { mutableStateOf(false) }
     var hasSeenUnreadDivider by remember(agentId, chatState.unreadAnchorEntryId, chatState.initialLastViewedAt) {
         mutableStateOf(false)
     }
-    val effectiveTranscriptAlpha by animateFloatAsState(
-        targetValue = if (isBackSwipePreview || initialScrollSettled) 1f else 0f,
-        animationSpec = tween(90),
-        label = "chat_entry_alpha"
-    )
     val unviewedArrivalIds = remember(agentId) { mutableStateListOf<String>() }
     val knownEntryIds = remember(agentId) { mutableSetOf<String>() }
     val knownClientNonces = remember(agentId) { mutableSetOf<String>() }
     var seededKnownEntries by remember(agentId) { mutableStateOf(false) }
     var restoredScrollPosition by remember(agentId) { mutableStateOf(false) }
 
-    // Open chat & restore draft (preserving mimeType!)
+    // Open chat immediately on Frame 0 without awaiting Room draft I/O
     LaunchedEffect(agentId, isBackSwipePreview) {
         if (isBackSwipePreview) return@LaunchedEffect
         AppContextHolder.setViewingAgentId(agentId)
+        try {
+            repository.openChat(agentId)
+        } finally {
+            openChatFinished = true
+        }
+    }
+
+    // Restore draft in parallel (preserving mimeType!)
+    LaunchedEffect(agentId, isBackSwipePreview) {
+        if (isBackSwipePreview) return@LaunchedEffect
         val (draft, decodedAttachments) = withContext(Dispatchers.IO) {
             val loaded = repository.loadDraft(agentId)
             val atts = if (loaded != null) {
@@ -1302,11 +1335,6 @@ fun ChatScreen(
                     )
                 )
             }
-        }
-        try {
-            repository.openChat(agentId)
-        } finally {
-            openChatFinished = true
         }
     }
 
@@ -1714,6 +1742,30 @@ fun ChatScreen(
             idx++
         }
         chronological.asReversed()
+    }
+
+    val lazyDividerIdx = remember(displayRowsReversed) {
+        resolveLazyUnreadDividerIndex(displayRowsReversed)
+    }
+    val shouldMaskTranscript = shouldMaskTranscriptForInitialScroll(
+        expectsUnreadAnchorOnEntry = expectsUnreadAnchorOnEntry,
+        initialScrollSettled = initialScrollSettled,
+        isBackSwipePreview = isBackSwipePreview,
+        hasShownNonEmptyTranscript = hasShownNonEmptyTranscript,
+        displayRowsCount = displayRowsReversed.size,
+        lazyDividerIdx = lazyDividerIdx
+    )
+    val effectiveTranscriptAlpha = if (shouldMaskTranscript) 0f else 1f
+    LaunchedEffect(agentId, displayRowsReversed.isNotEmpty(), shouldMaskTranscript) {
+        if (displayRowsReversed.isNotEmpty() && !shouldMaskTranscript) {
+            hasShownNonEmptyTranscript = true
+        }
+    }
+    LaunchedEffect(agentId, shouldMaskTranscript) {
+        if (shouldMaskTranscript) {
+            delay(180L)
+            initialScrollSettled = true
+        }
     }
 
     val rowsState = rememberUpdatedState(displayRowsReversed)
@@ -2653,43 +2705,59 @@ fun ChatScreen(
     val fallbackChatViewportPx = with(LocalDensity.current) {
         (LocalConfiguration.current.screenHeightDp.dp * 0.72f).roundToPx()
     }
-    LaunchedEffect(agentId, chatState.agentId, openChatFinished, chatState.hasLoadedServerWindow, displayRowsReversed.size, isBackSwipePreview) {
-        if (isBackSwipePreview || restoredScrollPosition || chatState.agentId != agentId || !openChatFinished) {
+    LaunchedEffect(
+        agentId,
+        chatState.agentId,
+        openChatFinished,
+        chatState.hasLoadedServerWindow,
+        lazyDividerIdx,
+        displayRowsReversed.size,
+        isBackSwipePreview
+    ) {
+        if (isBackSwipePreview || restoredScrollPosition || chatState.agentId != agentId) {
             return@LaunchedEffect
         }
-        if (expectsUnreadAnchorOnEntry && !chatState.hasLoadedServerWindow && chatState.isLoadingInitial) {
-            return@LaunchedEffect
-        }
-        if (displayRowsReversed.isEmpty()) {
-            initialScrollSettled = true
-            return@LaunchedEffect
-        }
-        restoredScrollPosition = true
         if (!initialJumpEntryId.isNullOrBlank()) {
+            restoredScrollPosition = true
             initialScrollSettled = true
             return@LaunchedEffect
         }
-        val dividerLazyIdx = resolveLazyUnreadDividerIndex(displayRowsReversed)
-        if (dividerLazyIdx > 0) {
-            val dividerOffset = computeUnreadDividerScrollOffset(
-                viewportHeightPx = listState.layoutInfo.viewportSize.height,
-                fallbackViewportHeightPx = fallbackChatViewportPx
-            )
-            scrollMode = ChatScrollMode.FREE
-            listState.scrollToItem(dividerLazyIdx, dividerOffset)
-            hasSeenUnreadDivider = true
-            withFrameNanos { }
-            initialScrollSettled = true
-        } else {
-            if (expectsUnreadAnchorOnEntry) {
-                scrollMode = ChatScrollMode.PINNED_BOTTOM
-                if (listState.firstVisibleItemIndex != 0 || listState.firstVisibleItemScrollOffset != 0) {
-                    listState.scrollToItem(0, 0)
-                }
+        if (lazyDividerIdx > 0) {
+            restoredScrollPosition = true
+            if (!userScrolledBeforeSettle) {
+                val dividerOffset = computeUnreadDividerScrollOffset(
+                    viewportHeightPx = listState.layoutInfo.viewportSize.height,
+                    fallbackViewportHeightPx = fallbackChatViewportPx
+                )
+                scrollMode = ChatScrollMode.FREE
+                listState.scrollToItem(lazyDividerIdx, dividerOffset)
+                hasSeenUnreadDivider = true
                 withFrameNanos { }
             }
             initialScrollSettled = true
+            return@LaunchedEffect
         }
+        if (expectsUnreadAnchorOnEntry && !chatState.hasLoadedServerWindow && !openChatFinished) {
+            // Cached messages (if any) are already visible at alpha=1f in FREE mode while we wait
+            // for the server window to deliver the new unread messages.
+            return@LaunchedEffect
+        }
+        if (displayRowsReversed.isEmpty()) {
+            if (chatState.hasLoadedServerWindow || openChatFinished) {
+                restoredScrollPosition = true
+                initialScrollSettled = true
+            }
+            return@LaunchedEffect
+        }
+        restoredScrollPosition = true
+        if (expectsUnreadAnchorOnEntry && !userScrolledBeforeSettle) {
+            scrollMode = ChatScrollMode.PINNED_BOTTOM
+            if (listState.firstVisibleItemIndex != 0 || listState.firstVisibleItemScrollOffset != 0) {
+                listState.scrollToItem(0, 0)
+            }
+            withFrameNanos { }
+        }
+        initialScrollSettled = true
     }
 
     // Persist scroll position ONLY when user scroll settles (never recomposes during active scroll)
@@ -2805,6 +2873,10 @@ fun ChatScreen(
     val scrollPinNestedConnection = remember {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (source == NestedScrollSource.UserInput && kotlin.math.abs(available.y) > 0.5f && !initialScrollSettled) {
+                    userScrolledBeforeSettle = true
+                    initialScrollSettled = true
+                }
                 if (source == NestedScrollSource.UserInput && available.y > 0.5f && listState.canScrollForward) {
                     scrollMode = ChatScrollMode.FREE
                 }
@@ -3450,7 +3522,15 @@ fun ChatScreen(
                                     }
                                 }
                             ) {
-                                if ((chatState.agentId != agentId || chatState.isLoadingInitial) && displayRowsReversed.isEmpty()) {
+                                if (shouldShowInitialChatLoadingSpinner(
+                                        chatAgentId = chatState.agentId,
+                                        targetAgentId = agentId,
+                                        isLoadingInitial = chatState.isLoadingInitial,
+                                        hasLoadedServerWindow = chatState.hasLoadedServerWindow,
+                                        openChatFinished = openChatFinished,
+                                        displayRowsCount = displayRowsReversed.size
+                                    )
+                                ) {
                                     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                                         CircularProgressIndicator()
                                     }
@@ -3964,9 +4044,6 @@ fun ChatScreen(
                                 }
 
                                 // Top-floating "Jump to unread ↑" capsule pill when unread divider is above viewport
-                                val lazyDividerIdx = remember(displayRowsReversed) {
-                                    resolveLazyUnreadDividerIndex(displayRowsReversed)
-                                }
                                 LaunchedEffect(lazyDividerIdx, listState, initialScrollSettled, hasSeenUnreadDivider) {
                                     if (!initialScrollSettled || hasSeenUnreadDivider || lazyDividerIdx < 0) return@LaunchedEffect
                                     snapshotFlow { listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index }

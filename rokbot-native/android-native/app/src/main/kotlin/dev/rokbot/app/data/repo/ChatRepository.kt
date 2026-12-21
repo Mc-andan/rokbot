@@ -179,6 +179,24 @@ class ChatRepository(
     private val localReadWatermarks = ConcurrentHashMap<String, Long>()
     private val lastMarkReadSentAt = ConcurrentHashMap<String, Long>()
     private val pendingDraftSyncJobs = ConcurrentHashMap<String, Job>()
+    private val unsupportedTranscriptMethodsByHost = ConcurrentHashMap<String, MutableSet<String>>()
+
+    private fun isUnsupportedTranscriptRpc(err: Throwable): Boolean {
+        if (err is HostHttpException && err.statusCode in setOf(400, 404, 405, 501)) return true
+        val msg = err.message.orEmpty()
+        return msg.contains("unknown gateway method", ignoreCase = true) ||
+            msg.contains("unknown-method", ignoreCase = true)
+    }
+
+    private fun isTranscriptMethodKnownUnsupported(hostKey: String, method: String): Boolean {
+        return unsupportedTranscriptMethodsByHost[hostKey]?.contains(method) == true
+    }
+
+    private fun markTranscriptMethodUnsupported(hostKey: String, method: String) {
+        unsupportedTranscriptMethodsByHost
+            .computeIfAbsent(hostKey) { java.util.Collections.newSetFromMap(ConcurrentHashMap()) }
+            .add(method)
+    }
 
     @Volatile
     private var deferredOpenHomeReadSyncJob: Job? = null
@@ -2000,8 +2018,8 @@ class ChatRepository(
                 }
             }
 
-            // When memory cache already primed Frame 0, yield briefly so slide-in frames stay unobstructed.
-            if (sameEntriesAlreadyShown && withOutbox.isNotEmpty()) {
+            // When memory cache already primed Frame 0 for an already-read chat, yield briefly so slide-in frames stay unobstructed.
+            if (sameEntriesAlreadyShown && withOutbox.isNotEmpty() && !agentActuallyUnread) {
                 delay(120L)
                 if (activeAgentId != agentId) return@withContext
             }
@@ -2021,11 +2039,18 @@ class ChatRepository(
                         !agent.newestEntryId.isNullOrBlank() ||
                         agent.lastEntry != null
                     )
-                var window = runCatching { api.openAgentWindowed(agentId, limit = 80) }
-                    .onFailure { err ->
-                        android.util.Log.w("ChatRepository", "openAgentWindowed failed for $agentId: ${err.message}")
-                    }
-                    .getOrNull()
+                var window = if (isTranscriptMethodKnownUnsupported(currentHostId, "openAgentWindowed")) {
+                    null
+                } else {
+                    runCatching { api.openAgentWindowed(agentId, limit = 80) }
+                        .onFailure { err ->
+                            if (isUnsupportedTranscriptRpc(err)) {
+                                markTranscriptMethodUnsupported(currentHostId, "openAgentWindowed")
+                            }
+                            android.util.Log.w("ChatRepository", "openAgentWindowed failed for $agentId: ${err.message}")
+                        }
+                        .getOrNull()
+                }
                 if (window == null || (window.entries.isEmpty() && expectsHistory)) {
                     val fallbackCalls = listOf<Pair<String, suspend () -> TranscriptWindowResponse>>(
                         "getAgentTranscriptWindow" to { api.getAgentTranscriptWindow(agentId, limit = 80) },
@@ -2033,8 +2058,14 @@ class ChatRepository(
                         "getAgentTranscript" to { api.getAgentTranscript(agentId) }
                     )
                     for ((label, call) in fallbackCalls) {
+                        if (label != "getAgentTranscript" && isTranscriptMethodKnownUnsupported(currentHostId, label)) {
+                            continue
+                        }
                         val alt = runCatching { call() }
                             .onFailure { err ->
+                                if (label != "getAgentTranscript" && isUnsupportedTranscriptRpc(err)) {
+                                    markTranscriptMethodUnsupported(currentHostId, label)
+                                }
                                 android.util.Log.w("ChatRepository", "$label failed for $agentId: ${err.message}")
                             }
                             .getOrNull()
@@ -2055,9 +2086,17 @@ class ChatRepository(
                     val visibleCount = TranscriptNormalizer.normalizeTranscript(windowEntries, threadCounts = threadCounts)
                         .count { it !is NormalizedChatItem.ToolGroup || TranscriptNormalizer.extractCuaScreenshots(it).isNotEmpty() }
                     if (visibleCount > 0) break
-                    val older = runCatching { api.getAgentTranscriptWindow(agentId, beforeSeq = nextBeforeSeq, limit = 80) }
-                        .getOrElse { runCatching { api.getAgentTranscriptTail(agentId, beforeSeq = nextBeforeSeq, limit = 80) }.getOrNull() }
-                        ?: break
+                    val older = if (isTranscriptMethodKnownUnsupported(currentHostId, "getAgentTranscriptWindow")) {
+                        runCatching { api.getAgentTranscriptTail(agentId, beforeSeq = nextBeforeSeq, limit = 80) }.getOrNull()
+                    } else {
+                        runCatching { api.getAgentTranscriptWindow(agentId, beforeSeq = nextBeforeSeq, limit = 80) }
+                            .onFailure { err ->
+                                if (isUnsupportedTranscriptRpc(err)) {
+                                    markTranscriptMethodUnsupported(currentHostId, "getAgentTranscriptWindow")
+                                }
+                            }
+                            .getOrElse { runCatching { api.getAgentTranscriptTail(agentId, beforeSeq = nextBeforeSeq, limit = 80) }.getOrNull() }
+                    } ?: break
                     if (older.entries.isEmpty()) break
                     val seenIds = windowEntries.map { it.id }.toHashSet()
                     windowEntries = older.entries.filter { it.id !in seenIds } + windowEntries
@@ -2111,35 +2150,39 @@ class ChatRepository(
                         )
                     }
                 }
-                persistTranscriptTail(agentId, tail)
-                val latestServerEntryId = windowEntries.lastOrNull()?.id
-                val latestEntryTs = windowEntries.maxOfOrNull { it.effectiveTimestampMs } ?: 0L
-                val settledWatermark = maxOf(System.currentTimeMillis(), latestEntryTs, localReadWatermarks[agentId] ?: 0L)
-                if (agentId !in explicitlyUnreadAgents) {
-                    localReadWatermarks[agentId] = settledWatermark
-                    savePersistedChatPosition(
-                        agentId = agentId,
-                        lastReadEntryId = latestServerEntryId,
-                        unreadCount = 0
-                    )
-                    runCatching { api.markAgentViewed(agentId) }
-                    runCatching { api.markAgentRead(agentId) }
-                    _homeState.update { st ->
-                        st.copy(
-                            agents = st.agents.map {
-                                if (it.id == agentId) {
-                                    it.copy(
-                                        hasUnread = false,
-                                        unreadCount = 0,
-                                        lastViewedAt = maxOf(it.lastViewedAt, settledWatermark)
-                                    )
-                                } else it
-                            }
+                scope.launch(Dispatchers.IO) {
+                    persistTranscriptTail(agentId, tail)
+                    val latestServerEntryId = windowEntries.lastOrNull()?.id
+                    val latestEntryTs = windowEntries.maxOfOrNull { it.effectiveTimestampMs } ?: 0L
+                    val settledWatermark = maxOf(System.currentTimeMillis(), latestEntryTs, localReadWatermarks[agentId] ?: 0L)
+                    if (agentId !in explicitlyUnreadAgents) {
+                        localReadWatermarks[agentId] = settledWatermark
+                        savePersistedChatPosition(
+                            agentId = agentId,
+                            lastReadEntryId = latestServerEntryId,
+                            unreadCount = 0
                         )
+                        runCatching { api.markAgentViewed(agentId) }
+                        runCatching { api.markAgentRead(agentId) }
+                        _homeState.update { st ->
+                            st.copy(
+                                agents = st.agents.map {
+                                    if (it.id == agentId) {
+                                        it.copy(
+                                            hasUnread = false,
+                                            unreadCount = 0,
+                                            lastViewedAt = maxOf(it.lastViewedAt, settledWatermark)
+                                        )
+                                    } else it
+                                }
+                            )
+                        }
+                        scheduleHomeSnapshotSave()
                     }
-                    scheduleHomeSnapshotSave()
+                    if (activeAgentId == agentId) {
+                        loadSuggestions(agentId)
+                    }
                 }
-                loadSuggestions(agentId)
             } catch (e: Throwable) {
                 android.util.Log.w("ChatRepository", "openChat failed for $agentId", e)
                 _chatState.update { it.copy(isLoadingInitial = false, hasLoadedServerWindow = true) }
@@ -3042,11 +3085,18 @@ class ChatRepository(
                         !agent.newestEntryId.isNullOrBlank() ||
                         agent.lastEntry != null
                     )
-                var window = runCatching { api.openAgentWindowed(agentId, limit = 80) }
-                    .onFailure { err ->
-                        android.util.Log.w("ChatRepository", "refreshActiveChat openAgentWindowed failed for $agentId: ${err.message}")
-                    }
-                    .getOrNull()
+                var window = if (isTranscriptMethodKnownUnsupported(currentHostId, "openAgentWindowed")) {
+                    null
+                } else {
+                    runCatching { api.openAgentWindowed(agentId, limit = 80) }
+                        .onFailure { err ->
+                            if (isUnsupportedTranscriptRpc(err)) {
+                                markTranscriptMethodUnsupported(currentHostId, "openAgentWindowed")
+                            }
+                            android.util.Log.w("ChatRepository", "refreshActiveChat openAgentWindowed failed for $agentId: ${err.message}")
+                        }
+                        .getOrNull()
+                }
                 if (window == null || (window.entries.isEmpty() && expectsHistory)) {
                     val fallbackCalls = listOf<Pair<String, suspend () -> TranscriptWindowResponse>>(
                         "getAgentTranscriptWindow" to { api.getAgentTranscriptWindow(agentId, limit = 80) },
@@ -3054,8 +3104,14 @@ class ChatRepository(
                         "getAgentTranscript" to { api.getAgentTranscript(agentId) }
                     )
                     for ((label, call) in fallbackCalls) {
+                        if (label != "getAgentTranscript" && isTranscriptMethodKnownUnsupported(currentHostId, label)) {
+                            continue
+                        }
                         val alt = runCatching { call() }
                             .onFailure { err ->
+                                if (label != "getAgentTranscript" && isUnsupportedTranscriptRpc(err)) {
+                                    markTranscriptMethodUnsupported(currentHostId, label)
+                                }
                                 android.util.Log.w("ChatRepository", "refreshActiveChat $label failed for $agentId: ${err.message}")
                             }
                             .getOrNull()
@@ -3075,9 +3131,17 @@ class ChatRepository(
                     val visibleCount = TranscriptNormalizer.normalizeTranscript(windowEntries, threadCounts = threadCounts)
                         .count { it !is NormalizedChatItem.ToolGroup || TranscriptNormalizer.extractCuaScreenshots(it).isNotEmpty() }
                     if (visibleCount > 0) break
-                    val older = runCatching { api.getAgentTranscriptWindow(agentId, beforeSeq = nextBeforeSeq, limit = 80) }
-                        .getOrElse { runCatching { api.getAgentTranscriptTail(agentId, beforeSeq = nextBeforeSeq, limit = 80) }.getOrNull() }
-                        ?: break
+                    val older = if (isTranscriptMethodKnownUnsupported(currentHostId, "getAgentTranscriptWindow")) {
+                        runCatching { api.getAgentTranscriptTail(agentId, beforeSeq = nextBeforeSeq, limit = 80) }.getOrNull()
+                    } else {
+                        runCatching { api.getAgentTranscriptWindow(agentId, beforeSeq = nextBeforeSeq, limit = 80) }
+                            .onFailure { err ->
+                                if (isUnsupportedTranscriptRpc(err)) {
+                                    markTranscriptMethodUnsupported(currentHostId, "getAgentTranscriptWindow")
+                                }
+                            }
+                            .getOrElse { runCatching { api.getAgentTranscriptTail(agentId, beforeSeq = nextBeforeSeq, limit = 80) }.getOrNull() }
+                    } ?: break
                     if (older.entries.isEmpty()) break
                     val seenIds = windowEntries.map { it.id }.toHashSet()
                     windowEntries = older.entries.filter { it.id !in seenIds } + windowEntries

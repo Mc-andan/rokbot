@@ -458,9 +458,30 @@ function readPackageVersion(relPath, fallback = '0.1.0') {
   }
 }
 
+export function buildAttachmentDisposition(fileName) {
+  const safeName = String(fileName || 'download')
+    .replace(/[\r\n"\\]+/g, '_')
+    .trim() || 'download';
+  return `attachment; filename="${safeName}"`;
+}
+
+function urlBasename(rawUrl) {
+  if (!rawUrl) return '';
+  try {
+    return path.basename(new URL(rawUrl).pathname);
+  } catch {
+    return path.basename(String(rawUrl).split('?')[0]);
+  }
+}
+
 async function fetchExistingManifest(url) {
   try {
-    const res = await fetch(url, { headers: { Accept: 'application/json' } });
+    const res = await fetch(url, {
+      headers: {
+        Accept: 'application/json',
+        'User-Agent': 'RokBot-Updater/1.0',
+      },
+    });
     if (!res.ok) return null;
     const json = await res.json();
     return json && typeof json === 'object' ? json : null;
@@ -688,6 +709,8 @@ function renderDeltaTable(deltas, targetSize, label) {
 }
 
 function renderLandingHtml({ domain, publishedAt, channel, releaseNotes, android, mac, win, ios, web }) {
+  const macDmgFile = urlBasename(mac?.dmgUrl || mac?.downloadUrl);
+  const macZipFile = urlBasename(mac?.zipUrl);
   const macCard = mac
     ? `<div class="card">
         <div class="card-head">
@@ -700,8 +723,9 @@ function renderLandingHtml({ domain, publishedAt, channel, releaseNotes, android
           ${mac.dmgSize ? `<span class="pill">DMG ${formatBytes(mac.dmgSize)}</span>` : ''}
         </div>
         <div class="actions">
-          <a class="btn primary" href="${escapeHtml(mac.dmgUrl || mac.downloadUrl)}">下载 macOS DMG</a>
-          ${mac.zipUrl ? `<a class="btn" href="${escapeHtml(mac.zipUrl)}">下载 App ZIP</a>` : ''}
+          <a class="btn primary" href="${escapeHtml(mac.dmgUrl || mac.downloadUrl)}"${macDmgFile ? ` download="${escapeHtml(macDmgFile)}"` : ''}>下载 macOS DMG</a>
+          ${mac.zipUrl ? `<a class="btn" href="${escapeHtml(mac.zipUrl)}"${macZipFile ? ` download="${escapeHtml(macZipFile)}"` : ''}>下载 App ZIP</a>` : ''}
+          ${mac.latestDmgUrl ? `<a class="btn" href="${escapeHtml(mac.latestDmgUrl)}"${macDmgFile ? ` download="${escapeHtml(macDmgFile)}"` : ''}>固定最新 DMG</a>` : ''}
           <a class="btn" href="${escapeHtml(domain)}/mac.json">mac.json</a>
         </div>
         ${mac.dmgSha256 ? `<p class="mono sha">DMG SHA-256: ${escapeHtml(mac.dmgSha256)}</p>` : ''}
@@ -709,6 +733,9 @@ function renderLandingHtml({ domain, publishedAt, channel, releaseNotes, android
       </div>`
     : '';
 
+  const winExeFile = urlBasename(win?.exeUrl);
+  const winZipFile = urlBasename(win?.zipUrl);
+  const winPortFile = urlBasename(win?.portableUrl);
   const winCard = win && (win.exeUrl || win.zipUrl || win.portableUrl || win.sha256)
     ? `<div class="card">
         <div class="card-head">
@@ -721,9 +748,10 @@ function renderLandingHtml({ domain, publishedAt, channel, releaseNotes, android
           <span class="pill">${escapeHtml(win.track || channel)}</span>
         </div>
         <div class="actions">
-          ${win.exeUrl ? `<a class="btn primary" href="${escapeHtml(win.exeUrl)}">下载 Windows 安装包 (.exe)</a>` : ''}
-          ${win.zipUrl ? `<a class="btn ${win.exeUrl ? '' : 'primary'}" href="${escapeHtml(win.zipUrl)}">下载便携包 (.zip)</a>` : ''}
-          ${win.portableUrl ? `<a class="btn" href="${escapeHtml(win.portableUrl)}">Portable (.exe)</a>` : ''}
+          ${win.exeUrl ? `<a class="btn primary" href="${escapeHtml(win.exeUrl)}"${winExeFile ? ` download="${escapeHtml(winExeFile)}"` : ''}>下载 Windows 安装包 (.exe)</a>` : ''}
+          ${win.zipUrl ? `<a class="btn ${win.exeUrl ? '' : 'primary'}" href="${escapeHtml(win.zipUrl)}"${winZipFile ? ` download="${escapeHtml(winZipFile)}"` : ''}>下载便携包 (.zip)</a>` : ''}
+          ${win.latestZipUrl ? `<a class="btn" href="${escapeHtml(win.latestZipUrl)}"${winZipFile ? ` download="${escapeHtml(winZipFile)}"` : ''}>固定最新 ZIP</a>` : ''}
+          ${win.portableUrl ? `<a class="btn" href="${escapeHtml(win.portableUrl)}"${winPortFile ? ` download="${escapeHtml(winPortFile)}"` : ''}>Portable (.exe)</a>` : ''}
           <a class="btn" href="${escapeHtml(domain)}/win.json">win.json</a>
         </div>
         ${win.exeSha256 ? `<p class="mono sha">EXE SHA-256: ${escapeHtml(win.exeSha256)}</p>` : ''}
@@ -732,6 +760,7 @@ function renderLandingHtml({ domain, publishedAt, channel, releaseNotes, android
       </div>`
     : '';
 
+  const iosIpaFile = urlBasename(ios?.ipaUrl || ios?.downloadUrl);
   const iosCard = ios
     ? `<div class="card">
         <div class="card-head">
@@ -745,7 +774,8 @@ function renderLandingHtml({ domain, publishedAt, channel, releaseNotes, android
         </div>
         <div class="actions">
           ${ios.provisioned && ios.itmsServicesUrl ? `<a class="btn primary" href="${escapeHtml(ios.itmsServicesUrl)}">Safari 一键 OTA 安装</a>` : ''}
-          <a class="btn ${ios.provisioned ? '' : 'primary'}" href="${escapeHtml(ios.ipaUrl || ios.downloadUrl)}">下载 IPA</a>
+          <a class="btn ${ios.provisioned ? '' : 'primary'}" href="${escapeHtml(ios.ipaUrl || ios.downloadUrl)}"${iosIpaFile ? ` download="${escapeHtml(iosIpaFile)}"` : ''}>下载 IPA</a>
+          ${ios.latestUrl ? `<a class="btn" href="${escapeHtml(ios.latestUrl)}"${iosIpaFile ? ` download="${escapeHtml(iosIpaFile)}"` : ''}>固定最新 IPA</a>` : ''}
           ${ios.otaManifestUrl ? `<a class="btn" href="${escapeHtml(ios.otaManifestUrl)}">manifest.plist</a>` : ''}
           <a class="btn" href="${escapeHtml(domain)}/ios.json">ios.json</a>
         </div>
@@ -754,6 +784,7 @@ function renderLandingHtml({ domain, publishedAt, channel, releaseNotes, android
       </div>`
     : '';
 
+  const androidApkFile = urlBasename(android?.apkUrl || android?.url);
   const androidCard = android
     ? `<div class="card">
         <div class="card-head">
@@ -766,8 +797,8 @@ function renderLandingHtml({ domain, publishedAt, channel, releaseNotes, android
           <span class="pill">${escapeHtml(android.channel || channel)}</span>
         </div>
         <div class="actions">
-          <a class="btn primary" href="${escapeHtml(domain)}/latest/RokBot-android-latest.apk">下载最新 APK</a>
-          ${android.apkUrl ? `<a class="btn" href="${escapeHtml(android.apkUrl)}">固定版本包</a>` : ''}
+          <a class="btn primary" href="${escapeHtml(android.apkUrl || android.url || `${domain}/latest/RokBot-android-latest.apk`)}"${androidApkFile ? ` download="${escapeHtml(androidApkFile)}"` : ''}>下载最新 APK</a>
+          <a class="btn" href="${escapeHtml(android.latestUrl || `${domain}/latest/RokBot-android-latest.apk`)}"${androidApkFile ? ` download="${escapeHtml(androidApkFile)}"` : ''}>固定最新链接</a>
           <a class="btn" href="${escapeHtml(domain)}/android.json">android.json</a>
         </div>
         ${android.apkSha256 || android.sha256 ? `<p class="mono sha">APK SHA-256: ${escapeHtml(android.apkSha256 || android.sha256)}</p>` : ''}
@@ -775,6 +806,7 @@ function renderLandingHtml({ domain, publishedAt, channel, releaseNotes, android
       </div>`
     : '';
 
+  const webFile = urlBasename(web?.downloadUrl || web?.url);
   const webCard = web
     ? `<div class="card">
         <div class="card-head">
@@ -786,7 +818,8 @@ function renderLandingHtml({ domain, publishedAt, channel, releaseNotes, android
           <span class="pill">${escapeHtml(web.track || channel)}</span>
         </div>
         <div class="actions">
-          <a class="btn primary" href="${escapeHtml(web.downloadUrl || web.url)}">下载 Web 静态包 (.tar.gz)</a>
+          <a class="btn primary" href="${escapeHtml(web.downloadUrl || web.url)}"${webFile ? ` download="${escapeHtml(webFile)}"` : ''}>下载 Web 静态包 (.tar.gz)</a>
+          ${web.latestUrl ? `<a class="btn" href="${escapeHtml(web.latestUrl)}"${webFile ? ` download="${escapeHtml(webFile)}"` : ''}>固定最新包</a>` : ''}
           <a class="btn" href="${escapeHtml(domain)}/web.json">web.json</a>
         </div>
         ${web.sha256 ? `<p class="mono sha">SHA-256: ${escapeHtml(web.sha256)}</p>` : ''}
@@ -880,30 +913,30 @@ function renderLandingHtml({ domain, publishedAt, channel, releaseNotes, android
 `;
 }
 
-function r2Put(bucket, key, filePath, contentType, cacheControl) {
+function r2Put(bucket, key, filePath, contentType, cacheControl, contentDisposition = '') {
   const size = fs.statSync(filePath).size;
   const timeoutMs = size > 50 * 1024 * 1024 ? 300_000 : 120_000;
   const maxAttempts = 3;
+  const cliArgs = [
+    'r2',
+    'object',
+    'put',
+    `${bucket}/${key}`,
+    '--file',
+    filePath,
+    '--remote',
+    '--content-type',
+    contentType,
+    '--cache-control',
+    cacheControl,
+  ];
+  if (contentDisposition) {
+    cliArgs.push('--content-disposition', contentDisposition);
+  }
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     console.log(`[r2 put${attempt > 1 ? ` retry ${attempt}/${maxAttempts}` : ''}] ${bucket}/${key} (${formatBytes(size)})`);
     try {
-      execFileSync(
-        'wrangler',
-        [
-          'r2',
-          'object',
-          'put',
-          `${bucket}/${key}`,
-          '--file',
-          filePath,
-          '--remote',
-          '--content-type',
-          contentType,
-          '--cache-control',
-          cacheControl,
-        ],
-        { stdio: 'inherit', timeout: timeoutMs },
-      );
+      execFileSync('wrangler', cliArgs, { stdio: 'inherit', timeout: timeoutMs });
       return;
     } catch (err) {
       if (attempt === maxAttempts) throw err;
@@ -961,8 +994,8 @@ async function main() {
   fs.mkdirSync(deltaDir, { recursive: true });
 
   const uploads = [];
-  const queuePut = (key, filePath, contentType, cacheControl) => {
-    uploads.push({ key, filePath, contentType, cacheControl });
+  const queuePut = (key, filePath, contentType, cacheControl, contentDisposition = '') => {
+    uploads.push({ key, filePath, contentType, cacheControl, contentDisposition });
   };
 
   let androidManifest = null;
@@ -1058,8 +1091,9 @@ async function main() {
       deltas,
     };
 
-    queuePut(apkKey, target.filePath, 'application/vnd.android.package-archive', 'public, max-age=31536000, immutable');
-    queuePut(latestApkKey, target.filePath, 'application/vnd.android.package-archive', 'public, max-age=300');
+    const apkDisposition = buildAttachmentDisposition(target.fileName);
+    queuePut(apkKey, target.filePath, 'application/vnd.android.package-archive', 'public, max-age=31536000, immutable', apkDisposition);
+    queuePut(latestApkKey, target.filePath, 'application/vnd.android.package-archive', 'public, max-age=300', apkDisposition);
   } else {
     androidManifest = await fetchExistingManifest(`${args.domain}/android.json`);
   }
@@ -1083,8 +1117,9 @@ async function main() {
       const dmgKey = `${versionPrefix}/${path.basename(args.macDmg)}`;
       dmgUrl = `${args.domain}/${dmgKey}`;
       console.log(`macOS DMG: ${path.basename(args.macDmg)} v${macVersion} ${formatBytes(dmgSize)}`);
-      queuePut(dmgKey, path.resolve(args.macDmg), 'application/x-apple-diskimage', 'public, max-age=31536000, immutable');
-      queuePut('latest/RokBot-mac-arm64-latest.dmg', path.resolve(args.macDmg), 'application/x-apple-diskimage', 'public, max-age=300');
+      const dmgDisposition = buildAttachmentDisposition(path.basename(args.macDmg));
+      queuePut(dmgKey, path.resolve(args.macDmg), 'application/x-apple-diskimage', 'public, max-age=31536000, immutable', dmgDisposition);
+      queuePut('latest/RokBot-mac-arm64-latest.dmg', path.resolve(args.macDmg), 'application/x-apple-diskimage', 'public, max-age=300', dmgDisposition);
     }
 
     if (args.macZip) {
@@ -1094,8 +1129,9 @@ async function main() {
       const zipKey = `${versionPrefix}/${path.basename(args.macZip)}`;
       zipUrl = `${args.domain}/${zipKey}`;
       console.log(`macOS ZIP: ${path.basename(args.macZip)} v${macVersion} ${formatBytes(zipSize)}`);
-      queuePut(zipKey, path.resolve(args.macZip), 'application/zip', 'public, max-age=31536000, immutable');
-      queuePut('latest/RokBot-mac-arm64-latest.zip', path.resolve(args.macZip), 'application/zip', 'public, max-age=300');
+      const zipDisposition = buildAttachmentDisposition(path.basename(args.macZip));
+      queuePut(zipKey, path.resolve(args.macZip), 'application/zip', 'public, max-age=31536000, immutable', zipDisposition);
+      queuePut('latest/RokBot-mac-arm64-latest.zip', path.resolve(args.macZip), 'application/zip', 'public, max-age=300', zipDisposition);
 
       const macBaselinePaths = new Set(args.macBaselines.map((p) => path.resolve(p)));
       if (args.baselineDir && fs.existsSync(args.baselineDir)) {
@@ -1233,8 +1269,9 @@ async function main() {
     const plistPath = path.join(stageDir, 'manifest.plist');
     fs.writeFileSync(plistPath, renderOtaManifestPlist({ ipaUrl, bundleId, versionName }));
 
-    queuePut(ipaKey, ipaMeta.filePath, 'application/octet-stream', 'public, max-age=31536000, immutable');
-    queuePut(latestIpaKey, ipaMeta.filePath, 'application/octet-stream', 'public, max-age=300');
+    const ipaDisposition = buildAttachmentDisposition(ipaMeta.fileName);
+    queuePut(ipaKey, ipaMeta.filePath, 'application/octet-stream', 'public, max-age=31536000, immutable', ipaDisposition);
+    queuePut(latestIpaKey, ipaMeta.filePath, 'application/octet-stream', 'public, max-age=300', ipaDisposition);
     queuePut(otaManifestKey, plistPath, 'application/xml; charset=utf-8', 'public, max-age=60, must-revalidate');
 
     iosManifest = {
@@ -1280,8 +1317,9 @@ async function main() {
     const tarUrl = `${args.domain}/${tarKey}`;
     console.log(`Web Bundle: ${tarName} v${webVersion} ${formatBytes(tarBuf.length)}`);
 
-    queuePut(tarKey, tarPath, 'application/gzip', 'public, max-age=31536000, immutable');
-    queuePut(latestTarKey, tarPath, 'application/gzip', 'public, max-age=300');
+    const tarDisposition = buildAttachmentDisposition(tarName);
+    queuePut(tarKey, tarPath, 'application/gzip', 'public, max-age=31536000, immutable', tarDisposition);
+    queuePut(latestTarKey, tarPath, 'application/gzip', 'public, max-age=300', tarDisposition);
 
     webManifest = {
       ok: true,
@@ -1327,8 +1365,9 @@ async function main() {
       exeSize = exeBuf.length;
       exeUrl = `${args.domain}/${exeKey}`;
       console.log(`Windows EXE: ${exeName} v${winVersion} ${formatBytes(exeSize)}`);
-      queuePut(exeKey, args.winExe, 'application/octet-stream', 'public, max-age=31536000, immutable');
-      queuePut(latestExeKey, args.winExe, 'application/octet-stream', 'public, max-age=300');
+      const exeDisposition = buildAttachmentDisposition(exeName);
+      queuePut(exeKey, args.winExe, 'application/octet-stream', 'public, max-age=31536000, immutable', exeDisposition);
+      queuePut(latestExeKey, args.winExe, 'application/octet-stream', 'public, max-age=300', exeDisposition);
     }
 
     if (args.winPortable && fs.existsSync(args.winPortable)) {
@@ -1337,8 +1376,9 @@ async function main() {
       const latestPortKey = 'latest/RokBot-win-x64-latest-portable.exe';
       portableUrl = `${args.domain}/${portKey}`;
       console.log(`Windows Portable: ${portName} v${winVersion} ${formatBytes(fs.statSync(args.winPortable).size)}`);
-      queuePut(portKey, args.winPortable, 'application/octet-stream', 'public, max-age=31536000, immutable');
-      queuePut(latestPortKey, args.winPortable, 'application/octet-stream', 'public, max-age=300');
+      const portDisposition = buildAttachmentDisposition(portName);
+      queuePut(portKey, args.winPortable, 'application/octet-stream', 'public, max-age=31536000, immutable', portDisposition);
+      queuePut(latestPortKey, args.winPortable, 'application/octet-stream', 'public, max-age=300', portDisposition);
     }
 
     if (args.winZip && fs.existsSync(args.winZip)) {
@@ -1350,8 +1390,9 @@ async function main() {
       zipSize = zipBuf.length;
       zipUrl = `${args.domain}/${zipKey}`;
       console.log(`Windows ZIP: ${zipName} v${winVersion} ${formatBytes(zipSize)}`);
-      queuePut(zipKey, args.winZip, 'application/zip', 'public, max-age=31536000, immutable');
-      queuePut(latestZipKey, args.winZip, 'application/zip', 'public, max-age=300');
+      const zipDisposition = buildAttachmentDisposition(zipName);
+      queuePut(zipKey, args.winZip, 'application/zip', 'public, max-age=31536000, immutable', zipDisposition);
+      queuePut(latestZipKey, args.winZip, 'application/zip', 'public, max-age=300', zipDisposition);
 
       const winBaselinePaths = new Set(args.winBaselines.map((p) => path.resolve(p)));
       winBaselinePaths.delete(path.resolve(args.winZip));
@@ -1513,7 +1554,7 @@ async function main() {
   }
 
   for (const u of uploads) {
-    r2Put(args.bucket, u.key, u.filePath, u.contentType, u.cacheControl);
+    r2Put(args.bucket, u.key, u.filePath, u.contentType, u.cacheControl, u.contentDisposition);
   }
 
   if (args.notifyHost) {

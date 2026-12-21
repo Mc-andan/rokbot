@@ -563,6 +563,7 @@ function parseArgs(argv) {
     notesFile: '',
     stageDir: '',
     dryRun: false,
+    deployCdn: false,
     notifyHost: '',
     hostToken: '',
   };
@@ -682,6 +683,9 @@ function parseArgs(argv) {
         break;
       case '--dry-run':
         args.dryRun = true;
+        break;
+      case '--deploy-cdn':
+        args.deployCdn = true;
         break;
       case '--notify-host':
         args.notifyHost = next().replace(/\/+$/, '');
@@ -840,8 +844,11 @@ exec node "$SCRIPT_DIR/dist/cli.standalone.mjs" "$@"
 `;
 }
 
-function renderLandingHtml({ domain, publishedAt, channel, releaseNotes, android, mac, win, ios, host, web, hasSiteAssets = false }) {
-  const asset = (name) => `${domain}/assets/site/${name}`;
+function renderLandingHtml({ domain, publishedAt, channel, releaseNotes, android, mac, win, ios, host, web, hasSiteAssets = false, assetHashes = {} }) {
+  const asset = (name) => {
+    const hash = assetHashes[name];
+    return hash ? `${domain}/assets/site/${name}?v=${hash}` : `${domain}/assets/site/${name}`;
+  };
   const logoSrc = hasSiteAssets ? asset('logo-256.png') : '';
   const faviconTag = hasSiteAssets ? `<link rel="icon" type="image/png" href="${escapeHtml(asset('favicon-32.png'))}" />` : '';
 
@@ -1133,6 +1140,7 @@ function renderLandingHtml({ domain, publishedAt, channel, releaseNotes, android
   <meta name="description" content="RokBot 是全平台原生多智能体协作工作台，覆盖 macOS、Windows、iOS、Android、Web 与自托管 Host 服务端，支持 RBDELTA1 增量更新。" />
   <meta property="og:title" content="RokBot — 全平台原生多智能体工作台" />
   <meta property="og:description" content="你的专属多智能体团队，全平台原生直达。下载桌面端、移动端或一键部署自托管 Host 服务端。" />
+  <link rel="canonical" href="${escapeHtml(domain)}/" />
   ${hasSiteAssets ? `<meta property="og:image" content="${escapeHtml(asset('desktop-chat.png'))}" />` : ''}
   ${faviconTag}
   <style>
@@ -1526,7 +1534,7 @@ function renderLandingHtml({ domain, publishedAt, channel, releaseNotes, android
       <div class="feat-card">
         <div class="feat-icon">⚡</div>
         <h3>全球分发与增量更新</h3>
-        <p>Cloudflare R2 全球加速、Range 断点续传与 RBDELTA1 差分补丁，小流量秒级升级。</p>
+        <p>Cloudflare CDN + R2 全球加速、Range 断点续传与 RBDELTA1 差分补丁，小流量秒级升级。</p>
       </div>
     </section>
 
@@ -1615,7 +1623,7 @@ cd ~/.rokbot-host &amp;&amp; ./start.sh --port 18990 --host 0.0.0.0</pre>
   <footer>
     <div class="container footer-inner">
       <span>© ${new Date(publishedAt).getUTCFullYear()} RokBot · 全平台原生多智能体工作台</span>
-      <span>Cloudflare R2 全球分发 · 支持 Range 断点续传与 RBDELTA1 差分更新</span>
+      <span>Cloudflare Edge CDN + R2 全球分发 · 支持 Range 断点续传与 RBDELTA1 差分更新</span>
     </div>
   </footer>
 
@@ -1984,8 +1992,8 @@ async function main() {
       dmgSize,
       zipUrl: zipUrl || undefined,
       dmgUrl: dmgUrl || undefined,
-      url: dmgUrl || zipUrl || `${args.domain}/index.html`,
-      downloadUrl: dmgUrl || zipUrl || `${args.domain}/index.html`,
+      url: dmgUrl || zipUrl || `${args.domain}/`,
+      downloadUrl: dmgUrl || zipUrl || `${args.domain}/`,
       latestDmgUrl: args.macDmg ? `${args.domain}/latest/RokBot-mac-arm64-latest.dmg` : undefined,
       latestZipUrl: args.macZip ? `${args.domain}/latest/RokBot-mac-arm64-latest.zip` : undefined,
       notes: releaseNotes,
@@ -2238,8 +2246,8 @@ async function main() {
       installerUrl: exeUrl || undefined,
       portableUrl: portableUrl || undefined,
       zipUrl: zipUrl || undefined,
-      url: exeUrl || zipUrl || portableUrl || `${args.domain}/index.html`,
-      downloadUrl: exeUrl || zipUrl || portableUrl || `${args.domain}/index.html`,
+      url: exeUrl || zipUrl || portableUrl || `${args.domain}/`,
+      downloadUrl: exeUrl || zipUrl || portableUrl || `${args.domain}/`,
       latestExeUrl: exeUrl ? `${args.domain}/latest/RokBot-win-x64-latest-setup.exe` : undefined,
       latestZipUrl: zipUrl ? `${args.domain}/latest/RokBot-win-x64-latest.zip` : undefined,
       notes: releaseNotes,
@@ -2257,8 +2265,8 @@ async function main() {
       versionName: desktopVer,
       notes: releaseNotes,
       releaseNotes,
-      url: `${args.domain}/index.html`,
-      downloadUrl: `${args.domain}/index.html`,
+      url: `${args.domain}/`,
+      downloadUrl: `${args.domain}/`,
       pubDate: publishedAt,
       publishedAt,
       track: args.channel,
@@ -2272,8 +2280,8 @@ async function main() {
     versionName: desktopVer,
     notes: releaseNotes,
     releaseNotes,
-    url: `${args.domain}/index.html`,
-    downloadUrl: `${args.domain}/index.html`,
+    url: `${args.domain}/`,
+    downloadUrl: `${args.domain}/`,
     pubDate: publishedAt,
     publishedAt,
     track: args.channel,
@@ -2417,18 +2425,21 @@ async function main() {
   // ---- Site Media Assets ----
   const resolvedAssetsDir = args.assetsDir ? path.resolve(args.assetsDir) : path.join(SCRIPT_DIR, 'site-assets');
   let hasSiteAssets = false;
+  const assetHashes = {};
   if (fs.existsSync(resolvedAssetsDir)) {
     const assetFiles = fs.readdirSync(resolvedAssetsDir).filter((f) => /\.(png|webp|svg|jpg|jpeg)$/i.test(f));
     if (assetFiles.length > 0) {
       hasSiteAssets = true;
       for (const file of assetFiles) {
+        const fullPath = path.join(resolvedAssetsDir, file);
         const ext = path.extname(file).toLowerCase();
         const mime =
           ext === '.png' ? 'image/png'
             : ext === '.webp' ? 'image/webp'
               : ext === '.svg' ? 'image/svg+xml'
                 : 'image/jpeg';
-        queuePut(`assets/site/${file}`, path.join(resolvedAssetsDir, file), mime, 'public, max-age=604800');
+        assetHashes[file] = sha256File(fullPath).slice(0, 8);
+        queuePut(`assets/site/${file}`, fullPath, mime, 'public, max-age=604800');
       }
       console.log(`Site Assets: queued ${assetFiles.length} image(s) from ${resolvedAssetsDir}`);
     }
@@ -2493,6 +2504,14 @@ async function main() {
   queuePut('linux.json', writeJson('linux.json', linuxManifest), 'application/json; charset=utf-8', 'public, max-age=60, must-revalidate');
   queuePut('releases.json', writeJson('releases.json', releasesIndex), 'application/json; charset=utf-8', 'public, max-age=60, must-revalidate');
 
+  const effectiveReleaseNotes =
+    releaseNotes ||
+    androidManifest?.releaseNotes ||
+    hostManifest?.releaseNotes ||
+    macManifest?.releaseNotes ||
+    iosManifest?.releaseNotes ||
+    '';
+
   const indexHtmlPath = path.join(stageDir, 'index.html');
   fs.writeFileSync(
     indexHtmlPath,
@@ -2500,7 +2519,7 @@ async function main() {
       domain: args.domain,
       publishedAt,
       channel: args.channel,
-      releaseNotes,
+      releaseNotes: effectiveReleaseNotes,
       android: androidManifest,
       mac: macManifest,
       win: winManifest,
@@ -2508,6 +2527,7 @@ async function main() {
       host: hostManifest,
       web: webManifest,
       hasSiteAssets,
+      assetHashes,
     }),
   );
   queuePut('index.html', indexHtmlPath, 'text/html; charset=utf-8', 'public, max-age=60, must-revalidate');
@@ -2522,6 +2542,12 @@ async function main() {
     r2Put(args.bucket, u.key, u.filePath, u.contentType, u.cacheControl, u.contentDisposition);
   }
 
+  if (args.deployCdn) {
+    const cdnDir = path.join(REPO_ROOT, 'cloudflare/updates-cdn');
+    console.log(`[cdn deploy] Deploying Cloudflare CDN Worker from ${cdnDir} ...`);
+    execFileSync('wrangler', ['deploy'], { cwd: cdnDir, stdio: 'inherit', timeout: 120_000 });
+  }
+
   if (args.notifyHost) {
     const headers = { 'Content-Type': 'application/json' };
     if (args.hostToken) headers.Authorization = `Bearer ${args.hostToken}`;
@@ -2533,7 +2559,7 @@ async function main() {
     console.log(`[notify host] HTTP ${resp.status} ${await resp.text()}`);
   }
 
-  console.log(`\nMulti-platform release published to ${args.domain}/index.html`);
+  console.log(`\nMulti-platform release published to ${args.domain}/`);
   if (!args.stageDir) {
     fs.rmSync(stageDir, { recursive: true, force: true });
   }

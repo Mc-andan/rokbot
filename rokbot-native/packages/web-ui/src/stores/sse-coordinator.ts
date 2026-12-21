@@ -419,9 +419,28 @@ export function startRealtimeSync(): Unsub {
     });
   }
 
-  const clearViewedOnActivate = () => {
+  let wasHiddenOrBlurred = false;
+  let lastResumeRefreshAt = 0;
+  const triggerResumeTailRefresh = (selectedId: string) => {
+    const now = Date.now();
+    if (now - lastResumeRefreshAt < 1500) return;
+    lastResumeRefreshAt = now;
+    void useChatStore.getState().refreshTail(selectedId);
+  };
+  const clearViewedOnActivate = (ev?: Event) => {
+    if (ev?.type === 'visibilitychange' && document.visibilityState !== 'visible') {
+      wasHiddenOrBlurred = true;
+      return;
+    }
+    const returningFromHidden = wasHiddenOrBlurred || ev?.type === 'focus';
+    if (document.visibilityState === 'visible') {
+      wasHiddenOrBlurred = false;
+    }
     const selectedId = useRosterStore.getState().selectedAgentId;
     if (!selectedId || !isAgentActivelyViewed(selectedId)) return;
+    if (returningFromHidden) {
+      triggerResumeTailRefresh(selectedId);
+    }
     const cur = useRosterStore.getState().agents.find((a) => a.id === selectedId);
     if (
       cur &&

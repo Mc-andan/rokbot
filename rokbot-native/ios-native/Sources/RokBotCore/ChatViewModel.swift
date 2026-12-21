@@ -590,6 +590,42 @@ public final class ChatViewModel {
         }
     }
 
+    public func refreshTailOnResume() async {
+        guard !isLoadingInitial else { return }
+        do {
+            let page = try await http.openAgentWindowed(id: agentId, limit: 80)
+            guard !page.entries.isEmpty else { return }
+            let existingServer = entries.filter { !$0.id.hasPrefix("local-") }
+            let freshIds = Set(page.entries.map(\.id))
+            let freshFirstSeq = page.entries.first?.seq
+            let existingLastSeq = existingServer.last?.seq
+            let overlaps = existingServer.contains { freshIds.contains($0.id) }
+                || (freshFirstSeq != nil && existingLastSeq != nil && existingLastSeq! >= freshFirstSeq!)
+            if overlaps {
+                let olderPrefix = existingServer.filter { item in
+                    !freshIds.contains(item.id) && (freshFirstSeq == nil || (item.seq ?? -.infinity) < freshFirstSeq!)
+                }
+                if !olderPrefix.isEmpty {
+                    applyTranscriptList(olderPrefix + page.entries, replace: true)
+                } else {
+                    nextBeforeSeq = page.nextBeforeSeq
+                    windowReachesBoundary = page.windowReachesBoundary
+                    applyTranscriptList(page.entries, replace: true)
+                }
+            } else {
+                nextBeforeSeq = page.nextBeforeSeq
+                windowReachesBoundary = page.windowReachesBoundary
+                applyTranscriptList(page.entries, replace: true)
+            }
+            try? await http.markAgentRead(id: agentId)
+            if !hostId.isEmpty {
+                try? await store.saveTail(entries.filter { $0.localSendStatus == nil }, hostId: hostId, agentId: agentId)
+            }
+        } catch {
+            // Keep currently rendered transcript when offline or transient failure occurs.
+        }
+    }
+
     public func loadOlderPage() async {
         guard !windowReachesBoundary, !isLoadingOlder, let beforeSeq = nextBeforeSeq else { return }
         isLoadingOlder = true

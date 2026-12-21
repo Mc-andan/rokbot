@@ -923,6 +923,11 @@ private struct ChatContentView: View {
                     showFindBar = true
                 }
             }
+            .onChange(of: scenePhase) { oldPhase, newPhase in
+                if oldPhase != .active && newPhase == .active {
+                    Task { await vm.refreshTailOnResume() }
+                }
+            }
             .onDisappear {
                 headerFinishedTask?.cancel()
                 jumpHighlightTask?.cancel()

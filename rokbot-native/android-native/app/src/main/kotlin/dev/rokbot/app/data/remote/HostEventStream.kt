@@ -20,6 +20,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import okhttp3.Call
@@ -68,6 +69,7 @@ class HostEventStream(
 
     @Volatile
     private var isForeground = false
+    private val foregroundFlow = MutableStateFlow(false)
     @Volatile
     private var started = false
     @Volatile
@@ -104,6 +106,7 @@ class HostEventStream(
 
     fun stop() {
         started = false
+        foregroundFlow.value = true
         unregisterNetworkCallback()
         mainJob?.cancel()
         notifJob?.cancel()
@@ -115,6 +118,7 @@ class HostEventStream(
     fun setForeground(foreground: Boolean) {
         val changed = isForeground != foreground
         isForeground = foreground
+        foregroundFlow.value = foreground
         if (changed) {
             if (foreground) {
                 triggerReconnect()
@@ -155,8 +159,7 @@ class HostEventStream(
             }
             if (!isForeground) {
                 _connectionState.value = StreamConnectionState.PAUSED_BACKGROUND
-                _reconnectTrigger.replayCache
-                delay(1000)
+                foregroundFlow.first { it || !started }
                 continue
             }
 

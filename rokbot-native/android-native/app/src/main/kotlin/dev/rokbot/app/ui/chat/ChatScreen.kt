@@ -1244,21 +1244,33 @@ fun ChatScreen(
         }
     }
 
-    // Zero-loss draft flush on Lifecycle.Event.ON_STOP (app backgrounded / switched)
+    // Zero-loss draft flush on Lifecycle.Event.ON_STOP + auto-sync new messages on foreground ON_RESUME
+    var wasBackgrounded by remember(agentId) { mutableStateOf(false) }
     DisposableEffect(lifecycleOwner, agentId, isBackSwipePreview) {
         if (isBackSwipePreview) return@DisposableEffect onDispose {}
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP) {
-                flushDraftNowAsync()
-                val firstIdx = listState.firstVisibleItemIndex
-                val firstOffset = listState.firstVisibleItemScrollOffset
-                val lastRead = chatState.normalizedItems.lastOrNull()?.entryId
-                repository.savePersistedChatPosition(
-                    agentId = agentId,
-                    lastReadEntryId = lastRead,
-                    scrollItemIndex = firstIdx,
-                    scrollItemOffset = firstOffset
-                )
+            when (event) {
+                Lifecycle.Event.ON_STOP -> {
+                    wasBackgrounded = true
+                    flushDraftNowAsync()
+                    val firstIdx = listState.firstVisibleItemIndex
+                    val firstOffset = listState.firstVisibleItemScrollOffset
+                    val lastRead = chatState.normalizedItems.lastOrNull()?.entryId
+                    repository.savePersistedChatPosition(
+                        agentId = agentId,
+                        lastReadEntryId = lastRead,
+                        scrollItemIndex = firstIdx,
+                        scrollItemOffset = firstOffset
+                    )
+                }
+                Lifecycle.Event.ON_RESUME -> {
+                    AppContextHolder.setViewingAgentId(agentId)
+                    if (wasBackgrounded) {
+                        wasBackgrounded = false
+                        scope.launch { repository.refreshActiveChat(agentId) }
+                    }
+                }
+                else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)

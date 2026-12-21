@@ -427,7 +427,8 @@ class MainActivity : ComponentActivity() {
             PushManager.getInstance(this).syncDeviceAsync(true, false)
             resumeRefreshJob?.cancel()
             resumeRefreshJob = lifecycleScope.launch(Dispatchers.IO) {
-                runCatching { repository.refreshHomeFromHost() }
+                launch { runCatching { repository.refreshHomeFromHost() } }
+                launch { runCatching { repository.refreshActiveChat() } }
             }
         }
     }

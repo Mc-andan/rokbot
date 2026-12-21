@@ -18,9 +18,11 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.floatOrNull
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.put
 
 enum class HomeGroupKey {
     PENDING,
@@ -43,6 +45,15 @@ data class BotSectionGroup(
     val isPinned: Boolean = false,
     val isOther: Boolean = false,
     val section: SidebarSection? = null
+)
+
+data class AgentExchangeMessage(
+    val id: String,
+    val senderId: String,
+    val senderName: String,
+    val isFromPeer: Boolean,
+    val content: String,
+    val timestampMs: Long
 )
 
 data class ApprovalAction(
@@ -1427,7 +1438,137 @@ object TranscriptNormalizer {
         return entries.any { it.effectiveTimestampMs in 1L..lastViewedAtMs }
     }
 
-    private fun parseAgentRef(elem: JsonElement?): Pair<EntryAgentRef?, String?> {
+    fun filterAgentExchangeEntries(
+        entries: List<TranscriptEntry>,
+        selfAgentId: String,
+        peerAgentId: String,
+        peerName: String = "",
+        fromPeerPerspective: Boolean = false
+    ): List<TranscriptEntry> {
+        val matchId = if (fromPeerPerspective) selfAgentId else peerAgentId
+        if (matchId.isBlank() && (fromPeerPerspective || peerName.isBlank())) return emptyList()
+        val allowedKinds = setOf("message", "agent-message", "send-message")
+        val dedup = LinkedHashMap<String, TranscriptEntry>()
+        val noId = mutableListOf<TranscriptEntry>()
+        for (entry in entries) {
+            if (entry.kind !in allowedKinds) continue
+            val (fromRef, fromName) = parseAgentRef(entry.fromAgent ?: entry.message?.get("fromAgent"))
+            val msgToRefPair = parseAgentRef(entry.message?.get("toAgent"))
+            val toRef = entry.toAgent ?: msgToRefPair.first
+            val toName = entry.toAgent?.name?.takeIf { it.isNotBlank() } ?: msgToRefPair.second
+            if (fromRef == null && toRef == null) continue
+
+            val matchesId = matchId.isNotBlank() && (fromRef?.id == matchId || toRef?.id == matchId)
+            val matchesName = !fromPeerPerspective && peerName.isNotBlank() && (
+                fromName?.equals(peerName, ignoreCase = true) == true ||
+                    toName?.equals(peerName, ignoreCase = true) == true
+                )
+            if (!matchesId && !matchesName) continue
+
+            if (entry.id.isNotBlank()) {
+                dedup[entry.id] = entry
+            } else {
+                noId.add(entry)
+            }
+        }
+        return (dedup.values + noId).sortedWith(
+            compareBy<TranscriptEntry>(
+                { if (it.seq > 0L) it.seq else Long.MAX_VALUE },
+                { it.effectiveTimestampMs }
+            )
+        )
+    }
+
+    fun normalizeExchangeEntryFromPeerPerspective(
+        entry: TranscriptEntry,
+        selfAgentId: String,
+        peerAgentId: String,
+        peerName: String = ""
+    ): TranscriptEntry {
+        val (fromRef, _) = parseAgentRef(entry.fromAgent ?: entry.message?.get("fromAgent"))
+        val cleanPeerName = peerName.trim().takeIf { it.isNotBlank() }
+        return if (selfAgentId.isNotBlank() && fromRef?.id == selfAgentId) {
+            // In peer's transcript, self -> peer means self sent this message to peer
+            entry.copy(
+                fromAgent = null,
+                toAgent = EntryAgentRef(kind = "agent", id = peerAgentId, name = cleanPeerName)
+            )
+        } else {
+            // Otherwise peer sent this message to self
+            entry.copy(
+                fromAgent = buildJsonObject {
+                    put("kind", "agent")
+                    put("id", peerAgentId)
+                    if (cleanPeerName != null) put("name", cleanPeerName)
+                },
+                toAgent = null
+            )
+        }
+    }
+
+    fun extractAgentExchangeMessages(
+        entries: List<TranscriptEntry>,
+        selfAgentId: String,
+        selfAgentName: String,
+        peerAgentId: String,
+        peerName: String,
+        allAgents: List<AgentSummary> = emptyList()
+    ): List<AgentExchangeMessage> {
+        val resolvedPeerDisplay = allAgents.find { it.id == peerAgentId }?.name?.takeIf { it.isNotBlank() }
+            ?: peerName.takeIf { it.isNotBlank() }
+            ?: peerAgentId
+        val resolvedSelfDisplay = allAgents.find { it.id == selfAgentId }?.name?.takeIf { it.isNotBlank() }
+            ?: selfAgentName.takeIf { it.isNotBlank() }
+            ?: selfAgentId
+        val out = mutableListOf<AgentExchangeMessage>()
+        entries.forEachIndexed { idx, entry ->
+            val richElem = entry.richText
+                ?: entry.richTextSnake
+                ?: entry.message?.get("richText")
+                ?: entry.message?.get("rich_text")
+            val plainContent = entry.content
+                ?: extractTextFromJsonElement(entry.message?.get("content"))
+                ?: extractTextFromJsonElement(entry.message?.get("text"))
+                ?: entry.text
+            val content = resolveEntryContent(plainContent, richElem).trim()
+            if (content.isEmpty()) return@forEachIndexed
+
+            val (fromRef, fromName) = parseAgentRef(entry.fromAgent ?: entry.message?.get("fromAgent"))
+            val msgToRefPair = parseAgentRef(entry.message?.get("toAgent"))
+            val toRef = entry.toAgent ?: msgToRefPair.first
+
+            val isFromPeer = when {
+                fromRef?.id == peerAgentId -> true
+                toRef?.id == peerAgentId || fromRef?.id == selfAgentId -> false
+                entry.author?.id == peerAgentId -> true
+                entry.author?.id == selfAgentId -> false
+                else -> (peerName.isNotBlank() && (
+                    fromName?.equals(peerName, ignoreCase = true) == true ||
+                        entry.senderName?.equals(peerName, ignoreCase = true) == true
+                    ))
+            }
+
+            val senderId = if (isFromPeer) peerAgentId else selfAgentId
+            val senderName = if (isFromPeer) {
+                resolvedPeerDisplay.ifBlank { fromName ?: peerAgentId }
+            } else {
+                resolvedSelfDisplay
+            }
+            out.add(
+                AgentExchangeMessage(
+                    id = entry.id.ifBlank { "ex_$idx" },
+                    senderId = senderId,
+                    senderName = senderName,
+                    isFromPeer = isFromPeer,
+                    content = content,
+                    timestampMs = entry.effectiveTimestampMs
+                )
+            )
+        }
+        return out
+    }
+
+    internal fun parseAgentRef(elem: JsonElement?): Pair<EntryAgentRef?, String?> {
         if (elem == null) return null to null
         return when (elem) {
             is JsonPrimitive -> {
@@ -1442,7 +1583,7 @@ object TranscriptNormalizer {
                 val name = elem["name"]?.str?.trim()?.takeIf { it.isNotBlank() }
                     ?: elem["displayName"]?.str?.trim()?.takeIf { it.isNotBlank() }
                 if (id.isBlank() && name == null) null to null
-                else EntryAgentRef(kind = kind ?: "agent", id = id.ifBlank { name.orEmpty() }) to name
+                else EntryAgentRef(kind = kind ?: "agent", id = id.ifBlank { name.orEmpty() }, name = name) to name
             }
             else -> null to null
         }

@@ -1239,16 +1239,75 @@ export class RokBotApi {
     }
   }
 
-  getAgentExchange(
+  async getAgentExchange(
     id: string,
     peerAgentId: string,
     limit?: number,
   ): Promise<AgentExchangeResponse> {
-    return this.transport.rpc('getAgentExchange', {
-      id,
-      peerAgentId,
-      ...(limit !== undefined ? { limit } : {}),
-    });
+    try {
+      return await this.transport.rpc('getAgentExchange', {
+        id,
+        peerAgentId,
+        ...(limit !== undefined ? { limit } : {}),
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err ?? '');
+      const isLegacyMissing =
+        isLegacyNotFoundError(err) || /unknown gateway method|unknown-method/i.test(msg);
+      if (!isLegacyMissing) throw err;
+      const bounded = Math.max(1, Math.min(limit ?? 60, 200));
+      const fetchLimit = Math.max(bounded * 4, 200);
+      let rawEntries: TolerantTranscriptEntry[] = [];
+      try {
+        const tail = await this.getAgentTranscriptTail({ id, limit: fetchLimit });
+        if (Array.isArray(tail?.entries) && tail.entries.length > 0) {
+          rawEntries = tail.entries;
+        }
+      } catch {
+        // Fallback below
+      }
+      if (rawEntries.length === 0) {
+        try {
+          const win = await this.getAgentTranscriptWindow({ id, limit: fetchLimit });
+          if (Array.isArray(win?.entries) && win.entries.length > 0) {
+            rawEntries = win.entries;
+          }
+        } catch {
+          // Fallback below
+        }
+      }
+      if (rawEntries.length === 0) {
+        try {
+          const full = await this.transport.rpc<
+            TolerantTranscriptEntry[] | { entries?: TolerantTranscriptEntry[] }
+          >('getAgentTranscript', { id });
+          rawEntries = Array.isArray(full) ? full : Array.isArray(full?.entries) ? full.entries : [];
+        } catch {
+          rawEntries = [];
+        }
+      }
+      const refId = (val: unknown): string => {
+        if (typeof val === 'string') return val.trim();
+        if (val && typeof val === 'object' && 'id' in val) {
+          const inner = (val as { id?: unknown }).id;
+          return typeof inner === 'string' ? inner.trim() : '';
+        }
+        return '';
+      };
+      const filtered = rawEntries.filter((e) => {
+        const rec = e as unknown as Record<string, unknown>;
+        const kind = typeof rec.kind === 'string' ? rec.kind : '';
+        if (kind !== 'message' && kind !== 'agent-message' && kind !== 'send-message') return false;
+        const msgObj =
+          rec.message && typeof rec.message === 'object'
+            ? (rec.message as Record<string, unknown>)
+            : undefined;
+        const fromId = refId(rec.fromAgent) || refId(msgObj?.fromAgent);
+        const toId = refId(rec.toAgent) || refId(msgObj?.toAgent);
+        return fromId === peerAgentId || toId === peerAgentId;
+      });
+      return { ok: true, entries: filtered.slice(-bounded) };
+    }
   }
 
   getAgentWorkflows(id: string): Promise<WorkflowSummary[]> {

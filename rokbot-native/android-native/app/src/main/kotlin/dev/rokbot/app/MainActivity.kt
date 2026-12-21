@@ -806,7 +806,10 @@ private fun RokBotNavHost(
                         navController.navigate("detail/${Uri.encode(id)}")
                     },
                     onOpenBotChat = { id ->
-                        navController.navigate(buildChatNavRoute(id))
+                        if (id != agentId) {
+                            repository.primeChatFromMemoryCache(id)
+                            navController.navigate(buildChatNavRoute(id))
+                        }
                     },
                     initialJumpEntryId = if (effectiveJumpToken != null && consumedTokenInSavedState == effectiveJumpToken) null else jumpEntryId,
                     initialJumpToken = effectiveJumpToken,

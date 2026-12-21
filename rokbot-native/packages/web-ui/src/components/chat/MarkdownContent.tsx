@@ -14,6 +14,7 @@ import { useSessionStore } from '@/stores/session-store';
 import { useUiStore, type SettingsAnchor } from '@/stores/ui-store';
 import { api } from '@/transport/api-client';
 import { Modal } from '@/components/common/Modal';
+import { RokBotLivingAvatar } from '@/components/common/LivingAvatar';
 import { renderTextWithBotChips } from './InlineBotChip';
 
 type ShikiHighlighter = {
@@ -806,7 +807,7 @@ function mapAnchorToSettingsSection(anchor?: string): SettingsAnchor {
 export function routeInAppDeepLink(rawHref: string): boolean {
   const trimmed = rawHref.trim();
   const canvasMatch =
-    /^(?:canvas:\/\/|(?:grokbot|rokbot|rokbot-local):\/\/(?:app\/v\d+\/)?canvas\/)([A-Za-z0-9][A-Za-z0-9_-]{2,63})/i.exec(
+    /^(?:canvas:\/\/|(?:grokbot|rokbot|rokbot-local|sand):\/\/(?:app\/v\d+\/)?canvas\/)([A-Za-z0-9][A-Za-z0-9_-]{2,63})/i.exec(
       trimmed,
     ) ||
     /\/canvas\/app\/([A-Za-z0-9][A-Za-z0-9_-]{2,63})/i.exec(trimmed) ||
@@ -1019,7 +1020,7 @@ export const MarkdownContent: React.FC<{
           urlTransform={(url) => {
             const trimmed = url.trim();
             if (
-              /^(?:grokbot|rokbot|rokbot-local|canvas):\/\//i.test(trimmed) ||
+              /^(?:grokbot|rokbot|rokbot-local|sand|canvas):\/\//i.test(trimmed) ||
               /^#?cnv-[A-Za-z0-9_-]{2,64}$/i.test(trimmed)
             ) {
               return trimmed;
@@ -1112,10 +1113,40 @@ export const MarkdownContent: React.FC<{
                 );
               }
               const isInApp =
-                /^(?:grokbot|rokbot|rokbot-local|canvas):\/\//i.test(trimmed) ||
+                /^(?:grokbot|rokbot|rokbot-local|sand|canvas):\/\//i.test(trimmed) ||
                 /\/canvas\/app\/[A-Za-z0-9][A-Za-z0-9_-]{2,63}/i.test(trimmed) ||
                 /^#?cnv-[A-Za-z0-9_-]{2,64}$/i.test(trimmed);
               if (isInApp) {
+                const parsedLink = parseRokBotInAppUri(trimmed);
+                const linkedBot =
+                  parsedLink?.kind === 'agent'
+                    ? agents.find((ag) => ag.id === parsedLink.agentId)
+                    : undefined;
+                if (parsedLink?.kind === 'agent') {
+                  return (
+                    <a
+                      href={trimmed}
+                      data-testid="inapp-deep-link"
+                      onClick={(e) => {
+                        e.preventDefault();
+                        routeInAppDeepLink(trimmed);
+                      }}
+                      className="inline-flex items-center gap-1 align-baseline font-medium no-underline hover:opacity-85 active:opacity-60"
+                    >
+                      <RokBotLivingAvatar
+                        id={linkedBot?.id ?? parsedLink.agentId}
+                        name={linkedBot?.name ?? parsedLink.agentId}
+                        avatarStyle={(linkedBot as { avatarStyle?: string } | undefined)?.avatarStyle}
+                        avatarShape={(linkedBot as { avatarShape?: string } | undefined)?.avatarShape}
+                        avatarColor={(linkedBot as { avatarColor?: string } | undefined)?.avatarColor}
+                        avatarUrl={linkedBot?.avatarUrl}
+                        avatarDataUrl={linkedBot?.avatarDataUrl}
+                        size={15}
+                      />
+                      <span>{hq ? transformInlineNode(children, [], hq) : children}</span>
+                    </a>
+                  );
+                }
                 return (
                   <a
                     href={trimmed}

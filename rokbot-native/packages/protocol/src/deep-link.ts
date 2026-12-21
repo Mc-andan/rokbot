@@ -103,10 +103,10 @@ export type RokBotInAppDeepLink =
   | { kind: 'voice'; agentId: string }
   | { kind: 'connect'; params: RokBotConnectUriParams };
 
-const IN_APP_SCHEMES = new Set(['grokbot:', 'rokbot:', 'rokbot-local:']);
+const IN_APP_SCHEMES = new Set(['grokbot:', 'rokbot:', 'rokbot-local:', 'sand:']);
 
 /**
- * Parses `grokbot://` / `rokbot://` / `rokbot-local://` deep links for in-app routing.
+ * Parses `grokbot://` / `rokbot://` / `rokbot-local://` / `sand://` deep links for in-app routing.
  */
 export function parseRokBotInAppUri(rawUri: string): RokBotInAppDeepLink | null {
   if (typeof rawUri !== 'string') return null;
@@ -136,8 +136,13 @@ export function parseRokBotInAppUri(rawUri: string): RokBotInAppDeepLink | null 
     .map((s) => s.trim())
     .filter(Boolean);
 
-  const route = host || (segments[0]?.toLowerCase() ?? '');
-  const rest = host ? segments : segments.slice(1);
+  let route = host || (segments[0]?.toLowerCase() ?? '');
+  let rest = host ? segments : segments.slice(1);
+
+  if (route === 'app' && rest.length >= 2 && /^v\d+$/i.test(rest[0]!)) {
+    route = rest[1]!.toLowerCase();
+    rest = rest.slice(2);
+  }
 
   if (route === 'agent' || route === 'chat' || route === 'bot') {
     const rawId = rest[0] || parsed.searchParams.get('agentId') || parsed.searchParams.get('id');

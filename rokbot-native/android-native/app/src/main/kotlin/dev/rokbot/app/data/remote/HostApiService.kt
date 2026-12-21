@@ -1453,24 +1453,91 @@ class HostApiService(
     suspend fun getAgentExchange(
         agentId: String,
         peerAgentId: String,
-        limit: Int = 60
+        limit: Int = 60,
+        peerName: String = ""
     ): List<TranscriptEntry> {
-        val raw = rpcRaw("getAgentExchange", buildJsonObject {
-            put("id", agentId)
-            put("peerAgentId", peerAgentId)
-            put("limit", limit.coerceIn(1, 200))
-        })
+        val boundedLimit = limit.coerceIn(1, 200)
+        val raw = try {
+            rpcRaw("getAgentExchange", buildJsonObject {
+                put("id", agentId)
+                put("agentId", agentId)
+                put("peerAgentId", peerAgentId)
+                put("limit", boundedLimit)
+            })
+        } catch (e: HostHttpException) {
+            val msg = e.message.orEmpty()
+            val isLegacyMissing = e.statusCode in setOf(400, 404, 405, 501) ||
+                msg.contains("unknown gateway method", ignoreCase = true) ||
+                msg.contains("unknown-method", ignoreCase = true)
+            if (!isLegacyMissing) throw e
+            return fetchAgentExchangeFromTranscripts(
+                agentId = agentId,
+                peerAgentId = peerAgentId,
+                peerName = peerName,
+                limit = boundedLimit
+            )
+        }
         if (raw.isBlank() || raw.trim() == "null") return emptyList()
         val elem = runCatching { json.parseToJsonElement(raw) }.getOrNull() ?: return emptyList()
         val arr = when (elem) {
             is JsonArray -> elem
             is JsonObject -> (elem["entries"] as? JsonArray)
+                ?: (elem["exchange"] as? JsonArray)
                 ?: (elem["items"] as? JsonArray)
                 ?: (elem["messages"] as? JsonArray)
                 ?: JsonArray(emptyList())
             else -> JsonArray(emptyList())
         }
         return arr.mapNotNull { runCatching { json.decodeFromJsonElement<TranscriptEntry>(it) }.getOrNull() }
+    }
+
+    private suspend fun fetchTranscriptEntriesForExchange(agentId: String, fetchLimit: Int): List<TranscriptEntry> {
+        val tail = runCatching { getAgentTranscriptTail(agentId, limit = fetchLimit).entries }.getOrDefault(emptyList())
+        if (tail.isNotEmpty()) return tail
+        val window = runCatching { getAgentTranscriptWindow(agentId, limit = fetchLimit).entries }.getOrDefault(emptyList())
+        if (window.isNotEmpty()) return window
+        return runCatching { getAgentTranscript(agentId).entries }.getOrDefault(emptyList())
+    }
+
+    private suspend fun fetchAgentExchangeFromTranscripts(
+        agentId: String,
+        peerAgentId: String,
+        peerName: String,
+        limit: Int
+    ): List<TranscriptEntry> {
+        val fetchLimit = maxOf(limit * 4, 200)
+        val selfEntries = fetchTranscriptEntriesForExchange(agentId, fetchLimit)
+        val selfMatched = dev.rokbot.app.data.repo.TranscriptNormalizer.filterAgentExchangeEntries(
+            entries = selfEntries,
+            selfAgentId = agentId,
+            peerAgentId = peerAgentId,
+            peerName = peerName,
+            fromPeerPerspective = false
+        )
+        if (selfMatched.isNotEmpty()) {
+            return selfMatched.takeLast(limit)
+        }
+        if (peerAgentId.isNotBlank() && peerAgentId != agentId) {
+            val peerEntries = fetchTranscriptEntriesForExchange(peerAgentId, maxOf(limit * 3, 150))
+            val peerMatched = dev.rokbot.app.data.repo.TranscriptNormalizer.filterAgentExchangeEntries(
+                entries = peerEntries,
+                selfAgentId = agentId,
+                peerAgentId = peerAgentId,
+                peerName = peerName,
+                fromPeerPerspective = true
+            ).map { entry ->
+                dev.rokbot.app.data.repo.TranscriptNormalizer.normalizeExchangeEntryFromPeerPerspective(
+                    entry = entry,
+                    selfAgentId = agentId,
+                    peerAgentId = peerAgentId,
+                    peerName = peerName
+                )
+            }
+            if (peerMatched.isNotEmpty()) {
+                return peerMatched.takeLast(limit)
+            }
+        }
+        return emptyList()
     }
 
     suspend fun deleteAgentAutomation(agentId: String, automationId: String) {

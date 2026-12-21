@@ -211,7 +211,8 @@ data class EntryAuthor(
 @Serializable
 data class EntryAgentRef(
     val kind: String? = null,
-    val id: String = ""
+    val id: String = "",
+    val name: String? = null
 )
 
 @Serializable

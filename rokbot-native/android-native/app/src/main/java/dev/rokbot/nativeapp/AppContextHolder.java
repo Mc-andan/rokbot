@@ -272,7 +272,7 @@ public final class AppContextHolder {
         String host = parsed.getHost() == null ? "" : parsed.getHost().toLowerCase(Locale.US);
         String path = parsed.getPath() == null ? "" : parsed.getPath();
 
-        if ("grokbot".equals(lowScheme) || "sand".equals(lowScheme)) {
+        if ("grokbot".equals(lowScheme) || "sand".equals(lowScheme) || "rokbot".equals(lowScheme) || "rokbot-local".equals(lowScheme)) {
             if ("settings".equals(host)) {
                 String clean = path.startsWith("/") ? path.substring(1) : path;
                 int slash = clean.indexOf('/');
@@ -282,15 +282,36 @@ public final class AppContextHolder {
                     return "rokbot-local://settings/" + clean;
                 }
             }
-            if ("app".equals(host) && "/v1/chat".equals(path)) {
-                String id = extractQueryParam(parsed.getRawQuery(), "id");
-                if (id != null && id.matches("^[A-Za-z0-9_-]{1,128}$")) {
-                    return "rokbot-local://agent/" + id;
+            if ("app".equals(host)) {
+                String[] rawSegs = path.split("/");
+                java.util.ArrayList<String> segs = new java.util.ArrayList<>();
+                for (String seg : rawSegs) {
+                    if (seg != null && !seg.isEmpty()) segs.add(seg);
+                }
+                if (segs.size() >= 2 && segs.get(0).matches("^v\\d+$")) {
+                    String route = segs.get(1).toLowerCase(Locale.US);
+                    if ("chat".equals(route) || "agent".equals(route) || "bot".equals(route)) {
+                        String id = segs.size() >= 3 ? segs.get(2) : extractQueryParam(parsed.getRawQuery(), "id");
+                        if (id == null || id.isEmpty()) {
+                            id = extractQueryParam(parsed.getRawQuery(), "agentId");
+                        }
+                        if (id != null && id.matches("^[A-Za-z0-9_.:-]{1,128}$") && !id.contains("..")) {
+                            return "rokbot-local://agent/" + id;
+                        }
+                    }
                 }
             }
-            if ("agent".equals(host) || "chat".equals(host)) {
+            if ("agent".equals(host) || "chat".equals(host) || "bot".equals(host)) {
                 String clean = path.startsWith("/") ? path.substring(1) : path;
-                if (clean.matches("^[A-Za-z0-9_-]{1,128}$")) {
+                int slash = clean.indexOf('/');
+                if (slash >= 0) clean = clean.substring(0, slash);
+                if (clean.isEmpty()) {
+                    clean = extractQueryParam(parsed.getRawQuery(), "id");
+                    if (clean == null || clean.isEmpty()) {
+                        clean = extractQueryParam(parsed.getRawQuery(), "agentId");
+                    }
+                }
+                if (clean != null && clean.matches("^[A-Za-z0-9_.:-]{1,128}$") && !clean.contains("..")) {
                     return "rokbot-local://agent/" + clean;
                 }
             }

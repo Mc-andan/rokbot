@@ -928,12 +928,51 @@ public actor RokBotHTTPClient {
     }
 
     public func getAgentExchange(id: String, peerAgentId: String, limit: Int = 60) async throws -> [JSONValue] {
-        let res = try await rpc("getAgentExchange", args: .object([
-            "id": .string(id),
-            "peerAgentId": .string(peerAgentId),
-            "limit": .number(Double(limit)),
-        ]))
-        return res["entries"]?.array ?? res["items"]?.array ?? res.array ?? []
+        do {
+            let res = try await rpc("getAgentExchange", args: .object([
+                "id": .string(id),
+                "peerAgentId": .string(peerAgentId),
+                "limit": .number(Double(limit)),
+            ]))
+            return res["entries"]?.array ?? res["items"]?.array ?? res["messages"]?.array ?? res.array ?? []
+        } catch let err as RokBotError {
+            let status = err.statusCode
+            let isLegacyMissing = status == 400 || status == 404 || status == 405 || status == 501
+                || err.localizedDescription.localizedCaseInsensitiveContains("unknown gateway method")
+                || err.localizedDescription.localizedCaseInsensitiveContains("unknown-method")
+            guard isLegacyMissing else { throw err }
+            let fetchLimit = max(limit * 4, 200)
+            let rawEntries: [JSONValue]
+            if let tail = try? await rpc("getAgentTranscriptTail", args: .object([
+                "id": .string(id),
+                "limit": .number(Double(fetchLimit)),
+            ])), let arr = tail["entries"]?.array, !arr.isEmpty {
+                rawEntries = arr
+            } else if let full = try? await rpc("getAgentTranscript", args: .object([
+                "id": .string(id),
+            ])) {
+                rawEntries = full["entries"]?.array ?? full.array ?? []
+            } else {
+                rawEntries = []
+            }
+            func refId(_ value: JSONValue?) -> String? {
+                if let s = value?.string?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty {
+                    return s
+                }
+                if let objId = value?["id"]?.string?.trimmingCharacters(in: .whitespacesAndNewlines), !objId.isEmpty {
+                    return objId
+                }
+                return nil
+            }
+            let filtered = rawEntries.filter { entry in
+                let kind = entry["kind"]?.string ?? ""
+                guard kind == "message" || kind == "agent-message" || kind == "send-message" else { return false }
+                let fromId = refId(entry["fromAgent"]) ?? refId(entry["message"]?["fromAgent"])
+                let toId = refId(entry["toAgent"]) ?? refId(entry["message"]?["toAgent"])
+                return fromId == peerAgentId || toId == peerAgentId
+            }
+            return Array(filtered.suffix(limit))
+        }
     }
 
     public func deleteAgentAutomation(id: String, automationId: String) async throws {

@@ -1887,10 +1887,7 @@ private struct AgentListRow: View {
                         .font(.system(size: RokBotType.listPreviewSize))
                         .lineLimit(1)
                     } else if groupKey == .running {
-                        HStack(spacing: 6) {
-                            TypingDots()
-                            ActivityLabel(text: rowPreview)
-                        }
+                        ActivityLabel(text: rowPreview)
                     } else {
                         Text(richPreviewAttributedString(rowPreview, palette: p, weight: groupKey == .pending ? .medium : .regular))
                             .lineLimit(1)

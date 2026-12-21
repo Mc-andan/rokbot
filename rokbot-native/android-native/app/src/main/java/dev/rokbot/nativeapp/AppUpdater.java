@@ -412,7 +412,7 @@ public final class AppUpdater {
     }
 
     /** Remember what we asked the installer for, so the next launch can confirm and clean up. */
-    static void notePendingInstall(Context context) {
+    public static void notePendingInstall(Context context) {
         UpdateManager.UpdateManifestInfo info = sInfo;
         if (info == null) return;
         Storage.setLongPref(context, PREF_PENDING_INSTALL_CODE, info.availableVersionCode);

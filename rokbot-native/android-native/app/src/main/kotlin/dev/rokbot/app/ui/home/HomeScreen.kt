@@ -102,6 +102,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import dev.rokbot.app.NativeActivityLauncher
 import dev.rokbot.app.data.local.DraftEntity
 import dev.rokbot.app.data.local.LocalCacheDb
@@ -136,6 +137,7 @@ import dev.rokbot.nativeapp.ConnectionHistory
 import dev.rokbot.nativeapp.Storage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
@@ -333,6 +335,12 @@ internal fun computeUnreadJumpTargets(
     return above to below
 }
 
+@Stable
+class HomeScrollPositionHolder(
+    var index: Int = 0,
+    var offset: Int = 0
+)
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun HomeScreen(
@@ -345,7 +353,9 @@ fun HomeScreen(
     onOpenNotificationSettings: () -> Unit = onOpenSettings,
     onOpenChatEntry: (agentId: String, entryId: String?) -> Unit = { id, _ -> onOpenChat(id) },
     onOpenBotDetail: (String) -> Unit = { onOpenChat(it) },
-    onOpenThreads: () -> Unit = {}
+    onOpenThreads: () -> Unit = {},
+    onOpenUpdates: ((autoInstall: Boolean) -> Unit)? = null,
+    scrollPositionHolder: HomeScrollPositionHolder? = null
 ) {
     val state by repository.homeState.collectAsState()
     val draftsByAgent by repository.draftsByAgent.collectAsState()
@@ -356,7 +366,34 @@ fun HomeScreen(
     val isBackSwipePreview = LocalIsBackSwipePreview.current
     val haptics = LocalHapticFeedback.current
     val rbHaptics = rememberRokBotHaptics()
-    val listState = rememberLazyListState()
+    val listState = rememberLazyListState(
+        initialFirstVisibleItemIndex = scrollPositionHolder?.index ?: 0,
+        initialFirstVisibleItemScrollOffset = scrollPositionHolder?.offset ?: 0
+    )
+    LaunchedEffect(listState, scrollPositionHolder, isBackSwipePreview) {
+        if (!isBackSwipePreview && scrollPositionHolder != null) {
+            snapshotFlow { listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset }
+                .collect { (idx, off) ->
+                    scrollPositionHolder.index = idx
+                    scrollPositionHolder.offset = off
+                }
+        }
+    }
+    DisposableEffect(listState, scrollPositionHolder, isBackSwipePreview) {
+        onDispose {
+            if (!isBackSwipePreview && scrollPositionHolder != null) {
+                scrollPositionHolder.index = listState.firstVisibleItemIndex
+                scrollPositionHolder.offset = listState.firstVisibleItemScrollOffset
+            }
+        }
+    }
+    var itemAnimationsEnabled by remember { mutableStateOf(false) }
+    LaunchedEffect(isBackSwipePreview) {
+        if (!isBackSwipePreview) {
+            delay(360L)
+            itemAnimationsEnabled = true
+        }
+    }
     val effectiveGatewayUrl = remember(gatewayUrl, state.savedAccounts, state.profile) {
         Storage.getGatewayUrl(context)?.takeIf { it.isNotBlank() } ?: gatewayUrl
     }
@@ -401,7 +438,7 @@ fun HomeScreen(
     var updateState by remember { mutableIntStateOf(AppUpdater.state()) }
     var updateInfo by remember { mutableStateOf(AppUpdater.info()) }
     var updateProgress by remember { mutableIntStateOf(AppUpdater.progress()) }
-    var dismissedUpdateCode by rememberSaveable { mutableLongStateOf(-1L) }
+    val dismissedUpdateCode by repository.dismissedUpdateBannerCode.collectAsState()
     var hasAppUpdate by remember {
         mutableStateOf(
             AppUpdater.state().let {
@@ -428,27 +465,21 @@ fun HomeScreen(
     val hiddenAgents = remember(state.agents) {
         state.agents.filter { it.isHiddenFromSidebar }
     }
-    val pendingCount = remember(allVisibleAgents) {
-        allVisibleAgents.count { TranscriptNormalizer.classifyGroup(it) == HomeGroupKey.PENDING }
-    }
-    val unreadCount = remember(allVisibleAgents) {
-        allVisibleAgents.count {
-            val g = TranscriptNormalizer.classifyGroup(it)
-            g == HomeGroupKey.UNREAD || g == HomeGroupKey.PENDING || it.hasUnread || it.unreadCount > 0
+    LaunchedEffect(state.unreadFilter) {
+        if (state.unreadFilter != "all") {
+            repository.setUnreadFilter("all")
         }
     }
-    val filteredAgents = remember(state.agents, state.unreadFilter) {
-        filterAgentsByUnreadMode(state.agents, state.unreadFilter)
-    }
-    val isFiltered = state.unreadFilter != "all"
-    val showUnreadFilterBar = isFiltered || unreadCount > 0
+    val filteredAgents = state.agents
+    val isFiltered = false
     var openSwipeAgentId by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(listState.isScrollInProgress) {
         if (listState.isScrollInProgress && openSwipeAgentId != null) {
             openSwipeAgentId = null
         }
     }
-    val hasBanners = showUpdateBanner || state.isOffline || state.isStaleSnapshot || state.needsModel || (state.diskPressure?.isActiveWarning == true)
+    val showOfflineFloatingBar = state.isOffline || state.isStaleSnapshot
+    val hasBanners = state.needsModel || (state.diskPressure?.isActiveWarning == true)
 
     val isStatusGroupedMode = state.listArrangement == "lastMessage"
     val (pinnedAgents, unpinnedFilteredAgents) = remember(filteredAgents, state.hostSettings.pinnedAgentIds) {
@@ -475,7 +506,6 @@ fun HomeScreen(
     // Mirror displayed LazyColumn row indices -> HomeGroupKey? for accurate UnreadJumpOverlay
     val rowGroupKeys = remember(
         hasBanners,
-        showUnreadFilterBar,
         isStatusGroupedMode,
         hasExplicitBotGroups,
         pinnedAgents,
@@ -487,7 +517,6 @@ fun HomeScreen(
     ) {
         buildList<HomeGroupKey?> {
             if (hasBanners) add(null)
-            if (showUnreadFilterBar) add(null)
             if (pinnedAgents.isNotEmpty()) {
                 add(null) // PinnedStrip (shown in both default and 4-status modes)
             }
@@ -539,29 +568,25 @@ fun HomeScreen(
         state.outboxCountByAgent.values.sum() + state.trays.size
     }
 
+    val openUpdatesPage: (Boolean) -> Unit = { autoInstall ->
+        val custom = onOpenUpdates
+        if (custom != null) {
+            custom(autoInstall)
+        } else {
+            runCatching {
+                context.startActivity(
+                    android.content.Intent(context, dev.rokbot.nativeapp.UpdateActivity::class.java).apply {
+                        putExtra(dev.rokbot.nativeapp.UpdateActivity.EXTRA_AUTO_INSTALL, autoInstall)
+                    }
+                )
+            }
+        }
+    }
+
     val renderHomeBanners: @Composable () -> Unit = {
         HomeBanners(
             state = state,
-            showUpdateBanner = showUpdateBanner,
-            updateState = updateState,
-            updateInfo = updateInfo,
-            updateProgress = updateProgress,
-            onOpenUpdate = {
-                runCatching {
-                    context.startActivity(
-                        android.content.Intent(context, dev.rokbot.nativeapp.UpdateActivity::class.java)
-                    )
-                }
-            },
-            onDismissUpdate = {
-                dismissedUpdateCode = updateInfo?.availableVersionCode ?: 0L
-            },
-            onRetryConnect = {
-                repository.eventStream.triggerReconnect()
-                scope.launch { repository.refreshHomeFromHost() }
-            },
-            onOpenModels = { showModelSettingsOverlay = true },
-            onSwitchAccount = { showAccountSwitcherSheet = true }
+            onOpenModels = { showModelSettingsOverlay = true }
         )
     }
 
@@ -591,7 +616,9 @@ fun HomeScreen(
             val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
             val headerBarHeight = 58.dp
             val headerTopInset = statusTop + headerBarHeight
-            val bottomInset = maxOf(innerPadding.calculateBottomPadding(), navBottom) + 92.dp
+            val updateBannerTopSpace = if (showUpdateBanner) 72.dp else 0.dp
+            val bottomInset = maxOf(innerPadding.calculateBottomPadding(), navBottom) + 92.dp +
+                (if (showOfflineFloatingBar) 58.dp else 0.dp)
 
             Box(modifier = Modifier.fillMaxSize()) {
                 val density = LocalDensity.current
@@ -716,47 +743,11 @@ fun HomeScreen(
                     ) {
                         val visibleCount = computeHomeVisibleCount(pinnedAgents.size, grouped)
                         when {
-                        visibleCount == 0 && isFiltered -> {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .padding(top = headerTopInset + 4.dp, bottom = bottomInset)
-                            ) {
-                                if (hasBanners) {
-                                    renderHomeBanners()
-                                }
-                                UnreadFilterBar(
-                                    activeFilter = state.unreadFilter,
-                                    unreadCount = unreadCount,
-                                    attentionCount = pendingCount,
-                                    unreadNotificationCount = state.unreadNotificationCount,
-                                    onSelectFilter = { next ->
-                                        rbHaptics.tick()
-                                        repository.setUnreadFilter(next)
-                                    },
-                                    onMarkAllRead = {
-                                        rbHaptics.confirm()
-                                        scope.launch { repository.markAllAgentsRead() }
-                                    },
-                                    onOpenNotifications = {
-                                        rbHaptics.tick()
-                                        showNotificationsSheet = true
-                                    }
-                                )
-                                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                                    FilteredEmptyState(
-                                        filter = state.unreadFilter,
-                                        onShowAll = { repository.setUnreadFilter("all") }
-                                    )
-                                }
-                            }
-                        }
-
                         visibleCount == 0 && !state.isLoading && hiddenAgents.isNotEmpty() -> {
                             Column(
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .padding(top = headerTopInset + 4.dp, bottom = bottomInset)
+                                    .padding(top = headerTopInset + updateBannerTopSpace + 4.dp, bottom = bottomInset)
                             ) {
                                 if (hasBanners) {
                                     renderHomeBanners()
@@ -775,7 +766,7 @@ fun HomeScreen(
                             Column(
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .padding(top = headerTopInset + 4.dp, bottom = bottomInset)
+                                    .padding(top = headerTopInset + updateBannerTopSpace + 4.dp, bottom = bottomInset)
                             ) {
                                 if (hasBanners) {
                                     renderHomeBanners()
@@ -795,7 +786,7 @@ fun HomeScreen(
                             Column(
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .padding(top = headerTopInset + 4.dp, bottom = bottomInset)
+                                    .padding(top = headerTopInset + updateBannerTopSpace + 4.dp, bottom = bottomInset)
                             ) {
                                 if (hasBanners) {
                                     renderHomeBanners()
@@ -812,36 +803,13 @@ fun HomeScreen(
                                 LazyColumn(
                                     state = listState,
                                     modifier = Modifier.fillMaxSize(),
-                                    contentPadding = PaddingValues(top = headerTopInset + 4.dp, bottom = bottomInset)
+                                    contentPadding = PaddingValues(top = headerTopInset + updateBannerTopSpace + 4.dp, bottom = bottomInset)
                                 ) {
                                     if (hasBanners) {
                                         item(key = "home_banners") {
                                             Column(modifier = Modifier.fillMaxWidth()) {
                                                 renderHomeBanners()
                                             }
-                                        }
-                                    }
-
-                                    if (showUnreadFilterBar) {
-                                        item(key = "unread_filter_bar") {
-                                            UnreadFilterBar(
-                                                activeFilter = state.unreadFilter,
-                                                unreadCount = unreadCount,
-                                                attentionCount = pendingCount,
-                                                unreadNotificationCount = state.unreadNotificationCount,
-                                                onSelectFilter = { next ->
-                                                    rbHaptics.tick()
-                                                    repository.setUnreadFilter(next)
-                                                },
-                                                onMarkAllRead = {
-                                                    rbHaptics.confirm()
-                                                    scope.launch { repository.markAllAgentsRead() }
-                                                },
-                                                onOpenNotifications = {
-                                                    rbHaptics.tick()
-                                                    showNotificationsSheet = true
-                                                }
-                                            )
                                         }
                                     }
 
@@ -888,16 +856,7 @@ fun HomeScreen(
                                                     title = if (isZh) labels.first else labels.second,
                                                     count = itemsList.size,
                                                     collapsed = collapsed,
-                                                    onToggle = { repository.toggleSectionCollapsed(groupKey, collapsed) },
-                                                    trailingActionLabel = if (groupKey == HomeGroupKey.UNREAD && unreadCount > 0) {
-                                                        if (isZh) "全部已读" else "Mark all read"
-                                                    } else null,
-                                                    onTrailingAction = if (groupKey == HomeGroupKey.UNREAD && unreadCount > 0) {
-                                                        {
-                                                            rbHaptics.confirm()
-                                                            scope.launch { repository.markAllAgentsRead() }
-                                                        }
-                                                    } else null
+                                                    onToggle = { repository.toggleSectionCollapsed(groupKey, collapsed) }
                                                 )
                                             }
 
@@ -960,7 +919,9 @@ fun HomeScreen(
                                                         },
                                                         onDelete = { deleteConfirmAgent = agent },
                                                         onPrewarm = { repository.prewarmChat(agent.id) },
-                                                        modifier = Modifier.animateItem()
+                                                        modifier = if (itemAnimationsEnabled && !reducedMotion) {
+                                                            Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null)
+                                                        } else Modifier
                                                     )
                                                 }
                                             }
@@ -1089,7 +1050,9 @@ fun HomeScreen(
                                                             },
                                                             onDelete = { deleteConfirmAgent = agent },
                                                             onPrewarm = { repository.prewarmChat(agent.id) },
-                                                            modifier = Modifier.animateItem()
+                                                            modifier = if (itemAnimationsEnabled && !reducedMotion) {
+                                                                Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null)
+                                                            } else Modifier
                                                         )
                                                     }
                                                 }
@@ -1155,7 +1118,9 @@ fun HomeScreen(
                                                 },
                                                 onDelete = { deleteConfirmAgent = agent },
                                                 onPrewarm = { repository.prewarmChat(agent.id) },
-                                                modifier = Modifier.animateItem()
+                                                modifier = if (itemAnimationsEnabled && !reducedMotion) {
+                                                    Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null)
+                                                } else Modifier
                                             )
                                         }
                                     }
@@ -1175,7 +1140,7 @@ fun HomeScreen(
                                 UnreadJumpOverlay(
                                     aboveTarget = jumpTargets.first,
                                     belowTarget = jumpTargets.second,
-                                    topPadding = headerTopInset + 6.dp,
+                                    topPadding = headerTopInset + updateBannerTopSpace + 6.dp,
                                     bottomPadding = bottomInset + 6.dp,
                                     onJump = { idx ->
                                         rbHaptics.tick()
@@ -1190,12 +1155,12 @@ fun HomeScreen(
                     }
                 }
 
-                // Subtle top PaperFade gradient (transparent floating header — zero solid white bar)
+                // Subtle top PaperFade gradient (transparent floating header — trimmed so cards stay crisp)
                 Box(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .fillMaxWidth()
-                        .height(headerTopInset + 24.dp)
+                        .height(headerTopInset + 10.dp)
                         .background(
                             Brush.verticalGradient(
                                 colors = listOf(
@@ -1288,6 +1253,53 @@ fun HomeScreen(
                         )
                 )
 
+                // Opaque floating Update Ready/Available card cleanly below TopBar (never washed out by PaperFade)
+                AnimatedVisibility(
+                    visible = showUpdateBanner,
+                    enter = fadeIn(tween(200)) + slideInVertically(tween(220)) { -it / 2 },
+                    exit = fadeOut(tween(150)) + slideOutVertically(tween(180)) { -it / 2 },
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .padding(top = headerTopInset + 4.dp, start = 16.dp, end = 16.dp)
+                        .zIndex(25f)
+                ) {
+                    HomeUpdateCard(
+                        updateState = updateState,
+                        updateInfo = updateInfo,
+                        updateProgress = updateProgress,
+                        onOpenUpdate = { openUpdatesPage(false) },
+                        onActionClick = { openUpdatesPage(updateState == AppUpdater.STATE_READY) },
+                        onDismiss = {
+                            repository.dismissUpdateBanner(updateInfo?.availableVersionCode ?: 0L)
+                        }
+                    )
+                }
+
+                // Opaque floating Offline/Disconnected card cleanly above the bottom search bar
+                AnimatedVisibility(
+                    visible = showOfflineFloatingBar,
+                    enter = fadeIn(tween(200)) + slideInVertically(tween(220)) { it / 2 },
+                    exit = fadeOut(tween(150)) + slideOutVertically(tween(180)) { it / 2 },
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .padding(
+                            start = 16.dp,
+                            end = 16.dp,
+                            bottom = maxOf(innerPadding.calculateBottomPadding(), navBottom) + 74.dp
+                        )
+                        .zIndex(24f)
+                ) {
+                    HomeOfflineCard(
+                        onRetryConnect = {
+                            repository.eventStream.triggerReconnect()
+                            scope.launch { repository.refreshHomeFromHost() }
+                        },
+                        onSwitchAccount = { showAccountSwitcherSheet = true }
+                    )
+                }
+
                 // Bottom floating bar (Connectors 4-squares+ button + Search pill)
                 HomeFloatingBottomBar(
                     modifier = Modifier
@@ -1296,7 +1308,8 @@ fun HomeScreen(
                             start = 18.dp,
                             end = 18.dp,
                             bottom = maxOf(innerPadding.calculateBottomPadding(), navBottom) + 14.dp
-                        ),
+                        )
+                        .zIndex(25f),
                     onConnectorsClick = onOpenConnectors,
                     onSearchClick = {
                         rbHaptics.tick()
@@ -2254,136 +2267,235 @@ private fun UnreadJumpPill(
 }
 
 @Composable
-private fun HomeBanners(
-    state: HomeUiState,
-    showUpdateBanner: Boolean = false,
-    updateState: Int = AppUpdater.STATE_IDLE,
-    updateInfo: dev.rokbot.nativeapp.UpdateManager.UpdateManifestInfo? = null,
-    updateProgress: Int = -1,
-    onOpenUpdate: () -> Unit = {},
-    onDismissUpdate: () -> Unit = {},
+private fun HomeUpdateCard(
+    updateState: Int,
+    updateInfo: dev.rokbot.nativeapp.UpdateManager.UpdateManifestInfo?,
+    updateProgress: Int,
+    onOpenUpdate: () -> Unit,
+    onActionClick: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val colors = RokBotPalette
+    val verName = updateInfo?.availableVersionName?.takeIf { it.isNotBlank() } ?: ""
+    val deltaBadge = if (updateInfo?.hasDelta == true && updateInfo.deltaSize > 0) {
+        dev.rokbot.nativeapp.UpdateManager.formatBytes(updateInfo.deltaSize)
+    } else null
+    val title = when (updateState) {
+        AppUpdater.STATE_READY -> if (verName.isNotEmpty()) {
+            tr("新版本 v$verName 已就绪", "Update v$verName ready")
+        } else {
+            tr("新版本已就绪", "Update ready")
+        }
+        AppUpdater.STATE_DOWNLOADING -> if (verName.isNotEmpty()) {
+            tr("正在下载 v$verName", "Downloading v$verName")
+        } else {
+            tr("正在下载更新", "Downloading update")
+        }
+        else -> if (verName.isNotEmpty()) {
+            tr("发现新版本 v$verName", "Update v$verName available")
+        } else {
+            tr("发现 RokBot 新版本", "RokBot update available")
+        }
+    }
+    val subtitle = when (updateState) {
+        AppUpdater.STATE_READY -> tr("点击立即安装更新", "Tap to install now")
+        AppUpdater.STATE_DOWNLOADING -> if (updateProgress in 0..100) {
+            tr("已下载 $updateProgress%", "$updateProgress% downloaded")
+        } else {
+            tr("后台下载中…", "Downloading in background…")
+        }
+        else -> if (deltaBadge != null) {
+            tr("增量包 $deltaBadge · 点击查看", "Delta $deltaBadge · Tap to view")
+        } else {
+            tr("点击查看更新说明", "Tap to view release notes")
+        }
+    }
+    val actionLabel = when (updateState) {
+        AppUpdater.STATE_READY -> tr("安装", "Install")
+        AppUpdater.STATE_DOWNLOADING -> tr("查看", "View")
+        else -> tr("更新", "Update")
+    }
+
+    Surface(
+        onClick = onOpenUpdate,
+        color = colors.bgCardOpaque,
+        shadowElevation = 0.dp,
+        tonalElevation = 0.dp,
+        shape = SquircleShape(16.dp),
+        border = BorderStroke(1.dp, colors.border),
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 56.dp)
+            .rokBotSoftShadow(shapeRadiusDp = 16.dp, offsetY = 4.dp, blurRadius = 16.dp, alpha = 0.12f)
+    ) {
+        Row(
+            modifier = Modifier.padding(start = 12.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(CircleShape)
+                    .background(colors.bgSurface2),
+                contentAlignment = Alignment.Center
+            ) {
+                when (updateState) {
+                    AppUpdater.STATE_READY -> Icon(
+                        imageVector = Icons.Rounded.CheckCircle,
+                        contentDescription = null,
+                        tint = colors.success,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    AppUpdater.STATE_DOWNLOADING -> CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        strokeWidth = 2.dp,
+                        color = colors.textPrimary
+                    )
+                    else -> Icon(
+                        imageVector = Icons.Rounded.SystemUpdate,
+                        contentDescription = null,
+                        tint = colors.textPrimary,
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
+            }
+            Spacer(Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    color = colors.textPrimary,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = subtitle,
+                    color = colors.textSecondary,
+                    fontSize = 11.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            Surface(
+                onClick = onActionClick,
+                shape = RoundedCornerShape(RokBotRadius.pill),
+                color = colors.accent,
+                modifier = Modifier.heightIn(min = 34.dp)
+            ) {
+                Box(
+                    modifier = Modifier.padding(horizontal = 13.dp, vertical = 6.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = actionLabel,
+                        color = colors.accentText,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1
+                    )
+                }
+            }
+            IconButton(
+                onClick = onDismiss,
+                modifier = Modifier.size(32.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = tr("关闭", "Dismiss"),
+                    tint = colors.textMuted,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun HomeOfflineCard(
     onRetryConnect: () -> Unit,
-    onOpenModels: () -> Unit,
     onSwitchAccount: () -> Unit
 ) {
     val colors = RokBotPalette
-    AnimatedVisibility(visible = showUpdateBanner) {
-        val verName = updateInfo?.availableVersionName?.takeIf { it.isNotBlank() } ?: ""
-        val deltaBadge = if (updateInfo?.hasDelta == true && updateInfo.deltaSize > 0) {
-            dev.rokbot.nativeapp.UpdateManager.formatBytes(updateInfo.deltaSize)
-        } else null
-        val subtitle = when (updateState) {
-            AppUpdater.STATE_READY -> tr("已下载完成，点击立即安装", "Ready to install · Tap to update")
-            AppUpdater.STATE_DOWNLOADING -> if (updateProgress in 0..100) {
-                tr("正在下载更新 $updateProgress%", "Downloading update $updateProgress%")
-            } else {
-                tr("正在后台下载更新…", "Downloading update…")
-            }
-            else -> if (deltaBadge != null) {
-                tr("增量更新仅 $deltaBadge · 点击升级", "Delta update $deltaBadge · Tap to upgrade")
-            } else {
-                tr("点击查看更新说明并升级", "Tap to view details and update")
-            }
-        }
-        Surface(
-            onClick = onOpenUpdate,
-            color = colors.bgCard,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 4.dp),
-            shape = SquircleShape(RokBotRadius.card),
-            border = BorderStroke(RokBotSize.border, colors.border)
+    val bgColor = if (colors.isDark) Color(0xFF262017) else Color(0xFFFFFBF2)
+    val borderColor = if (colors.isDark) Color(0xFF5A4522) else Color(0xFFEBD2A0)
+    Surface(
+        color = bgColor,
+        shadowElevation = 0.dp,
+        tonalElevation = 0.dp,
+        shape = SquircleShape(14.dp),
+        border = BorderStroke(1.dp, borderColor),
+        modifier = Modifier
+            .fillMaxWidth()
+            .rokBotSoftShadow(shapeRadiusDp = 14.dp, offsetY = 3.dp, blurRadius = 14.dp, alpha = 0.12f)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically
+            Icon(
+                imageVector = Icons.Rounded.WifiOff,
+                contentDescription = null,
+                tint = colors.warning,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = tr("未连接到服务器", "Not connected to server"),
+                color = colors.textPrimary,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            Spacer(Modifier.width(8.dp))
+            Surface(
+                onClick = onRetryConnect,
+                shape = RoundedCornerShape(RokBotRadius.pill),
+                color = colors.warning,
+                modifier = Modifier.heightIn(min = 30.dp)
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.SystemUpdate,
-                    contentDescription = null,
-                    tint = colors.textPrimary,
-                    modifier = Modifier.size(18.dp)
-                )
-                Spacer(Modifier.width(10.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = if (verName.isNotEmpty()) {
-                            tr("发现新版本 v$verName", "Update v$verName available")
-                        } else {
-                            tr("发现 RokBot 新版本", "RokBot update available")
-                        },
-                        color = colors.textPrimary,
-                        fontSize = 13.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = subtitle,
-                        color = colors.textSecondary,
-                        fontSize = 11.5.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                Spacer(Modifier.width(6.dp))
-                IconButton(
-                    onClick = onDismissUpdate,
-                    modifier = Modifier.size(28.dp)
+                Box(
+                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Close,
-                        contentDescription = tr("关闭", "Dismiss"),
-                        tint = colors.textMuted,
-                        modifier = Modifier.size(16.dp)
+                    Text(
+                        text = tr("重试", "Retry"),
+                        color = Color.White,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1
                     )
                 }
             }
+            Spacer(Modifier.width(6.dp))
+            Text(
+                text = tr("切换", "Switch"),
+                color = colors.textSecondary,
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable(onClick = onSwitchAccount)
+                    .padding(horizontal = 6.dp, vertical = 4.dp)
+            )
         }
     }
+}
 
-    AnimatedVisibility(visible = state.isOffline || state.isStaleSnapshot) {
-        Surface(
-            onClick = onRetryConnect,
-            color = colors.bgSurface2,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 4.dp),
-            shape = SquircleShape(12.dp),
-            border = BorderStroke(RokBotSize.border, colors.border)
-        ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.WifiOff,
-                    contentDescription = null,
-                    tint = colors.warning,
-                    modifier = Modifier.size(16.dp)
-                )
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    text = tr("未连接到 Host · 点按重试", "Not connected · Tap to retry"),
-                    color = colors.textPrimary,
-                    fontSize = 13.sp,
-                    modifier = Modifier.weight(1f)
-                )
-                Text(
-                    text = tr("切换", "Switch"),
-                    color = colors.blueAccent,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.clickable(onClick = onSwitchAccount)
-                )
-            }
-        }
-    }
+@Composable
+private fun HomeBanners(
+    state: HomeUiState,
+    onOpenModels: () -> Unit
+) {
+    val colors = RokBotPalette
 
     AnimatedVisibility(visible = state.needsModel) {
         Surface(
             onClick = onOpenModels,
-            color = colors.bgCard,
+            color = colors.bgCardOpaque,
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 4.dp),
@@ -2423,12 +2535,26 @@ private fun HomeBanners(
         dismissedDiskBannerKey != "${activeDiskPressure.level}:${activeDiskPressure.freeBytes}"
 
     activeDiskPressure?.takeIf { showDiskBanner }?.let { dp ->
+        val isCritical = dp.level == "critical"
+        val diskBg = when {
+            isCritical && colors.isDark -> Color(0xFF2B1B1C)
+            isCritical -> Color(0xFFFFF5F5)
+            colors.isDark -> Color(0xFF262017)
+            else -> Color(0xFFFFFBF2)
+        }
+        val diskBorder = when {
+            isCritical && colors.isDark -> Color(0xFF633235)
+            isCritical -> Color(0xFFF3C5C5)
+            colors.isDark -> Color(0xFF5A4522)
+            else -> Color(0xFFEBD2A0)
+        }
         Surface(
-            color = if (dp.level == "critical") colors.danger.copy(alpha = 0.14f) else colors.warning.copy(alpha = 0.14f),
+            color = diskBg,
+            border = BorderStroke(1.dp, diskBorder),
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 4.dp),
-            shape = RoundedCornerShape(12.dp)
+            shape = SquircleShape(12.dp)
         ) {
             Row(
                 modifier = Modifier.padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
@@ -3324,24 +3450,12 @@ private fun HomeAgentRow(
                         )
                     } else if (groupKey == HomeGroupKey.RUNNING || agent.isRunning || agent.isComposingMessage) {
                         val preview = buildAgentPreview(agent, HomeGroupKey.RUNNING, allAgents, isZh)
-                        val typingMode = if (agent.isComposingMessage) "typing" else "working"
-                        Row(
-                            modifier = Modifier.weight(1f),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            TypingDots(
-                                mode = typingMode,
-                                color = colors.textSecondary,
-                                reducedMotion = reducedMotion
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            ActivityLabel(
-                                text = preview,
-                                color = colors.textSecondary,
-                                reducedMotion = reducedMotion,
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
+                        ActivityLabel(
+                            text = preview,
+                            color = colors.textSecondary,
+                            reducedMotion = reducedMotion,
+                            modifier = Modifier.weight(1f)
+                        )
                     } else {
                         val rawPreview = buildAgentPreview(agent, groupKey, allAgents, isZh, preserveInlineMarkdown = true)
                         val baseColor = if (groupKey == HomeGroupKey.PENDING) colors.warning else colors.textSecondary

@@ -67,6 +67,7 @@ import dev.rokbot.app.ui.detail.CanvasScreen
 import dev.rokbot.app.ui.detail.LibraryScreen
 import dev.rokbot.app.ui.detail.SkillDetailScreen
 import dev.rokbot.app.ui.home.HomeScreen
+import dev.rokbot.app.ui.home.HomeScrollPositionHolder
 import dev.rokbot.app.ui.home.ThreadsScreen
 import dev.rokbot.app.ui.pairing.ConnectDeepLink
 import dev.rokbot.app.ui.pairing.PairingScreen
@@ -589,7 +590,7 @@ class MainActivity : ComponentActivity() {
                     return
                 }
                 "update", "updates" -> {
-                    startActivity(Intent(this, dev.rokbot.nativeapp.UpdateActivity::class.java))
+                    navController.navigate("updates?startDownload=false&autoInstall=false") { launchSingleTop = true }
                     return
                 }
                 "notifications" -> {
@@ -647,6 +648,7 @@ private fun RokBotNavHost(
     onSignedOut: () -> Unit
 ) {
     var consumedInteractivePop by remember { mutableStateOf(false) }
+    val homeScrollPositionHolder = remember { HomeScrollPositionHolder() }
     LaunchedEffect(consumedInteractivePop) {
         if (consumedInteractivePop) {
             delay(160L)
@@ -736,7 +738,13 @@ private fun RokBotNavHost(
                 },
                 onOpenThreads = {
                     navController.navigate("threads")
-                }
+                },
+                onOpenUpdates = { autoInstall ->
+                    navController.navigate("updates?startDownload=false&autoInstall=$autoInstall") {
+                        launchSingleTop = true
+                    }
+                },
+                scrollPositionHolder = homeScrollPositionHolder
             )
         }
 
@@ -783,7 +791,8 @@ private fun RokBotNavHost(
                         repository = repository,
                         gatewayUrl = gatewayUrl,
                         onQuickOpenChat = { tappedId -> quickOpenChatFromCompletingBack(entry.id, tappedId) },
-                        onQuickNavigateRoute = { route -> quickNavigateFromCompletingBack(entry.id, route) }
+                        onQuickNavigateRoute = { route -> quickNavigateFromCompletingBack(entry.id, route) },
+                        homeScrollPositionHolder = homeScrollPositionHolder
                     )
                 }
             ) {
@@ -841,7 +850,8 @@ private fun RokBotNavHost(
                         repository = repository,
                         gatewayUrl = gatewayUrl,
                         onQuickOpenChat = { tappedId -> quickOpenChatFromCompletingBack(entry.id, tappedId) },
-                        onQuickNavigateRoute = { route -> quickNavigateFromCompletingBack(entry.id, route) }
+                        onQuickNavigateRoute = { route -> quickNavigateFromCompletingBack(entry.id, route) },
+                        homeScrollPositionHolder = homeScrollPositionHolder
                     )
                 }
             ) {
@@ -919,7 +929,8 @@ private fun RokBotNavHost(
                         repository = repository,
                         gatewayUrl = gatewayUrl,
                         onQuickOpenChat = { tappedId -> quickOpenChatFromCompletingBack(entry.id, tappedId) },
-                        onQuickNavigateRoute = { route -> quickNavigateFromCompletingBack(entry.id, route) }
+                        onQuickNavigateRoute = { route -> quickNavigateFromCompletingBack(entry.id, route) },
+                        homeScrollPositionHolder = homeScrollPositionHolder
                     )
                 }
             ) {
@@ -957,6 +968,11 @@ private fun RokBotNavHost(
                     },
                     onOpenManageDevices = {
                         navController.navigate("manage-devices")
+                    },
+                    onOpenUpdates = {
+                        navController.navigate("updates?startDownload=false&autoInstall=false") {
+                            launchSingleTop = true
+                        }
                     },
                     onSignedOut = onSignedOut
                 )
@@ -1358,6 +1374,56 @@ private fun RokBotNavHost(
             DeviceToolsScreen(onBack = buttonOrSystemBack)
         }
 
+        composable(
+            route = "updates?startDownload={startDownload}&autoInstall={autoInstall}",
+            arguments = listOf(
+                navArgument("startDownload") { type = NavType.BoolType; defaultValue = false },
+                navArgument("autoInstall") { type = NavType.BoolType; defaultValue = false }
+            )
+        ) { entry ->
+            val startDownload = entry.arguments?.getBoolean("startDownload") ?: false
+            val autoInstall = entry.arguments?.getBoolean("autoInstall") ?: false
+            val previousEntry = remember(entry.id) { navController.previousBackStackEntry }
+            val hapticsEnabled by remember {
+                derivedStateOf { repository.homeState.value.hapticsEnabled }
+            }
+            val interactiveBack: () -> Unit = {
+                if (navController.currentBackStackEntry?.id == entry.id) {
+                    consumedInteractivePop = true
+                    if (!navController.popBackStack()) {
+                        consumedInteractivePop = false
+                    }
+                }
+            }
+            val buttonOrSystemBack: () -> Unit = {
+                if (navController.currentBackStackEntry?.id == entry.id) {
+                    consumedInteractivePop = false
+                    navController.popBackStack()
+                }
+            }
+            RokBotBackSwipeContainer(
+                onBack = interactiveBack,
+                onNonInteractiveBack = buttonOrSystemBack,
+                hapticsEnabled = hapticsEnabled,
+                underlyingContent = { _, _ ->
+                    UnderlyingRoutePreview(
+                        previousEntry = previousEntry,
+                        repository = repository,
+                        gatewayUrl = gatewayUrl,
+                        onQuickOpenChat = { tappedId -> quickOpenChatFromCompletingBack(entry.id, tappedId) },
+                        onQuickNavigateRoute = { route -> quickNavigateFromCompletingBack(entry.id, route) },
+                        homeScrollPositionHolder = homeScrollPositionHolder
+                    )
+                }
+            ) {
+                AppUpdateScreen(
+                    onBack = buttonOrSystemBack,
+                    startDownload = startDownload,
+                    autoInstall = autoInstall
+                )
+            }
+        }
+
         composable(route = "manage-devices") {
             val context = LocalContext.current
             val buttonOrSystemBack: () -> Unit = {
@@ -1395,7 +1461,8 @@ private fun UnderlyingRoutePreview(
     repository: ChatRepository,
     gatewayUrl: String?,
     onQuickOpenChat: ((String) -> Unit)? = null,
-    onQuickNavigateRoute: ((String) -> Unit)? = null
+    onQuickNavigateRoute: ((String) -> Unit)? = null,
+    homeScrollPositionHolder: HomeScrollPositionHolder? = null
 ) {
     val isBackCompleting = LocalBackSwipeCompleting.current
     val routePattern = previousEntry?.destination?.route.orEmpty()
@@ -1531,7 +1598,13 @@ private fun UnderlyingRoutePreview(
                     if (isBackCompleting) {
                         onQuickNavigateRoute?.invoke("detail/${Uri.encode(tappedAgentId)}")
                     }
-                }
+                },
+                onOpenUpdates = { autoInstall ->
+                    if (isBackCompleting) {
+                        onQuickNavigateRoute?.invoke("updates?startDownload=false&autoInstall=$autoInstall")
+                    }
+                },
+                scrollPositionHolder = homeScrollPositionHolder
             )
         }
     }

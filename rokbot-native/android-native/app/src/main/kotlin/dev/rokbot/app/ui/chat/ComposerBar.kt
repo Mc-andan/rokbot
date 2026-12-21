@@ -2393,18 +2393,24 @@ private fun OfflineReconnectBanner(
     onRetry: () -> Unit
 ) {
     val colors = RokBotPalette
+    val bgColor = if (colors.isDark) Color(0xFF262017) else Color(0xFFFFFBF2)
+    val borderColor = if (colors.isDark) Color(0xFF5A4522) else Color(0xFFEBD2A0)
     Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = colors.warning.copy(alpha = if (colors.isDark) 0.16f else 0.10f),
-        border = BorderStroke(RokBotSize.border, colors.warning.copy(alpha = 0.42f)),
+        shape = SquircleShape(14.dp),
+        color = bgColor,
+        border = BorderStroke(1.dp, borderColor),
+        shadowElevation = 0.dp,
+        tonalElevation = 0.dp,
         modifier = Modifier
             .fillMaxWidth()
-            .padding(bottom = 6.dp)
+            .padding(bottom = 8.dp)
+            .zIndex(6f)
+            .rokBotSoftShadow(shapeRadiusDp = 14.dp, offsetY = 2.dp, blurRadius = 10.dp, alpha = 0.10f)
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 7.dp),
+                .padding(horizontal = 12.dp, vertical = 9.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             if (isReconnecting) {
@@ -2423,10 +2429,10 @@ private fun OfflineReconnectBanner(
             }
             Spacer(Modifier.width(8.dp))
             Text(
-                text = if (isReconnecting) tr("正在重新连接主机…", "Reconnecting to host…")
-                else tr("当前离线 · 消息将在恢复后发送", "Offline · Messages will send when connected"),
+                text = if (isReconnecting) tr("正在重新连接服务器…", "Reconnecting to server…")
+                else tr("无法连接到服务器", "Unable to connect to server"),
                 color = colors.textPrimary,
-                fontSize = 12.sp,
+                fontSize = 12.5.sp,
                 fontWeight = FontWeight.Medium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -2436,15 +2442,20 @@ private fun OfflineReconnectBanner(
             Surface(
                 onClick = onRetry,
                 shape = RoundedCornerShape(RokBotRadius.pill),
-                color = colors.warning
+                color = colors.warning,
+                modifier = Modifier.heightIn(min = 30.dp)
             ) {
-                Text(
-                    text = tr("重试", "Retry"),
-                    color = Color.White,
-                    fontSize = 11.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                )
+                Box(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = tr("重试", "Retry"),
+                        color = Color.White,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
             }
         }
     }
@@ -2456,13 +2467,19 @@ private fun MicPermissionDeniedBanner(
     onDismiss: () -> Unit
 ) {
     val colors = RokBotPalette
+    val bgColor = if (colors.isDark) Color(0xFF2B1B1C) else Color(0xFFFFF5F5)
+    val borderColor = if (colors.isDark) Color(0xFF633235) else Color(0xFFF3C5C5)
     Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = colors.danger.copy(alpha = if (colors.isDark) 0.18f else 0.10f),
-        border = BorderStroke(RokBotSize.border, colors.danger.copy(alpha = 0.42f)),
+        shape = SquircleShape(14.dp),
+        color = bgColor,
+        border = BorderStroke(1.dp, borderColor),
+        shadowElevation = 0.dp,
+        tonalElevation = 0.dp,
         modifier = Modifier
             .fillMaxWidth()
-            .padding(bottom = 6.dp)
+            .padding(bottom = 8.dp)
+            .zIndex(6f)
+            .rokBotSoftShadow(shapeRadiusDp = 14.dp, offsetY = 2.dp, blurRadius = 10.dp, alpha = 0.10f)
     ) {
         Row(
             modifier = Modifier
@@ -2516,13 +2533,19 @@ private fun FailedSendsBanner(
     onDiscardAll: () -> Unit
 ) {
     val colors = RokBotPalette
+    val bgColor = if (colors.isDark) Color(0xFF2B1B1C) else Color(0xFFFFF5F5)
+    val borderColor = if (colors.isDark) Color(0xFF633235) else Color(0xFFF3C5C5)
     Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = colors.danger.copy(alpha = if (colors.isDark) 0.2f else 0.1f),
-        border = BorderStroke(RokBotSize.border, colors.danger.copy(alpha = 0.42f)),
+        shape = SquircleShape(14.dp),
+        color = bgColor,
+        border = BorderStroke(1.dp, borderColor),
+        shadowElevation = 0.dp,
+        tonalElevation = 0.dp,
         modifier = Modifier
             .fillMaxWidth()
-            .padding(bottom = 6.dp)
+            .padding(bottom = 8.dp)
+            .zIndex(6f)
+            .rokBotSoftShadow(shapeRadiusDp = 14.dp, offsetY = 2.dp, blurRadius = 10.dp, alpha = 0.10f)
     ) {
         Row(
             modifier = Modifier

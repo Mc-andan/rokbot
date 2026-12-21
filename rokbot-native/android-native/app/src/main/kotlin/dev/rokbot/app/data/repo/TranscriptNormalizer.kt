@@ -697,7 +697,13 @@ object TranscriptNormalizer {
                 val msg = e.message
                 val msgType = msg?.get("type")?.str.orEmpty()
                 if (msgType == "widget") {
-                    if (e.respondedValue != null || e.widgetDismissed == true) {
+                    if (
+                        e.respondedValue != null ||
+                        e.widgetDismissed == true ||
+                        e.resolved == true ||
+                        msg?.get("widgetDismissed")?.boolVal == true ||
+                        msg?.get("dismissed")?.boolVal == true
+                    ) {
                         return null
                     }
                     val prompt = msg?.get("widget")?.let { it as? JsonObject }?.get("prompt")?.str
@@ -709,7 +715,14 @@ object TranscriptNormalizer {
                         }
                     }
                 } else if (msgType == "user-form") {
-                    if (e.formResolution != null) return null
+                    if (
+                        e.formResolution != null ||
+                        e.widgetDismissed == true ||
+                        e.resolved == true ||
+                        msg?.get("dismissed")?.boolVal == true
+                    ) {
+                        return null
+                    }
                     val laterBot = lastBotChatTs
                     if (laterBot == null || (laterBot - e.effectiveTimestampMs) <= 120_000L) {
                         return PendingAction("question", e.effectiveTimestampMs, e.id)
@@ -1540,9 +1553,18 @@ object TranscriptNormalizer {
             )
         } ?: emptyList()
 
-        val dismissed = entry.widgetDismissed == true
+        val formResStatus = when (val fr = entry.formResolution) {
+            is JsonObject -> fr["status"]?.str?.lowercase()
+            is JsonPrimitive -> fr.content.lowercase()
+            else -> null
+        }
+        val dismissed = entry.widgetDismissed == true ||
+            formResStatus in setOf("dismissed", "skipped", "cancelled") ||
+            msg?.get("widgetDismissed")?.boolVal == true ||
+            msg?.get("dismissed")?.boolVal == true ||
+            container?.get("dismissed")?.boolVal == true
         val resolved = if (isUserForm) {
-            entry.formResolution != null || entry.resolved == true
+            dismissed || entry.formResolution != null || entry.resolved == true
         } else {
             entry.respondedValue != null || dismissed || entry.resolved == true
         }

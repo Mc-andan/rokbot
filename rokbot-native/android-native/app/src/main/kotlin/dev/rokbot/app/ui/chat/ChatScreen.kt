@@ -86,6 +86,7 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.layout.boundsInWindow
@@ -997,8 +998,14 @@ fun ChatScreen(
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
     val focusRequester = remember { FocusRequester() }
+    val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
     val hostView = LocalView.current
+    val dismissKeyboardAndBack: () -> Unit = {
+        runCatching { focusManager.clearFocus(force = true) }
+        keyboardController?.hide()
+        onBack()
+    }
 
     remember(agentId, isBackSwipePreview) {
         if (!isBackSwipePreview) {
@@ -1257,6 +1264,8 @@ fun ChatScreen(
     DisposableEffect(agentId, isBackSwipePreview) {
         if (isBackSwipePreview) return@DisposableEffect onDispose {}
         onDispose {
+            runCatching { focusManager.clearFocus(force = true) }
+            keyboardController?.hide()
             val firstIdx = listState.firstVisibleItemIndex
             val firstOffset = listState.firstVisibleItemScrollOffset
             val lastRead = chatState.normalizedItems.lastOrNull()?.entryId
@@ -2400,10 +2409,7 @@ fun ChatScreen(
     val tailUserFailed = (tailItem as? NormalizedChatItem.MessageBubble)?.let { it.isUser && it.localStatus == "failed" } == true
     val hasTurnErrorTail = tailItem is NormalizedChatItem.TurnErrorChip
     val hasPendingAction = remember(chatState.normalizedItems) {
-        chatState.normalizedItems.any { item ->
-            (item is NormalizedChatItem.ApprovalCard && item.status.equals("pending", ignoreCase = true)) ||
-                (item is NormalizedChatItem.FormCard && !item.resolved && !item.dismissed)
-        }
+        computeHasPendingChatAction(chatState.normalizedItems)
     }
     val activeSubagentSpawning = remember(chatState.normalizedItems) {
         chatState.normalizedItems.any { item ->
@@ -2839,7 +2845,7 @@ fun ChatScreen(
                                     RokBotHaptics.tick(hostView)
                                     showTaskProgressPopover = !showTaskProgressPopover
                                 },
-                                onBack = onBack,
+                                onBack = dismissKeyboardAndBack,
                                 onOpenDetail = { onOpenBotDetail(agentId) },
                                 isVoiceCallActive = isVoiceCallActiveHere,
                                 voiceCallController = voiceCallController,
@@ -3447,6 +3453,12 @@ fun ChatScreen(
                                                                             card.approvalType,
                                                                             decision,
                                                                             extra
+                                                                        )
+                                                                        repository.markApprovalResolvedLocally(
+                                                                            agentId = agentId,
+                                                                            entryId = card.entryId,
+                                                                            approvalType = card.approvalType,
+                                                                            decision = decision
                                                                         )
                                                                         Unit
                                                                     }
@@ -6692,6 +6704,9 @@ private fun TranscriptItemBody(
             onResolve = { decision ->
                 scope.launch {
                     runCatching { repository.api.resolveApproval(agentId, item.entryId, item.approvalType, decision) }
+                        .onSuccess {
+                            repository.markApprovalResolvedLocally(agentId, item.entryId, item.approvalType, decision)
+                        }
                         .onFailure(::reportFailure)
                 }
             },
@@ -6699,6 +6714,7 @@ private fun TranscriptItemBody(
                 withContext(Dispatchers.IO) {
                     runCatching {
                         repository.api.resolveApproval(agentId, item.entryId, item.approvalType, decision, extra)
+                        repository.markApprovalResolvedLocally(agentId, item.entryId, item.approvalType, decision)
                         Unit
                     }
                 }.onFailure(::reportFailure)
@@ -6709,29 +6725,66 @@ private fun TranscriptItemBody(
             item = item,
             onRespondWidget = { value ->
                 scope.launch {
+                    val valueJson = kotlinx.serialization.json.JsonPrimitive(value)
                     runCatching {
-                        repository.api.respondToWidget(agentId, item.entryId, kotlinx.serialization.json.JsonPrimitive(value))
+                        repository.api.respondToWidget(agentId, item.entryId, valueJson)
+                    }.onSuccess {
+                        repository.markFormSettledLocally(
+                            agentId = agentId,
+                            entryId = item.entryId,
+                            isUserForm = false,
+                            dismissed = false,
+                            respondedValue = valueJson
+                        )
                     }.onFailure(::reportFailure)
                 }
             },
             onSubmitForm = { valuesObj ->
                 scope.launch {
                     runCatching { repository.api.submitUserForm(agentId, item.entryId, valuesObj) }
+                        .onSuccess {
+                            repository.markFormSettledLocally(
+                                agentId = agentId,
+                                entryId = item.entryId,
+                                isUserForm = true,
+                                dismissed = false,
+                                formResolution = kotlinx.serialization.json.buildJsonObject {
+                                    put("status", kotlinx.serialization.json.JsonPrimitive("submitted"))
+                                    put("values", valuesObj)
+                                }
+                            )
+                        }
                         .onFailure(::reportFailure)
                 }
             },
             onDismiss = {
                 scope.launch {
+                    val isWidget = item.formType == "widget"
                     runCatching {
-                        if (item.formType == "widget") repository.api.dismissWidget(agentId, item.entryId)
+                        if (isWidget) repository.api.dismissWidget(agentId, item.entryId)
                         else repository.api.dismissUserForm(agentId, item.entryId)
+                    }.onSuccess {
+                        repository.markFormSettledLocally(
+                            agentId = agentId,
+                            entryId = item.entryId,
+                            isUserForm = !isWidget,
+                            dismissed = true
+                        )
                     }.onFailure(::reportFailure)
                 }
             },
             onRespondWidgetAsync = { value ->
                 withContext(Dispatchers.IO) {
+                    val valueJson = kotlinx.serialization.json.JsonPrimitive(value)
                     runCatching {
-                        repository.api.respondToWidget(agentId, item.entryId, kotlinx.serialization.json.JsonPrimitive(value))
+                        repository.api.respondToWidget(agentId, item.entryId, valueJson)
+                        repository.markFormSettledLocally(
+                            agentId = agentId,
+                            entryId = item.entryId,
+                            isUserForm = false,
+                            dismissed = false,
+                            respondedValue = valueJson
+                        )
                         Unit
                     }
                 }.onFailure(::reportFailure)
@@ -6740,15 +6793,32 @@ private fun TranscriptItemBody(
                 withContext(Dispatchers.IO) {
                     runCatching {
                         repository.api.submitUserForm(agentId, item.entryId, valuesObj)
+                        repository.markFormSettledLocally(
+                            agentId = agentId,
+                            entryId = item.entryId,
+                            isUserForm = true,
+                            dismissed = false,
+                            formResolution = kotlinx.serialization.json.buildJsonObject {
+                                put("status", kotlinx.serialization.json.JsonPrimitive("submitted"))
+                                put("values", valuesObj)
+                            }
+                        )
                         Unit
                     }
                 }.onFailure(::reportFailure)
             },
             onDismissAsync = {
                 withContext(Dispatchers.IO) {
+                    val isWidget = item.formType == "widget"
                     runCatching {
-                        if (item.formType == "widget") repository.api.dismissWidget(agentId, item.entryId)
+                        if (isWidget) repository.api.dismissWidget(agentId, item.entryId)
                         else repository.api.dismissUserForm(agentId, item.entryId)
+                        repository.markFormSettledLocally(
+                            agentId = agentId,
+                            entryId = item.entryId,
+                            isUserForm = !isWidget,
+                            dismissed = true
+                        )
                         Unit
                     }
                 }.onFailure(::reportFailure)
@@ -6770,6 +6840,24 @@ private fun TranscriptItemBody(
         is NormalizedChatItem.CompactionDivider -> CompactionDividerView()
         is NormalizedChatItem.TurnErrorChip -> TurnErrorChipView(item, onRetry = onRetryTurn)
     }
+}
+
+internal fun computeHasPendingChatAction(items: List<NormalizedChatItem>): Boolean {
+    for (i in items.indices.reversed()) {
+        val item = items[i]
+        if ((item is NormalizedChatItem.MessageBubble && item.isUser) ||
+            item is NormalizedChatItem.UserAttachmentTile
+        ) {
+            return false
+        }
+        if (item is NormalizedChatItem.ApprovalCard && item.status.equals("pending", ignoreCase = true)) {
+            return true
+        }
+        if (item is NormalizedChatItem.FormCard && !item.resolved && !item.dismissed) {
+            return true
+        }
+    }
+    return false
 }
 
 internal fun shouldShowVoiceCallNudge(

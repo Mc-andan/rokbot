@@ -41,8 +41,10 @@ import dev.rokbot.design.tokens.RokBotRadius
 import dev.rokbot.design.tokens.RokBotSize
 import dev.rokbot.app.ui.components.RokBotBackSwipeContainer
 import dev.rokbot.nativeapp.AppContextHolder
+import dev.rokbot.nativeapp.AppUpdater
 import dev.rokbot.nativeapp.ConnectionHistory
 import dev.rokbot.nativeapp.Storage
+import dev.rokbot.nativeapp.UpdateManager
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.buildJsonObject
@@ -66,6 +68,7 @@ fun SettingsHomeScreen(
     onOpenVault: () -> Unit = {},
     onOpenDeviceTools: () -> Unit = {},
     onOpenManageDevices: () -> Unit = {},
+    onOpenUpdates: (() -> Unit)? = null,
     onSignedOut: () -> Unit
 ) {
     val state by repository.homeState.collectAsState()
@@ -586,11 +589,38 @@ fun SettingsHomeScreen(
 
             // 7. System (Updates, About & Sign Out; connection & device controls consolidated under Account & Connection)
             SectionLabel(tr("系统", "System"))
+            var updaterState by remember { mutableIntStateOf(AppUpdater.state()) }
+            var updaterInfo by remember { mutableStateOf(AppUpdater.info()) }
+            DisposableEffect(Unit) {
+                val listener = Runnable {
+                    updaterState = AppUpdater.state()
+                    updaterInfo = AppUpdater.info()
+                }
+                AppUpdater.addListener(listener)
+                onDispose { AppUpdater.removeListener(listener) }
+            }
+            val installedVerName = remember(context) {
+                UpdateManager.getInstalledVersionName(context).ifBlank { BuildConfig.VERSION_NAME }
+            }
+            val updateTrailing = when (updaterState) {
+                AppUpdater.STATE_READY -> updaterInfo?.availableVersionName?.takeIf { it.isNotBlank() }?.let {
+                    tr("可安装 v$it", "Ready v$it")
+                } ?: tr("可安装", "Ready")
+                AppUpdater.STATE_AVAILABLE -> updaterInfo?.availableVersionName?.takeIf { it.isNotBlank() }?.let {
+                    tr("新版本 v$it", "New v$it")
+                } ?: tr("有新版本", "Update")
+                AppUpdater.STATE_DOWNLOADING -> tr("下载中…", "Downloading…")
+                else -> "v$installedVerName"
+            }
             InsetGroup(highlighted = highlightedSection == "connection" || highlightedSection == "updates" || highlightedSection == "about") {
                 InsetNavRow(
-                    title = tr("更新", "Updates"),
+                    title = tr("软件更新", "Software Update"),
+                    trailingText = updateTrailing,
                     leadingIcon = Icons.Rounded.SystemUpdate,
-                    onClick = { NativeActivityLauncher.launchUpdates(context) }
+                    onClick = {
+                        if (onOpenUpdates != null) onOpenUpdates()
+                        else NativeActivityLauncher.launchUpdates(context)
+                    }
                 )
                 InsetDivider()
                 InsetNavRow(

@@ -135,6 +135,13 @@ class ChatRepository(
     private val _pendingCallCrashRecovery = MutableStateFlow<VoiceCallCrashJournalEntry?>(null)
     val pendingCallCrashRecovery: StateFlow<VoiceCallCrashJournalEntry?> = _pendingCallCrashRecovery.asStateFlow()
 
+    private val _dismissedUpdateBannerCode = MutableStateFlow(-1L)
+    val dismissedUpdateBannerCode: StateFlow<Long> = _dismissedUpdateBannerCode.asStateFlow()
+
+    fun dismissUpdateBanner(versionCode: Long) {
+        _dismissedUpdateBannerCode.value = versionCode
+    }
+
     private val _authExpiredEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
     val authExpiredEvents: SharedFlow<Unit> = _authExpiredEvents.asSharedFlow()
 
@@ -1505,6 +1512,151 @@ class ChatRepository(
             }
             if (activeAgentId == agentId) flushTranscriptState(agentId)
         }
+    }
+
+    /**
+     * Optimistically settles a `widget` or `user-form` card locally so both the chat footer
+     * ("等待你的确认") and the Home roster pending badge clear immediately even when the Host
+     * doesn't echo an SSE update frame right away.
+     */
+    fun markFormSettledLocally(
+        agentId: String,
+        entryId: String,
+        isUserForm: Boolean,
+        dismissed: Boolean,
+        respondedValue: JsonElement? = null,
+        formResolution: JsonElement? = null
+    ) {
+        val settledFormRes = formResolution ?: if (isUserForm && dismissed) {
+            buildJsonObject { put("status", "dismissed") }
+        } else {
+            null
+        }
+        fun transform(existing: TranscriptEntry): TranscriptEntry = existing.copy(
+            widgetDismissed = if (dismissed) true else existing.widgetDismissed,
+            respondedValue = respondedValue ?: existing.respondedValue,
+            formResolution = settledFormRes ?: existing.formResolution,
+            resolved = true
+        )
+
+        val updatedEntries: List<TranscriptEntry>
+        synchronized(pendingEntriesLock) {
+            if (activeAgentId == agentId) {
+                val existing = pendingTranscriptMap[entryId]
+                if (existing != null) {
+                    pendingTranscriptMap[entryId] = transform(existing)
+                }
+                updatedEntries = pendingTranscriptMap.values.sortedBy { it.seq }
+            } else {
+                val cached = agentTranscriptCache[agentId].orEmpty()
+                updatedEntries = cached.map { if (it.id == entryId) transform(it) else it }
+            }
+        }
+        if (updatedEntries.isNotEmpty()) {
+            agentTranscriptCache[agentId] = updatedEntries.filterNot { it.id.startsWith("local-") }.takeLast(80)
+            if (activeAgentId == agentId) {
+                flushTranscriptState(agentId)
+            }
+            val tail = updatedEntries.filterNot { it.id.startsWith("local-") }.takeLast(80)
+            scope.launch { runCatching { persistTranscriptTail(agentId, tail) } }
+        }
+        val nextPending = TranscriptNormalizer.computePendingAction(updatedEntries)
+        _homeState.update { st ->
+            st.copy(
+                agents = st.agents.map { ag ->
+                    if (ag.id == agentId) {
+                        ag.copy(
+                            pendingAction = nextPending,
+                            awaitingUserResponse = if (nextPending == null) null else ag.awaitingUserResponse
+                        )
+                    } else ag
+                }
+            )
+        }
+        scheduleHomeSnapshotSave()
+    }
+
+    /**
+     * Optimistically resolves an approval card locally so the footer status ("等待你的确认")
+     * and Home roster pending indicator clear immediately after a successful approval RPC.
+     */
+    fun markApprovalResolvedLocally(
+        agentId: String,
+        entryId: String,
+        approvalType: String,
+        decision: String
+    ) {
+        val nextStatus = when (decision.lowercase()) {
+            "deny", "denied", "reject", "rejected", "cancel", "cancelled" -> "denied"
+            else -> "approved"
+        }
+        val nestedKey = when (approvalType) {
+            "local-tool-permission", "connector-grant" -> "ask"
+            "x-money-challenge" -> "challenge"
+            "credential-request" -> "credentialRequest"
+            else -> "approval"
+        }
+        fun transform(existing: TranscriptEntry): TranscriptEntry {
+            val prevMsg = existing.message ?: JsonObject(emptyMap())
+            val prevNested = prevMsg[nestedKey] as? JsonObject ?: JsonObject(emptyMap())
+            val updatedNested = buildJsonObject {
+                prevNested.forEach { (k, v) -> put(k, v) }
+                put("status", nextStatus)
+                put("decision", decision)
+            }
+            val updatedMsg = buildJsonObject {
+                prevMsg.forEach { (k, v) -> put(k, v) }
+                put(nestedKey, updatedNested)
+            }
+            return existing.copy(
+                message = updatedMsg,
+                resolved = true,
+                credentialResolution = if (approvalType == "credential-request") {
+                    buildJsonObject {
+                        put("status", nextStatus)
+                        put("decision", decision)
+                    }
+                } else {
+                    existing.credentialResolution
+                }
+            )
+        }
+
+        val updatedEntries: List<TranscriptEntry>
+        synchronized(pendingEntriesLock) {
+            if (activeAgentId == agentId) {
+                val existing = pendingTranscriptMap[entryId]
+                if (existing != null) {
+                    pendingTranscriptMap[entryId] = transform(existing)
+                }
+                updatedEntries = pendingTranscriptMap.values.sortedBy { it.seq }
+            } else {
+                val cached = agentTranscriptCache[agentId].orEmpty()
+                updatedEntries = cached.map { if (it.id == entryId) transform(it) else it }
+            }
+        }
+        if (updatedEntries.isNotEmpty()) {
+            agentTranscriptCache[agentId] = updatedEntries.filterNot { it.id.startsWith("local-") }.takeLast(80)
+            if (activeAgentId == agentId) {
+                flushTranscriptState(agentId)
+            }
+            val tail = updatedEntries.filterNot { it.id.startsWith("local-") }.takeLast(80)
+            scope.launch { runCatching { persistTranscriptTail(agentId, tail) } }
+        }
+        val nextPending = TranscriptNormalizer.computePendingAction(updatedEntries)
+        _homeState.update { st ->
+            st.copy(
+                agents = st.agents.map { ag ->
+                    if (ag.id == agentId) {
+                        ag.copy(
+                            pendingAction = nextPending,
+                            awaitingUserResponse = if (nextPending == null) null else ag.awaitingUserResponse
+                        )
+                    } else ag
+                }
+            )
+        }
+        scheduleHomeSnapshotSave()
     }
 
     suspend fun updateHostSettingsPatch(patch: JsonObject): HostSettings {

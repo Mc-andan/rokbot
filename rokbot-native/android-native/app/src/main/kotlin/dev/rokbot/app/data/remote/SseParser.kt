@@ -3,11 +3,16 @@ package dev.rokbot.app.data.remote
 import android.util.Log
 import dev.rokbot.app.data.model.ActiveProgress
 import dev.rokbot.app.data.model.AgentSummary
+import dev.rokbot.app.data.model.AttachmentRef
 import dev.rokbot.app.data.model.BoxDiskPressure
+import dev.rokbot.app.data.model.EntryAgentRef
+import dev.rokbot.app.data.model.EntryAuthor
 import dev.rokbot.app.data.model.HostSettings
 import dev.rokbot.app.data.model.LastEntry
 import dev.rokbot.app.data.model.NotificationItem
 import dev.rokbot.app.data.model.TranscriptEntry
+import dev.rokbot.app.data.model.TranscriptWindowResponse
+import dev.rokbot.app.data.model.VoiceCallRecord
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -321,6 +326,222 @@ object HostEventDecoder {
         }
     }
 
+    fun extractTextFromJsonElement(elem: JsonElement?): String? {
+        if (elem == null || elem is JsonNull) return null
+        return when (elem) {
+            is JsonPrimitive -> elem.contentOrNull?.takeIf { it.isNotEmpty() }
+            is JsonArray -> {
+                val parts = elem.mapNotNull { item ->
+                    when (item) {
+                        is JsonPrimitive -> item.contentOrNull?.takeIf { it.isNotEmpty() }
+                        is JsonObject -> {
+                            item["text"]?.jsonPrimitive?.contentOrNull
+                                ?: item["content"]?.let { extractTextFromJsonElement(it) }
+                                ?: item["value"]?.jsonPrimitive?.contentOrNull
+                        }
+                        else -> null
+                    }
+                }
+                parts.joinToString("\n").takeIf { it.isNotBlank() }
+            }
+            is JsonObject -> {
+                elem["text"]?.jsonPrimitive?.contentOrNull
+                    ?: elem["content"]?.let { extractTextFromJsonElement(it) }
+                    ?: elem["markdown"]?.jsonPrimitive?.contentOrNull
+                    ?: elem["value"]?.jsonPrimitive?.contentOrNull
+            }
+        }
+    }
+
+    private fun parseTimestampMs(elem: JsonElement?): Long? {
+        val p = elem as? JsonPrimitive ?: return null
+        p.longOrNull?.let { return it }
+        p.doubleOrNull?.let { return it.toLong() }
+        val s = p.contentOrNull?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        s.toLongOrNull()?.let { return it }
+        return runCatching { java.time.Instant.parse(s).toEpochMilli() }.getOrNull()
+    }
+
+    fun decodeTranscriptEntryLenient(element: JsonElement, fallbackIndex: Int = 0): TranscriptEntry? {
+        runCatching { json.decodeFromJsonElement<TranscriptEntry>(element) }.getOrNull()?.let { return it }
+        val obj = element as? JsonObject ?: return null
+        fun str(key: String): String? =
+            (obj[key] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotEmpty() && !it.equals("null", true) }
+        fun lng(key: String): Long? = parseTimestampMs(obj[key])
+        fun bool(key: String): Boolean? =
+            (obj[key] as? JsonPrimitive)?.let { p ->
+                p.booleanOrNull ?: when (p.contentOrNull?.trim()?.lowercase()) {
+                    "1", "true", "yes" -> true
+                    "0", "false", "no" -> false
+                    else -> null
+                }
+            }
+        val seq = lng("seq") ?: lng("sequence") ?: 0L
+        val id = str("id") ?: str("entryId") ?: str("messageId") ?: "entry-$fallbackIndex-$seq"
+        val role = str("role")
+        val contentStr = extractTextFromJsonElement(obj["content"])
+        val textStr = extractTextFromJsonElement(obj["text"])
+        val rawKind = str("kind") ?: str("type") ?: ""
+        val inferredKind = if (rawKind.isBlank() && (!role.isNullOrBlank() || !contentStr.isNullOrBlank() || !textStr.isNullOrBlank())) {
+            "message"
+        } else {
+            rawKind
+        }
+        Log.w("HostEventDecoder", "Falling back to lenient TranscriptEntry decoding for id=$id kind=$inferredKind")
+        val errorStr = when (val errElem = obj["error"]) {
+            is JsonPrimitive -> errElem.contentOrNull?.takeIf { it.isNotBlank() }
+            is JsonObject -> {
+                (errElem["message"] as? JsonPrimitive)?.contentOrNull
+                    ?: (errElem["error"] as? JsonPrimitive)?.contentOrNull
+                    ?: (errElem["detail"] as? JsonPrimitive)?.contentOrNull
+                    ?: errElem.toString()
+            }
+            else -> null
+        }
+        val author = when (val a = obj["author"]) {
+            is JsonObject -> runCatching { json.decodeFromJsonElement<EntryAuthor>(a) }.getOrNull()
+            is JsonPrimitive -> a.contentOrNull?.takeIf { it.isNotBlank() }?.let { EntryAuthor(id = it, name = it) }
+            else -> null
+        }
+        val toAgent = when (val t = obj["toAgent"]) {
+            is JsonObject -> runCatching { json.decodeFromJsonElement<EntryAgentRef>(t) }.getOrNull()
+            is JsonPrimitive -> t.contentOrNull?.takeIf { it.isNotBlank() }?.let { EntryAgentRef(id = it) }
+            else -> null
+        }
+        val feedback = when (val f = obj["feedback"]) {
+            is JsonPrimitive -> f.contentOrNull?.takeIf { it.isNotBlank() }
+            is JsonObject -> (f["vote"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+            else -> null
+        }
+        val messageObj = when (val m = obj["message"]) {
+            is JsonObject -> m
+            is JsonPrimitive -> m.contentOrNull?.takeIf { it.isNotBlank() }?.let {
+                JsonObject(mapOf("text" to JsonPrimitive(it)))
+            }
+            else -> null
+        }
+        fun decodeAttachments(key: String): List<AttachmentRef>? {
+            val arr = obj[key] as? JsonArray ?: return null
+            val list = arr.mapNotNull { runCatching { json.decodeFromJsonElement<AttachmentRef>(it) }.getOrNull() }
+            return list.takeIf { it.isNotEmpty() }
+        }
+        val reactions = (obj["reactions"] as? JsonObject)?.let { ro ->
+            runCatching { json.decodeFromJsonElement<Map<String, List<String>>>(ro) }.getOrNull()
+        }
+        val call = obj["call"]?.let { runCatching { json.decodeFromJsonElement<VoiceCallRecord>(it) }.getOrNull() }
+        val tsMs = lng("timestampMs") ?: lng("ts") ?: lng("timestamp") ?: 0L
+        val createdMs = lng("createdAtMs") ?: lng("createdAt") ?: lng("created_at") ?: tsMs
+        return TranscriptEntry(
+            kind = inferredKind,
+            id = id,
+            seq = seq,
+            timestampMs = tsMs,
+            createdAtMs = createdMs,
+            batchId = str("batchId"),
+            clientNonce = str("clientNonce"),
+            requestId = str("requestId"),
+            branched = bool("branched"),
+            author = author,
+            replyTo = str("replyTo"),
+            senderName = str("senderName"),
+            role = role,
+            content = contentStr,
+            richText = obj["richText"],
+            richTextSnake = obj["rich_text"],
+            isStreaming = bool("isStreaming"),
+            channel = str("channel"),
+            fromAgent = obj["fromAgent"],
+            toAgent = toAgent,
+            message = messageObj,
+            attachments = decodeAttachments("attachments"),
+            selectedImages = decodeAttachments("selectedImages"),
+            images = decodeAttachments("images"),
+            media = decodeAttachments("media"),
+            files = decodeAttachments("files"),
+            streaming = bool("streaming"),
+            respondedValue = obj["respondedValue"],
+            widgetDismissed = bool("widgetDismissed"),
+            formResolution = obj["formResolution"],
+            credentialResolution = obj["credentialResolution"],
+            filePath = str("file_path") ?: str("filePath"),
+            fileName = str("file_name") ?: str("fileName"),
+            mimeType = str("mimeType"),
+            mimeTypeSnake = str("mime_type"),
+            type = str("type"),
+            sizeBytes = lng("sizeBytes") ?: lng("size_bytes"),
+            durationMs = lng("durationMs") ?: lng("duration_ms"),
+            transcript = str("transcript"),
+            text = textStr,
+            toolCallId = str("toolCallId"),
+            name = str("name"),
+            input = obj["input"],
+            output = obj["output"],
+            isError = bool("isError"),
+            status = str("status"),
+            summary = str("summary"),
+            tokensBefore = lng("tokensBefore"),
+            tokensAfter = lng("tokensAfter"),
+            forced = bool("forced"),
+            turnId = str("turnId"),
+            error = errorStr,
+            approvalType = str("approvalType"),
+            title = str("title"),
+            subtitle = str("subtitle"),
+            detail = str("detail"),
+            expiresAtMs = lng("expiresAtMs"),
+            formType = str("formType"),
+            prompt = str("prompt"),
+            resolved = bool("resolved"),
+            reason = str("reason"),
+            target = str("target"),
+            vncUrl = str("vncUrl"),
+            subagentId = str("subagentId"),
+            reactions = reactions,
+            feedback = feedback,
+            call = call,
+            voiceMemo = bool("voice_memo") == true,
+            voiceMemoCamel = bool("voiceMemo") == true,
+            editedAtMs = lng("editedAtMs"),
+            regeneratedFromEntryId = str("regeneratedFromEntryId"),
+            replyCount = lng("replyCount")?.toInt() ?: 0,
+            cardType = str("cardType"),
+            data = obj["data"] as? JsonObject,
+            card = obj["card"] as? JsonObject
+        )
+    }
+
+    fun decodeTranscriptWindowLenient(raw: String): TranscriptWindowResponse {
+        if (raw.isBlank()) return TranscriptWindowResponse()
+        val root = runCatching { json.parseToJsonElement(raw) }.getOrNull() ?: return TranscriptWindowResponse()
+        if (root is JsonArray) {
+            val entries = root.mapIndexedNotNull { idx, elem -> decodeTranscriptEntryLenient(elem, idx) }
+            return TranscriptWindowResponse(entries = entries)
+        }
+        val obj = root as? JsonObject ?: return TranscriptWindowResponse()
+        val arr = (obj["entries"] as? JsonArray)
+            ?: (obj["transcript"] as? JsonArray)
+            ?: (obj["messages"] as? JsonArray)
+            ?: (obj["items"] as? JsonArray)
+            ?: JsonArray(emptyList())
+        val entries = arr.mapIndexedNotNull { idx, elem -> decodeTranscriptEntryLenient(elem, idx) }
+        val nextBefore = (obj["nextBeforeSeq"] as? JsonPrimitive)?.let { p ->
+            p.longOrNull ?: p.doubleOrNull?.toLong() ?: p.contentOrNull?.toLongOrNull()
+        }
+        val threadCounts = (obj["threadCounts"] as? JsonObject)?.entries?.mapNotNull { (k, v) ->
+            val n = (v as? JsonPrimitive)?.let { it.longOrNull?.toInt() ?: it.doubleOrNull?.toInt() ?: it.contentOrNull?.toIntOrNull() }
+            if (n != null) k to n else null
+        }?.toMap().orEmpty()
+        val peerIds = (obj["cloudAgentPeerIds"] as? JsonArray)?.mapNotNull {
+            (it as? JsonPrimitive)?.contentOrNull?.takeIf { s -> s.isNotBlank() }
+        }.orEmpty()
+        return TranscriptWindowResponse(
+            entries = entries,
+            nextBeforeSeq = nextBefore,
+            threadCounts = threadCounts,
+            cloudAgentPeerIds = peerIds
+        )
+    }
+
     private fun decodeTranscript(obj: JsonObject): HostEvent? {
         val type = obj["type"]?.jsonPrimitive?.contentOrNull ?: return null
         return when (type) {
@@ -328,14 +549,14 @@ object HostEventDecoder {
                 val agentId = obj["agentId"]?.jsonPrimitive?.contentOrNull
                     ?: obj["activeAgentId"]?.jsonPrimitive?.contentOrNull
                     ?: return null
-                val entry = json.decodeFromJsonElement<TranscriptEntry>(obj["entry"] ?: return null)
+                val entry = decodeTranscriptEntryLenient(obj["entry"] ?: return null) ?: return null
                 HostEvent.TranscriptAppended(agentId, entry)
             }
             "updated" -> {
                 val agentId = obj["agentId"]?.jsonPrimitive?.contentOrNull
                     ?: obj["activeAgentId"]?.jsonPrimitive?.contentOrNull
                     ?: return null
-                val entry = json.decodeFromJsonElement<TranscriptEntry>(obj["entry"] ?: return null)
+                val entry = decodeTranscriptEntryLenient(obj["entry"] ?: return null) ?: return null
                 HostEvent.TranscriptUpdated(agentId, entry)
             }
             "snapshot" -> {
@@ -343,8 +564,8 @@ object HostEventDecoder {
                 val agentId = obj["activeAgentId"]?.jsonPrimitive?.contentOrNull
                     ?: obj["agentId"]?.jsonPrimitive?.contentOrNull
                     ?: return null
-                val entries = obj["entries"]?.jsonArray?.mapNotNull {
-                    runCatching { json.decodeFromJsonElement<TranscriptEntry>(it) }.getOrNull()
+                val entries = obj["entries"]?.jsonArray?.mapIndexedNotNull { idx, elem ->
+                    decodeTranscriptEntryLenient(elem, idx)
                 } ?: emptyList()
                 HostEvent.TranscriptSnapshot(agentId, entries)
             }

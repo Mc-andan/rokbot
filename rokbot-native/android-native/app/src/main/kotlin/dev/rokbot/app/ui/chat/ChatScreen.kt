@@ -93,6 +93,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.zIndex
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
@@ -100,6 +101,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalViewConfiguration
+import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -649,6 +651,21 @@ internal sealed interface ChatRowModel {
 internal fun resolveLazyUnreadDividerIndex(rowsReversed: List<ChatRowModel>): Int {
     val idx = rowsReversed.indexOfFirst { it is ChatRowModel.NewUnreadDivider }
     return if (idx >= 0) idx + 1 else -1
+}
+
+/**
+ * In a `reverseLayout = true` LazyColumn, scrollOffset = 0 anchors the unread divider flush with
+ * the very bottom edge (hiding new messages off-screen underneath). A negative offset lifts it
+ * upward into the lower portion of the viewport (~36% up from bottom) so incoming unread messages
+ * are immediately visible without manual scrolling.
+ */
+internal fun computeUnreadDividerScrollOffset(
+    viewportHeightPx: Int,
+    fallbackViewportHeightPx: Int = 0
+): Int {
+    val effectiveH = if (viewportHeightPx > 0) viewportHeightPx else fallbackViewportHeightPx
+    if (effectiveH <= 0) return 0
+    return -(effectiveH * 0.36f).toInt()
 }
 
 internal fun isUnreadDividerAboveViewport(
@@ -2542,6 +2559,9 @@ fun ChatScreen(
     }
 
     // Start pinned at bottom for already-read chats; only restore unread anchor or explicit search jump.
+    val fallbackChatViewportPx = with(LocalDensity.current) {
+        (LocalConfiguration.current.screenHeightDp.dp * 0.72f).roundToPx()
+    }
     LaunchedEffect(agentId, chatState.agentId, openChatFinished, chatState.hasLoadedServerWindow, displayRowsReversed.size, isBackSwipePreview) {
         if (isBackSwipePreview || restoredScrollPosition || chatState.agentId != agentId || !openChatFinished || !chatState.hasLoadedServerWindow) {
             return@LaunchedEffect
@@ -2551,8 +2571,12 @@ fun ChatScreen(
         if (!initialJumpEntryId.isNullOrBlank()) return@LaunchedEffect
         val dividerLazyIdx = resolveLazyUnreadDividerIndex(displayRowsReversed)
         if (!chatState.unreadAnchorEntryId.isNullOrBlank() && dividerLazyIdx > 0) {
+            val dividerOffset = computeUnreadDividerScrollOffset(
+                viewportHeightPx = listState.layoutInfo.viewportSize.height,
+                fallbackViewportHeightPx = fallbackChatViewportPx
+            )
             scrollMode = ChatScrollMode.FREE
-            listState.scrollToItem(dividerLazyIdx, 0)
+            listState.scrollToItem(dividerLazyIdx, dividerOffset)
         }
     }
 
@@ -3816,8 +3840,12 @@ fun ChatScreen(
                                         onClick = {
                                             if (homeState.hapticsEnabled) RokBotHaptics.lightClick(hostView)
                                             if (lazyDividerIdx >= 0) {
+                                                val dividerOffset = computeUnreadDividerScrollOffset(
+                                                    viewportHeightPx = listState.layoutInfo.viewportSize.height,
+                                                    fallbackViewportHeightPx = fallbackChatViewportPx
+                                                )
                                                 scrollMode = resolveScrollModeAfterJumpToUnread()
-                                                scope.launch { listState.animateScrollToItem(lazyDividerIdx) }
+                                                scope.launch { listState.animateScrollToItem(lazyDividerIdx, dividerOffset) }
                                             }
                                         },
                                         shape = RoundedCornerShape(RokBotRadius.pill),
@@ -4716,6 +4744,7 @@ private fun ChatTopBar(
         // Left floating frosted Back pill with optional black unread counter badge (matching official app)
         val backInteraction = remember { MutableInteractionSource() }
         if (otherUnreadCount > 0) {
+            val badgeText = if (otherUnreadCount > 99) "99+" else otherUnreadCount.toString()
             Surface(
                 onClick = onBack,
                 interactionSource = backInteraction,
@@ -4726,6 +4755,7 @@ private fun ChatTopBar(
                 tonalElevation = 0.dp,
                 modifier = Modifier
                     .height(chatTopControlHeight)
+                    .wrapContentWidth(unbounded = false)
                     .rokBotPressScale(pressedScale = 0.95f, interactionSource = backInteraction)
                     .rokBotSoftShadow(shapeRadiusDp = 23.dp)
             ) {
@@ -4739,20 +4769,29 @@ private fun ChatTopBar(
                         tint = colors.textPrimary,
                         modifier = Modifier.size(24.dp)
                     )
-                    Spacer(Modifier.width(3.dp))
+                    Spacer(Modifier.width(4.dp))
                     Box(
-                        modifier = Modifier
-                            .defaultMinSize(minWidth = 20.dp, minHeight = 20.dp)
+                        modifier = (if (badgeText.length == 1) {
+                            Modifier.size(24.dp)
+                        } else {
+                            Modifier
+                                .height(24.dp)
+                                .defaultMinSize(minWidth = 24.dp)
+                        })
                             .clip(CircleShape)
                             .background(colors.textPrimary)
-                            .padding(horizontal = 5.dp),
+                            .then(if (badgeText.length > 1) Modifier.padding(horizontal = 6.dp) else Modifier),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = if (otherUnreadCount > 99) "99+" else otherUnreadCount.toString(),
+                            text = badgeText,
                             color = colors.bgCard,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold
+                            fontSize = 12.5.sp,
+                            lineHeight = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false,
+                            style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
                         )
                     }
                 }

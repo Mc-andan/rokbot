@@ -21,7 +21,12 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStream
+import java.net.Inet4Address
+import java.net.Inet6Address
+import java.net.InetAddress
+import java.net.URI
 import java.net.URLEncoder
+import java.nio.charset.Charset
 import java.nio.charset.StandardCharsets
 import java.util.UUID
 import java.util.concurrent.TimeUnit
@@ -391,27 +396,37 @@ class HostApiService(
     // ---- Transcript ----
 
     suspend fun openAgentWindowed(id: String, beforeSeq: Long? = null, limit: Int = 80): TranscriptWindowResponse {
-        return rpc("openAgentWindowed", buildJsonObject {
+        val raw = rpcRaw("openAgentWindowed", buildJsonObject {
             put("id", id)
             if (beforeSeq != null) put("beforeSeq", beforeSeq)
             put("limit", limit)
         })
+        return HostEventDecoder.decodeTranscriptWindowLenient(raw)
     }
 
     suspend fun getAgentTranscriptWindow(id: String, beforeSeq: Long? = null, limit: Int = 80): TranscriptWindowResponse {
-        return rpc("getAgentTranscriptWindow", buildJsonObject {
+        val raw = rpcRaw("getAgentTranscriptWindow", buildJsonObject {
             put("id", id)
             if (beforeSeq != null) put("beforeSeq", beforeSeq)
             put("limit", limit)
         })
+        return HostEventDecoder.decodeTranscriptWindowLenient(raw)
     }
 
     suspend fun getAgentTranscriptTail(id: String, beforeSeq: Long? = null, limit: Int = 80): TranscriptWindowResponse {
-        return rpc("getAgentTranscriptTail", buildJsonObject {
+        val raw = rpcRaw("getAgentTranscriptTail", buildJsonObject {
             put("id", id)
             if (beforeSeq != null) put("beforeSeq", beforeSeq)
             put("limit", limit)
         })
+        return HostEventDecoder.decodeTranscriptWindowLenient(raw)
+    }
+
+    suspend fun getAgentTranscript(id: String): TranscriptWindowResponse {
+        val raw = rpcRaw("getAgentTranscript", buildJsonObject {
+            put("id", id)
+        })
+        return HostEventDecoder.decodeTranscriptWindowLenient(raw)
     }
 
     // ---- Sending & Run Control ----
@@ -532,14 +547,221 @@ class HostApiService(
     }
 
     suspend fun getLinkPreview(url: String, cacheOnly: Boolean = false): LinkPreviewResponse {
-        return postJson(
-            "/local/link-preview",
-            buildJsonObject {
-                put("url", url)
-                if (cacheOnly) put("cacheOnly", true)
-            },
-            timeoutSeconds = 15L
-        )
+        val hostRes = runCatching {
+            postJson<LinkPreviewResponse>(
+                "/local/link-preview",
+                buildJsonObject {
+                    put("url", url)
+                    if (cacheOnly) put("cacheOnly", true)
+                },
+                timeoutSeconds = 8L
+            )
+        }.getOrNull()
+        val hostPreview = hostRes?.preview?.takeIf {
+            it.title.isNotBlank() || it.description.isNotBlank() || !it.imageDataUrl.isNullOrBlank()
+        }
+        if (hostPreview != null) {
+            return hostRes
+        }
+        if (cacheOnly) {
+            return hostRes ?: LinkPreviewResponse(ok = true, cached = false, preview = null)
+        }
+        // Fallback: fetch OG metadata directly on client (essential for old Host without /local/link-preview)
+        return fetchLinkPreviewDirect(url)
+    }
+
+    internal suspend fun fetchLinkPreviewDirect(rawUrl: String): LinkPreviewResponse = withContext(Dispatchers.IO) {
+        val preview = runCatching {
+            val browserUa = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Mobile Safari/537.36 RokBot-LinkPreview/1.0"
+            val directClient = okHttpClient.newBuilder()
+                .followRedirects(false)
+                .connectTimeout(6, TimeUnit.SECONDS)
+                .readTimeout(8, TimeUnit.SECONDS)
+                .build()
+
+            fun isPublicTarget(uri: URI): Boolean {
+                val scheme = uri.scheme?.lowercase() ?: return false
+                if (scheme != "http" && scheme != "https") return false
+                if (!uri.userInfo.isNullOrEmpty()) return false
+                val host = uri.host?.lowercase()?.trimEnd('.')?.removePrefix("[")?.removeSuffix("]") ?: return false
+                if (host.isBlank() || host == "localhost" || host.endsWith(".localhost") || host.endsWith(".local")) return false
+                val isLiteralIp = Regex("""^\d{1,3}(\.\d{1,3}){3}$""").matches(host) || host.contains(':')
+                val addrs = runCatching { InetAddress.getAllByName(host) }.getOrNull() ?: return false
+                if (addrs.isEmpty()) return false
+                for (addr in addrs) {
+                    if (addr.isAnyLocalAddress || addr.isLoopbackAddress || addr.isLinkLocalAddress || addr.isMulticastAddress || addr.isSiteLocalAddress) {
+                        return false
+                    }
+                    if (addr is Inet4Address) {
+                        val b = addr.address
+                        val a0 = b[0].toInt() and 0xff
+                        val a1 = b[1].toInt() and 0xff
+                        // Block CGNAT 100.64/10 and reserved >=224
+                        if (a0 == 0 || a0 == 10 || a0 == 127 || (a0 == 100 && a1 in 64..127) || a0 >= 224) return false
+                        // Allow Clash/Surge Fake-IP 198.18.0.0/15 for hostnames only
+                        if (a0 == 198 && (a1 == 18 || a1 == 19) && isLiteralIp) return false
+                    } else if (addr is Inet6Address) {
+                        val b = addr.address
+                        val b0 = b[0].toInt() and 0xff
+                        if ((b0 and 0xfe) == 0xfc) return false // ULA fc00::/7
+                    }
+                }
+                return true
+            }
+
+            fun readLimited(body: okhttp3.ResponseBody, maxBytes: Int): ByteArray? {
+                val contentLen = body.contentLength()
+                if (contentLen > maxBytes) return null
+                val out = java.io.ByteArrayOutputStream()
+                val buf = ByteArray(8192)
+                var total = 0
+                body.byteStream().use { input ->
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n < 0) break
+                        total += n
+                        if (total > maxBytes) return null
+                        out.write(buf, 0, n)
+                    }
+                }
+                return out.toByteArray()
+            }
+
+            fun fetchWithRedirects(startUrl: String, accept: String, maxBytes: Int, referer: String? = null): Triple<URI, String, ByteArray>? {
+                var current = runCatching { URI(startUrl) }.getOrNull() ?: return null
+                for (hop in 0..5) {
+                    if (!isPublicTarget(current)) return null
+                    val reqB = Request.Builder()
+                        .url(current.toString())
+                        .header("User-Agent", browserUa)
+                        .header("Accept", accept)
+                        .header("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
+                        .get()
+                    if (!referer.isNullOrBlank()) reqB.header("Referer", referer)
+                    directClient.newCall(reqB.build()).execute().use { resp ->
+                        if (resp.code in setOf(301, 302, 303, 307, 308)) {
+                            val loc = resp.header("Location") ?: return null
+                            current = runCatching { current.resolve(loc) }.getOrNull() ?: return null
+                            return@use
+                        }
+                        if (!resp.isSuccessful) return null
+                        val body = resp.body ?: return null
+                        val ct = resp.header("Content-Type").orEmpty()
+                        val bytes = readLimited(body, maxBytes) ?: return null
+                        return Triple(current, ct, bytes)
+                    }
+                }
+                return null
+            }
+
+            val htmlHit = fetchWithRedirects(
+                rawUrl.trim(),
+                "text/html,application/xhtml+xml;q=0.9,*/*;q=0.1",
+                512 * 1024
+            ) ?: return@runCatching null
+            val (finalUri, contentType, bytes) = htmlHit
+            val mime = contentType.substringBefore(';').trim().lowercase()
+            if (mime.isNotEmpty() && !mime.contains("html") && !mime.contains("xhtml")) return@runCatching null
+
+            val headerCharset = Regex("""charset\s*=\s*["']?([a-zA-Z0-9_-]+)""", RegexOption.IGNORE_CASE)
+                .find(contentType)?.groupValues?.getOrNull(1)?.lowercase()
+            val latinSniff = String(bytes, 0, minOf(bytes.size, 2048), Charsets.ISO_8859_1)
+            val metaCharset = Regex("""<meta[^>]+charset\s*=\s*["']?([a-zA-Z0-9_-]+)""", RegexOption.IGNORE_CASE)
+                .find(latinSniff)?.groupValues?.getOrNull(1)?.lowercase()
+            val charsetName = when (headerCharset ?: metaCharset ?: "utf-8") {
+                "gbk", "gb2312", "gb18030" -> "GB18030"
+                else -> headerCharset ?: metaCharset ?: "UTF-8"
+            }
+            val html = String(bytes, runCatching { Charset.forName(charsetName) }.getOrDefault(Charsets.UTF_8))
+
+            fun decodeEntities(s: String): String = s
+                .replace("&amp;", "&")
+                .replace("&lt;", "<")
+                .replace("&gt;", ">")
+                .replace("&quot;", "\"")
+                .replace("&#39;", "'")
+                .replace("&apos;", "'")
+                .replace("&nbsp;", " ")
+                .replace(Regex("""&#x([0-9a-fA-F]+);""")) { m ->
+                    m.groupValues[1].toIntOrNull(16)?.let { runCatching { String(Character.toChars(it)) }.getOrNull() } ?: m.value
+                }
+                .replace(Regex("""&#(\d+);""")) { m ->
+                    m.groupValues[1].toIntOrNull()?.let { runCatching { String(Character.toChars(it)) }.getOrNull() } ?: m.value
+                }
+
+            fun attrOf(tag: String, name: String): String? =
+                Regex("""\b$name\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))""", RegexOption.IGNORE_CASE)
+                    .find(tag)?.let { m -> m.groupValues[1].ifEmpty { m.groupValues[2].ifEmpty { m.groupValues[3] } } }
+
+            val metaMap = LinkedHashMap<String, String>()
+            for (m in Regex("""<meta\b[^>]*>""", RegexOption.IGNORE_CASE).findAll(html)) {
+                val tag = m.value
+                val key = (attrOf(tag, "property") ?: attrOf(tag, "name"))?.trim()?.lowercase() ?: continue
+                val content = attrOf(tag, "content")?.let { decodeEntities(it).trim() } ?: continue
+                if (content.isNotEmpty() && key !in metaMap) metaMap[key] = content
+            }
+            var canonicalRaw: String? = null
+            var faviconRaw: String? = null
+            for (m in Regex("""<link\b[^>]*>""", RegexOption.IGNORE_CASE).findAll(html)) {
+                val tag = m.value
+                val relTokens = attrOf(tag, "rel")?.lowercase()?.split(Regex("""\s+""")).orEmpty()
+                val href = attrOf(tag, "href")?.let { decodeEntities(it).trim() }?.takeIf { it.isNotEmpty() } ?: continue
+                if ("canonical" in relTokens && canonicalRaw == null) canonicalRaw = href
+                if (faviconRaw == null && relTokens.any { it in setOf("icon", "shortcut", "apple-touch-icon", "apple-touch-icon-precomposed") }) {
+                    faviconRaw = href
+                }
+            }
+            val titleTag = Regex("""<title\b[^>]*>([\s\S]*?)</title>""", RegexOption.IGNORE_CASE)
+                .find(html)?.groupValues?.getOrNull(1)?.let { decodeEntities(it) }.orEmpty()
+            val title = (metaMap["og:title"] ?: metaMap["twitter:title"] ?: titleTag)
+                .replace(Regex("""\s+"""), " ").trim().take(512)
+            val gateTitles = setOf("验证", "安全验证", "环境异常", "人机验证", "行为验证", "请完成验证", "just a moment...", "attention required!", "verify you are human")
+            val lowerPath = finalUri.path.orEmpty().lowercase()
+            if (title.isBlank() || title.lowercase() in gateTitles || lowerPath.contains("captcha") || lowerPath.contains("wappoc_appmsg")) {
+                return@runCatching null
+            }
+            val desc = (metaMap["og:description"] ?: metaMap["description"] ?: metaMap["twitter:description"].orEmpty())
+                .replace(Regex("""\s+"""), " ").trim().take(2048)
+            val siteName = (metaMap["og:site_name"] ?: metaMap["application-name"] ?: finalUri.host.orEmpty())
+                .replace(Regex("""\s+"""), " ").trim().take(256)
+            fun resolveRel(raw: String?): String? = raw?.let {
+                runCatching { finalUri.resolve(it).toString() }.getOrNull()?.takeIf { u ->
+                    u.startsWith("http://", true) || u.startsWith("https://", true)
+                }
+            }
+            val canonicalUrl = resolveRel(canonicalRaw) ?: finalUri.toString()
+            val imageUrl = resolveRel(metaMap["og:image:secure_url"] ?: metaMap["og:image"] ?: metaMap["og:image:url"] ?: metaMap["twitter:image"] ?: metaMap["twitter:image:src"])
+            val faviconUrl = resolveRel(faviconRaw) ?: "${finalUri.scheme}://${finalUri.authority}/favicon.ico"
+
+            fun fetchDataUrl(assetUrl: String?, maxBytes: Int): String? {
+                if (assetUrl.isNullOrBlank()) return null
+                val hit = fetchWithRedirects(
+                    assetUrl,
+                    "image/png,image/jpeg,image/webp,image/gif,image/avif,image/x-icon,image/*;q=0.8",
+                    maxBytes,
+                    referer = finalUri.toString()
+                ) ?: return null
+                val imgMime = hit.second.substringBefore(';').trim().lowercase()
+                if (imgMime.isEmpty() || imgMime == "image/svg+xml" || !imgMime.startsWith("image/")) return null
+                val normMime = if (imgMime == "image/jpg") "image/jpeg" else imgMime
+                return "data:$normMime;base64,${Base64.encodeToString(hit.third, Base64.NO_WRAP)}"
+            }
+
+            val imgData = fetchDataUrl(imageUrl, 1536 * 1024)
+            val favData = fetchDataUrl(faviconUrl, 128 * 1024)
+            LinkPreviewData(
+                url = rawUrl.trim(),
+                canonicalUrl = canonicalUrl,
+                title = title,
+                description = desc,
+                siteName = siteName,
+                hostname = finalUri.host.orEmpty(),
+                imageDataUrl = imgData,
+                faviconDataUrl = favData,
+                fetchedAt = System.currentTimeMillis()
+            )
+        }.getOrNull()
+        LinkPreviewResponse(ok = true, cached = false, preview = preview)
     }
 
     /**

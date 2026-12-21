@@ -725,6 +725,7 @@ fun MessageBubbleView(
                                 content = externalPreviewUrls.joinToString("\n"),
                                 isStreaming = false,
                                 repository = repository,
+                                fallbackToCompactUrl = linkLift.omitEmptyBubble,
                                 modifier = Modifier
                                     .padding(top = 6.dp)
                                     .widthIn(max = minOf(bubbleMaxWidth, 320.dp))

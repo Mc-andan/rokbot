@@ -4,6 +4,7 @@ import http from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import type { LinkPreview } from '@rokbot/protocol';
 import { badRequest } from '../util/http.js';
 import { sha256Hex } from '../util/ids.js';
@@ -19,8 +20,17 @@ const MAX_FAVICON_BYTES = 128 * 1024;
 const MAX_CONCURRENT_PER_USER = 4;
 
 const ALLOWED_IMAGE_MIME_RE = /^image\/(png|jpeg|jpg|webp|gif|avif|x-icon|vnd\.microsoft\.icon)$/i;
-const GATED_PAGE_RE =
-  /(captcha|just a moment\.\.\.|attention required!|verify you are human|cloudflare|安全验证|环境异常|人机验证|行为验证|请完成验证)/i;
+const GATE_TITLES = new Set([
+  '验证',
+  '安全验证',
+  '环境异常',
+  '人机验证',
+  '行为验证',
+  '请完成验证',
+  'just a moment...',
+  'attention required!',
+  'verify you are human',
+]);
 
 export interface LookupAddress {
   address: string;
@@ -250,8 +260,11 @@ export function parseHtmlMetadata(html: string, finalUrl: URL): {
   const imageUrl = resolveRel(rawImg);
   const faviconUrl = resolveRel(faviconRaw) ?? `${finalUrl.origin}/favicon.ico`;
 
-  const gatedSample = `${title}\n${description}\n${html.slice(0, 4096)}`;
-  const isGated = GATED_PAGE_RE.test(gatedSample);
+  const normalizedPath = finalUrl.pathname.toLowerCase();
+  const isGated =
+    normalizedPath.includes('captcha') ||
+    normalizedPath.includes('wappoc_appmsg') ||
+    GATE_TITLES.has(title.trim().toLowerCase());
 
   return {
     title,
@@ -353,15 +366,18 @@ export class LinkPreviewService {
     }
     if (!addrs || addrs.length === 0) return null;
     for (const a of addrs) {
-      if (isBlockedIp(a.address)) return null;
+      // Allow Clash/Surge transparent proxy Fake-IP (198.18.0.0/15) for hostnames only;
+      // literal IP URLs in 198.18.0.0/15 are already rejected by isForbiddenHostname() above.
+      const isFakeIp = a.family === 4 && (a.address.startsWith('198.18.') || a.address.startsWith('198.19.'));
+      if (!isFakeIp && isBlockedIp(a.address)) return null;
     }
     return addrs[0]!;
   }
 
   private async fetchSafeResource(
     initialUrl: URL,
-    opts: { maxBytes: number; accept: string; deadlineMs: number },
-  ): Promise<{ finalUrl: URL; statusCode: number; contentType: string; body: Buffer } | null> {
+    opts: { maxBytes: number; accept: string; deadlineMs: number; referer?: string },
+  ): Promise<{ finalUrl: URL; statusCode: number; contentType: string; contentEncoding: string; body: Buffer } | null> {
     let currentUrl = initialUrl;
     for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
       const remainingMs = opts.deadlineMs - Date.now();
@@ -377,6 +393,7 @@ export class LinkPreviewService {
         maxBytes: opts.maxBytes,
         accept: opts.accept,
         timeoutMs: remainingMs,
+        referer: opts.referer,
       });
       if (!result) return null;
 
@@ -399,6 +416,7 @@ export class LinkPreviewService {
         finalUrl: currentUrl,
         statusCode: result.statusCode,
         contentType: result.contentType,
+        contentEncoding: result.contentEncoding,
         body: result.body,
       };
     }
@@ -408,11 +426,22 @@ export class LinkPreviewService {
   private singlePinnedRequest(
     targetUrl: URL,
     pinned: LookupAddress,
-    opts: { maxBytes: number; accept: string; timeoutMs: number },
-  ): Promise<{ statusCode: number; contentType: string; location?: string; body: Buffer } | null> {
+    opts: { maxBytes: number; accept: string; timeoutMs: number; referer?: string },
+  ): Promise<{ statusCode: number; contentType: string; contentEncoding: string; location?: string; body: Buffer } | null> {
     return new Promise((resolve) => {
       const isHttps = targetUrl.protocol === 'https:';
       const mod = isHttps ? https : http;
+      const headers: Record<string, string> = {
+        Host: targetUrl.host,
+        'User-Agent':
+          'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36 RokBot-LinkPreview/1.0',
+        Accept: opts.accept,
+        'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
+        'Accept-Encoding': 'gzip, deflate',
+      };
+      if (opts.referer) {
+        headers.Referer = opts.referer;
+      }
       const req = mod.request(
         {
           protocol: targetUrl.protocol,
@@ -420,26 +449,26 @@ export class LinkPreviewService {
           port: targetUrl.port || (isHttps ? 443 : 80),
           path: `${targetUrl.pathname}${targetUrl.search}`,
           method: 'GET',
-          headers: {
-            Host: targetUrl.host,
-            'User-Agent': 'RokBotLinkPreview/1.0 (+cleanroom)',
-            Accept: opts.accept,
-            'Accept-Encoding': 'identity',
-          },
+          headers,
           timeout: opts.timeoutMs,
-          lookup: (_hostname, _options, cb) => {
-            cb(null, pinned.address, pinned.family);
+          lookup: (_hostname, options, cb) => {
+            if (options && typeof options === 'object' && options.all) {
+              (cb as unknown as (err: NodeJS.ErrnoException | null, addresses: LookupAddress[]) => void)(null, [pinned]);
+            } else {
+              cb(null, pinned.address, pinned.family);
+            }
           },
           ...(isHttps ? { servername: targetUrl.hostname } : {}),
         },
         (res) => {
           const statusCode = res.statusCode ?? 0;
-          const contentType = String(res.headers['content-type'] ?? '').split(';')[0]!.trim().toLowerCase();
+          const contentType = String(res.headers['content-type'] ?? '').toLowerCase();
+          const contentEncoding = String(res.headers['content-encoding'] ?? '').trim().toLowerCase();
           const location = typeof res.headers.location === 'string' ? res.headers.location : undefined;
 
           if (statusCode >= 300 && statusCode < 400 && location) {
             res.resume();
-            resolve({ statusCode, contentType, location, body: Buffer.alloc(0) });
+            resolve({ statusCode, contentType, contentEncoding, location, body: Buffer.alloc(0) });
             return;
           }
 
@@ -459,7 +488,7 @@ export class LinkPreviewService {
             if (exceeded) {
               resolve(null);
             } else {
-              resolve({ statusCode, contentType, location, body: Buffer.concat(chunks) });
+              resolve({ statusCode, contentType, contentEncoding, location, body: Buffer.concat(chunks) });
             }
           });
           res.on('error', () => resolve(null));
@@ -474,7 +503,12 @@ export class LinkPreviewService {
     });
   }
 
-  private async fetchImageDataUrl(rawUrl: string | null, maxBytes: number, deadlineMs: number): Promise<string | null> {
+  private async fetchImageDataUrl(
+    rawUrl: string | null,
+    maxBytes: number,
+    deadlineMs: number,
+    referer?: string,
+  ): Promise<string | null> {
     if (!rawUrl) return null;
     let parsed: URL;
     try {
@@ -486,11 +520,48 @@ export class LinkPreviewService {
       maxBytes,
       accept: 'image/png,image/jpeg,image/webp,image/gif,image/avif,image/x-icon,*/*;q=0.5',
       deadlineMs,
+      referer,
     });
     if (!res || res.statusCode < 200 || res.statusCode >= 300 || res.body.length === 0) return null;
-    if (res.contentType === 'image/svg+xml' || !ALLOWED_IMAGE_MIME_RE.test(res.contentType)) return null;
-    const normalizedMime = res.contentType === 'image/jpg' ? 'image/jpeg' : res.contentType;
-    return `data:${normalizedMime};base64,${res.body.toString('base64')}`;
+    const body = this.decompressBody(res.body, res.contentEncoding, maxBytes);
+    if (!body || body.length === 0) return null;
+    const mime = res.contentType.split(';')[0]!.trim().toLowerCase();
+    if (mime === 'image/svg+xml' || !ALLOWED_IMAGE_MIME_RE.test(mime)) return null;
+    const normalizedMime = mime === 'image/jpg' ? 'image/jpeg' : mime;
+    return `data:${normalizedMime};base64,${body.toString('base64')}`;
+  }
+
+  private decompressBody(raw: Buffer, contentEncoding: string, maxBytes: number): Buffer | null {
+    try {
+      let out = raw;
+      if (contentEncoding.includes('gzip')) {
+        out = zlib.gunzipSync(raw, { maxOutputLength: maxBytes * 2 });
+      } else if (contentEncoding.includes('deflate')) {
+        out = zlib.inflateSync(raw, { maxOutputLength: maxBytes * 2 });
+      }
+      return out.length > maxBytes * 2 ? null : out;
+    } catch {
+      return raw;
+    }
+  }
+
+  private decodeHtmlBody(buf: Buffer, contentType: string): string {
+    const headerCharset = /charset\s*=\s*["']?([a-zA-Z0-9_-]+)/i.exec(contentType)?.[1]?.toLowerCase();
+    const sniff = buf.subarray(0, 2048).toString('latin1');
+    const metaCharset = /<meta[^>]+charset\s*=\s*["']?([a-zA-Z0-9_-]+)/i.exec(sniff)?.[1]?.toLowerCase();
+    const charset = headerCharset || metaCharset || 'utf-8';
+    if (charset === 'gbk' || charset === 'gb2312' || charset === 'gb18030') {
+      try {
+        return new TextDecoder('gb18030').decode(buf);
+      } catch {
+        // fall through to utf-8
+      }
+    }
+    try {
+      return new TextDecoder(charset).decode(buf);
+    } catch {
+      return buf.toString('utf8');
+    }
   }
 
   async unfurl(params: {
@@ -530,16 +601,20 @@ export class LinkPreviewService {
           deadlineMs,
         });
         if (!htmlRes || htmlRes.statusCode < 200 || htmlRes.statusCode >= 300) return null;
-        if (!htmlRes.contentType.includes('text/html') && !htmlRes.contentType.includes('application/xhtml+xml')) {
+        const mime = htmlRes.contentType.split(';')[0]!.trim().toLowerCase();
+        if (!mime.includes('text/html') && !mime.includes('application/xhtml+xml')) {
           return null;
         }
-        const html = htmlRes.body.toString('utf8');
+        const decompressed = this.decompressBody(htmlRes.body, htmlRes.contentEncoding, MAX_HTML_BYTES);
+        if (!decompressed) return null;
+        const html = this.decodeHtmlBody(decompressed, htmlRes.contentType);
         const meta = parseHtmlMetadata(html, htmlRes.finalUrl);
         if (meta.isGated) return null;
 
+        const referer = htmlRes.finalUrl.toString();
         const [imageDataUrl, faviconDataUrl] = await Promise.all([
-          this.fetchImageDataUrl(meta.imageUrl, MAX_IMAGE_BYTES, deadlineMs),
-          this.fetchImageDataUrl(meta.faviconUrl, MAX_FAVICON_BYTES, deadlineMs),
+          this.fetchImageDataUrl(meta.imageUrl, MAX_IMAGE_BYTES, deadlineMs, referer),
+          this.fetchImageDataUrl(meta.faviconUrl, MAX_FAVICON_BYTES, deadlineMs, referer),
         ]);
 
         const preview: LinkPreview = {

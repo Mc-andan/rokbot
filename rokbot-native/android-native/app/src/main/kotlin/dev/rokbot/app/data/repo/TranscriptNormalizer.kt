@@ -813,7 +813,11 @@ object TranscriptNormalizer {
                     val (parsedFromAgent, parsedFromName) = parseAgentRef(entry.fromAgent ?: entry.message?.get("fromAgent"))
                     val parsedToAgent = entry.toAgent ?: parseAgentRef(entry.message?.get("toAgent")).first
                     val richElem = entry.richText ?: entry.richTextSnake ?: entry.message?.get("richText") ?: entry.message?.get("rich_text")
-                    val resolvedContent = resolveEntryContent(entry.content ?: entry.message?.get("content")?.str ?: entry.message?.get("text")?.str, richElem)
+                    val plainContent = entry.content
+                        ?: extractTextFromJsonElement(entry.message?.get("content"))
+                        ?: extractTextFromJsonElement(entry.message?.get("text"))
+                        ?: entry.text
+                    val resolvedContent = resolveEntryContent(plainContent, richElem)
                     out.add(
                         NormalizedChatItem.MessageBubble(
                             entryId = entry.id,
@@ -849,7 +853,11 @@ object TranscriptNormalizer {
                     val (parsedFromAgent, parsedFromName) = parseAgentRef(entry.fromAgent ?: entry.message?.get("fromAgent"))
                     val parsedToAgent = entry.toAgent ?: parseAgentRef(entry.message?.get("toAgent")).first
                     val richElem = entry.richText ?: entry.richTextSnake ?: entry.message?.get("richText") ?: entry.message?.get("rich_text")
-                    val resolvedContent = resolveEntryContent(entry.content ?: entry.message?.get("content")?.str ?: entry.message?.get("text")?.str, richElem)
+                    val plainContent = entry.content
+                        ?: extractTextFromJsonElement(entry.message?.get("content"))
+                        ?: extractTextFromJsonElement(entry.message?.get("text"))
+                        ?: entry.text
+                    val resolvedContent = resolveEntryContent(plainContent, richElem)
                     out.add(
                         NormalizedChatItem.MessageBubble(
                             entryId = entry.id,
@@ -904,10 +912,11 @@ object TranscriptNormalizer {
                             out.add(normalizeRichCard(entry, msg))
                         }
                         else -> {
-                            val rawTxt = msg?.get("content")?.str
-                                ?: msg?.get("text")?.str
-                                ?: msg?.get("caption")?.str
+                            val rawTxt = extractTextFromJsonElement(msg?.get("content"))
+                                ?: extractTextFromJsonElement(msg?.get("text"))
+                                ?: extractTextFromJsonElement(msg?.get("caption"))
                                 ?: entry.content
+                                ?: entry.text
                             val richElem = entry.richText ?: entry.richTextSnake ?: msg?.get("richText") ?: msg?.get("rich_text")
                             val txt = resolveEntryContent(rawTxt, richElem)
                             val parsedAttachments = entry.allAttachments()
@@ -1169,10 +1178,47 @@ object TranscriptNormalizer {
                     }
                 }
                 else -> {
+                    val internalTelemetryKinds = setOf(
+                        "usage", "token-usage", "metrics", "heartbeat", "meta",
+                        "model-switched", "model-config", "session-started",
+                        "tool-result", "turn-started", "turn-ended"
+                    )
                     if (entry.call != null) {
                         out.add(normalizeVoiceCallReceipt(entry, entry.message))
+                    } else if (entry.kind.lowercase() !in internalTelemetryKinds) {
+                        val fallbackText = entry.content?.takeIf { it.isNotBlank() }
+                            ?: entry.text?.takeIf { it.isNotBlank() }
+                            ?: extractTextFromJsonElement(entry.message?.get("content"))?.takeIf { it.isNotBlank() }
+                            ?: extractTextFromJsonElement(entry.message?.get("text"))?.takeIf { it.isNotBlank() }
+                        val fallbackAtts = entry.allAttachments()
+                        val isMsgRole = entry.role in setOf("user", "assistant")
+                        if (isMsgRole || fallbackText != null || fallbackAtts.isNotEmpty()) {
+                            out.add(
+                                NormalizedChatItem.MessageBubble(
+                                    entryId = entry.id,
+                                    seq = entry.seq,
+                                    timestampMs = entry.effectiveTimestampMs,
+                                    isUser = entry.role == "user" || entry.kind == "user" || entry.kind == "user-message",
+                                    content = fallbackText.orEmpty(),
+                                    isStreaming = entry.isStreaming == true || entry.streaming == true,
+                                    author = entry.author,
+                                    senderName = entry.senderName,
+                                    attachments = fallbackAtts,
+                                    replyTo = entry.replyTo,
+                                    localStatus = entry.localStatus,
+                                    localError = entry.localError,
+                                    clientNonce = entry.clientNonce,
+                                    isDeletable = false,
+                                    reactions = normalizeReactions(entry.reactions),
+                                    feedback = entry.feedback,
+                                    branched = entry.branched == true,
+                                    replyCount = resolvedReplyCount,
+                                    editedAtMs = entry.editedAtMs
+                                )
+                            )
+                        }
                     }
-                    // Unknown kinds must be preserved in state and rendered as nothing (API_CONTRACT §6.1).
+                    // Unknown non-message kinds are preserved in state and rendered as nothing (API_CONTRACT §6.1).
                 }
             }
         }
@@ -1573,6 +1619,10 @@ object TranscriptNormalizer {
             accepted = accepted,
             dismissed = dismissed
         )
+    }
+
+    private fun extractTextFromJsonElement(elem: JsonElement?): String? {
+        return dev.rokbot.app.data.remote.HostEventDecoder.extractTextFromJsonElement(elem)
     }
 
     private fun resolveEntryContent(rawContent: String?, richText: JsonElement?): String {

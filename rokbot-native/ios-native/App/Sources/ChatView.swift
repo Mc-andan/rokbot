@@ -4516,22 +4516,49 @@ private enum LinkPreviewExtractor {
         if let fenced = try? NSRegularExpression(pattern: #"(?s)(```.*?```|~~~.*?~~~)"#) {
             stripped = fenced.stringByReplacingMatches(in: stripped, range: NSRange(stripped.startIndex..., in: stripped), withTemplate: " ")
         }
-        if let inline = try? NSRegularExpression(pattern: #"`[^`\n]+`"#) {
-            stripped = inline.stringByReplacingMatches(in: stripped, range: NSRange(stripped.startIndex..., in: stripped), withTemplate: " ")
+        func isAllowed(_ candidate: String) -> Bool {
+            guard candidate.count >= 10,
+                  let url = URL(string: candidate),
+                  let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
+                  let host = url.host?.lowercased(), !host.isEmpty else { return false }
+            if host == "localhost" || host == "127.0.0.1" || host == "::1" || host.hasPrefix("10.") || host.hasPrefix("192.168.") || host.hasPrefix("169.254.") {
+                return false
+            }
+            let lowerPath = url.path.lowercased()
+            if lowerPath.contains("/canvas/") || lowerPath.contains("/canvases/") { return false }
+            let mediaExts = [".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".mp4", ".mov", ".webm", ".mp3", ".wav"]
+            if mediaExts.contains(where: { lowerPath.hasSuffix($0) }) { return false }
+            return true
         }
-        guard let regex = try? NSRegularExpression(pattern: #"https?://[^\s<>()\[\]"'`,;]+"#) else { return [] }
-        let ns = stripped as NSString
-        let matches = regex.matches(in: stripped, range: NSRange(location: 0, length: ns.length))
         var out: [String] = []
         var seen = Set<String>()
         let trimChars = CharacterSet(charactersIn: ".,;:!?)]}。，！？")
-        for m in matches {
-            let cleaned = ns.substring(with: m.range).trimmingCharacters(in: trimChars)
-            guard cleaned.count >= 10, let url = URL(string: cleaned), let host = url.host?.lowercased(), !host.isEmpty else { continue }
-            if host == "localhost" || host == "127.0.0.1" || host == "::1" || host.hasPrefix("10.") || host.hasPrefix("192.168.") || host.hasPrefix("169.254.") {
-                continue
+        let whole = stripped.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let loneRe = try? NSRegularExpression(pattern: #"^\[[^\]\n]+\]\((https?://[^\s<>()]+)\)[.,;:!?。，！？]?$"#, options: [.caseInsensitive]),
+           let match = loneRe.firstMatch(in: whole, range: NSRange(whole.startIndex..., in: whole)),
+           let r = Range(match.range(at: 1), in: whole) {
+            let cleaned = String(whole[r]).trimmingCharacters(in: trimChars)
+            if isAllowed(cleaned) { return [cleaned] }
+            return []
+        }
+        let bareRe = try? NSRegularExpression(pattern: #"^(https?://[^\s<>"'`]+)[.,;:!?。，！？]?$"#, options: [.caseInsensitive])
+        let angleRe = try? NSRegularExpression(pattern: #"^<(https?://[^\s<>]+)>[.,;:!?。，！？]?$"#, options: [.caseInsensitive])
+        let selfRe = try? NSRegularExpression(pattern: #"^\[(https?://[^\s\]<>]+)\]\((https?://[^\s<>()]+)\)[.,;:!?。，！？]?$"#, options: [.caseInsensitive])
+        for rawLine in stripped.components(separatedBy: .newlines) {
+            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !line.isEmpty else { continue }
+            let ns = line as NSString
+            let range = NSRange(location: 0, length: ns.length)
+            var candidate: String?
+            if let m = bareRe?.firstMatch(in: line, range: range) {
+                candidate = ns.substring(with: m.range(at: 1))
+            } else if let m = angleRe?.firstMatch(in: line, range: range) {
+                candidate = ns.substring(with: m.range(at: 1))
+            } else if let m = selfRe?.firstMatch(in: line, range: range),
+                      ns.substring(with: m.range(at: 1)) == ns.substring(with: m.range(at: 2)) {
+                candidate = ns.substring(with: m.range(at: 2))
             }
-            if seen.insert(cleaned).inserted {
+            if let cleaned = candidate?.trimmingCharacters(in: trimChars), isAllowed(cleaned), seen.insert(cleaned).inserted {
                 out.append(cleaned)
                 if out.count >= maxCount { break }
             }
@@ -4544,6 +4571,7 @@ private struct LinkPreviewCardView: View {
     let url: String
     let vm: ChatViewModel
     let onCopyUrl: () -> Void
+    var fallbackToCompactUrl: Bool = false
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.openURL) private var openURL
@@ -4571,8 +4599,12 @@ private struct LinkPreviewCardView: View {
                 }
             case .loading:
                 loadPromptFace(loading: true, palette: p)
-            case .idle, .failed:
-                loadPromptFace(loading: false, palette: p)
+            case .failed:
+                if fallbackToCompactUrl {
+                    loadPromptFace(loading: false, palette: p)
+                }
+            case .idle:
+                EmptyView()
             }
         }
         .task(id: url) {
@@ -4740,7 +4772,7 @@ private struct LinkPreviewCardView: View {
                     .foregroundStyle(p.textPrimary)
                     .lineLimit(1)
                 Spacer(minLength: 4)
-                Text(loading ? L10n.t("加载预览…", "Loading…") : L10n.t("加载预览", "Load preview"))
+                Text(loading ? L10n.t("加载预览…", "Loading…") : L10n.t("打开链接", "Open"))
                     .font(.system(size: 11.5))
                     .foregroundStyle(p.textMuted)
             }
@@ -5222,9 +5254,10 @@ private struct TranscriptRowView: View {
         if !entry.isStreaming {
             let urls = LinkPreviewExtractor.extractUrls(from: text, maxCount: 3)
             if !urls.isEmpty {
+                let isLone = urls.count == 1 && text.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: urls[0], with: "").replacingOccurrences(of: "<>", with: "").trimmingCharacters(in: CharacterSet(charactersIn: "[]().,;:!?。，！？ \n\t")).isEmpty
                 VStack(spacing: 6) {
                     ForEach(urls, id: \.self) { url in
-                        LinkPreviewCardView(url: url, vm: vm, onCopyUrl: onCopyUrlToast)
+                        LinkPreviewCardView(url: url, vm: vm, onCopyUrl: onCopyUrlToast, fallbackToCompactUrl: isLone)
                     }
                 }
             }
@@ -7176,7 +7209,7 @@ private struct InteractiveFormCard: View {
                 }
 
                 if !currentStep.options.isEmpty {
-                    VStack(spacing: 8) {
+                    VStack(spacing: 4) {
                         ForEach(Array(currentStep.options.enumerated()), id: \.element.id) { idx, opt in
                             let letter = String(UnicodeScalar(65 + (idx % 26))!)
                             let isSelected = currentStep.multiSelect && selectedValues.contains(opt.value)
@@ -7198,25 +7231,26 @@ private struct InteractiveFormCard: View {
                                     commitWidgetStep(answers: [opt.value], steps: activeSteps, activeIdx: activeIdx)
                                 }
                             } label: {
-                                HStack(spacing: 10) {
+                                HStack(alignment: .top, spacing: 12) {
                                     Text(letter)
-                                        .font(.system(size: 12, weight: .bold, design: .rounded))
-                                        .foregroundStyle(isSelected ? onAccentColor : p.textSecondary)
+                                        .font(.system(size: 12.5, weight: .medium, design: .rounded))
+                                        .foregroundStyle(isSelected ? onAccentColor : p.textMuted)
                                         .frame(width: 26, height: 26)
-                                        .background(isSelected ? accentColor : p.bgCard)
-                                        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                                        .background(isSelected ? accentColor : p.bgSurface2.opacity(0.72))
+                                        .clipShape(Circle())
                                         .overlay(
-                                            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                                .stroke(isSelected ? Color.clear : p.border, lineWidth: 0.8)
+                                            Circle()
+                                                .stroke(isSelected ? accentColor : p.borderSubtle, lineWidth: 0.8)
                                         )
 
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text(opt.label)
-                                            .font(.system(size: 14.5, weight: .medium))
+                                            .font(.system(size: 15.5, weight: isSelected ? .medium : .regular))
                                             .foregroundStyle(p.textPrimary)
+                                            .multilineTextAlignment(.leading)
                                         if let desc = opt.description, !desc.isEmpty {
                                             Text(desc)
-                                                .font(.system(size: 12))
+                                                .font(.system(size: 12.5))
                                                 .foregroundStyle(p.textSecondary)
                                         }
                                     }
@@ -7227,16 +7261,13 @@ private struct InteractiveFormCard: View {
                                         Image(systemName: "checkmark.circle.fill")
                                             .font(.system(size: 16))
                                             .foregroundStyle(accentColor)
+                                            .padding(.top, 4)
                                     }
                                 }
-                                .padding(.horizontal, 11)
-                                .padding(.vertical, 9)
-                                .background(isSelected ? accentColor.opacity(0.10) : p.bgSurface2)
+                                .padding(.horizontal, 4)
+                                .padding(.vertical, 6)
+                                .background(isSelected ? accentColor.opacity(0.10) : Color.clear)
                                 .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                        .stroke(isSelected ? accentColor.opacity(0.65) : Color.clear, lineWidth: 1.2)
-                                )
                             }
                             .buttonStyle(InteractiveFormOptionPressStyle())
                             .disabled(isSubmitting)
@@ -7264,10 +7295,13 @@ private struct InteractiveFormCard: View {
                     .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(p.border, lineWidth: 0.8))
                 }
 
-                // Per-step Back / Skip / Submit footer
+                // Per-step Back / Submit footer (Skip is in the top-right × button)
+                let showBackBtn = activeSteps != nil && activeIdx > 0
+                let showSubmitBtn = currentStep.allowCustom || currentStep.multiSelect
                 let hasAnswers = !selectedValues.isEmpty || !customText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                if showBackBtn || showSubmitBtn {
                 HStack(spacing: 8) {
-                    if activeSteps != nil && activeIdx > 0 {
+                    if showBackBtn {
                         Button {
                             RokBotHaptics.tick()
                             validationError = nil
@@ -7287,33 +7321,9 @@ private struct InteractiveFormCard: View {
                         .buttonStyle(.plain)
                     }
 
-                    Button {
-                        RokBotHaptics.tick()
-                        validationError = nil
-                        if let activeSteps {
-                            commitWidgetStep(answers: [L10n.t("已跳过", "Skipped")], steps: activeSteps, activeIdx: activeIdx)
-                        } else {
-                            isSubmitting = true
-                            Task {
-                                let ok = await onDismiss()
-                                if !ok { isSubmitting = false }
-                            }
-                        }
-                    } label: {
-                        Text(L10n.t("跳过", "Skip"))
-                            .font(.system(size: 13.5, weight: .medium))
-                            .foregroundStyle(p.textSecondary)
-                            .padding(.horizontal, 12)
-                            .frame(height: 36)
-                            .background(p.bgSurface2)
-                            .clipShape(Capsule())
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(isSubmitting)
-
                     Spacer()
 
-                    if currentStep.allowCustom || currentStep.multiSelect {
+                    if showSubmitBtn {
                         Button {
                             if let hint = ChatViewModel.validateWidgetAnswers(
                                 selectedValues: selectedValues,
@@ -7344,6 +7354,7 @@ private struct InteractiveFormCard: View {
                         .buttonStyle(.plain)
                         .disabled(isSubmitting)
                     }
+                }
                 }
             }
 

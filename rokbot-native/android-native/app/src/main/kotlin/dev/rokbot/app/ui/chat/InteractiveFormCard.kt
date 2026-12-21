@@ -24,6 +24,7 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Lock
@@ -40,6 +41,8 @@ import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.PlatformTextStyle
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -56,6 +59,7 @@ import dev.rokbot.app.ui.components.RokBotSwitch
 import dev.rokbot.app.ui.components.SquircleShape
 import dev.rokbot.app.ui.components.dampedColorSpring
 import dev.rokbot.app.ui.components.rememberRokBotHaptics
+import dev.rokbot.app.ui.components.rokBotSoftShadow
 import dev.rokbot.app.ui.theme.RokBotPalette
 import dev.rokbot.app.ui.theme.RokBotSandTokens
 import dev.rokbot.app.ui.theme.tr
@@ -291,13 +295,21 @@ fun InteractiveFormCard(
     }
 
     Surface(
-        shape = SquircleShape(RokBotRadius.card),
+        shape = SquircleShape(20.dp),
         color = colors.bgCard,
         border = BorderStroke(RokBotSize.border, colors.borderSubtle),
         shadowElevation = 0.dp,
         tonalElevation = 0.dp,
         modifier = modifier
-            .fillMaxWidth()
+            .fillMaxWidth(0.88f)
+            .widthIn(max = 330.dp)
+            .then(
+                if (!colors.isDark) {
+                    Modifier.rokBotSoftShadow(shapeRadiusDp = 20.dp, blurRadius = 20.dp, offsetY = 4.dp, alpha = 0.045f)
+                } else {
+                    Modifier
+                }
+            )
             .animateContentSize(animationSpec = tween(260, easing = FastOutSlowInEasing))
     ) {
         AnimatedContent(targetState = isLocked, label = "form_lock_state") { locked ->
@@ -736,43 +748,61 @@ private fun WidgetFormBody(
     }
 
     Column(
-        modifier = Modifier.padding(16.dp),
+        modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        if (!item.title.isNullOrBlank()) {
-            Text(
-                text = item.title,
-                color = colors.textPrimary,
-                fontSize = 16.sp,
-                fontWeight = FontWeight.Bold,
-                lineHeight = 22.sp
-            )
-        }
-
+        val hasSeparateTitle = !item.title.isNullOrBlank()
+        val headingPrompt = currentStep.prompt.ifBlank { item.prompt }
+        val headerTitle = if (hasSeparateTitle) item.title.orEmpty() else headingPrompt
         Row(
             modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+            verticalAlignment = Alignment.Top,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            val headingPrompt = currentStep.prompt.ifBlank { item.prompt }
-            if (headingPrompt.isNotBlank() && headingPrompt != item.title) {
-                Text(
-                    text = headingPrompt,
-                    color = colors.textPrimary,
-                    fontSize = 15.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    lineHeight = 22.sp,
-                    modifier = Modifier.weight(1f)
-                )
-            } else {
-                Spacer(Modifier.weight(1f))
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                if (headerTitle.isNotBlank()) {
+                    Text(
+                        text = headerTitle,
+                        color = colors.textPrimary,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        lineHeight = 23.sp
+                    )
+                }
+                if (hasSeparateTitle && headingPrompt.isNotBlank() && headingPrompt != item.title) {
+                    Text(
+                        text = headingPrompt,
+                        color = colors.textPrimary,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Medium,
+                        lineHeight = 21.sp
+                    )
+                }
             }
             if (isMultiStep) {
-                Spacer(Modifier.width(8.dp))
-                FormStepDots(
-                    totalSteps = steps.size,
-                    activeIndex = activeIdx,
-                    accentColor = accentColor
+                Box(modifier = Modifier.padding(top = 4.dp)) {
+                    FormStepDots(
+                        totalSteps = steps.size,
+                        activeIndex = activeIdx,
+                        accentColor = accentColor
+                    )
+                }
+            }
+            Box(
+                modifier = Modifier
+                    .size(28.dp)
+                    .clip(CircleShape)
+                    .clickable(enabled = !isSubmitting, onClick = onDismiss),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = tr("跳过", "Skip"),
+                    tint = colors.textMuted,
+                    modifier = Modifier.size(18.dp)
                 )
             }
         }
@@ -859,13 +889,15 @@ private fun WidgetFormBody(
             FormPrivacyNoteRow(note = effectivePrivacy)
         }
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                if (isMultiStep && activeIdx > 0) {
+        val showBackBtn = isMultiStep && activeIdx > 0
+        val showSubmitBtn = currentStep.multiSelect || currentStep.allowCustom || currentStep.options.isEmpty()
+        if (showBackBtn || showSubmitBtn) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = if (showBackBtn) Arrangement.SpaceBetween else Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (showBackBtn) {
                     TextButton(
                         enabled = !isSubmitting,
                         onClick = {
@@ -876,32 +908,26 @@ private fun WidgetFormBody(
                         Text(tr("上一步", "Back"), color = colors.textSecondary)
                     }
                 }
-                TextButton(
-                    enabled = !isSubmitting,
-                    onClick = onDismiss
-                ) {
-                    Text(tr("跳过", "Skip"), color = colors.textMuted)
-                }
-            }
 
-            if (currentStep.multiSelect || currentStep.allowCustom || currentStep.options.isEmpty()) {
-                Button(
-                    enabled = !isSubmitting,
-                    onClick = { submitCurrentStep() },
-                    shape = RoundedCornerShape(RokBotRadius.pill),
-                    colors = ButtonDefaults.buttonColors(containerColor = accentColor, contentColor = onAccentColor)
-                ) {
-                    if (isSubmitting) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(16.dp),
-                            strokeWidth = 2.dp,
-                            color = onAccentColor
-                        )
-                    } else {
-                        Text(
-                            text = if (isMultiStep && activeIdx < steps.lastIndex) tr("下一步", "Next") else tr("提交", "Submit"),
-                            color = onAccentColor
-                        )
+                if (showSubmitBtn) {
+                    Button(
+                        enabled = !isSubmitting,
+                        onClick = { submitCurrentStep() },
+                        shape = RoundedCornerShape(RokBotRadius.pill),
+                        colors = ButtonDefaults.buttonColors(containerColor = accentColor, contentColor = onAccentColor)
+                    ) {
+                        if (isSubmitting) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = onAccentColor
+                            )
+                        } else {
+                            Text(
+                                text = if (isMultiStep && activeIdx < steps.lastIndex) tr("下一步", "Next") else tr("提交", "Submit"),
+                                color = onAccentColor
+                            )
+                        }
                     }
                 }
             }
@@ -969,26 +995,53 @@ private fun StructuredFormBody(
     }
 
     Column(
-        modifier = Modifier.padding(16.dp),
+        modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        if (!item.title.isNullOrBlank()) {
-            Text(
-                text = item.title,
-                color = colors.textPrimary,
-                fontSize = 16.sp,
-                fontWeight = FontWeight.Bold,
-                lineHeight = 22.sp
-            )
-        }
-        if (item.prompt.isNotBlank() && item.prompt != item.title) {
-            Text(
-                text = item.prompt,
-                color = colors.textPrimary,
-                fontSize = 15.5.sp,
-                fontWeight = FontWeight.SemiBold,
-                lineHeight = 22.sp
-            )
+        val hasSeparateTitle = !item.title.isNullOrBlank()
+        val headerTitle = if (hasSeparateTitle) item.title.orEmpty() else item.prompt
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.Top,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                if (headerTitle.isNotBlank()) {
+                    Text(
+                        text = headerTitle,
+                        color = colors.textPrimary,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        lineHeight = 23.sp
+                    )
+                }
+                if (hasSeparateTitle && item.prompt.isNotBlank() && item.prompt != item.title) {
+                    Text(
+                        text = item.prompt,
+                        color = colors.textPrimary,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Medium,
+                        lineHeight = 21.sp
+                    )
+                }
+            }
+            Box(
+                modifier = Modifier
+                    .size(28.dp)
+                    .clip(CircleShape)
+                    .clickable(enabled = !isSubmitting, onClick = onDismiss),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = tr("跳过", "Skip"),
+                    tint = colors.textMuted,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
         }
         if (!item.helpText.isNullOrBlank()) {
             Text(
@@ -1357,10 +1410,6 @@ private fun StructuredFormBody(
             horizontalArrangement = Arrangement.End,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            TextButton(enabled = !isSubmitting, onClick = onDismiss) {
-                Text(tr("跳过", "Skip"), color = colors.textMuted)
-            }
-            Spacer(Modifier.width(6.dp))
             Button(
                 enabled = !isSubmitting,
                 onClick = { submitStructuredForm() },
@@ -1395,66 +1444,65 @@ private fun ChoiceOptionCard(
 ) {
     val colors = RokBotPalette
     val bg by animateColorAsState(
-        targetValue = if (selected) accentColor.copy(alpha = 0.11f) else colors.bgSurface2.copy(alpha = 0.55f),
+        targetValue = if (selected) accentColor.copy(alpha = 0.10f) else Color.Transparent,
         animationSpec = RokBotMotion.dampedColorSpring,
         label = "choice_card_bg"
     )
-    val borderCol by animateColorAsState(
-        targetValue = if (selected) accentColor else colors.border,
-        animationSpec = RokBotMotion.dampedColorSpring,
-        label = "choice_card_border"
-    )
-    Surface(
-        onClick = onClick,
-        enabled = enabled,
-        shape = RoundedCornerShape(12.dp),
-        color = bg,
-        border = BorderStroke(if (selected) 1.5.dp else RokBotSize.border, borderCol),
-        modifier = Modifier.fillMaxWidth()
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(bg)
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 4.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.Top,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        Surface(
+            shape = CircleShape,
+            color = if (selected) accentColor else colors.bgSurface2.copy(alpha = 0.72f),
+            border = BorderStroke(0.8.dp, if (selected) accentColor else colors.borderSubtle),
+            shadowElevation = 0.dp,
+            tonalElevation = 0.dp,
+            modifier = Modifier
+                .padding(top = 1.dp)
+                .size(26.dp)
         ) {
-            Box(
-                modifier = Modifier
-                    .size(26.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(if (selected) accentColor else colors.bgCard),
-                contentAlignment = Alignment.Center
-            ) {
+            Box(contentAlignment = Alignment.Center) {
                 if (selected && showCheckWhenSelected) {
                     Icon(
                         imageVector = Icons.Rounded.Check,
                         contentDescription = null,
                         tint = onAccentColor,
-                        modifier = Modifier.size(15.dp)
+                        modifier = Modifier.size(14.dp)
                     )
                 } else {
                     Text(
                         text = badge,
-                        color = if (selected) onAccentColor else colors.textSecondary,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold
+                        color = if (selected) onAccentColor else colors.textMuted,
+                        fontSize = 12.5.sp,
+                        lineHeight = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
                     )
                 }
             }
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        }
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                text = label,
+                color = colors.textPrimary,
+                fontSize = 15.5.sp,
+                lineHeight = 22.sp,
+                fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal
+            )
+            if (!description.isNullOrBlank()) {
                 Text(
-                    text = label,
-                    color = colors.textPrimary,
-                    fontSize = 14.5.sp,
-                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                    text = description,
+                    color = colors.textSecondary,
+                    fontSize = 12.5.sp,
+                    lineHeight = 17.sp
                 )
-                if (!description.isNullOrBlank()) {
-                    Text(
-                        text = description,
-                        color = colors.textSecondary,
-                        fontSize = 12.sp,
-                        lineHeight = 16.sp
-                    )
-                }
             }
         }
     }

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertCircle, Check, CheckCircle2, ChevronLeft, ChevronRight, Loader2, RotateCcw, Shield, SkipForward } from 'lucide-react';
+import { AlertCircle, Check, CheckCircle2, ChevronLeft, ChevronRight, Loader2, RotateCcw, Shield, X } from 'lucide-react';
 import type { FormTranscriptEntry } from '@rokbot/protocol';
 import { bi } from '@/lib/i18n';
 import { useChatStore } from '@/stores/chat-store';
@@ -617,18 +617,33 @@ export const InteractiveFormCard: React.FC<InteractiveFormCardProps> = ({ agentI
       ref={cardRef}
       data-testid={`form-card-${entry.id}`}
       data-widget-active={isWidgetCard ? 'true' : undefined}
-      className="my-2 max-w-md bg-[var(--rok-bg-card)] border border-[var(--rok-border)] rounded-[var(--rok-radius-card)] p-4 shadow-sm space-y-3 transition-all duration-[260ms] ease-[cubic-bezier(0.22,1,0.36,1)]"
+      className="my-2 w-full max-w-[340px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] rounded-[20px] px-4 py-3.5 shadow-[0_4px_20px_rgba(0,0,0,0.045)] dark:shadow-none space-y-2.5 transition-all duration-[260ms] ease-[cubic-bezier(0.22,1,0.36,1)]"
     >
-      {entry.title && <div className="text-[16px] font-bold text-[var(--rok-text-primary)]">{entry.title}</div>}
-      {currentStep.prompt && !steps && (
-        <div className="text-[14.5px] font-medium text-[var(--rok-text-primary)]">{currentStep.prompt}</div>
-      )}
-      {entry.prompt && steps && entry.prompt !== currentStep.prompt && (
-        <div className="text-[14.5px] font-medium text-[var(--rok-text-primary)]">{entry.prompt}</div>
-      )}
-      {helpText && (
-        <p className="text-[13px] text-[var(--rok-text-secondary)] m-0">{helpText}</p>
-      )}
+      <div className="flex items-start gap-2">
+        <div className="flex-1 min-w-0 space-y-1">
+          {entry.title && <div className="text-[16px] font-semibold leading-[23px] text-[var(--rok-text-primary)]">{entry.title}</div>}
+          {currentStep.prompt && !steps && (
+            <div className="text-[15.5px] font-semibold leading-[22px] text-[var(--rok-text-primary)]">{currentStep.prompt}</div>
+          )}
+          {entry.prompt && steps && entry.prompt !== currentStep.prompt && (
+            <div className="text-[15px] font-medium leading-[21px] text-[var(--rok-text-primary)]">{entry.prompt}</div>
+          )}
+          {helpText && (
+            <p className="text-[13px] text-[var(--rok-text-secondary)] m-0">{helpText}</p>
+          )}
+        </div>
+        <button
+          type="button"
+          data-testid={`form-step-skip-${entry.id}`}
+          aria-label={bi('跳过', 'Skip', lang)}
+          title={bi('跳过', 'Skip', lang)}
+          disabled={busy}
+          onClick={() => void (isWidgetCard ? handleSkipStep() : handleDismiss())}
+          className="w-7 h-7 rounded-full flex items-center justify-center shrink-0 text-[var(--rok-text-muted)] hover:bg-[var(--rok-bg-surface-2)] hover:text-[var(--rok-text-primary)] transition cursor-pointer disabled:opacity-50"
+        >
+          <X className="w-4 h-4" />
+        </button>
+      </div>
 
       {isWidgetCard && (
         <div className="space-y-2.5">
@@ -660,7 +675,7 @@ export const InteractiveFormCard: React.FC<InteractiveFormCardProps> = ({ agentI
           )}
 
           {stepOptions.length > 0 && (
-            <div className="space-y-2">
+            <div className="space-y-0.5">
               {stepOptions.map((opt, idx) => {
                 const label = resolveWidgetOptionLabel(opt);
                 const val = resolveWidgetOptionValue(opt).trim();
@@ -670,12 +685,10 @@ export const InteractiveFormCard: React.FC<InteractiveFormCardProps> = ({ agentI
                 const selectedOpt = isMultiSelect && val.length > 0 && currentSelected.includes(val);
                 const isPickedBusy = !isMultiSelect && busy && pickedSingleIdx === idx;
                 const variantClass = selectedOpt || isPickedBusy
-                  ? 'bg-[var(--rok-accent)] text-[var(--rok-accent-text)] border-[var(--rok-accent)] shadow-xs'
-                  : style === 'primary'
-                    ? 'bg-[var(--rok-blue-accent)]/10 border-[var(--rok-blue-accent)]/35 hover:bg-[var(--rok-blue-accent)]/18 text-[var(--rok-text-primary)]'
-                    : style === 'danger'
-                      ? 'bg-[var(--rok-danger)]/8 border-[var(--rok-danger)]/35 hover:bg-[var(--rok-danger)]/15 text-[var(--rok-danger)]'
-                      : 'bg-[var(--rok-bg-surface-2)]/80 border-[var(--rok-border-subtle)] hover:bg-[var(--rok-bg-surface-2)] hover:border-[var(--rok-border)] text-[var(--rok-text-primary)]';
+                  ? 'bg-[var(--rok-accent)]/10 text-[var(--rok-text-primary)]'
+                  : style === 'danger'
+                    ? 'hover:bg-[var(--rok-danger)]/10 text-[var(--rok-danger)]'
+                    : 'hover:bg-[var(--rok-bg-surface-2)]/70 text-[var(--rok-text-primary)]';
 
                 return (
                   <button
@@ -685,31 +698,31 @@ export const InteractiveFormCard: React.FC<InteractiveFormCardProps> = ({ agentI
                     data-picked={isPickedBusy ? 'true' : undefined}
                     aria-pressed={isMultiSelect ? selectedOpt : undefined}
                     onClick={() => void handleWidgetOption(opt, idx)}
-                    className={`w-full py-2.5 px-3 rounded-[14px] border text-[14px] font-medium text-left transition active:scale-[0.99] cursor-pointer disabled:opacity-65 ${variantClass}`}
+                    className={`w-full py-1.5 px-1 rounded-[12px] text-[15px] leading-[22px] text-left transition active:scale-[0.99] cursor-pointer disabled:opacity-65 ${variantClass}`}
                   >
-                    <div className="flex items-center justify-between gap-2.5">
-                      <div className="flex items-center gap-2.5 min-w-0">
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="flex items-start gap-3 min-w-0">
                         <span
                           aria-hidden="true"
                           data-testid={`choice-badge-${idx}`}
-                          className={`w-6 h-6 rounded-[8px] font-mono text-[12px] font-bold flex items-center justify-center shrink-0 transition-colors ${
+                          className={`mt-[1px] w-[26px] h-[26px] rounded-full text-[12.5px] font-medium flex items-center justify-center shrink-0 transition-colors border ${
                             selectedOpt || isPickedBusy
-                              ? 'bg-white/20 text-current'
-                              : 'bg-[var(--rok-bg-card)] border border-[var(--rok-border)] text-[var(--rok-text-secondary)]'
+                              ? 'bg-[var(--rok-accent)] border-[var(--rok-accent)] text-[var(--rok-accent-text)]'
+                              : 'bg-[var(--rok-bg-surface-2)]/75 border-[var(--rok-border-subtle)] text-[var(--rok-text-muted)]'
                           }`}
                         >
                           {optionLetterBadge(idx)}
                         </span>
-                        <span className="truncate">{label}</span>
+                        <span className={selectedOpt ? 'font-medium' : 'font-normal'}>{label}</span>
                       </div>
                       {isPickedBusy ? (
-                        <Loader2 className="w-4 h-4 shrink-0 animate-spin" />
+                        <Loader2 className="w-4 h-4 shrink-0 animate-spin mt-1" />
                       ) : (
-                        selectedOpt && <Check className="w-4 h-4 shrink-0" />
+                        selectedOpt && <Check className="w-4 h-4 shrink-0 mt-1" />
                       )}
                     </div>
                     {desc && (
-                      <div className="text-[12px] opacity-75 font-normal mt-1 pl-[34px]">{desc}</div>
+                      <div className="text-[12.5px] text-[var(--rok-text-secondary)] font-normal mt-0.5 pl-[38px]">{desc}</div>
                     )}
                   </button>
                 );
@@ -816,40 +829,18 @@ export const InteractiveFormCard: React.FC<InteractiveFormCardProps> = ({ agentI
             </div>
           )}
 
-          <div className="flex items-center justify-between pt-0.5">
-            <div>
-              {steps && activeStepIndex > 0 && !allowsCustom && !isMultiSelect && (
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => setStepIdx((i) => Math.max(0, i - 1))}
-                  className="text-[12.5px] text-[var(--rok-text-muted)] hover:text-[var(--rok-text-primary)] cursor-pointer"
-                >
-                  {bi('上一步', 'Back', lang)}
-                </button>
-              )}
-            </div>
-            <div className="flex items-center gap-3">
-              <button
-                type="button"
-                data-testid={`form-step-skip-${entry.id}`}
-                disabled={busy}
-                onClick={() => void handleSkipStep()}
-                className="inline-flex items-center gap-1 text-[12.5px] text-[var(--rok-text-muted)] hover:text-[var(--rok-text-primary)] cursor-pointer"
-              >
-                <SkipForward className="w-3 h-3" />
-                <span>{bi('跳过', 'Skip', lang)}</span>
-              </button>
+          {steps && activeStepIndex > 0 && !allowsCustom && !isMultiSelect && (
+            <div className="flex items-center justify-start pt-0.5">
               <button
                 type="button"
                 disabled={busy}
-                onClick={() => void handleDismiss()}
+                onClick={() => setStepIdx((i) => Math.max(0, i - 1))}
                 className="text-[12.5px] text-[var(--rok-text-muted)] hover:text-[var(--rok-text-primary)] cursor-pointer"
               >
-                {bi('忽略此问题', 'Dismiss', lang)}
+                {bi('上一步', 'Back', lang)}
               </button>
             </div>
-          </div>
+          )}
         </div>
       )}
 

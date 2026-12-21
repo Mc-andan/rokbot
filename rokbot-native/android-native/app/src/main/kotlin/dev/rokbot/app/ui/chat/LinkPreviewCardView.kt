@@ -107,28 +107,58 @@ object LinkPreviewCache {
 }
 
 private val FENCED_CODE_REGEX = Regex("(?s)(```.*?```|~~~.*?~~~)")
-private val INLINE_CODE_REGEX = Regex("`[^`\\n]+`")
-private val URL_REGEX = Regex("""https?://[^\s<>()\[\]"'`,;]+""")
+private val BARE_URL_LINE_REGEX = Regex("""^(https?://[^\s<>"'`]+)[.,;:!?。，！？]?$""", RegexOption.IGNORE_CASE)
+private val ANGLE_URL_LINE_REGEX = Regex("""^<(https?://[^\s<>]+)>[.,;:!?。，！？]?$""", RegexOption.IGNORE_CASE)
+private val SELF_MD_URL_LINE_REGEX = Regex("""^\[(https?://[^\s\]<>]+)\]\((https?://[^\s<>()]+)\)[.,;:!?。，！？]?$""", RegexOption.IGNORE_CASE)
+private val LONE_MD_LINK_REGEX = Regex("""^\[[^\]\n]+\]\((https?://[^\s<>()]+)\)[.,;:!?。，！？]?$""", RegexOption.IGNORE_CASE)
+private val MEDIA_EXT_REGEX = Regex("""\.(png|jpe?g|gif|webp|svg|mp4|mov|webm|mp3|wav)(\?.*)?$""", RegexOption.IGNORE_CASE)
+
+private fun isPreviewableExternalUrl(raw: String): Boolean {
+    if (raw.length < 10) return false
+    if (MEDIA_EXT_REGEX.containsMatchIn(raw)) return false
+    if (raw.contains("/canvas/", ignoreCase = true) || raw.contains("/canvases/", ignoreCase = true)) return false
+    val host = runCatching { Uri.parse(raw).host.orEmpty().lowercase() }.getOrDefault("")
+    if (host.isBlank() || host == "localhost" || host == "127.0.0.1" || host == "::1") return false
+    if (host.startsWith("10.") || host.startsWith("192.168.") || host.startsWith("169.254.")) return false
+    return true
+}
 
 /**
- * Extracts up to [maxCount] unique external `http://` / `https://` URLs from [raw],
- * skipping fenced code blocks and inline code spans.
+ * Extracts up to [maxCount] unique standalone external `http://` / `https://` URLs from [raw].
+ *
+ * Only standalone link lines (bare URL, `<URL>`, `[URL](URL)`) or a single lone markdown link
+ * message (`[label](URL)`) are extracted. Inline links embedded inside prose sentences are
+ * intentionally skipped so they never spawn unwanted preview cards.
  */
 fun extractExternalUrls(raw: String, maxCount: Int = 3): List<String> {
-    if (raw.isBlank() || (!raw.contains("http://") && !raw.contains("https://"))) return emptyList()
-    val stripped = raw
-        .replace(FENCED_CODE_REGEX, " ")
-        .replace(INLINE_CODE_REGEX, " ")
+    if (raw.isBlank() || (!raw.contains("http://", ignoreCase = true) && !raw.contains("https://", ignoreCase = true))) {
+        return emptyList()
+    }
+    val stripped = raw.replace(FENCED_CODE_REGEX, " ")
+    val whole = stripped.trim()
+    val loneMd = LONE_MD_LINK_REGEX.matchEntire(whole)
+    if (loneMd != null) {
+        val candidate = loneMd.groupValues[1].trimEnd('.', ',', ';', ':', '!', '?', ')', ']', '}', '。', '，', '！', '？')
+        return if (isPreviewableExternalUrl(candidate)) listOf(candidate) else emptyList()
+    }
 
     val out = LinkedHashSet<String>()
-    for (m in URL_REGEX.findAll(stripped)) {
-        val cleaned = m.value.trimEnd('.', ',', ';', ':', '!', '?', ')', ']', '}', '。', '，', '！', '？')
-        if (cleaned.length < 10) continue
-        val host = runCatching { Uri.parse(cleaned).host.orEmpty().lowercase() }.getOrDefault("")
-        if (host.isBlank() || host == "localhost" || host == "127.0.0.1" || host == "::1") continue
-        if (host.startsWith("10.") || host.startsWith("192.168.") || host.startsWith("169.254.")) continue
-        out.add(cleaned)
-        if (out.size >= maxCount) break
+    for (rawLine in stripped.lineSequence()) {
+        val line = rawLine.trim()
+        if (line.isEmpty()) continue
+        val rawUrl = when {
+            BARE_URL_LINE_REGEX.matches(line) -> BARE_URL_LINE_REGEX.matchEntire(line)!!.groupValues[1]
+            ANGLE_URL_LINE_REGEX.matches(line) -> ANGLE_URL_LINE_REGEX.matchEntire(line)!!.groupValues[1]
+            else -> {
+                val selfMd = SELF_MD_URL_LINE_REGEX.matchEntire(line)
+                if (selfMd != null && selfMd.groupValues[1] == selfMd.groupValues[2]) selfMd.groupValues[2] else null
+            }
+        } ?: continue
+        val cleaned = rawUrl.trimEnd('.', ',', ';', ':', '!', '?', ')', ']', '}', '。', '，', '！', '？')
+        if (isPreviewableExternalUrl(cleaned)) {
+            out.add(cleaned)
+            if (out.size >= maxCount) break
+        }
     }
     return out.toList()
 }
@@ -149,7 +179,8 @@ fun MessageLinkPreviewsColumn(
     content: String,
     isStreaming: Boolean,
     repository: ChatRepository,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    fallbackToCompactUrl: Boolean = false
 ) {
     val urls = remember(content, isStreaming) {
         if (isStreaming) emptyList() else extractExternalUrls(content, maxCount = 3)
@@ -163,7 +194,11 @@ fun MessageLinkPreviewsColumn(
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         urls.forEach { url ->
-            LinkPreviewCardView(url = url, repository = repository)
+            LinkPreviewCardView(
+                url = url,
+                repository = repository,
+                fallbackToCompactUrl = fallbackToCompactUrl
+            )
         }
     }
 }
@@ -172,7 +207,8 @@ fun MessageLinkPreviewsColumn(
 fun LinkPreviewCardView(
     url: String,
     repository: ChatRepository,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    fallbackToCompactUrl: Boolean = false
 ) {
     val context = LocalContext.current
     val isZh = LocalIsChinese.current
@@ -257,27 +293,18 @@ fun LinkPreviewCardView(
                 }
             }
             is LinkPreviewLoadState.Loading -> {
-                LinkLoadPromptFace(
-                    hostname = hostname,
-                    loading = true,
-                    onClick = { openUrl(url) },
-                    onLongPress = { copyUrl(url) }
-                )
+                LinkCompactLoadingFace(hostname = hostname)
             }
-            is LinkPreviewLoadState.Idle, is LinkPreviewLoadState.Failed -> {
-                LinkLoadPromptFace(
-                    hostname = hostname,
-                    loading = false,
-                    onClick = {
-                        if (st is LinkPreviewLoadState.Failed) {
-                            scope.launch { fetchPreview(force = true) }
-                        } else {
-                            openUrl(url)
-                        }
-                    },
-                    onLongPress = { copyUrl(url) }
-                )
+            is LinkPreviewLoadState.Failed -> {
+                if (fallbackToCompactUrl) {
+                    LinkCompactUrlFallbackFace(
+                        hostname = hostname,
+                        onClick = { openUrl(url) },
+                        onLongPress = { copyUrl(url) }
+                    )
+                }
             }
+            is LinkPreviewLoadState.Idle -> Unit
         }
     }
 }
@@ -487,9 +514,44 @@ private fun LinkCardFace(
 }
 
 @Composable
-private fun LinkLoadPromptFace(
+private fun LinkCompactLoadingFace(hostname: String) {
+    val colors = RokBotPalette
+    val cardShape = SquircleShape(18.dp)
+    Surface(
+        shape = cardShape,
+        color = colors.bgCard,
+        border = BorderStroke(RokBotSize.border, colors.borderSubtle),
+        shadowElevation = 0.dp,
+        tonalElevation = 0.dp,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 11.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(15.dp),
+                strokeWidth = 1.8.dp,
+                color = colors.textMuted
+            )
+            Text(
+                text = hostname,
+                color = colors.textMuted,
+                fontSize = 13.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+        }
+    }
+}
+
+@Composable
+private fun LinkCompactUrlFallbackFace(
     hostname: String,
-    loading: Boolean,
     onClick: () -> Unit,
     onLongPress: () -> Unit
 ) {
@@ -497,7 +559,7 @@ private fun LinkLoadPromptFace(
     val haptics = rememberRokBotHaptics()
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
-    val cardShape = SquircleShape(24.dp)
+    val cardShape = SquircleShape(18.dp)
     Surface(
         shape = cardShape,
         color = colors.bgCard,
@@ -506,14 +568,7 @@ private fun LinkLoadPromptFace(
         tonalElevation = 0.dp,
         modifier = Modifier
             .fillMaxWidth()
-            .then(
-                if (!colors.isDark) {
-                    Modifier.rokBotSoftShadow(shapeRadiusDp = 24.dp, blurRadius = 22.dp, offsetY = 4.dp, alpha = 0.035f)
-                } else {
-                    Modifier
-                }
-            )
-            .alpha(if (pressed) 0.60f else 1f)
+            .alpha(if (pressed) 0.65f else 1f)
             .clip(cardShape)
             .combinedClickable(
                 interactionSource = interactionSource,
@@ -525,57 +580,34 @@ private fun LinkLoadPromptFace(
                 }
             )
     ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(76.dp)
-                    .background(colors.bgSurface2.copy(alpha = 0.72f)),
-                contentAlignment = Alignment.Center
-            ) {
-                if (loading) {
-                    ShimmerBox(modifier = Modifier.fillMaxSize())
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(18.dp),
-                        strokeWidth = 2.dp,
-                        color = colors.textMuted
-                    )
-                } else {
-                    Text(
-                        text = tr("点击加载预览", "Tap to load preview"),
-                        color = if (colors.isDark) colors.textPrimary else colors.blueAccent,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Medium
-                    )
-                }
-            }
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .defaultMinSize(minHeight = 36.dp)
-                    .background(
-                        if (colors.isDark) Color.Black.copy(alpha = 0.22f)
-                        else Color.Black.copy(alpha = 0.045f)
-                    )
-                    .padding(start = 16.dp, end = 12.dp, top = 8.dp, bottom = 9.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Text(
-                    text = hostname,
-                    color = colors.textSecondary,
-                    fontSize = 13.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
-                Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                    contentDescription = null,
-                    tint = colors.textMuted,
-                    modifier = Modifier.size(14.dp)
-                )
-            }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 11.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Public,
+                contentDescription = null,
+                tint = colors.textMuted,
+                modifier = Modifier.size(15.dp)
+            )
+            Text(
+                text = hostname,
+                color = colors.textPrimary,
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            Icon(
+                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                contentDescription = null,
+                tint = colors.textMuted,
+                modifier = Modifier.size(16.dp)
+            )
         }
     }
 }

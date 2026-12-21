@@ -1354,12 +1354,70 @@ public final class ChatViewModel {
         if let cached = linkPreviewsByUrl[url] {
             return cached
         }
-        guard let res = try? await http.getLinkPreview(url: url, cacheOnly: cacheOnly),
-              let preview = res.preview else {
+        if let res = try? await http.getLinkPreview(url: url, cacheOnly: cacheOnly),
+           let preview = res.preview,
+           !preview.title.isEmpty || !preview.description.isEmpty || !(preview.imageDataUrl?.isEmpty ?? true) {
+            linkPreviewsByUrl[url] = preview
+            return preview
+        }
+        guard !cacheOnly, let direct = await Self.fetchLinkPreviewDirect(rawUrl: url) else {
             return nil
         }
-        linkPreviewsByUrl[url] = preview
-        return preview
+        linkPreviewsByUrl[url] = direct
+        return direct
+    }
+
+    private static func fetchLinkPreviewDirect(rawUrl: String) async -> LinkPreviewData? {
+        guard let targetUrl = URL(string: rawUrl.trimmingCharacters(in: .whitespacesAndNewlines)),
+              let scheme = targetUrl.scheme?.lowercased(), scheme == "http" || scheme == "https",
+              let host = targetUrl.host?.lowercased(), !host.isEmpty else { return nil }
+        if host == "localhost" || host == "127.0.0.1" || host == "::1" || host.hasPrefix("10.") || host.hasPrefix("192.168.") || host.hasPrefix("169.254.") || host.hasSuffix(".local") {
+            return nil
+        }
+        var req = URLRequest(url: targetUrl, timeoutInterval: 8)
+        req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1 RokBot-LinkPreview/1.0", forHTTPHeaderField: "User-Agent")
+        req.setValue("text/html,application/xhtml+xml;q=0.9,*/*;q=0.1", forHTTPHeaderField: "Accept")
+        req.setValue("zh-CN,zh;q=0.9,en;q=0.8", forHTTPHeaderField: "Accept-Language")
+        guard let (data, resp) = try? await URLSession.shared.data(for: req),
+              let httpResp = resp as? HTTPURLResponse,
+              (200..<300).contains(httpResp.statusCode),
+              data.count <= 512 * 1024 else { return nil }
+        let ct = (httpResp.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased()
+        if !ct.isEmpty && !ct.contains("html") && !ct.contains("xhtml") { return nil }
+        let html = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1) ?? ""
+        func firstMatch(_ pattern: String, in text: String) -> String? {
+            guard let re = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]),
+                  let m = re.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+                  let r = Range(m.range(at: 1), in: text) else { return nil }
+            return String(text[r]).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        func metaContent(_ key: String) -> String? {
+            let escaped = NSRegularExpression.escapedPattern(for: key)
+            return firstMatch(#"<meta[^>]+(?:property|name)\s*=\s*["']\#(escaped)["'][^>]+content\s*=\s*["']([^"']*)["']"#, in: html)
+                ?? firstMatch(#"<meta[^>]+content\s*=\s*["']([^"']*)["'][^>]+(?:property|name)\s*=\s*["']\#(escaped)["']"#, in: html)
+        }
+        let rawTitle = metaContent("og:title") ?? metaContent("twitter:title") ?? firstMatch(#"<title[^>]*>([\s\S]*?)</title>"#, in: html) ?? ""
+        let title = rawTitle.replacingOccurrences(of: "&amp;", with: "&").replacingOccurrences(of: "&quot;", with: "\"").replacingOccurrences(of: "&#39;", with: "'").trimmingCharacters(in: .whitespacesAndNewlines)
+        let gateTitles: Set<String> = ["验证", "安全验证", "环境异常", "人机验证", "just a moment...", "attention required!"]
+        let finalUrl = httpResp.url ?? targetUrl
+        guard !title.isEmpty, !gateTitles.contains(title.lowercased()) else { return nil }
+        let desc = (metaContent("og:description") ?? metaContent("description") ?? metaContent("twitter:description") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let site = (metaContent("og:site_name") ?? finalUrl.host ?? host).trimmingCharacters(in: .whitespacesAndNewlines)
+        let imgRaw = metaContent("og:image:secure_url") ?? metaContent("og:image") ?? metaContent("twitter:image")
+        let imgResolved = imgRaw.flatMap { URL(string: $0, relativeTo: finalUrl)?.absoluteURL.absoluteString }
+        let favRaw = firstMatch(#"<link[^>]+rel\s*=\s*["'](?:shortcut\s+)?(?:apple-touch-)?icon["'][^>]+href\s*=\s*["']([^"']+)["']"#, in: html)
+        let favResolved = favRaw.flatMap { URL(string: $0, relativeTo: finalUrl)?.absoluteURL.absoluteString }
+        return LinkPreviewData(
+            url: rawUrl,
+            canonicalUrl: finalUrl.absoluteString,
+            title: title,
+            description: desc,
+            siteName: site,
+            hostname: finalUrl.host ?? host,
+            imageDataUrl: imgResolved,
+            faviconDataUrl: favResolved,
+            fetchedAt: Date().timeIntervalSince1970 * 1000
+        )
     }
 
     public func replayVoiceTurn(

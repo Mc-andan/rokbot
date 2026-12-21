@@ -1730,16 +1730,68 @@ class ChatRepository(
         }
 
         try {
-            val window = api.openAgentWindowed(agentId, limit = 80)
+            val expectsHistory = agent != null && (
+                !agent.lastMessagePreview.isNullOrBlank() ||
+                    !agent.lastMessageId.isNullOrBlank() ||
+                    !agent.newestEntryId.isNullOrBlank() ||
+                    agent.lastEntry != null
+                )
+            var window = runCatching { api.openAgentWindowed(agentId, limit = 80) }
+                .onFailure { err ->
+                    android.util.Log.w("ChatRepository", "openAgentWindowed failed for $agentId: ${err.message}")
+                }
+                .getOrNull()
+            if (window == null || (window.entries.isEmpty() && expectsHistory)) {
+                val fallbackCalls = listOf<Pair<String, suspend () -> TranscriptWindowResponse>>(
+                    "getAgentTranscriptWindow" to { api.getAgentTranscriptWindow(agentId, limit = 80) },
+                    "getAgentTranscriptTail" to { api.getAgentTranscriptTail(agentId, limit = 80) },
+                    "getAgentTranscript" to { api.getAgentTranscript(agentId) }
+                )
+                for ((label, call) in fallbackCalls) {
+                    val alt = runCatching { call() }
+                        .onFailure { err ->
+                            android.util.Log.w("ChatRepository", "$label failed for $agentId: ${err.message}")
+                        }
+                        .getOrNull()
+                    if (alt != null && (window == null || alt.entries.isNotEmpty())) {
+                        window = alt
+                        if (alt.entries.isNotEmpty()) break
+                    }
+                }
+            }
+            val resolvedWindow = window ?: TranscriptWindowResponse()
+            var windowEntries = resolvedWindow.entries
+            var nextBeforeSeq = resolvedWindow.nextBeforeSeq
+            var threadCounts = resolvedWindow.threadCounts
+
+            // Auto-backfill if the newest tail window only contains hidden tool/telemetry entries
+            var backfillAttempts = 0
+            while (nextBeforeSeq != null && backfillAttempts < 3) {
+                val visibleCount = TranscriptNormalizer.normalizeTranscript(windowEntries, threadCounts = threadCounts)
+                    .count { it !is NormalizedChatItem.ToolGroup || TranscriptNormalizer.extractCuaScreenshots(it).isNotEmpty() }
+                if (visibleCount > 0) break
+                val older = runCatching { api.getAgentTranscriptWindow(agentId, beforeSeq = nextBeforeSeq, limit = 80) }
+                    .getOrElse { runCatching { api.getAgentTranscriptTail(agentId, beforeSeq = nextBeforeSeq, limit = 80) }.getOrNull() }
+                    ?: break
+                if (older.entries.isEmpty()) break
+                val seenIds = windowEntries.map { it.id }.toHashSet()
+                windowEntries = older.entries.filter { it.id !in seenIds } + windowEntries
+                nextBeforeSeq = older.nextBeforeSeq
+                if (older.threadCounts.isNotEmpty()) {
+                    threadCounts = threadCounts + older.threadCounts
+                }
+                backfillAttempts++
+            }
+
             if (activeAgentId != agentId) return
-            val merged = mergeOutboxEntries(agentId, window.entries)
+            val merged = mergeOutboxEntries(agentId, windowEntries)
             synchronized(pendingEntriesLock) {
                 pendingTranscriptMap.clear()
                 merged.forEach { pendingTranscriptMap[it.id] = it }
             }
-            agentTranscriptCache[agentId] = window.entries.takeLast(80)
-            agentThreadCountsCache[agentId] = window.threadCounts
-            val reachesBoundary = TranscriptNormalizer.windowReachesBoundary(merged, window.nextBeforeSeq, effectiveLastViewedAt)
+            agentTranscriptCache[agentId] = windowEntries.takeLast(80)
+            agentThreadCountsCache[agentId] = threadCounts
+            val reachesBoundary = TranscriptNormalizer.windowReachesBoundary(merged, nextBeforeSeq, effectiveLastViewedAt)
             val resolvedAnchor = if (agentActuallyUnread) {
                 _chatState.value.unreadAnchorEntryId
                     ?: resolveUnreadAnchorFromLastRead(merged, persistedPos.lastReadEntryId, effectiveLastViewedAt)
@@ -1749,11 +1801,11 @@ class ChatRepository(
             _chatState.update { cur ->
                 val unchanged = cur.agentId == agentId &&
                     cur.entries == merged &&
-                    cur.threadCounts == window.threadCounts &&
+                    cur.threadCounts == threadCounts &&
                     cur.unreadAnchorEntryId == resolvedAnchor
                 if (unchanged) {
                     cur.copy(
-                        nextBeforeSeq = window.nextBeforeSeq,
+                        nextBeforeSeq = nextBeforeSeq,
                         windowReachesBoundary = reachesBoundary,
                         isLoadingInitial = false,
                         hasLoadedServerWindow = true
@@ -1761,9 +1813,9 @@ class ChatRepository(
                 } else {
                     cur.copy(
                         entries = merged,
-                        normalizedItems = TranscriptNormalizer.normalizeTranscript(merged, threadCounts = window.threadCounts),
-                        nextBeforeSeq = window.nextBeforeSeq,
-                        threadCounts = window.threadCounts,
+                        normalizedItems = TranscriptNormalizer.normalizeTranscript(merged, threadCounts = threadCounts),
+                        nextBeforeSeq = nextBeforeSeq,
+                        threadCounts = threadCounts,
                         windowReachesBoundary = reachesBoundary,
                         unreadAnchorEntryId = resolvedAnchor,
                         isLoadingInitial = false,
@@ -1771,9 +1823,9 @@ class ChatRepository(
                     )
                 }
             }
-            persistTranscriptTail(agentId, window.entries.takeLast(80))
-            val latestServerEntryId = window.entries.lastOrNull()?.id
-            val latestEntryTs = window.entries.maxOfOrNull { it.effectiveTimestampMs } ?: 0L
+            persistTranscriptTail(agentId, windowEntries.takeLast(80))
+            val latestServerEntryId = windowEntries.lastOrNull()?.id
+            val latestEntryTs = windowEntries.maxOfOrNull { it.effectiveTimestampMs } ?: 0L
             val settledWatermark = maxOf(System.currentTimeMillis(), latestEntryTs, localReadWatermarks[agentId] ?: 0L)
             if (agentId !in explicitlyUnreadAgents) {
                 localReadWatermarks[agentId] = settledWatermark
@@ -1800,7 +1852,8 @@ class ChatRepository(
                 scheduleHomeSnapshotSave()
             }
             loadSuggestions(agentId)
-        } catch (_: Throwable) {
+        } catch (e: Throwable) {
+            android.util.Log.w("ChatRepository", "openChat failed for $agentId", e)
             _chatState.update { it.copy(isLoadingInitial = false, hasLoadedServerWindow = true) }
         }
     }

@@ -101,24 +101,56 @@ const linkPreviewCache = new Map<string, LinkPreview | null>();
 
 export function extractPreviewableUrls(text: string, max = 3): string[] {
   if (!text) return [];
-  const cleaned = text.replace(/```[\s\S]*?```/g, ' ');
-  const re = /https?:\/\/[^\s<>)"'`]+/gi;
+  const cleaned = text.replace(/```[\s\S]*?```|~~~[\s\S]*?~~~/g, ' ');
+  const isAllowed = (candidate: string): boolean => {
+    if (!/^https?:\/\//i.test(candidate)) return false;
+    if (/\.(png|jpe?g|gif|webp|svg|mp4|mov|webm|mp3|wav)(\?.*)?$/i.test(candidate)) return false;
+    if (/\/canvas(?:es)?\//i.test(candidate)) return false;
+    try {
+      const host = new URL(candidate).hostname.toLowerCase();
+      if (!host || host === 'localhost' || host === '127.0.0.1' || host === '::1') return false;
+      if (host.startsWith('10.') || host.startsWith('192.168.') || host.startsWith('169.254.')) return false;
+    } catch {
+      return false;
+    }
+    return true;
+  };
   const seen = new Set<string>();
   const urls: string[] = [];
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(cleaned)) !== null) {
-    const candidate = m[0].replace(/[.,;:!?]+$/, '');
-    if (/\.(png|jpe?g|gif|webp|svg|mp4|mov|webm|mp3|wav)(\?.*)?$/i.test(candidate)) {
-      continue;
+  const addUrl = (raw: string) => {
+    const trimmed = raw.replace(/[.,;:!?。，！？]+$/, '');
+    if (isAllowed(trimmed) && !seen.has(trimmed)) {
+      seen.add(trimmed);
+      urls.push(trimmed);
     }
-    if (/\/canvas(?:es)?\//i.test(candidate)) {
-      continue;
+  };
+  const whole = cleaned.trim();
+  // Lone single markdown link message: `[label](https://...)`
+  const loneMd = /^\[[^\]\n]+\]\((https?:\/\/[^\s<>()]+)\)[.,;:!?。，！？]?$/i.exec(whole);
+  if (loneMd) {
+    addUrl(loneMd[1]!);
+    return urls.slice(0, max);
+  }
+  // Only extract standalone link lines (bare URL, `<URL>`, or self-labeled `[URL](URL)`).
+  // Never extract inline links buried inside prose sentences.
+  for (const rawLine of cleaned.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const bare = /^(https?:\/\/[^\s<>"'`]+)[.,;:!?。，！？]?$/i.exec(line);
+    if (bare) {
+      addUrl(bare[1]!);
+    } else {
+      const angle = /^<(https?:\/\/[^\s<>]+)>[.,;:!?。，！？]?$/i.exec(line);
+      if (angle) {
+        addUrl(angle[1]!);
+      } else {
+        const selfMd = /^\[(https?:\/\/[^\s\]<>]+)\]\((https?:\/\/[^\s<>()]+)\)[.,;:!?。，！？]?$/i.exec(line);
+        if (selfMd && selfMd[1] === selfMd[2]) {
+          addUrl(selfMd[2]!);
+        }
+      }
     }
-    if (!seen.has(candidate)) {
-      seen.add(candidate);
-      urls.push(candidate);
-      if (urls.length >= max) break;
-    }
+    if (urls.length >= max) break;
   }
   return urls;
 }
@@ -380,7 +412,11 @@ const CanvasPreviewCard: React.FC<{ target: CanvasPreviewTarget }> = ({ target }
   );
 };
 
-const LinkPreviewCard: React.FC<{ url: string; fullWidth?: boolean }> = ({ url, fullWidth = false }) => {
+const LinkPreviewCard: React.FC<{ url: string; fullWidth?: boolean; fallbackToCompactUrl?: boolean }> = ({
+  url,
+  fullWidth = false,
+  fallbackToCompactUrl = false,
+}) => {
   const lang = useSessionStore((s) => s.lang);
   const [preview, setPreview] = useState<LinkPreview | null>(() =>
     linkPreviewCache.has(url) ? (linkPreviewCache.get(url) ?? null) : null,
@@ -434,29 +470,28 @@ const LinkPreviewCard: React.FC<{ url: string; fullWidth?: boolean }> = ({ url, 
     );
   }
 
-  if (failed) {
+  if (failed || !preview || (!preview.title && !preview.description)) {
+    if (!fallbackToCompactUrl) return null;
+    let hostname = url;
+    try {
+      hostname = new URL(url).hostname.replace(/^www\./, '') || url;
+    } catch {
+      // keep raw url
+    }
+    void lang;
     return (
-      <div
-        data-testid="link-preview-retry"
-        className={`mt-2 ${fullWidth ? 'w-full' : 'max-w-md'} rounded-[24px] rok-squircle border border-[var(--rok-border-subtle)] bg-[var(--rok-bg-card)] px-3.5 py-2.5 flex items-center justify-between gap-2 text-[12.5px] shadow-[0_4px_22px_rgba(0,0,0,0.035)] dark:shadow-none`}
+      <a
+        href={url}
+        target="_blank"
+        rel="noopener noreferrer"
+        data-testid="link-preview-compact-fallback"
+        className={`mt-2 ${fullWidth ? 'w-full' : 'max-w-md'} rounded-[16px] border border-[var(--rok-border-subtle)] bg-[var(--rok-bg-card)] px-3.5 py-2.5 flex items-center justify-between gap-2 text-[13px] no-underline hover:bg-[var(--rok-bg-surface-2)]/60 transition`}
       >
-        <span className="truncate text-[var(--rok-text-muted)]">{url}</span>
-        <button
-          type="button"
-          onClick={() => {
-            linkPreviewCache.delete(url);
-            setRetrySeq((n) => n + 1);
-          }}
-          className="inline-flex items-center gap-1 font-semibold text-[var(--rok-blue-accent)] shrink-0 cursor-pointer"
-        >
-          <RefreshCw className="w-3 h-3" />
-          <span>{bi('重试', 'Retry', lang)}</span>
-        </button>
-      </div>
+        <span className="truncate text-[var(--rok-text-primary)] font-medium">{hostname}</span>
+        <ExternalLink className="w-3.5 h-3.5 text-[var(--rok-text-muted)] shrink-0" />
+      </a>
     );
   }
-
-  if (!preview || (!preview.title && !preview.description)) return null;
 
   // Full-width RichLinkCardFace when hero image exists
   if (preview.imageDataUrl) {
@@ -2754,7 +2789,7 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
           {previewUrls.length > 0 && !editing && (
             <div className="w-full space-y-1.5">
               {previewUrls.map((u) => (
-                <LinkPreviewCard key={u} url={u} fullWidth={loneLinkMsg} />
+                <LinkPreviewCard key={u} url={u} fullWidth={loneLinkMsg} fallbackToCompactUrl={loneLinkMsg} />
               ))}
             </div>
           )}

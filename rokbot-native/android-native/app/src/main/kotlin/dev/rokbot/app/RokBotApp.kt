@@ -53,7 +53,9 @@ class RokBotApp : Application(), SingletonImageLoader.Factory {
 
         db = LocalCacheDb.getInstance(this)
         apiService = HostApiService(this, okHttpClient)
-        eventStream = HostEventStream(this, okHttpClient) { apiService.resolveGatewayUrl() }
+        eventStream = HostEventStream(this, okHttpClient) { forceRefresh ->
+            apiService.resolveGatewayUrl(forceRefresh = forceRefresh)
+        }
         repository = ChatRepository(this, apiService, eventStream, db)
 
         AppContextHolder.setNavigator(object : AppContextHolder.Navigator {
@@ -83,15 +85,18 @@ class RokBotApp : Application(), SingletonImageLoader.Factory {
                 _updateTrigger.tryEmit(Unit)
             }
         })
+        AppContextHolder.setTransportRecoveryListener { recovered ->
+            repository.onTransportChanged(recovered)
+        }
         AppContextHolder.init(this)
 
         ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
             override fun onStart(owner: LifecycleOwner) {
-                eventStream.setForeground(true)
+                repository.onAppForeground()
             }
 
             override fun onStop(owner: LifecycleOwner) {
-                eventStream.setForeground(false)
+                repository.onAppBackground()
             }
         })
         eventStream.start()

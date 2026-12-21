@@ -23,6 +23,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -41,10 +42,27 @@ enum class StreamConnectionState {
     PAUSED_BACKGROUND
 }
 
+internal fun shouldEmitReconnectingState(attemptAfterFailure: Int): Boolean =
+    attemptAfterFailure >= 2
+
+internal fun computeSseReconnectDelayMs(
+    attempt: Int,
+    baseRetryMs: Long,
+    jitterFactor: Double
+): Long {
+    val clampedJitter = jitterFactor.coerceIn(0.0, 1.0)
+    if (attempt <= 1) {
+        return 400L + (clampedJitter * 300.0).toLong()
+    }
+    val maxDelay = min(30_000L, baseRetryMs.coerceAtLeast(500L) * (1L shl min(attempt - 2, 5)))
+    val minDelay = maxDelay / 2L
+    return minDelay + (clampedJitter * (maxDelay - minDelay)).toLong()
+}
+
 class HostEventStream(
     private val context: Context,
     private val baseClient: OkHttpClient,
-    private val resolveGatewayUrl: suspend () -> String?
+    private val resolveGatewayUrl: suspend (Boolean) -> String?
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -66,7 +84,12 @@ class HostEventStream(
     val diskPressure: StateFlow<BoxDiskPressure?> = _diskPressure.asStateFlow()
 
     private val _reconnectTrigger = MutableSharedFlow<Unit>(extraBufferCapacity = 16)
+    private val _notifReconnectTrigger = MutableSharedFlow<Unit>(extraBufferCapacity = 16)
 
+    @Volatile
+    private var forceGatewayRefresh = false
+    @Volatile
+    private var resetAttemptOnWake = false
     @Volatile
     private var isForeground = false
     private val foregroundFlow = MutableStateFlow(false)
@@ -115,27 +138,60 @@ class HostEventStream(
         _connectionState.value = StreamConnectionState.DISCONNECTED
     }
 
+    private fun evictConnectionPoolsAsync() {
+        scope.launch(Dispatchers.IO) {
+            runCatching { sseClient.connectionPool.evictAll() }
+            runCatching { baseClient.connectionPool.evictAll() }
+        }
+    }
+
+    private suspend fun awaitBackoffOrWake(delayMs: Long, trigger: SharedFlow<Unit>): Boolean {
+        if (delayMs <= 0L) return false
+        return withTimeoutOrNull(delayMs) {
+            trigger.first()
+        } != null
+    }
+
     fun setForeground(foreground: Boolean) {
         val changed = isForeground != foreground
-        isForeground = foreground
-        foregroundFlow.value = foreground
-        if (changed) {
-            if (foreground) {
-                triggerReconnect()
-            } else {
+        if (foreground) {
+            forceGatewayRefresh = true
+            resetAttemptOnWake = true
+            evictConnectionPoolsAsync()
+            // Cancel any stale call BEFORE waking the loop so we never race-cancel the new call.
+            if (changed) {
                 activeEventsCall?.cancel()
+                activeNotifCall?.cancel()
+            }
+            isForeground = true
+            foregroundFlow.value = true
+            if (changed) {
+                _reconnectTrigger.tryEmit(Unit)
+                _notifReconnectTrigger.tryEmit(Unit)
+            }
+        } else {
+            isForeground = false
+            foregroundFlow.value = false
+            if (changed) {
+                activeEventsCall?.cancel()
+                activeNotifCall?.cancel()
                 if (_connectionState.value != StreamConnectionState.DISCONNECTED) {
                     _connectionState.value = StreamConnectionState.PAUSED_BACKGROUND
                 }
             }
-            // Refresh /notifications/events header x-rokbot-foreground
-            activeNotifCall?.cancel()
         }
     }
 
-    fun triggerReconnect() {
+    fun triggerReconnect(forceRefresh: Boolean = true) {
+        if (forceRefresh) {
+            forceGatewayRefresh = true
+        }
+        resetAttemptOnWake = true
+        evictConnectionPoolsAsync()
         activeEventsCall?.cancel()
+        activeNotifCall?.cancel()
         _reconnectTrigger.tryEmit(Unit)
+        _notifReconnectTrigger.tryEmit(Unit)
     }
 
     fun resetSession() {
@@ -158,22 +214,48 @@ class HostEventStream(
                 continue
             }
             if (!isForeground) {
+                attempt = 0
                 _connectionState.value = StreamConnectionState.PAUSED_BACKGROUND
                 foregroundFlow.first { it || !started }
+                attempt = 0
+                forceGatewayRefresh = true
+                resetAttemptOnWake = false
                 continue
+            }
+
+            if (resetAttemptOnWake) {
+                attempt = 0
+                resetAttemptOnWake = false
             }
 
             val token = Storage.getToken(context)
-            val gateway = resolveGatewayUrl()?.trimEnd('/')
+            val shouldForce = forceGatewayRefresh
+            forceGatewayRefresh = false
+            val gateway = resolveGatewayUrl(shouldForce)?.trimEnd('/')
             if (token.isNullOrBlank() || gateway.isNullOrBlank()) {
-                _connectionState.value = StreamConnectionState.RECONNECTING
-                delay(2000)
+                attempt++
+                _connectionState.value = if (shouldEmitReconnectingState(attempt)) {
+                    StreamConnectionState.RECONNECTING
+                } else {
+                    StreamConnectionState.CONNECTING
+                }
+                val woken = awaitBackoffOrWake(1500L, _reconnectTrigger)
+                if (woken && resetAttemptOnWake) {
+                    attempt = 0
+                    resetAttemptOnWake = false
+                    forceGatewayRefresh = true
+                }
                 continue
             }
 
-            _connectionState.value = if (attempt == 0) StreamConnectionState.CONNECTING else StreamConnectionState.RECONNECTING
+            _connectionState.value = if (shouldEmitReconnectingState(attempt)) {
+                StreamConnectionState.RECONNECTING
+            } else {
+                StreamConnectionState.CONNECTING
+            }
             val connectedAtMs = System.currentTimeMillis()
             var streamFailed = false
+            var receivedData = false
 
             val url = "$gateway/events"
             val reqBuilder = Request.Builder()
@@ -213,6 +295,10 @@ class HostEventStream(
                             val parser = SseLineParser()
                             while (scope.isActive && isForeground && started) {
                                 val line = reader.readLine() ?: break
+                                if (!receivedData) {
+                                    receivedData = true
+                                    attempt = 0
+                                }
                                 lastActivityMs = System.currentTimeMillis()
                                 when (val out = parser.feedLine(line)) {
                                     is SseParserOutput.Retry -> baseRetryMs = out.retryMs.coerceIn(500L, 10_000L)
@@ -240,34 +326,54 @@ class HostEventStream(
                 if (activeEventsCall === call) activeEventsCall = null
             }
 
-            if (!started || !isForeground) continue
+            if (!started || !isForeground) {
+                attempt = 0
+                continue
+            }
+
+            if (streamFailed) {
+                forceGatewayRefresh = true
+                evictConnectionPoolsAsync()
+                runCatching { dev.rokbot.nativeapp.TailcatManager.get().onRequestFailure(context) }
+            }
 
             val healthyDuration = System.currentTimeMillis() - connectedAtMs
-            if (healthyDuration >= 60_000L && !streamFailed) {
+            if (healthyDuration >= 15_000L && !streamFailed) {
                 attempt = 0
             } else {
                 attempt++
             }
 
-            // Exponential backoff with full jitter, capped at 30 s
-            val maxDelay = min(30_000L, baseRetryMs * (1L shl min(attempt - 1, 5)))
-            val jitterDelay = if (maxDelay <= 0L) 1000L else Random.nextLong(maxDelay / 2, maxDelay + 1)
-            _connectionState.value = StreamConnectionState.RECONNECTING
-            delay(jitterDelay)
+            val jitterDelay = computeSseReconnectDelayMs(attempt, baseRetryMs, Random.nextDouble())
+            _connectionState.value = if (shouldEmitReconnectingState(attempt)) {
+                StreamConnectionState.RECONNECTING
+            } else {
+                StreamConnectionState.CONNECTING
+            }
+            val wokenEarly = awaitBackoffOrWake(jitterDelay, _reconnectTrigger)
+            if (wokenEarly && resetAttemptOnWake) {
+                attempt = 0
+                resetAttemptOnWake = false
+                forceGatewayRefresh = true
+            }
         }
     }
 
     private suspend fun runNotificationsLoop() {
         var attempt = 0
+        var notifForceRefresh = false
         while (scope.isActive && started) {
             if (!Storage.isPaired(context)) {
-                delay(2500)
+                awaitBackoffOrWake(2500L, _notifReconnectTrigger)
                 continue
             }
             val token = Storage.getToken(context)
-            val gateway = resolveGatewayUrl()?.trimEnd('/')
+            val shouldForce = notifForceRefresh
+            notifForceRefresh = false
+            val gateway = resolveGatewayUrl(shouldForce)?.trimEnd('/')
             if (token.isNullOrBlank() || gateway.isNullOrBlank()) {
-                delay(3000)
+                notifForceRefresh = true
+                awaitBackoffOrWake(3000L, _notifReconnectTrigger)
                 continue
             }
             val reqBuilder = Request.Builder()
@@ -336,6 +442,7 @@ class HostEventStream(
                     }
                 }
             } catch (_: Throwable) {
+                notifForceRefresh = true
                 // Reconnect with backoff
             } finally {
                 notifWatchdog?.cancel()
@@ -349,7 +456,11 @@ class HostEventStream(
                 attempt++
             }
             val backoff = min(30_000L, 1000L * (1L shl min(attempt, 5)))
-            delay(Random.nextLong(backoff / 2, backoff + 1))
+            val woken = awaitBackoffOrWake(Random.nextLong(backoff / 2, backoff + 1), _notifReconnectTrigger)
+            if (woken) {
+                attempt = 0
+                notifForceRefresh = true
+            }
         }
     }
 

@@ -31,6 +31,10 @@ public final class AppContextHolder {
         void onUpdateStateChanged();
     }
 
+    public interface TransportRecoveryListener {
+        void onTransportChanged(boolean recovered);
+    }
+
     private static volatile Application sApplication;
     private static volatile boolean sInitialized = false;
     private static volatile boolean sAppCreated = false;
@@ -40,6 +44,7 @@ public final class AppContextHolder {
     private static volatile WeakReference<Activity> sCurrentActivity = new WeakReference<>(null);
     private static volatile WeakReference<Activity> sLastMainActivity = new WeakReference<>(null);
     private static volatile Navigator sNavigator = null;
+    private static volatile TransportRecoveryListener sTransportRecoveryListener = null;
 
     private static final Set<Activity> sStartedActivities =
             Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
@@ -48,6 +53,19 @@ public final class AppContextHolder {
 
     public static void setNavigator(Navigator navigator) {
         sNavigator = navigator;
+    }
+
+    public static void setTransportRecoveryListener(TransportRecoveryListener listener) {
+        sTransportRecoveryListener = listener;
+    }
+
+    private static void notifyTransportChanged(boolean recovered) {
+        TransportRecoveryListener l = sTransportRecoveryListener;
+        if (l != null) {
+            try {
+                l.onTransportChanged(recovered);
+            } catch (Throwable ignored) {}
+        }
     }
 
     public static Navigator getNavigator() {
@@ -64,15 +82,20 @@ public final class AppContextHolder {
         Storage.init(app);
         RokBotAvatarManager.preload(app);
         NotificationService.createChannels(app);
-        TailcatManager.get().setResetListener(() -> NotificationService.poke(app));
+        TailcatManager.get().setResetListener(() -> {
+            NotificationService.poke(app);
+            notifyTransportChanged(false);
+        });
         TailcatManager.get().setRecoveryListener(() -> {
             NotificationService.poke(app);
             HostProfile.refresh(app, true);
+            notifyTransportChanged(true);
         });
         TailcatManager.get().registerNetworkMonitor(app, hasInternet -> {
             if (hasInternet && Storage.isPaired(app) && !Storage.isTailcatEnabled(app)) {
                 NotificationService.poke(app);
                 HostProfile.refresh(app, true);
+                notifyTransportChanged(true);
             }
         });
 

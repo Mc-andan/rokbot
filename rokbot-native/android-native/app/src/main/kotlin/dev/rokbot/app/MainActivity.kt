@@ -423,6 +423,7 @@ class MainActivity : ComponentActivity() {
         if (pairedNow != repository.homeState.value.isPaired) {
             repository.onPairingStateChanged()
         } else if (pairedNow) {
+            repository.markForegroundActivityResumed()
             NotificationService.sync(this)
             PushManager.getInstance(this).syncDeviceAsync(true, false)
             resumeRefreshJob?.cancel()

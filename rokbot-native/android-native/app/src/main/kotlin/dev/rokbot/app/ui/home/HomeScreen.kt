@@ -1294,8 +1294,7 @@ fun HomeScreen(
                 ) {
                     HomeOfflineCard(
                         onRetryConnect = {
-                            repository.eventStream.triggerReconnect()
-                            scope.launch { repository.refreshHomeFromHost() }
+                            repository.reconnectNow()
                         },
                         onSwitchAccount = { showAccountSwitcherSheet = true }
                     )

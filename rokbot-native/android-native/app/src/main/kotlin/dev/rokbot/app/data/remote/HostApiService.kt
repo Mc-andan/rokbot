@@ -90,6 +90,22 @@ class HostApiService(
         cachedResolvedAtMs = 0L
     }
 
+    fun onAppForeground() {
+        invalidateGatewayCache()
+        runCatching { okHttpClient.connectionPool.evictAll() }
+    }
+
+    private suspend fun recoverTransportAndRefreshGateway(): String? {
+        invalidateGatewayCache()
+        runCatching { okHttpClient.connectionPool.evictAll() }
+        if (gatewayUrlProvider == null && Storage.isTailcatEnabled(context)) {
+            runCatching {
+                dev.rokbot.nativeapp.TailcatManager.get().probeAndRecover(context, 3500, false)
+            }
+        }
+        return resolveGatewayUrl(forceRefresh = true)?.trimEnd('/')
+    }
+
     fun currentGatewayUrl(): String? =
         gatewayUrlProvider?.invoke()?.trimEnd('/')?.takeIf { it.isNotBlank() }
             ?: cachedResolvedGateway
@@ -98,14 +114,27 @@ class HostApiService(
     // ---- Health & Connection ----
 
     suspend fun getHealthWithRoute(gatewayUrl: String? = null): Pair<HealthResponse, String?> = withContext(Dispatchers.IO) {
-        val base = (gatewayUrl ?: resolveGatewayUrl())?.trimEnd('/') ?: throw HostHttpException(0, "Not paired")
-        val req = Request.Builder().url("$base/health").get().build()
-        okHttpClient.newCall(req).execute().use { resp ->
-            val route = resp.header("X-RokBot-Route")
-            val bodyStr = resp.body?.string().orEmpty()
-            if (!resp.isSuccessful) throw HostHttpException(resp.code, parseErrorMessage(resp.code, bodyStr))
-            json.decodeFromString<HealthResponse>(bodyStr) to route
+        var resolvedBase = (gatewayUrl ?: resolveGatewayUrl())?.trimEnd('/') ?: throw HostHttpException(0, "Not paired")
+        for (attempt in 0..1) {
+            val req = Request.Builder().url("$resolvedBase/health").get().build()
+            try {
+                return@withContext okHttpClient.newCall(req).execute().use { resp ->
+                    val route = resp.header("X-RokBot-Route")
+                    val bodyStr = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful) throw HostHttpException(resp.code, parseErrorMessage(resp.code, bodyStr))
+                    json.decodeFromString<HealthResponse>(bodyStr) to route
+                }
+            } catch (e: IOException) {
+                if (e is HostHttpException || gatewayUrl != null || attempt > 0) {
+                    if (e !is HostHttpException && gatewayUrl == null) {
+                        runCatching { dev.rokbot.nativeapp.TailcatManager.get().onRequestFailure(context) }
+                    }
+                    throw e
+                }
+                resolvedBase = recoverTransportAndRefreshGateway() ?: throw e
+            }
         }
+        throw HostHttpException(0, "Health check failed")
     }
 
     suspend fun getConnectStatus(): ConnectStatusResponse = getJson("/connect/status")
@@ -3192,35 +3221,48 @@ class HostApiService(
 
     private suspend fun requestRaw(method: String, path: String, jsonBody: String?, timeoutSeconds: Long): String =
         withContext(Dispatchers.IO) {
-            val base = resolveGatewayUrl()?.trimEnd('/') ?: throw HostHttpException(0, "Not paired")
             val token = tokenProvider?.invoke() ?: Storage.getToken(context) ?: throw HostHttpException(401, "Missing token")
-            val reqBuilder = Request.Builder()
-                .url("$base$path")
-                .header("Authorization", "Bearer $token")
-                .header("x-sand-slim-avatars", "1")
-                .header("x-rokbot-client", "rokbot-android-native/${BuildConfig.VERSION_NAME}")
-            when (method) {
-                "GET" -> reqBuilder.get()
-                "POST" -> reqBuilder.post((jsonBody ?: "{}").toRequestBody(jsonMediaType))
-                "PUT" -> reqBuilder.put((jsonBody ?: "{}").toRequestBody(jsonMediaType))
-                "DELETE" -> reqBuilder.delete(jsonBody?.toRequestBody(jsonMediaType))
-                else -> reqBuilder.method(method, jsonBody?.toRequestBody(jsonMediaType))
-            }
             val client = if (timeoutSeconds == 30L) {
                 okHttpClient
             } else {
                 okHttpClient.newBuilder().readTimeout(timeoutSeconds, TimeUnit.SECONDS).build()
             }
-            client.newCall(reqBuilder.build()).execute().use { resp ->
-                val bodyStr = resp.body?.string().orEmpty()
-                if (!resp.isSuccessful) {
-                    if (resp.code == 401) {
-                        invalidateGatewayCache()
-                    }
-                    throw HostHttpException(resp.code, parseErrorMessage(resp.code, bodyStr))
+            var base = resolveGatewayUrl(forceRefresh = false)?.trimEnd('/') ?: throw HostHttpException(0, "Not paired")
+            for (attempt in 0..1) {
+                val reqBuilder = Request.Builder()
+                    .url("$base$path")
+                    .header("Authorization", "Bearer $token")
+                    .header("x-sand-slim-avatars", "1")
+                    .header("x-rokbot-client", "rokbot-android-native/${BuildConfig.VERSION_NAME}")
+                when (method) {
+                    "GET" -> reqBuilder.get()
+                    "POST" -> reqBuilder.post((jsonBody ?: "{}").toRequestBody(jsonMediaType))
+                    "PUT" -> reqBuilder.put((jsonBody ?: "{}").toRequestBody(jsonMediaType))
+                    "DELETE" -> reqBuilder.delete(jsonBody?.toRequestBody(jsonMediaType))
+                    else -> reqBuilder.method(method, jsonBody?.toRequestBody(jsonMediaType))
                 }
-                bodyStr
+                try {
+                    return@withContext client.newCall(reqBuilder.build()).execute().use { resp ->
+                        val bodyStr = resp.body?.string().orEmpty()
+                        if (!resp.isSuccessful) {
+                            if (resp.code == 401) {
+                                invalidateGatewayCache()
+                            }
+                            throw HostHttpException(resp.code, parseErrorMessage(resp.code, bodyStr))
+                        }
+                        bodyStr
+                    }
+                } catch (e: IOException) {
+                    if (e is HostHttpException) throw e
+                    if (attempt == 0 && isSafeToRetryOnTransportFailure(method, path, e)) {
+                        base = recoverTransportAndRefreshGateway() ?: throw e
+                        continue
+                    }
+                    runCatching { dev.rokbot.nativeapp.TailcatManager.get().onRequestFailure(context) }
+                    throw e
+                }
             }
+            throw HostHttpException(0, "Request failed")
         }
 
     fun parseErrorMessage(code: Int, rawBody: String): String {
@@ -3256,6 +3298,18 @@ class HostApiService(
         URLEncoder.encode(value, StandardCharsets.UTF_8.name()).replace("+", "%20")
 
     companion object {
+        internal fun isSafeToRetryOnTransportFailure(method: String, path: String, err: Throwable): Boolean {
+            if (err is HostHttpException) return false
+            if (err !is IOException) return false
+            if (method.equals("GET", ignoreCase = true) || method.equals("HEAD", ignoreCase = true)) return true
+            if (err is java.net.ConnectException) return true
+            val normalizedPath = path.substringBefore('?')
+            return normalizedPath.startsWith("/api/list") ||
+                normalizedPath.startsWith("/api/get") ||
+                normalizedPath == "/api/openAgentWindowed" ||
+                normalizedPath.startsWith("/api/search")
+        }
+
         fun buildRefreshModelOAuthPayload(
             profileId: String? = null,
             providerId: String? = null

@@ -34,6 +34,26 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.min
 
+internal const val FOREGROUND_OFFLINE_GRACE_MS = 4_000L
+
+internal fun computeEffectiveOfflineState(
+    streamState: StreamConnectionState,
+    nowMs: Long,
+    lastForegroundResumeAtMs: Long,
+    graceMs: Long = FOREGROUND_OFFLINE_GRACE_MS
+): Boolean {
+    return when (streamState) {
+        StreamConnectionState.CONNECTED,
+        StreamConnectionState.CONNECTING,
+        StreamConnectionState.PAUSED_BACKGROUND -> false
+        StreamConnectionState.RECONNECTING,
+        StreamConnectionState.DISCONNECTED -> {
+            val elapsedSinceResume = nowMs - lastForegroundResumeAtMs
+            !(lastForegroundResumeAtMs > 0L && elapsedSinceResume in 0L until graceMs)
+        }
+    }
+}
+
 internal fun classifyOutboxItemLane(item: OutboxItemEntity): OutboxLane {
     val pending = runCatching {
         HostEventDecoder.json.decodeFromString<List<PendingUploadItem>>(item.pendingUploadsJson)
@@ -205,6 +225,10 @@ class ChatRepository(
     private var lastActiveChatRefreshAtMs: Long = 0L
     @Volatile
     private var lastActiveChatRefreshAgentId: String? = null
+    @Volatile
+    private var lastForegroundResumeAtMs: Long = 0L
+    private var offlineGraceCheckJob: Job? = null
+    private var foregroundRetryRefreshJob: Job? = null
 
     @Volatile
     private var activeAgentId: String? = null
@@ -953,13 +977,87 @@ class ChatRepository(
                     }
                 }
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: HostHttpException) {
             if (e.isUnauthorized) {
                 _authExpiredEvents.tryEmit(Unit)
+                _homeState.update { it.copy(isLoading = false, isOffline = true) }
+            } else {
+                val inResumeGrace = (System.currentTimeMillis() - lastForegroundResumeAtMs) in 0L until FOREGROUND_OFFLINE_GRACE_MS
+                if (inResumeGrace && AppContextHolder.isForeground()) {
+                    _homeState.update { it.copy(isLoading = false) }
+                    scheduleForegroundRetryRefresh()
+                } else {
+                    _homeState.update { it.copy(isLoading = false, isOffline = true) }
+                }
             }
-            _homeState.update { it.copy(isLoading = false, isOffline = true) }
         } catch (_: Throwable) {
-            _homeState.update { it.copy(isLoading = false, isOffline = true) }
+            val inResumeGrace = (System.currentTimeMillis() - lastForegroundResumeAtMs) in 0L until FOREGROUND_OFFLINE_GRACE_MS
+            if (inResumeGrace && AppContextHolder.isForeground()) {
+                _homeState.update { it.copy(isLoading = false) }
+                scheduleForegroundRetryRefresh()
+            } else {
+                _homeState.update { it.copy(isLoading = false, isOffline = true) }
+            }
+        }
+    }
+
+    private fun scheduleForegroundRetryRefresh() {
+        if (foregroundRetryRefreshJob?.isActive == true) return
+        foregroundRetryRefreshJob = scope.launch(Dispatchers.IO) {
+            delay(1200L)
+            if (AppContextHolder.isForeground() && Storage.isPaired(context)) {
+                runCatching { refreshHomeFromHost() }
+            }
+        }
+    }
+
+    fun onAppForeground() {
+        lastForegroundResumeAtMs = System.currentTimeMillis()
+        offlineGraceCheckJob?.cancel()
+        foregroundRetryRefreshJob?.cancel()
+        scope.launch(Dispatchers.IO) { api.onAppForeground() }
+        eventStream.setForeground(true)
+    }
+
+    fun onAppBackground() {
+        offlineGraceCheckJob?.cancel()
+        foregroundRetryRefreshJob?.cancel()
+        eventStream.setForeground(false)
+    }
+
+    fun markForegroundActivityResumed() {
+        val now = System.currentTimeMillis()
+        val shouldRefreshGrace = lastForegroundResumeAtMs == 0L ||
+            (now - lastForegroundResumeAtMs) > 1500L ||
+            _homeState.value.isOffline
+        if (shouldRefreshGrace) {
+            lastForegroundResumeAtMs = now
+            offlineGraceCheckJob?.cancel()
+            scope.launch(Dispatchers.IO) { api.onAppForeground() }
+        }
+        val st = eventStream.connectionState.value
+        if (st != StreamConnectionState.CONNECTED) {
+            eventStream.setForeground(true)
+            eventStream.triggerReconnect(forceRefresh = true)
+        }
+    }
+
+    fun onTransportChanged(recovered: Boolean) {
+        api.invalidateGatewayCache()
+        scope.launch(Dispatchers.IO) {
+            runCatching { api.okHttpClient.connectionPool.evictAll() }
+        }
+        eventStream.triggerReconnect(forceRefresh = true)
+        if (recovered && AppContextHolder.isForeground() && Storage.isPaired(context)) {
+            if (_homeState.value.isOffline || eventStream.connectionState.value != StreamConnectionState.CONNECTED) {
+                lastForegroundResumeAtMs = System.currentTimeMillis()
+                scope.launch(Dispatchers.IO) {
+                    launch { runCatching { refreshHomeFromHost() } }
+                    launch { runCatching { refreshActiveChat() } }
+                }
+            }
         }
     }
 
@@ -3055,10 +3153,19 @@ class ChatRepository(
     }
 
     fun reconnectNow() {
-        eventStream.triggerReconnect()
-        scope.launch {
-            runCatching { refreshHomeFromHost() }
-            runCatching { refreshActiveChat(force = true) }
+        offlineGraceCheckJob?.cancel()
+        foregroundRetryRefreshJob?.cancel()
+        lastForegroundResumeAtMs = System.currentTimeMillis()
+        _homeState.update { it.copy(isLoading = true, isOffline = false) }
+        scope.launch(Dispatchers.IO) {
+            api.invalidateGatewayCache()
+            runCatching { api.okHttpClient.connectionPool.evictAll() }
+            if (Storage.isTailcatEnabled(context)) {
+                runCatching { TailcatManager.get().probeAndRecover(context, 4000, false) }
+            }
+            eventStream.triggerReconnect(forceRefresh = true)
+            launch { runCatching { refreshHomeFromHost() } }
+            launch { runCatching { refreshActiveChat(force = true) } }
             scheduleOutboxRetrySweep(100L)
         }
     }
@@ -3292,13 +3399,21 @@ class ChatRepository(
             var previousState = eventStream.connectionState.value
             eventStream.connectionState.collect { st ->
                 val wasOffline = _homeState.value.isOffline
+                val now = System.currentTimeMillis()
+                val offlineNow = computeEffectiveOfflineState(
+                    streamState = st,
+                    nowMs = now,
+                    lastForegroundResumeAtMs = lastForegroundResumeAtMs
+                )
                 _homeState.update {
                     it.copy(
                         connectionState = st,
-                        isOffline = st == StreamConnectionState.RECONNECTING || st == StreamConnectionState.DISCONNECTED
+                        isOffline = offlineNow
                     )
                 }
                 if (st == StreamConnectionState.CONNECTED) {
+                    offlineGraceCheckJob?.cancel()
+                    foregroundRetryRefreshJob?.cancel()
                     if (hadConnectedOnce && previousState != StreamConnectionState.CONNECTED) {
                         scope.launch {
                             launch { runCatching { refreshHomeFromHost() } }
@@ -3309,6 +3424,20 @@ class ChatRepository(
                         scheduleOutboxRetrySweep(100L)
                     }
                     hadConnectedOnce = true
+                } else if ((st == StreamConnectionState.RECONNECTING || st == StreamConnectionState.DISCONNECTED) && !offlineNow) {
+                    offlineGraceCheckJob?.cancel()
+                    val remaining = (FOREGROUND_OFFLINE_GRACE_MS - (now - lastForegroundResumeAtMs)).coerceAtLeast(150L)
+                    offlineGraceCheckJob = scope.launch {
+                        delay(remaining)
+                        val curState = eventStream.connectionState.value
+                        if ((curState == StreamConnectionState.RECONNECTING || curState == StreamConnectionState.DISCONNECTED) &&
+                            AppContextHolder.isForeground()
+                        ) {
+                            _homeState.update { it.copy(isOffline = true) }
+                        }
+                    }
+                } else if (st == StreamConnectionState.PAUSED_BACKGROUND) {
+                    offlineGraceCheckJob?.cancel()
                 }
                 previousState = st
             }

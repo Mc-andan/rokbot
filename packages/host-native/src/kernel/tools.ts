@@ -1,0 +1,2580 @@
+import { randomBytes } from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import type { BoxdClient, BoxManager } from '../box/client.js';
+import { CUA_DRIVER_TOOLS } from '../connectors/catalog.js';
+import type { ConnectorsManager } from '../connectors/manager.js';
+import { getPluginEngine } from '../plugins/engine.js';
+import { generateMediaImage, runWebFetch, runWebSearch } from '../server/external-services.js';
+import type { HostDatabase } from '../storage/db.js';
+import { getDecryptedEnvForAgent } from '../server/r24-routes.js';
+import { mimeForFilename, readImageDimensions } from '../server/attachments.js';
+import { compileCanvasTsx } from '../server/canvas-compiler.js';
+import { extractDocumentText } from '../util/doc-extract.js';
+import { sha256Hex, uuid } from '../util/ids.js';
+import { scrubSecrets } from '../util/vault-crypto.js';
+import { generateArtisticAvatarPng, makeDemoPng } from '../util/png.js';
+import type { CuaRelay } from './cua-relay.js';
+import type { PromptRole } from './prompt-assembler.js';
+import type { FetchLike, ToolSpec } from './providers/types.js';
+import { isValidCron, type AutomationScheduler } from './scheduler.js';
+
+export const ALWAYS_ALLOW_TTL_MS = 24 * 60 * 60 * 1000;
+export const APPROVAL_CARD_TTL_MS = 30 * 60 * 1000;
+
+const BOX_UNCONFIGURED_MSG = 'Cloud computer (boxd) is not configured — set ROKBOT_BOX_EXEC_URL';
+const BOX_MUTATING_TOOLS = new Set(['box_exec', 'box_write_file', 'box_mkdir']);
+const BOX_READ_ONLY_TOOLS = new Set(['box_list_files', 'box_read_file', 'box_screenshot', 'send_file', 'box_send_file']);
+
+export const KERNEL_TOOL_SPECS: ToolSpec[] = [
+  {
+    name: 'demo_calculator',
+    description: 'Safely evaluate a basic arithmetic expression (+, -, *, /, parentheses).',
+    parameters: {
+      type: 'object',
+      properties: {
+        expression: { type: 'string' },
+        label: { type: 'string' },
+      },
+      required: ['expression'],
+    },
+  },
+  {
+    name: 'box_exec',
+    description: 'Execute a shell command inside the agent cloud computer (boxd).',
+    parameters: {
+      type: 'object',
+      properties: {
+        command: { type: 'string' },
+        cwd: { type: 'string' },
+        timeoutMs: { type: 'number' },
+      },
+      required: ['command'],
+    },
+  },
+  {
+    name: 'box_read_file',
+    description: 'Read UTF-8 text content from a file inside the agent cloud computer.',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string' },
+        offset: { type: 'number' },
+        length: { type: 'number' },
+      },
+      required: ['path'],
+    },
+  },
+  {
+    name: 'box_write_file',
+    description: 'Write UTF-8 text content to a file inside the agent cloud computer.',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string' },
+        content: { type: 'string' },
+        mkdirs: { type: 'boolean' },
+      },
+      required: ['path', 'content'],
+    },
+  },
+  {
+    name: 'box_list_files',
+    description: 'List files and directories inside the agent cloud computer.',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string' },
+        hidden: { type: 'boolean' },
+      },
+      required: ['path'],
+    },
+  },
+  {
+    name: 'box_mkdir',
+    description: 'Create a directory inside the agent cloud computer.',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string' },
+      },
+      required: ['path'],
+    },
+  },
+  {
+    name: 'box_screenshot',
+    description:
+      'Capture a screenshot from the cloud computer display for internal inspection. Set shareToChat=true ONLY if the user explicitly asked to see the desktop screenshot.',
+    parameters: {
+      type: 'object',
+      properties: {
+        format: { type: 'string', enum: ['png', 'jpeg'] },
+        scale: { type: 'number' },
+        shareToChat: { type: 'boolean' },
+      },
+    },
+  },
+  {
+    name: 'send_file',
+    description:
+      'Deliver an image, chart, PDF, document, or file from the cloud computer (/workspace or /home/box) directly into the user chat.',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: 'Absolute file path inside cloud computer, e.g. /workspace/weather.png' },
+        caption: { type: 'string', description: 'Optional short caption shown with the attachment' },
+        fileName: { type: 'string', description: 'Optional override display file name' },
+      },
+      required: ['path'],
+    },
+  },
+  {
+    name: 'box_send_file',
+    description:
+      'Alias of send_file: deliver a generated image or file from the cloud computer directly into the user chat.',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string' },
+        caption: { type: 'string' },
+        fileName: { type: 'string' },
+      },
+      required: ['path'],
+    },
+  },
+  {
+    name: 'box_gui_action',
+    description:
+      'Perform GUI/window/mouse/keyboard/browser actions inside the cloud computer display.',
+    parameters: {
+      type: 'object',
+      properties: {
+        action: {
+          type: 'string',
+          enum: [
+            'screen',
+            'windows',
+            'focus_window',
+            'move',
+            'click',
+            'double_click',
+            'drag',
+            'scroll',
+            'type',
+            'key',
+            'open_url',
+          ],
+        },
+        windowId: { type: 'string' },
+        x: { type: 'number' },
+        y: { type: 'number' },
+        fromX: { type: 'number' },
+        fromY: { type: 'number' },
+        toX: { type: 'number' },
+        toY: { type: 'number' },
+        button: { type: 'string', enum: ['left', 'right', 'middle'] },
+        count: { type: 'number' },
+        dx: { type: 'number' },
+        dy: { type: 'number' },
+        durationMs: { type: 'number' },
+        text: { type: 'string' },
+        delayMs: { type: 'number' },
+        keys: { type: 'array', items: { type: 'string' } },
+        url: { type: 'string' },
+      },
+      required: ['action'],
+    },
+  },
+  {
+    name: 'box_request_takeover',
+    description:
+      'Request the user to take over the cloud computer desktop via live noVNC (e.g. for login, 2FA, or CAPTCHA).',
+    parameters: {
+      type: 'object',
+      properties: {
+        reason: { type: 'string' },
+      },
+      required: ['reason'],
+    },
+  },
+  {
+    name: 'library_list',
+    description: 'List files stored in the agent library.',
+    parameters: { type: 'object', properties: {} },
+  },
+  {
+    name: 'generate_demo_image',
+    description: 'Generate a PNG preview image attachment in the agent workspace.',
+    parameters: {
+      type: 'object',
+      properties: {
+        fileName: { type: 'string' },
+        caption: { type: 'string' },
+      },
+    },
+  },
+  {
+    name: 'emit_widget',
+    description:
+      'Present an interactive choice card (single/multi-select, optional custom input, or multi-step choices) and pause for the user to respond.',
+    parameters: {
+      type: 'object',
+      properties: {
+        prompt: { type: 'string' },
+        helpText: { type: 'string' },
+        description: { type: 'string' },
+        multiSelect: { type: 'boolean' },
+        allowCustom: { type: 'boolean' },
+        options: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              id: { type: 'string' },
+              label: { type: 'string' },
+              value: {},
+              description: { type: 'string' },
+            },
+            required: ['label'],
+          },
+        },
+        steps: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              id: { type: 'string' },
+              prompt: { type: 'string' },
+              helpText: { type: 'string' },
+              multiSelect: { type: 'boolean' },
+              allowCustom: { type: 'boolean' },
+              options: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  properties: {
+                    id: { type: 'string' },
+                    label: { type: 'string' },
+                    value: {},
+                    description: { type: 'string' },
+                  },
+                  required: ['label'],
+                },
+              },
+            },
+            required: ['prompt', 'options'],
+          },
+        },
+      },
+      required: ['prompt'],
+    },
+  },
+  {
+    name: 'emit_user_form',
+    description:
+      'Present a structured user form or choice card and pause until the user submits or dismisses it.',
+    parameters: {
+      type: 'object',
+      properties: {
+        title: { type: 'string' },
+        description: { type: 'string' },
+        prompt: { type: 'string' },
+        helpText: { type: 'string' },
+        multiSelect: { type: 'boolean' },
+        allowCustom: { type: 'boolean' },
+        fields: {
+          type: 'array',
+          items: { type: 'object' },
+        },
+        options: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              id: { type: 'string' },
+              label: { type: 'string' },
+              value: {},
+              description: { type: 'string' },
+            },
+            required: ['label'],
+          },
+        },
+        steps: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              id: { type: 'string' },
+              prompt: { type: 'string' },
+              helpText: { type: 'string' },
+              multiSelect: { type: 'boolean' },
+              allowCustom: { type: 'boolean' },
+              options: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  properties: {
+                    id: { type: 'string' },
+                    label: { type: 'string' },
+                    value: {},
+                    description: { type: 'string' },
+                  },
+                  required: ['label'],
+                },
+              },
+            },
+            required: ['prompt', 'options'],
+          },
+        },
+      },
+    },
+  },
+  {
+    name: 'message_agent',
+    description:
+      'Send a message to another Bot/agent (recording toAgent on sender and fromAgent on recipient) and optionally trigger a turn on the recipient.',
+    parameters: {
+      type: 'object',
+      properties: {
+        toAgentId: { type: 'string', description: 'Target agent ID.' },
+        targetAgentId: { type: 'string', description: 'Alias for toAgentId.' },
+        toAgentName: { type: 'string', description: 'Target agent name if ID is unknown.' },
+        message: { type: 'string', description: 'Message content to deliver to the target agent.' },
+        content: { type: 'string', description: 'Alias for message.' },
+        dispatchTurn: { type: 'boolean', description: 'Whether to run a response turn on the recipient agent (default true).' },
+      },
+      required: ['message'],
+    },
+  },
+  {
+    name: 'RecallMemory',
+    description: 'Read persistent agent memory and shared user memory profiles.',
+    parameters: {
+      type: 'object',
+      properties: {
+        scope: { type: 'string', enum: ['agent', 'user', 'all'] },
+        query: { type: 'string' },
+      },
+    },
+  },
+  {
+    name: 'UpdateMemory',
+    description: 'Persist durable facts to agent memory or shared user memory.',
+    parameters: {
+      type: 'object',
+      properties: {
+        scope: { type: 'string', enum: ['agent', 'user'] },
+        mode: { type: 'string', enum: ['replace', 'append'] },
+        content: { type: 'string' },
+      },
+      required: ['content'],
+    },
+  },
+  {
+    name: 'ListTrackedTasks',
+    description: 'List tracked tasks on this agent checklist.',
+    parameters: {
+      type: 'object',
+      properties: {
+        includeCompleted: { type: 'boolean' },
+      },
+    },
+  },
+  {
+    name: 'CreateTrackedTasks',
+    description: 'Create one or more tracked tasks for multi-step work.',
+    parameters: {
+      type: 'object',
+      properties: {
+        tasks: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              key: { type: 'string' },
+              title: { type: 'string' },
+              status: { type: 'string', enum: ['queued', 'in_progress', 'for_review', 'done', 'canceled'] },
+              notes: { type: 'string' },
+              pinned: { type: 'boolean' },
+            },
+            required: ['title'],
+          },
+        },
+        title: { type: 'string' },
+        key: { type: 'string' },
+        status: { type: 'string' },
+        notes: { type: 'string' },
+      },
+    },
+  },
+  {
+    name: 'UpdateTrackedTasks',
+    description: 'Update status, notes, or completion of tracked tasks.',
+    parameters: {
+      type: 'object',
+      properties: {
+        updates: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              id: { type: 'string' },
+              key: { type: 'string' },
+              title: { type: 'string' },
+              status: { type: 'string', enum: ['queued', 'in_progress', 'for_review', 'done', 'canceled'] },
+              notes: { type: 'string' },
+              done: { type: 'boolean' },
+              pinned: { type: 'boolean' },
+            },
+          },
+        },
+        id: { type: 'string' },
+        key: { type: 'string' },
+        status: { type: 'string' },
+        notes: { type: 'string' },
+        done: { type: 'boolean' },
+      },
+    },
+  },
+  {
+    name: 'ListRoutines',
+    description: 'List scheduled cron and webhook routines for this agent.',
+    parameters: { type: 'object', properties: {} },
+  },
+  {
+    name: 'CreateRoutine',
+    description: 'Create a scheduled cron or webhook routine for this agent.',
+    parameters: {
+      type: 'object',
+      properties: {
+        name: { type: 'string' },
+        triggerType: { type: 'string', enum: ['cron', 'webhook'] },
+        cron: { type: 'string' },
+        prompt: { type: 'string' },
+        enabled: { type: 'boolean' },
+      },
+      required: ['name', 'prompt'],
+    },
+  },
+  {
+    name: 'UpdateRoutine',
+    description: 'Update an existing scheduled routine.',
+    parameters: {
+      type: 'object',
+      properties: {
+        id: { type: 'string' },
+        name: { type: 'string' },
+        triggerType: { type: 'string', enum: ['cron', 'webhook'] },
+        cron: { type: 'string' },
+        prompt: { type: 'string' },
+        enabled: { type: 'boolean' },
+      },
+      required: ['id'],
+    },
+  },
+  {
+    name: 'WebSearch',
+    description: 'Search the web using configured search services and return grounded citations.',
+    parameters: {
+      type: 'object',
+      properties: {
+        query: { type: 'string' },
+        maxResults: { type: 'number' },
+      },
+      required: ['query'],
+    },
+  },
+  {
+    name: 'WebFetch',
+    description: 'Fetch a public http/https webpage and extract clean readable text.',
+    parameters: {
+      type: 'object',
+      properties: {
+        url: { type: 'string' },
+        maxChars: { type: 'number' },
+      },
+      required: ['url'],
+    },
+  },
+  {
+    name: 'GenerateImage',
+    description: 'Generate an image from a text prompt and attach it in chat.',
+    parameters: {
+      type: 'object',
+      properties: {
+        prompt: { type: 'string' },
+        size: { type: 'string' },
+        fileName: { type: 'string' },
+        caption: { type: 'string' },
+      },
+      required: ['prompt'],
+    },
+  },
+  {
+    name: 'SendToUser',
+    description: 'Send a formatted message or visual card directly to the user in the current conversation.',
+    parameters: {
+      type: 'object',
+      properties: {
+        content: { type: 'string' },
+        message: { type: 'string' },
+      },
+      required: ['content'],
+    },
+  },
+  {
+    name: 'CopyToBox',
+    description: 'Copy an agent attachment or memory file from Host storage into the cloud computer /workspace.',
+    parameters: {
+      type: 'object',
+      properties: {
+        hostPath: { type: 'string' },
+        boxPath: { type: 'string' },
+      },
+      required: ['hostPath'],
+    },
+  },
+  {
+    name: 'CopyFromBox',
+    description: 'Copy a file from the cloud computer into the agent Host attachments.',
+    parameters: {
+      type: 'object',
+      properties: {
+        boxPath: { type: 'string' },
+        fileName: { type: 'string' },
+      },
+      required: ['boxPath'],
+    },
+  },
+  {
+    name: 'Task',
+    description:
+      'Delegate a focused subtask to a nested subagent (generalPurpose, computerUse, browserUse, or automation) and return its concise final report.',
+    parameters: {
+      type: 'object',
+      properties: {
+        prompt: { type: 'string' },
+        description: { type: 'string' },
+        subagentType: { type: 'string', enum: ['generalPurpose', 'computerUse', 'browserUse', 'automation'] },
+        maxSteps: { type: 'number' },
+      },
+      required: ['prompt'],
+    },
+  },
+  {
+    name: 'render_card',
+    description:
+      'Render a structured interactive domain card (weather, calendar-event, finance-quote, finance-holdings, x-post, order-receipt, shipment, event-ticket, reservation, places, flights, hotels, draft-message, mcp-app) without pasting raw JSON in chat.',
+    parameters: {
+      type: 'object',
+      properties: {
+        cardType: { type: 'string' },
+        title: { type: 'string' },
+        subtitle: { type: 'string' },
+        summary: { type: 'string' },
+        data: { type: 'object' },
+      },
+      required: ['cardType', 'data'],
+    },
+  },
+  {
+    name: 'ProposeSkillUpdate',
+    description:
+      'Propose a skill creation or edit into the user review queue so the user can inspect the diff and approve before applying.',
+    parameters: {
+      type: 'object',
+      properties: {
+        skillName: { type: 'string' },
+        skillId: { type: 'string' },
+        description: { type: 'string' },
+        content: { type: 'string' },
+        reason: { type: 'string' },
+      },
+      required: ['skillName', 'content'],
+    },
+  },
+  {
+    name: 'load_skill',
+    description: 'Load full Markdown instructions for a cataloged skill on demand by skillId or name.',
+    parameters: {
+      type: 'object',
+      properties: {
+        skillId: { type: 'string' },
+        name: { type: 'string' },
+      },
+    },
+  },
+  {
+    name: 'vault_list_secrets',
+    description: 'List metadata (names, scopes, envVarName) for secrets stored in Vault without revealing secret plaintext.',
+    parameters: { type: 'object', properties: {} },
+  },
+  {
+    name: 'vault_get_secret_meta',
+    description: 'Inspect metadata for a named Vault secret without returning its plaintext value.',
+    parameters: {
+      type: 'object',
+      properties: { name: { type: 'string' } },
+      required: ['name'],
+    },
+  },
+  {
+    name: 'canvas_create',
+    description: 'Create an interactive HTML or React TSX Canvas artifact and return its appUrl and canvasUrl.',
+    parameters: {
+      type: 'object',
+      properties: {
+        title: { type: 'string' },
+        html: { type: 'string' },
+        sourceTsx: { type: 'string' },
+        visibility: { type: 'string', enum: ['private', 'public'] },
+      },
+      required: ['title'],
+    },
+  },
+  {
+    name: 'canvas_update',
+    description: 'Update an existing Canvas artifact title, HTML, TSX source, or visibility.',
+    parameters: {
+      type: 'object',
+      properties: {
+        canvasId: { type: 'string' },
+        title: { type: 'string' },
+        html: { type: 'string' },
+        sourceTsx: { type: 'string' },
+        visibility: { type: 'string', enum: ['private', 'public'] },
+      },
+      required: ['canvasId'],
+    },
+  },
+  {
+    name: 'canvas_read',
+    description: 'Read an existing Canvas artifact (title, html, sourceTsx, version, visibility) for the current bot.',
+    parameters: {
+      type: 'object',
+      properties: {
+        canvasId: { type: 'string' },
+      },
+      required: ['canvasId'],
+    },
+  },
+  {
+    name: 'canvas_list',
+    description: 'List Canvas artifacts created by the current bot.',
+    parameters: { type: 'object', properties: {} },
+  },
+  {
+    name: 'notes_list',
+    description: 'List saved Library documents/notes for the current bot.',
+    parameters: { type: 'object', properties: {} },
+  },
+  {
+    name: 'notes_save',
+    description: 'Create or update a persistent Library document/note for the current bot.',
+    parameters: {
+      type: 'object',
+      properties: {
+        docId: { type: 'string' },
+        title: { type: 'string' },
+        content: { type: 'string' },
+        format: { type: 'string' },
+      },
+      required: ['title', 'content'],
+    },
+  },
+  {
+    name: 'doc_extract_text',
+    description: 'Extract readable UTF-8 text from .docx, .xlsx, .pptx, .pdf, or text attachments in agent storage.',
+    parameters: {
+      type: 'object',
+      properties: { path: { type: 'string' }, maxChars: { type: 'number' } },
+      required: ['path'],
+    },
+  },
+  {
+    name: 'search_transcripts',
+    description: 'Full-text FTS5 search over accessible bot conversation transcripts.',
+    parameters: {
+      type: 'object',
+      properties: {
+        query: { type: 'string' },
+        agentId: { type: 'string' },
+        limit: { type: 'number' },
+      },
+      required: ['query'],
+    },
+  },
+  {
+    name: 'spawn_subagent',
+    description: 'Launch an asynchronous subagent background task and track its taskId.',
+    parameters: {
+      type: 'object',
+      properties: {
+        prompt: { type: 'string' },
+        description: { type: 'string' },
+        subagentType: { type: 'string', enum: ['generalPurpose', 'computerUse', 'browserUse', 'automation'] },
+      },
+      required: ['prompt'],
+    },
+  },
+  {
+    name: 'wake_parent',
+    description: 'Deliver a completion summary or blocker update back to a parent conversation.',
+    parameters: {
+      type: 'object',
+      properties: {
+        parentAgentId: { type: 'string' },
+        summary: { type: 'string' },
+      },
+      required: ['parentAgentId', 'summary'],
+    },
+  },
+  {
+    name: 'group_broadcast_note',
+    description: 'Append a coordination note to group workspace memory or trigger follow-up group context.',
+    parameters: {
+      type: 'object',
+      properties: { note: { type: 'string' } },
+      required: ['note'],
+    },
+  },
+  {
+    name: 'proactive_schedule_hint',
+    description: 'Update proactive outreach promptHint or schedule note for this bot.',
+    parameters: {
+      type: 'object',
+      properties: {
+        promptHint: { type: 'string' },
+        enabled: { type: 'boolean' },
+      },
+      required: ['promptHint'],
+    },
+  },
+  {
+    name: 'await_shell',
+    description: 'Execute or wait for completion of a shell command with extended polling budget.',
+    parameters: {
+      type: 'object',
+      properties: {
+        command: { type: 'string' },
+        cwd: { type: 'string' },
+        timeoutMs: { type: 'number' },
+      },
+      required: ['command'],
+    },
+  },
+];
+
+export const CUA_TOOL_PREFIX = 'plg_cua_driver_';
+
+export const CUA_KERNEL_TOOL_SPECS: ToolSpec[] = CUA_DRIVER_TOOLS.map((t) => ({
+  name: `${CUA_TOOL_PREFIX}${t.name}`,
+  description: t.description,
+  parameters: t.inputSchema ?? { type: 'object', properties: {} },
+}));
+
+function evalArithmetic(expr: string): number {
+  const cleaned = expr.replace(/\s+/g, '');
+  if (!/^[0-9+\-*/().]+$/.test(cleaned) || cleaned.length > 64) {
+    throw new Error('invalid arithmetic expression');
+  }
+  let pos = 0;
+  function parseExpr(): number {
+    let val = parseTerm();
+    while (pos < cleaned.length && (cleaned[pos] === '+' || cleaned[pos] === '-')) {
+      const op = cleaned[pos++];
+      const rhs = parseTerm();
+      val = op === '+' ? val + rhs : val - rhs;
+    }
+    return val;
+  }
+  function parseTerm(): number {
+    let val = parseFactor();
+    while (pos < cleaned.length && (cleaned[pos] === '*' || cleaned[pos] === '/')) {
+      const op = cleaned[pos++];
+      const rhs = parseFactor();
+      if (op === '/' && rhs === 0) throw new Error('division by zero');
+      val = op === '*' ? val * rhs : val / rhs;
+    }
+    return val;
+  }
+  function parseFactor(): number {
+    if (cleaned[pos] === '(') {
+      pos++;
+      const val = parseExpr();
+      if (cleaned[pos] !== ')') throw new Error('unbalanced parens');
+      pos++;
+      return val;
+    }
+    if (cleaned[pos] === '-') {
+      pos++;
+      return -parseFactor();
+    }
+    const start = pos;
+    while (pos < cleaned.length && /[0-9.]/.test(cleaned[pos]!)) pos++;
+    if (pos === start) throw new Error('unexpected token');
+    const n = Number(cleaned.slice(start, pos));
+    if (!Number.isFinite(n)) throw new Error('invalid number');
+    return n;
+  }
+  const result = parseExpr();
+  if (pos !== cleaned.length) throw new Error('trailing characters');
+  return result;
+}
+
+export interface ApprovalCheck {
+  required: boolean;
+  blocked?: boolean;
+  approvalType: 'auto-review-approval' | 'local-tool-permission' | 'connector-grant';
+  actionSignature: string;
+  reason?: string;
+}
+
+export interface ToolExecutionResult {
+  output: unknown;
+  isError?: boolean;
+  imageAttachment?: {
+    path: string;
+    fileName: string;
+    mimeType: string;
+    width: number;
+    height: number;
+    sizeBytes: number;
+    caption?: string;
+  };
+  fileAttachment?: {
+    path: string;
+    fileName: string;
+    mimeType: string;
+    sizeBytes: number;
+    caption?: string;
+  };
+  handoffCard?: {
+    boxId: string;
+    vncUrl: string;
+    reason: string;
+  };
+  renderedCard?: {
+    cardType: string;
+    title?: string;
+    subtitle?: string;
+    summary?: string;
+    data: Record<string, unknown>;
+  };
+}
+
+export type AgentMessageDispatchFn = (params: {
+  fromAgentId: string;
+  userId: string;
+  toAgentId?: string;
+  toAgentName?: string;
+  message: string;
+  dispatchTurn?: boolean;
+}) => {
+  ok: boolean;
+  error?: string;
+  fromAgentId?: string;
+  toAgentId?: string;
+  senderEntryId?: string;
+  recipientEntryId?: string;
+  dispatched?: boolean;
+};
+
+export type SendToUserFn = (params: {
+  agentId: string;
+  userId: string;
+  content: string;
+  requestId?: string;
+  author?: { id: string; name: string; kind: 'agent' };
+}) => { ok: boolean; entryId?: string };
+
+export type RunSubagentFn = (params: {
+  parentAgentId: string;
+  conversationAgentId: string;
+  userId: string;
+  prompt: string;
+  subagentType: PromptRole;
+  maxSteps?: number;
+}) => Promise<{ ok: boolean; result: string; error?: string }>;
+
+export interface ToolRunnerHooks {
+  scheduler?: AutomationScheduler;
+  sendToUserFn?: SendToUserFn;
+  runSubagentFn?: RunSubagentFn;
+  onTasksChanged?: (agentId: string) => void;
+  onSkillReview?: (agentId: string, reviewId: string) => void;
+  onCanvasUpdated?: (evt: {
+    agentId: string;
+    userId: string;
+    canvasId: string;
+    title: string;
+    version: number;
+    visibility: string;
+    updatedAtMs: number;
+  }) => void;
+  fetchImpl?: FetchLike;
+}
+
+const DEMO_ONLY_TOOL_NAMES = new Set(['demo_calculator', 'generate_demo_image']);
+
+export function extractCommandBinary(command: string): string {
+  const tokens = command.trim().split(/\s+/).filter(Boolean);
+  for (const tok of tokens) {
+    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(tok)) continue;
+    const base = path.posix.basename(tok.replace(/^["']|["']$/g, ''));
+    return base || 'exec';
+  }
+  return 'exec';
+}
+
+export function buildActionSignature(toolName: string, args: Record<string, unknown>): string {
+  if (toolName === 'request_approval') {
+    const innerTool = String(args.toolName ?? 'box_exec');
+    return buildActionSignature(innerTool, {
+      command: args.command,
+      action: args.action,
+      path: args.path,
+    });
+  }
+  if (toolName === 'box_exec') {
+    return `box_exec:${extractCommandBinary(String(args.command ?? ''))}`;
+  }
+  if (toolName === 'box_gui_action') {
+    return `box_gui_action:${String(args.action ?? 'default')}`;
+  }
+  if (
+    toolName === 'box_write_file' ||
+    toolName === 'box_mkdir' ||
+    toolName === 'box_read_file' ||
+    toolName === 'box_list_files'
+  ) {
+    const rawPath = String(args.path ?? '/workspace');
+    const dir = path.posix.dirname(rawPath) || '/';
+    return `${toolName}:${dir}`;
+  }
+  if (toolName.startsWith(CUA_TOOL_PREFIX) || CUA_DRIVER_TOOLS.some((t) => t.name === toolName)) {
+    return toolName;
+  }
+  if (typeof args.action === 'string' && args.action.trim()) {
+    return `${toolName}:${args.action.trim()}`;
+  }
+  return toolName;
+}
+
+export class ToolRunner {
+  private hooks: ToolRunnerHooks = {};
+
+  constructor(
+    private readonly db: HostDatabase,
+    private readonly boxManager: BoxManager,
+    private readonly connectors?: ConnectorsManager,
+    private readonly cuaRelay?: CuaRelay,
+    private readonly agentMessageFn?: AgentMessageDispatchFn,
+    hooks?: ToolRunnerHooks,
+  ) {
+    if (hooks) this.hooks = hooks;
+  }
+
+  setHooks(hooks: ToolRunnerHooks): void {
+    this.hooks = { ...this.hooks, ...hooks };
+  }
+
+  getToolsForAgent(agentId: string): ToolSpec[] {
+    const excludeDemo = process.env.ROKBOT_DEMO_LLM === '0';
+    const botPerms = this.connectors?.getBotToolPermissions(agentId);
+    const specs: ToolSpec[] = (
+      excludeDemo
+        ? KERNEL_TOOL_SPECS.filter((s) => !DEMO_ONLY_TOOL_NAMES.has(s.name))
+        : [...KERNEL_TOOL_SPECS]
+    ).filter((s) => botPerms?.tools[s.name] !== 'deny');
+    const seen = new Set(specs.map((s) => s.name));
+
+    if (!this.cuaRelay || this.cuaRelay.isCuaPluginEnabled()) {
+      for (const spec of CUA_KERNEL_TOOL_SPECS) {
+        if (botPerms?.tools[spec.name] === 'deny') continue;
+        if (!seen.has(spec.name)) {
+          specs.push(spec);
+          seen.add(spec.name);
+        }
+      }
+    }
+
+    if (this.connectors) {
+      for (const { connector, tool, qualifiedName } of this.connectors.listEnabledConnectorTools()) {
+        const explicitToolPerm =
+          botPerms?.tools[qualifiedName] ??
+          botPerms?.tools[`${connector.id}__${tool.name}`] ??
+          botPerms?.tools[`conn_${connector.id}__${tool.name}`] ??
+          botPerms?.tools[tool.name];
+        const effectivePerm = explicitToolPerm ?? botPerms?.connectors[connector.id];
+        if (effectivePerm === 'deny') {
+          continue;
+        }
+        const exposedName = seen.has(tool.name) ? qualifiedName : tool.name;
+        if (!seen.has(exposedName)) {
+          specs.push({
+            name: exposedName,
+            description: `[${connector.name}] ${tool.description}`,
+            parameters: tool.inputSchema ?? { type: 'object', properties: {} },
+          });
+          seen.add(exposedName);
+        }
+      }
+    }
+
+    const pluginEngine = getPluginEngine(this.db);
+    for (const { pluginId, tool } of pluginEngine.listEnabledTools()) {
+      if (botPerms?.tools[tool.name] === 'deny') {
+        continue;
+      }
+      if (!seen.has(tool.name)) {
+        specs.push({
+          name: tool.name,
+          description: `[plugin:${pluginId}] ${tool.description}`,
+          parameters: tool.parameters ?? { type: 'object', properties: {} },
+        });
+        seen.add(tool.name);
+      }
+    }
+
+    return specs;
+  }
+
+  private isCuaToolName(toolName: string): boolean {
+    if (toolName.startsWith(CUA_TOOL_PREFIX)) return true;
+    return CUA_DRIVER_TOOLS.some((t) => t.name === toolName);
+  }
+
+  private normalizeCuaAction(toolName: string): string {
+    return toolName.startsWith(CUA_TOOL_PREFIX) ? toolName.slice(CUA_TOOL_PREFIX.length) : toolName;
+  }
+
+  checkAutoReview(
+    agentId: string,
+    userId: string,
+    toolName: string,
+    args: Record<string, unknown>,
+    requestId?: string,
+  ): ApprovalCheck {
+    const settings = this.db.getHostSettings(userId);
+    const sig = buildActionSignature(toolName, args);
+    const legacySig = `${toolName}:${JSON.stringify(args)}`;
+
+    // Check 24h always-allow grant on this Bot (matches reusable signature or legacy exact signature)
+    const now = Date.now();
+    const grant = this.db.db
+      .prepare(
+        `SELECT id FROM approvals
+         WHERE agent_id = ? AND action_signature IN (?, ?) AND status = 'always-allowed' AND always_allow_until_ms > ?
+         LIMIT 1`,
+      )
+      .get(agentId, sig, legacySig, now);
+    if (grant) {
+      this.connectors?.recordAudit({
+        agentId,
+        requestId,
+        toolName,
+        command: JSON.stringify(args),
+        decision: 'allow',
+        reason: '24h always-allow grant',
+      });
+      return { required: false, approvalType: 'auto-review-approval', actionSignature: sig };
+    }
+
+    if (toolName === 'request_approval') {
+      const approvalType =
+        args.approvalType === 'local-tool-permission' ? 'local-tool-permission' : 'auto-review-approval';
+      return {
+        required: true,
+        approvalType,
+        actionSignature: sig,
+        reason: typeof args.reason === 'string' ? args.reason : undefined,
+      };
+    }
+
+    if (this.isCuaToolName(toolName)) {
+      if (this.connectors) {
+        const res = this.connectors.resolveToolPermission({
+          agentId,
+          userId,
+          toolName,
+          connectorId: 'cua-driver',
+          args,
+          requestId,
+        });
+        if (res.decision === 'deny') {
+          return {
+            required: false,
+            blocked: true,
+            approvalType: 'local-tool-permission',
+            actionSignature: sig,
+            reason: res.reason,
+          };
+        }
+        if (res.decision === 'ask') {
+          return {
+            required: true,
+            approvalType: 'local-tool-permission',
+            actionSignature: sig,
+            reason: res.reason,
+          };
+        }
+        return { required: false, approvalType: 'local-tool-permission', actionSignature: sig };
+      }
+      return { required: true, approvalType: 'local-tool-permission', actionSignature: sig, reason: 'CUA requires approval' };
+    }
+
+    if (this.connectors) {
+      const owner = this.connectors.findToolOwner(toolName);
+      if (owner) {
+        const res = this.connectors.resolveToolPermission({
+          agentId,
+          userId,
+          toolName: owner.tool.name,
+          connectorId: owner.connector.id,
+          args,
+          requestId,
+        });
+        if (res.decision === 'deny') {
+          return {
+            required: false,
+            blocked: true,
+            approvalType: 'connector-grant',
+            actionSignature: sig,
+            reason: res.reason,
+          };
+        }
+        if (res.decision === 'ask') {
+          return {
+            required: true,
+            approvalType: 'connector-grant',
+            actionSignature: sig,
+            reason: res.reason,
+          };
+        }
+        return { required: false, approvalType: 'connector-grant', actionSignature: sig };
+      }
+    }
+
+    const isBoxGui = toolName === 'box_gui_action';
+    const guiAction = isBoxGui ? String(args.action ?? '') : '';
+    const isReadOnlyBoxGui = isBoxGui && (guiAction === 'screen' || guiAction === 'windows');
+
+    if (BOX_MUTATING_TOOLS.has(toolName) || BOX_READ_ONLY_TOOLS.has(toolName) || isBoxGui) {
+      const isReadOnly = BOX_READ_ONLY_TOOLS.has(toolName) || isReadOnlyBoxGui;
+      if (this.connectors) {
+        const res = this.connectors.resolveToolPermission({
+          agentId,
+          userId,
+          toolName,
+          connectorId: 'box',
+          args,
+          requestId,
+        });
+        if (res.decision === 'deny') {
+          return {
+            required: false,
+            blocked: true,
+            approvalType: 'local-tool-permission',
+            actionSignature: sig,
+            reason: res.reason,
+          };
+        }
+        if (res.decision === 'allow') {
+          return { required: false, approvalType: 'local-tool-permission', actionSignature: sig };
+        }
+        const botPerms = this.connectors.getBotToolPermissions(agentId);
+        const explicitAsk = botPerms.tools[toolName] === 'ask' || res.ruleId !== null;
+        if (!isReadOnly || explicitAsk) {
+          return {
+            required: true,
+            approvalType: 'local-tool-permission',
+            actionSignature: sig,
+            reason: res.reason || 'Local tool execution requires approval',
+          };
+        }
+        return { required: false, approvalType: 'local-tool-permission', actionSignature: sig };
+      }
+
+      const perm = settings.localToolPermission ?? 'ask';
+      if (perm === 'never') {
+        return {
+          required: false,
+          blocked: true,
+          approvalType: 'local-tool-permission',
+          actionSignature: sig,
+          reason: 'localToolPermission is set to never',
+        };
+      }
+      const auto = settings.autoReviewInstructions;
+      const cmdStr = toolName === 'box_exec' ? String(args.command ?? '') : `${toolName} ${JSON.stringify(args)}`;
+      if (auto?.isEnabled) {
+        const blockList = Array.isArray(auto.blockInstructions) ? auto.blockInstructions : [];
+        const allowList = Array.isArray(auto.allowInstructions) ? auto.allowInstructions : [];
+        if (blockList.some((b) => cmdStr.toLowerCase().includes(b.toLowerCase()))) {
+          return {
+            required: false,
+            blocked: true,
+            approvalType: 'auto-review-approval',
+            actionSignature: sig,
+            reason: 'Blocked by autoReviewInstructions',
+          };
+        }
+        if (allowList.some((a) => cmdStr.toLowerCase().includes(a.toLowerCase()))) {
+          return { required: false, approvalType: 'auto-review-approval', actionSignature: sig };
+        }
+      }
+      if (!isReadOnly && perm === 'ask') {
+        return {
+          required: true,
+          approvalType: 'local-tool-permission',
+          actionSignature: sig,
+          reason: 'Local tool execution requires approval',
+        };
+      }
+      return { required: false, approvalType: 'local-tool-permission', actionSignature: sig };
+    }
+
+    const pluginMatch = getPluginEngine(this.db).findEnabledTool(toolName);
+    if (pluginMatch) {
+      const botPerms = this.connectors?.getBotToolPermissions(agentId);
+      if (botPerms?.tools[toolName] === 'deny') {
+        return {
+          required: false,
+          blocked: true,
+          approvalType: 'auto-review-approval',
+          actionSignature: sig,
+          reason: `Tool "${toolName}" is denied for agent "${agentId}"`,
+        };
+      }
+      const auto = settings.autoReviewInstructions;
+      const cmdStr = `${toolName} ${JSON.stringify(args)}`;
+      const blockList = Array.isArray(auto?.blockInstructions) ? auto.blockInstructions : [];
+      if (auto?.isEnabled && blockList.some((b) => cmdStr.toLowerCase().includes(b.toLowerCase()))) {
+        return {
+          required: false,
+          blocked: true,
+          approvalType: 'auto-review-approval',
+          actionSignature: sig,
+          reason: 'Blocked by autoReviewInstructions',
+        };
+      }
+      return { required: false, approvalType: 'auto-review-approval', actionSignature: sig };
+    }
+
+    const botPerms = this.connectors?.getBotToolPermissions(agentId);
+    if (botPerms?.tools[toolName] === 'deny') {
+      return {
+        required: false,
+        blocked: true,
+        approvalType: 'auto-review-approval',
+        actionSignature: sig,
+        reason: `Tool "${toolName}" is denied for agent "${agentId}"`,
+      };
+    }
+    if (botPerms?.tools[toolName] === 'ask') {
+      return {
+        required: true,
+        approvalType: 'auto-review-approval',
+        actionSignature: sig,
+        reason: `Tool "${toolName}" requires approval for agent "${agentId}"`,
+      };
+    }
+
+    return { required: false, approvalType: 'auto-review-approval', actionSignature: sig };
+  }
+
+  recordAlwaysAllow(agentId: string, entryId: string, approvalType: string, actionSignature: string): void {
+    const now = Date.now();
+    this.db.db
+      .prepare(
+        `UPDATE approvals
+         SET status = 'always-allowed', decision = 'always', resolved_at_ms = ?, always_allow_until_ms = ?
+         WHERE agent_id = ? AND entry_id = ?`,
+      )
+      .run(now, now + ALWAYS_ALLOW_TTL_MS, agentId, entryId);
+    // Also insert a lookup row if none existed
+    const row = this.db.db
+      .prepare('SELECT id FROM approvals WHERE agent_id = ? AND entry_id = ?')
+      .get(agentId, entryId);
+    if (!row) {
+      this.db.db
+        .prepare(
+          `INSERT INTO approvals (id, agent_id, entry_id, approval_type, action_signature, status, decision, resolved_at_ms, always_allow_until_ms, created_at_ms)
+           VALUES (?, ?, ?, ?, ?, 'always-allowed', 'always', ?, ?, ?)`,
+        )
+        .run(uuid(), agentId, entryId, approvalType, actionSignature, now, now + ALWAYS_ALLOW_TTL_MS, now);
+    }
+  }
+
+  private saveImageAttachment(
+    agentId: string,
+    userId: string,
+    fileName: string,
+    buf: Buffer,
+    mimeType = 'image/png',
+    width = 96,
+    height = 96,
+    caption?: string,
+  ): NonNullable<ToolExecutionResult['imageAttachment']> {
+    const attDir = path.join(this.db.agentsDir, agentId, 'attachments');
+    fs.mkdirSync(attDir, { recursive: true });
+    const storedName = `${Date.now()}-${uuid().slice(0, 8)}-${fileName}`;
+    const absPath = path.join(attDir, storedName);
+    fs.writeFileSync(absPath, buf);
+
+    this.db.db
+      .prepare(
+        `INSERT INTO attachments (id, agent_id, user_id, file_name, file_path, mime_type, size_bytes, sha256, created_at_ms)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(uuid(), agentId, userId, fileName, absPath, mimeType, buf.length, sha256Hex(buf), Date.now());
+
+    return {
+      path: absPath,
+      fileName,
+      mimeType,
+      width,
+      height,
+      sizeBytes: buf.length,
+      ...(caption ? { caption } : {}),
+    };
+  }
+
+  private async ensureBoxClient(agentId: string): Promise<BoxdClient | null> {
+    const existingClient = this.boxManager.getClientForAgent(agentId);
+    if (!existingClient) return null;
+    const row = this.db.db.prepare('SELECT state FROM boxes WHERE agent_id = ?').get(agentId) as
+      | { state?: string }
+      | undefined;
+    if (!row || row.state !== 'running') {
+      await this.boxManager.ensureBox(agentId);
+      return this.boxManager.getClientForAgent(agentId);
+    }
+    return existingClient;
+  }
+
+  private async executeBoxGuiAction(client: BoxdClient, args: Record<string, unknown>, convId?: string): Promise<ToolExecutionResult> {
+    if (convId && this.boxManager.getScreenSeat(convId) === 'user') {
+      return {
+        output: {
+          error: 'Screen control is currently held by the user (screenSeat=user). Wait for handBackForeverBox before performing GUI actions.',
+        },
+        isError: true,
+      };
+    }
+    const action = String(args.action ?? '');
+    const hasCoords = args.x !== undefined && args.y !== undefined;
+    const coords = hasCoords ? { x: Number(args.x), y: Number(args.y) } : {};
+
+    switch (action) {
+      case 'screen':
+        return { output: await client.screenInfo() };
+      case 'windows':
+        return { output: await client.listWindows() };
+      case 'focus_window': {
+        const windowId = String(args.windowId ?? '').trim();
+        if (!windowId) return { output: { error: 'windowId is required for focus_window' }, isError: true };
+        return { output: await client.focusWindow(windowId) };
+      }
+      case 'move':
+        return { output: await client.windowAction('/v1/mouse/move', { x: Number(args.x ?? 0), y: Number(args.y ?? 0) }) };
+      case 'click':
+        return {
+          output: await client.windowAction('/v1/mouse/click', {
+            ...coords,
+            button: String(args.button ?? 'left'),
+            ...(typeof args.count === 'number' ? { count: args.count } : {}),
+          }),
+        };
+      case 'double_click':
+        return {
+          output: await client.windowAction('/v1/mouse/double', {
+            ...coords,
+            button: String(args.button ?? 'left'),
+          }),
+        };
+      case 'drag':
+        return {
+          output: await client.windowAction('/v1/mouse/drag', {
+            fromX: Number(args.fromX ?? 0),
+            fromY: Number(args.fromY ?? 0),
+            toX: Number(args.toX ?? 0),
+            toY: Number(args.toY ?? 0),
+            button: String(args.button ?? 'left'),
+            ...(typeof args.durationMs === 'number' ? { durationMs: args.durationMs } : {}),
+          }),
+        };
+      case 'scroll':
+        return {
+          output: await client.windowAction('/v1/mouse/scroll', {
+            ...coords,
+            dx: Number(args.dx ?? 0),
+            dy: Number(args.dy ?? 0),
+          }),
+        };
+      case 'type':
+        return {
+          output: await client.windowAction('/v1/keyboard/type', {
+            text: String(args.text ?? ''),
+            ...(typeof args.delayMs === 'number' ? { delayMs: args.delayMs } : {}),
+          }),
+        };
+      case 'key': {
+        const keys =
+          typeof args.keys === 'string'
+            ? [args.keys]
+            : Array.isArray(args.keys)
+              ? args.keys.map(String)
+              : [];
+        if (keys.length === 0) return { output: { error: 'keys is required for key action' }, isError: true };
+        return { output: await client.windowAction('/v1/keyboard/key', { keys }) };
+      }
+      case 'open_url': {
+        const rawUrl = String(args.url ?? '').trim();
+        let parsed: URL;
+        try {
+          parsed = new URL(rawUrl);
+        } catch {
+          return { output: { error: `Invalid URL: ${rawUrl}` }, isError: true };
+        }
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+          return { output: { error: 'open_url requires an http:// or https:// URL' }, isError: true };
+        }
+        let targetDisplay = ':1';
+        try {
+          const info = await client.screenInfo();
+          if (typeof info?.display === 'string' && info.display.trim()) {
+            targetDisplay = info.display.trim();
+          }
+        } catch {
+          // keep fallback ':1' if screenInfo fails
+        }
+        const res = await client.exec({
+          cmd: [
+            'sh',
+            '-c',
+            'BIN="$(command -v chromium || command -v chromium-browser || echo chromium)"; if command -v setsid >/dev/null 2>&1; then setsid -f "$BIN" --no-sandbox --disable-dev-shm-usage --disable-gpu --no-first-run "$1" >/tmp/chromium.log 2>&1 </dev/null; else nohup "$BIN" --no-sandbox --disable-dev-shm-usage --disable-gpu --no-first-run "$1" >/tmp/chromium.log 2>&1 </dev/null & fi; sleep 0.25',
+            '_',
+            parsed.toString(),
+          ],
+          env: { DISPLAY: targetDisplay },
+        });
+        return { output: { ok: res.exitCode === 0, url: parsed.toString(), exec: res }, isError: res.exitCode !== 0 };
+      }
+      default:
+        return { output: { error: `Unsupported box_gui_action: ${action}` }, isError: true };
+    }
+  }
+
+  async execute(
+    agentId: string,
+    userId: string,
+    toolName: string,
+    args: Record<string, unknown>,
+    opts?: {
+      conversationAgentId?: string;
+      requestId?: string;
+      author?: { id: string; name: string; kind: 'agent' };
+    },
+  ): Promise<ToolExecutionResult> {
+    const convId = opts?.conversationAgentId ?? agentId;
+
+    if (toolName === 'demo_calculator') {
+      const expr = String(args.expression ?? '0');
+      const value = evalArithmetic(expr);
+      return { output: { expression: expr, result: value, label: args.label ?? null } };
+    }
+
+    if (toolName === 'RecallMemory') {
+      const scope = String(args.scope ?? 'all');
+      const query = typeof args.query === 'string' ? args.query.trim().toLowerCase() : '';
+      const filterLines = (txt: string) =>
+        !query
+          ? txt
+          : txt
+              .split('\n')
+              .filter((line) => line.toLowerCase().includes(query))
+              .join('\n');
+      const agentMem = scope === 'user' ? '' : filterLines(this.db.getAgentMemory(agentId).content);
+      const userMem = scope === 'agent' ? '' : filterLines(this.db.getUserMemory(userId).content);
+      return {
+        output: {
+          ...(scope !== 'user' ? { agentMemory: agentMem } : {}),
+          ...(scope !== 'agent' ? { userMemory: userMem } : {}),
+        },
+      };
+    }
+
+    if (toolName === 'UpdateMemory') {
+      const scope = args.scope === 'user' ? 'user' : 'agent';
+      const mode = args.mode === 'append' ? 'append' : 'replace';
+      const incoming = String(args.content ?? '');
+      if (scope === 'user') {
+        const cur = this.db.getUserMemory(userId).content;
+        const next = mode === 'append' && cur.trim() ? `${cur.trimEnd()}\n${incoming}` : incoming;
+        const saved = this.db.setUserMemory(userId, next);
+        return { output: { ok: true, scope: 'user', updatedAtMs: saved.updatedAtMs } };
+      }
+      const cur = this.db.getAgentMemory(agentId).content;
+      const next = mode === 'append' && cur.trim() ? `${cur.trimEnd()}\n${incoming}` : incoming;
+      const saved = this.db.setAgentMemory(agentId, next);
+      return { output: { ok: true, scope: 'agent', updatedAtMs: saved.updatedAtMs } };
+    }
+
+    if (toolName === 'ListTrackedTasks') {
+      const includeCompleted = args.includeCompleted !== false;
+      const all = this.db.listAgentTasks(agentId);
+      const tasks = includeCompleted
+        ? all
+        : all.filter((t) => t.status !== 'done' && t.status !== 'canceled');
+      return { output: { tasks } };
+    }
+
+    if (toolName === 'CreateTrackedTasks') {
+      const rawList = Array.isArray(args.tasks)
+        ? (args.tasks as Array<Record<string, unknown>>)
+        : typeof args.title === 'string'
+          ? [args]
+          : [];
+      if (rawList.length === 0) {
+        return { output: { error: 'tasks array or title is required' }, isError: true };
+      }
+      let snapshot = null;
+      for (const item of rawList) {
+        snapshot = this.db.mutateAgentTask(agentId, {
+          op: 'create',
+          key: typeof item.key === 'string' ? item.key : undefined,
+          title: String(item.title ?? ''),
+          status: typeof item.status === 'string' ? item.status : undefined,
+          notes: typeof item.notes === 'string' ? item.notes : undefined,
+          pinned: Boolean(item.pinned),
+        });
+      }
+      this.hooks.onTasksChanged?.(agentId);
+      return { output: { ok: true, snapshot } };
+    }
+
+    if (toolName === 'UpdateTrackedTasks' || toolName === 'UpdateTrackedTask') {
+      const rawUpdates = Array.isArray(args.updates)
+        ? (args.updates as Array<Record<string, unknown>>)
+        : args.id || args.key
+          ? [args]
+          : [];
+      if (rawUpdates.length === 0) {
+        return { output: { error: 'updates array or id/key is required' }, isError: true };
+      }
+      let snapshot = null;
+      for (const item of rawUpdates) {
+        snapshot = this.db.mutateAgentTask(agentId, {
+          op: 'update',
+          id: typeof item.id === 'string' ? item.id : undefined,
+          key: typeof item.key === 'string' ? item.key : undefined,
+          title: typeof item.title === 'string' ? item.title : undefined,
+          status: typeof item.status === 'string' ? item.status : undefined,
+          notes: typeof item.notes === 'string' ? item.notes : undefined,
+          done: typeof item.done === 'boolean' ? item.done : undefined,
+          pinned: typeof item.pinned === 'boolean' ? item.pinned : undefined,
+        });
+      }
+      this.hooks.onTasksChanged?.(agentId);
+      return { output: { ok: true, snapshot } };
+    }
+
+    if (toolName === 'ListRoutines' || toolName === 'list_routines') {
+      if (this.hooks.scheduler) {
+        return { output: { routines: this.hooks.scheduler.listForAgent(convId) } };
+      }
+      const rows = this.db.db.prepare('SELECT * FROM automations WHERE agent_id = ?').all(convId);
+      return { output: { routines: rows } };
+    }
+
+    if (toolName === 'CreateRoutine') {
+      const name = String(args.name ?? '').trim() || 'Routine';
+      const triggerType = args.triggerType === 'webhook' ? 'webhook' : 'cron';
+      const cron = triggerType === 'webhook' ? '' : String(args.cron ?? '').trim();
+      const prompt = String(args.prompt ?? '').trim();
+      if (triggerType === 'cron' && (!cron || !isValidCron(cron))) {
+        return { output: { error: 'invalid cron expression' }, isError: true };
+      }
+      if (!prompt) {
+        return { output: { error: 'prompt is required' }, isError: true };
+      }
+      if (this.hooks.scheduler) {
+        const created = this.hooks.scheduler.createAutomation(agentId, {
+          name,
+          triggerType,
+          cron,
+          prompt,
+          enabled: args.enabled !== false,
+        });
+        return { output: { ok: true, routine: created } };
+      }
+      return { output: { error: 'Scheduler not configured' }, isError: true };
+    }
+
+    if (toolName === 'UpdateRoutine') {
+      const id = String(args.id ?? '').trim();
+      if (!id) return { output: { error: 'id is required' }, isError: true };
+      if (!this.hooks.scheduler) {
+        return { output: { error: 'Scheduler not configured' }, isError: true };
+      }
+      const triggerType =
+        args.triggerType === 'webhook' || args.triggerType === 'cron' ? args.triggerType : undefined;
+      const cron = typeof args.cron === 'string' ? args.cron : undefined;
+      if (triggerType !== 'webhook' && cron && !isValidCron(cron)) {
+        return { output: { error: 'invalid cron expression' }, isError: true };
+      }
+      const updated = this.hooks.scheduler.updateAutomation(agentId, id, {
+        name: typeof args.name === 'string' ? args.name : undefined,
+        triggerType,
+        cron,
+        prompt: typeof args.prompt === 'string' ? args.prompt : undefined,
+        enabled: typeof args.enabled === 'boolean' ? args.enabled : undefined,
+      });
+      return { output: { ok: true, routine: updated } };
+    }
+
+    if (toolName === 'WebSearch') {
+      const query = String(args.query ?? '').trim();
+      const maxResults = typeof args.maxResults === 'number' ? Math.max(1, Math.min(20, args.maxResults)) : 8;
+      const res = await runWebSearch(this.db.dataDir, query, maxResults, this.hooks.fetchImpl);
+      return { output: res, isError: !res.ok };
+    }
+
+    if (toolName === 'WebFetch') {
+      const rawUrl = String(args.url ?? '').trim();
+      const maxChars = typeof args.maxChars === 'number' ? Math.max(500, Math.min(100_000, args.maxChars)) : 20_000;
+      const res = await runWebFetch(this.db.dataDir, rawUrl, maxChars, this.hooks.fetchImpl);
+      return { output: res, isError: !res.ok };
+    }
+
+    if (toolName === 'GenerateImage') {
+      const prompt = String(args.prompt ?? '').trim();
+      if (!prompt) return { output: { error: 'prompt is required' }, isError: true };
+      const size = typeof args.size === 'string' && args.size.trim() ? args.size.trim() : undefined;
+      const generated = await generateMediaImage(this.db.dataDir, {
+        prompt,
+        size,
+        fetchImpl: this.hooks.fetchImpl,
+      });
+      const buf = generated ? generated.buffer : generateArtisticAvatarPng(prompt, 256);
+      const mimeType = generated ? generated.mimeType : 'image/png';
+      const ext = mimeType === 'image/jpeg' ? 'jpg' : mimeType === 'image/webp' ? 'webp' : 'png';
+      const rawName = String(args.fileName ?? `generated-${Date.now()}.${ext}`).replace(/[^A-Za-z0-9._-]/g, '_');
+      const fileName = rawName.includes('.') ? rawName : `${rawName}.${ext}`;
+      const att = this.saveImageAttachment(
+        convId,
+        userId,
+        fileName,
+        buf,
+        mimeType,
+        generated ? 1024 : 256,
+        generated ? 1024 : 256,
+        typeof args.caption === 'string' ? args.caption : prompt.slice(0, 120),
+      );
+      return {
+        output: {
+          path: att.path,
+          fileName: att.fileName,
+          mimeType,
+          sizeBytes: buf.length,
+          source: generated ? `media:${generated.model}` : 'fallback-procedural',
+        },
+        imageAttachment: att,
+      };
+    }
+
+    if (toolName === 'SendToUser') {
+      const content = String(args.content ?? args.message ?? '').trim();
+      if (!content) return { output: { error: 'content is required' }, isError: true };
+      if (this.hooks.sendToUserFn) {
+        const res = this.hooks.sendToUserFn({
+          agentId: convId,
+          userId,
+          content,
+          requestId: opts?.requestId,
+          author: opts?.author,
+        });
+        return { output: res, isError: !res.ok };
+      }
+      return { output: { ok: true, content } };
+    }
+
+    if (toolName === 'CopyToBox') {
+      const hostPathRaw = String(args.hostPath ?? '').trim();
+      if (!hostPathRaw || hostPathRaw.includes('\0')) {
+        return { output: { error: 'invalid hostPath' }, isError: true };
+      }
+      const normInput = hostPathRaw.replace(/\\/g, '/');
+      if (normInput.split('/').includes('..')) {
+        return { output: { error: 'path traversal forbidden' }, isError: true };
+      }
+      const resolved = path.resolve(hostPathRaw);
+      const agentRoot = path.resolve(this.db.agentsDir, convId);
+      const userMemRoot = path.resolve(this.db.userMemoryDir, userId);
+      const allowedRoots = [
+        fs.existsSync(agentRoot) ? fs.realpathSync(agentRoot) : agentRoot,
+        fs.existsSync(userMemRoot) ? fs.realpathSync(userMemRoot) : userMemRoot,
+        path.resolve(this.db.userMemoryDir),
+      ];
+      if (!fs.existsSync(resolved)) {
+        return { output: { error: 'host file not found' }, isError: true };
+      }
+      const lst = fs.lstatSync(resolved);
+      if (lst.isSymbolicLink() || !lst.isFile()) {
+        return { output: { error: 'hostPath must be a regular file inside this agent or user memory directory' }, isError: true };
+      }
+      const realResolved = fs.realpathSync(resolved);
+      if (!allowedRoots.some((root) => realResolved.startsWith(root + path.sep) || realResolved === root)) {
+        return { output: { error: 'hostPath outside allowed agent/memory directories' }, isError: true };
+      }
+      const client = await this.ensureBoxClient(convId);
+      if (!client) {
+        return { output: { error: 'Cloud computer box is unavailable' }, isError: true };
+      }
+      const buf = fs.readFileSync(resolved);
+      const base = path.basename(resolved);
+      const boxPath =
+        typeof args.boxPath === 'string' && args.boxPath.trim()
+          ? args.boxPath.trim()
+          : `/workspace/${base}`;
+      const res = await client.writeFileChunk({
+        path: boxPath,
+        offset: 0,
+        data: buf.toString('base64'),
+        truncate: true,
+        mkdirs: true,
+        final: true,
+      });
+      return { output: { ok: true, hostPath: resolved, boxPath, sizeBytes: buf.length, boxResult: res } };
+    }
+
+    if (toolName === 'CopyFromBox') {
+      const boxPath = String(args.boxPath ?? '').trim();
+      if (!boxPath) return { output: { error: 'boxPath is required' }, isError: true };
+      const client = await this.ensureBoxClient(convId);
+      if (!client) {
+        return { output: { error: 'Cloud computer box is unavailable' }, isError: true };
+      }
+      const chunks: Buffer[] = [];
+      let offset = 0;
+      while (true) {
+        const res = await client.readFileChunk(boxPath, offset, 1048576);
+        const chunkBuf = Buffer.from(res.data, 'base64');
+        chunks.push(chunkBuf);
+        offset += chunkBuf.length;
+        if (res.eof || chunkBuf.length === 0 || offset >= 32 * 1024 * 1024) break;
+      }
+      const assembled = Buffer.concat(chunks);
+      const rawName = String(args.fileName ?? path.posix.basename(boxPath) ?? 'file.bin').replace(/[^A-Za-z0-9._-]/g, '_');
+      const attDir = path.join(this.db.agentsDir, convId, 'attachments');
+      fs.mkdirSync(attDir, { recursive: true });
+      const storedName = `${Date.now()}-${uuid().slice(0, 8)}-${rawName}`;
+      const absPath = path.join(attDir, storedName);
+      fs.writeFileSync(absPath, assembled);
+      this.db.db
+        .prepare(
+          `INSERT INTO attachments (id, agent_id, user_id, file_name, file_path, mime_type, size_bytes, sha256, created_at_ms)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(uuid(), convId, userId, rawName, absPath, 'application/octet-stream', assembled.length, sha256Hex(assembled), Date.now());
+      return { output: { ok: true, boxPath, path: absPath, fileName: rawName, sizeBytes: assembled.length } };
+    }
+
+    if (toolName === 'Task') {
+      const prompt = String(args.prompt ?? '').trim();
+      if (!prompt) return { output: { error: 'prompt is required' }, isError: true };
+      if (!this.hooks.runSubagentFn) {
+        return { output: { error: 'Subagent runner not configured' }, isError: true };
+      }
+      const rawType = String(args.subagentType ?? 'generalPurpose');
+      const subagentType: PromptRole =
+        rawType === 'computerUse' || rawType === 'browserUse' || rawType === 'automation'
+          ? rawType
+          : 'generalPurpose';
+      const maxSteps = typeof args.maxSteps === 'number' ? Math.max(1, Math.min(12, Math.floor(args.maxSteps))) : 8;
+      const res = await this.hooks.runSubagentFn({
+        parentAgentId: agentId,
+        conversationAgentId: convId,
+        userId,
+        prompt,
+        subagentType,
+        maxSteps,
+      });
+      return { output: { ok: res.ok, subagentType, result: res.result, ...(res.error ? { error: res.error } : {}) }, isError: !res.ok };
+    }
+
+    if (toolName === 'message_agent') {
+      if (!this.agentMessageFn) {
+        return { output: { error: 'Inter-agent messaging is not configured' }, isError: true };
+      }
+      const message = String(args.message ?? args.content ?? args.text ?? '').trim();
+      if (!message) {
+        return { output: { error: 'message is required' }, isError: true };
+      }
+      const toAgentId =
+        typeof args.toAgentId === 'string' && args.toAgentId.trim()
+          ? args.toAgentId.trim()
+          : typeof args.targetAgentId === 'string' && args.targetAgentId.trim()
+            ? args.targetAgentId.trim()
+            : typeof args.agentId === 'string' && args.agentId.trim()
+              ? args.agentId.trim()
+              : undefined;
+      const toAgentName =
+        typeof args.toAgentName === 'string' && args.toAgentName.trim()
+          ? args.toAgentName.trim()
+          : typeof args.name === 'string' && args.name.trim()
+            ? args.name.trim()
+            : undefined;
+      const dispatchTurn = args.dispatchTurn !== false;
+      const res = this.agentMessageFn({
+        fromAgentId: agentId,
+        userId,
+        toAgentId,
+        toAgentName,
+        message,
+        dispatchTurn,
+      });
+      return { output: res, isError: !res.ok };
+    }
+
+    if (toolName === 'render_card') {
+      const RENDER_CARD_ALIASES: Record<string, string> = {
+        stock: 'finance-quote',
+        stock_quote: 'finance-quote',
+        portfolio: 'finance-holdings',
+        holdings: 'finance-holdings',
+        travel: 'places',
+        place: 'places',
+        flight: 'flights',
+        hotel: 'hotels',
+        rental_car: 'rental-cars',
+        'rental-car': 'rental-cars',
+        x_post: 'x-post',
+        calendar: 'calendar-event',
+        draft_message: 'draft-message',
+        mcp_app: 'mcp-app',
+      };
+      const rawCardType = String(args.cardType ?? 'mcp-app').trim() || 'mcp-app';
+      const cardType = RENDER_CARD_ALIASES[rawCardType.toLowerCase()] ?? rawCardType;
+      const data =
+        args.data && typeof args.data === 'object' && !Array.isArray(args.data)
+          ? (args.data as Record<string, unknown>)
+          : {};
+      const title = typeof args.title === 'string' && args.title.trim() ? args.title.trim() : undefined;
+      const subtitle = typeof args.subtitle === 'string' && args.subtitle.trim() ? args.subtitle.trim() : undefined;
+      const summary = typeof args.summary === 'string' && args.summary.trim() ? args.summary.trim() : undefined;
+      return {
+        output: { ok: true, rendered: true, cardType },
+        renderedCard: {
+          cardType,
+          ...(title ? { title } : {}),
+          ...(subtitle ? { subtitle } : {}),
+          ...(summary ? { summary } : {}),
+          data,
+        },
+      };
+    }
+
+    if (toolName === 'ProposeSkillUpdate') {
+      const skillName = String(args.skillName ?? '').trim();
+      const proposedContent = String(args.content ?? args.proposedContent ?? '');
+      if (!skillName) {
+        return { output: { error: 'skillName is required' }, isError: true };
+      }
+      const explicitSkillId = typeof args.skillId === 'string' && args.skillId.trim() ? args.skillId.trim() : null;
+      const existing = explicitSkillId
+        ? (this.db.db.prepare('SELECT id, description, content FROM skills WHERE id = ?').get(explicitSkillId) as Record<string, unknown> | undefined)
+        : (this.db.db.prepare('SELECT id, description, content FROM skills WHERE agent_id = ? AND name = ?').get(convId, skillName) as Record<string, unknown> | undefined);
+      const reviewId = `srev-${uuid().slice(0, 12)}`;
+      const now = Date.now();
+      this.db.db
+        .prepare(
+          `INSERT INTO skill_reviews (id, skill_id, agent_id, skill_name, description, proposed_content, previous_content, reason, author_type, turn_id, status, created_at_ms, resolved_at_ms)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'agent', NULL, 'pending', ?, NULL)`,
+        )
+        .run(
+          reviewId,
+          existing ? String(existing.id) : null,
+          convId,
+          skillName,
+          typeof args.description === 'string' ? args.description : existing ? String(existing.description ?? '') : '',
+          proposedContent,
+          existing ? String(existing.content ?? '') : '',
+          typeof args.reason === 'string' ? args.reason : '',
+          now,
+        );
+      this.hooks.onSkillReview?.(convId, reviewId);
+      return {
+        output: { ok: true, queued: true, reviewId, skillName, status: 'pending' },
+      };
+    }
+
+    if (toolName === 'library_list') {
+      const rows = this.db.db
+        .prepare('SELECT name, size_bytes, content_type, updated_at_ms FROM library_files WHERE agent_id = ? ORDER BY name ASC')
+        .all(agentId);
+      return { output: { files: rows } };
+    }
+
+    if (toolName === 'generate_demo_image') {
+      const rawName = String(args.fileName ?? 'demo-preview.png').replace(/[^A-Za-z0-9._-]/g, '_');
+      const fileName = rawName.endsWith('.png') ? rawName : `${rawName}.png`;
+      const png = makeDemoPng(96, 96);
+      const att = this.saveImageAttachment(
+        convId,
+        userId,
+        fileName,
+        png,
+        'image/png',
+        96,
+        96,
+        typeof args.caption === 'string' ? args.caption : undefined,
+      );
+      return {
+        output: { path: att.path, fileName, width: 96, height: 96, sizeBytes: png.length },
+        imageAttachment: att,
+      };
+    }
+
+    if (toolName === 'load_skill') {
+      const skillId = typeof args.skillId === 'string' ? args.skillId.trim() : '';
+      const name = typeof args.name === 'string' ? args.name.trim() : '';
+      const row = (
+        skillId
+          ? this.db.db.prepare('SELECT id, name, description, content FROM skills WHERE id = ?').get(skillId)
+          : this.db.db.prepare('SELECT id, name, description, content FROM skills WHERE LOWER(name) = LOWER(?)').get(name)
+      ) as { id: string; name: string; description: string; content: string } | undefined;
+      if (!row) return { output: { error: 'skill not found' }, isError: true };
+      return { output: { ok: true, id: row.id, name: row.name, description: row.description, content: row.content } };
+    }
+
+    if (toolName === 'vault_list_secrets') {
+      const rows = this.db.db
+        .prepare(
+          "SELECT id, name, scope, agent_id, env_var_name, description, updated_at_ms FROM vault_secrets WHERE user_id = ? AND (scope = 'global' OR agent_id = ?) ORDER BY updated_at_ms DESC",
+        )
+        .all(userId, convId) as Record<string, unknown>[];
+      return {
+        output: {
+          secrets: rows.map((r) => ({
+            id: String(r.id),
+            name: String(r.name),
+            scope: String(r.scope),
+            agentId: r.agent_id ? String(r.agent_id) : null,
+            envVarName: r.env_var_name ? String(r.env_var_name) : null,
+            description: String(r.description ?? ''),
+          })),
+        },
+      };
+    }
+
+    if (toolName === 'vault_get_secret_meta') {
+      const name = String(args.name ?? '').trim();
+      const row = this.db.db
+        .prepare("SELECT id, name, scope, agent_id, env_var_name, description, updated_at_ms FROM vault_secrets WHERE user_id = ? AND name = ? AND (scope = 'global' OR agent_id = ?)")
+        .get(userId, name, convId) as Record<string, unknown> | undefined;
+      if (!row) return { output: { error: `secret not found: ${name}` }, isError: true };
+      return {
+        output: {
+          id: String(row.id),
+          name: String(row.name),
+          scope: String(row.scope),
+          envVarName: row.env_var_name ? String(row.env_var_name) : null,
+          description: String(row.description ?? ''),
+          redacted: true,
+        },
+      };
+    }
+
+    if (toolName === 'canvas_create' || toolName === 'canvas_update' || toolName === 'canvas_read' || toolName === 'canvas_list') {
+      const now = Date.now();
+      if (toolName === 'canvas_list') {
+        const rows = this.db.db
+          .prepare('SELECT id, title, version, visibility, updated_at_ms FROM canvases WHERE agent_id = ? ORDER BY updated_at_ms DESC LIMIT 50')
+          .all(convId) as Array<Record<string, unknown>>;
+        return {
+          output: {
+            canvases: rows.map((r) => ({
+              id: String(r.id),
+              title: String(r.title ?? 'Canvas'),
+              version: Number(r.version ?? 1),
+              visibility: String(r.visibility ?? 'private'),
+              updatedAtMs: Number(r.updated_at_ms ?? 0),
+              appUrl: `/canvas/app/${String(r.id)}`,
+              canvasUrl: `rokbot://app/v1/canvas/${String(r.id)}`,
+            })),
+          },
+        };
+      }
+      if (toolName === 'canvas_read') {
+        const canvasId = String(args.canvasId ?? '').trim();
+        const row = this.db.db.prepare('SELECT * FROM canvases WHERE id = ? AND agent_id = ?').get(canvasId, convId) as Record<string, unknown> | undefined;
+        if (!row) return { output: { error: `canvas not found: ${canvasId}` }, isError: true };
+        return {
+          output: {
+            id: String(row.id),
+            title: String(row.title ?? 'Canvas'),
+            html: String(row.html ?? ''),
+            sourceTsx: typeof row.source_tsx === 'string' ? row.source_tsx : null,
+            version: Number(row.version ?? 1),
+            visibility: String(row.visibility ?? 'private'),
+            appUrl: `/canvas/app/${String(row.id)}`,
+            canvasUrl: `rokbot://app/v1/canvas/${String(row.id)}`,
+          },
+        };
+      }
+      if (toolName === 'canvas_create') {
+        const id = uuid();
+        const title = String(args.title ?? 'Interactive Canvas').trim() || 'Interactive Canvas';
+        const requestedVis = args.visibility === 'public' ? 'public' : 'private';
+        const settings = this.db.getHostSettings(userId) as Record<string, unknown>;
+        const coercedPrivate = requestedVis === 'public' && settings.publicCanvasSharingEnabled === false;
+        const visibility = coercedPrivate ? 'private' : requestedVis;
+        const sourceTsx = typeof args.sourceTsx === 'string' && args.sourceTsx.trim() ? args.sourceTsx : null;
+        let html = typeof args.html === 'string' ? args.html : '';
+        if (sourceTsx) {
+          try {
+            const compiled = await compileCanvasTsx(sourceTsx, title);
+            html = compiled.html;
+          } catch (err) {
+            return {
+              output: { error: `TSX compile error: ${err instanceof Error ? err.message : String(err)}` },
+              isError: true,
+            };
+          }
+        }
+        if (!html.trim()) {
+          return { output: { error: 'canvas_create requires non-empty html or sourceTsx' }, isError: true };
+        }
+        const publicToken = visibility === 'public' ? randomBytes(32).toString('base64url') : null;
+        const publishedAtMs = visibility === 'public' ? now : null;
+        this.db.db
+          .prepare(
+            `INSERT INTO canvases (id, agent_id, user_id, title, html, source_tsx, version, published_at_ms, visibility, public_token, created_at_ms, updated_at_ms)
+             VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)`,
+          )
+          .run(id, convId, userId, title, html, sourceTsx, publishedAtMs, visibility, publicToken, now, now);
+        this.hooks.onCanvasUpdated?.({
+          agentId: convId,
+          userId,
+          canvasId: id,
+          title,
+          version: 1,
+          visibility,
+          updatedAtMs: now,
+        });
+        return {
+          output: {
+            ok: true,
+            id,
+            title,
+            visibility,
+            ...(publicToken ? { publicUrl: `/canvas/${publicToken}` } : {}),
+            ...(coercedPrivate ? { visibilityNotice: 'Public canvas sharing is disabled by host settings' } : {}),
+            appUrl: `/canvas/app/${id}`,
+            canvasUrl: `rokbot://app/v1/canvas/${id}`,
+          },
+        };
+      }
+      const canvasId = String(args.canvasId ?? '').trim();
+      const row = this.db.db.prepare('SELECT * FROM canvases WHERE id = ? AND agent_id = ?').get(canvasId, convId) as Record<string, unknown> | undefined;
+      if (!row) return { output: { error: `canvas not found: ${canvasId}` }, isError: true };
+      const title = typeof args.title === 'string' && args.title.trim() ? args.title.trim() : String(row.title);
+      const requestedVis = args.visibility === 'public' || args.visibility === 'private' ? args.visibility : String(row.visibility ?? 'private');
+      const settings = this.db.getHostSettings(userId) as Record<string, unknown>;
+      const coercedPrivate = requestedVis === 'public' && settings.publicCanvasSharingEnabled === false;
+      const visibility = coercedPrivate ? 'private' : requestedVis;
+      const hasNewTsx = typeof args.sourceTsx === 'string' && args.sourceTsx.trim().length > 0;
+      const nextSourceTsx = hasNewTsx ? String(args.sourceTsx) : (typeof row.source_tsx === 'string' ? row.source_tsx : null);
+      let html = typeof args.html === 'string' ? args.html : String(row.html ?? '');
+      if (hasNewTsx) {
+        try {
+          const compiled = await compileCanvasTsx(nextSourceTsx!, title);
+          html = compiled.html;
+        } catch (err) {
+          return {
+            output: { error: `TSX compile error: ${err instanceof Error ? err.message : String(err)}` },
+            isError: true,
+          };
+        }
+      }
+      const publicToken =
+        visibility === 'public'
+          ? typeof row.public_token === 'string' && row.public_token
+            ? row.public_token
+            : randomBytes(32).toString('base64url')
+          : null;
+      const publishedAtMs =
+        visibility === 'public'
+          ? typeof row.published_at_ms === 'number'
+            ? row.published_at_ms
+            : now
+          : null;
+      const nextVersion = Number(row.version ?? 1) + 1;
+      this.db.db
+        .prepare(
+          'UPDATE canvases SET title = ?, html = ?, source_tsx = ?, visibility = ?, public_token = ?, published_at_ms = ?, version = ?, updated_at_ms = ? WHERE id = ?',
+        )
+        .run(title, html, nextSourceTsx, visibility, publicToken, publishedAtMs, nextVersion, now, canvasId);
+      this.hooks.onCanvasUpdated?.({
+        agentId: convId,
+        userId,
+        canvasId,
+        title,
+        version: nextVersion,
+        visibility,
+        updatedAtMs: now,
+      });
+      return {
+        output: {
+          ok: true,
+          id: canvasId,
+          title,
+          visibility,
+          ...(publicToken ? { publicUrl: `/canvas/${publicToken}` } : {}),
+          ...(coercedPrivate ? { visibilityNotice: 'Public canvas sharing is disabled by host settings' } : {}),
+          appUrl: `/canvas/app/${canvasId}`,
+          canvasUrl: `rokbot://app/v1/canvas/${canvasId}`,
+        },
+      };
+    }
+
+    if (toolName === 'notes_list') {
+      return { output: { docs: this.db.listLibraryDocs(convId) } };
+    }
+
+    if (toolName === 'notes_save') {
+      const title = String(args.title ?? 'Note').trim() || 'Note';
+      const content = String(args.content ?? '');
+      const docId = typeof args.docId === 'string' && args.docId.trim() ? args.docId.trim() : undefined;
+      const format = typeof args.format === 'string' ? args.format : 'markdown';
+      const saved = docId
+        ? this.db.updateLibraryDoc(docId, { title, content, format }) ??
+          this.db.createLibraryDoc({ agentId: convId, userId, title, content, format })
+        : this.db.createLibraryDoc({ agentId: convId, userId, title, content, format });
+      return { output: { ok: true, doc: saved } };
+    }
+
+    if (toolName === 'doc_extract_text') {
+      const rawPath = String(args.path ?? '').trim();
+      if (!rawPath) return { output: { error: 'path required' }, isError: true };
+      const resolved = path.resolve(rawPath);
+      const agentRoot = path.resolve(this.db.agentsDir, convId);
+      const realRoot = fs.existsSync(agentRoot) ? fs.realpathSync(agentRoot) : agentRoot;
+      const realPath = fs.existsSync(resolved) ? fs.realpathSync(resolved) : resolved;
+      if (!realPath.startsWith(realRoot + path.sep)) {
+        return { output: { error: 'path outside agent storage' }, isError: true };
+      }
+      if (!fs.existsSync(realPath)) return { output: { error: 'file not found' }, isError: true };
+      const buf = fs.readFileSync(realPath);
+      const extracted = extractDocumentText(buf, realPath);
+      const maxChars = typeof args.maxChars === 'number' ? Math.max(200, Math.min(200_000, args.maxChars)) : 32_768;
+      if (extracted) {
+        return {
+          output: {
+            ok: true,
+            path: rawPath,
+            text: extracted.text.slice(0, maxChars),
+            truncated: extracted.truncated || extracted.text.length > maxChars,
+          },
+        };
+      }
+      const utf = buf.toString('utf8');
+      return { output: { ok: true, path: rawPath, text: utf.slice(0, maxChars), truncated: utf.length > maxChars } };
+    }
+
+    if (toolName === 'search_transcripts') {
+      const query = String(args.query ?? '').trim();
+      const targetAgentId = typeof args.agentId === 'string' && args.agentId ? args.agentId : undefined;
+      const agents = targetAgentId
+        ? [this.db.getAgentRecord(targetAgentId)].filter((a): a is NonNullable<typeof a> => Boolean(a))
+        : this.db.listAgentRecordsForUser(userId, 'member');
+      const res = this.db.searchTranscriptEntries({
+        agents,
+        query,
+        limit: typeof args.limit === 'number' ? Math.max(1, Math.min(50, args.limit)) : 15,
+        cursorOffset: 0,
+        singleAgentId: targetAgentId,
+      });
+      return { output: res };
+    }
+
+    if (toolName === 'spawn_subagent') {
+      const taskId = `sub-${uuid().slice(0, 10)}`;
+      const prompt = String(args.prompt ?? '').trim();
+      if (!prompt) return { output: { error: 'prompt required' }, isError: true };
+      const subagentType = String(args.subagentType ?? 'generalPurpose');
+      if (this.hooks.runSubagentFn) {
+        const res = await this.hooks.runSubagentFn({
+          parentAgentId: agentId,
+          conversationAgentId: convId,
+          userId,
+          prompt,
+          subagentType: (['generalPurpose', 'computerUse', 'browserUse', 'automation'].includes(subagentType)
+            ? subagentType
+            : 'generalPurpose') as PromptRole,
+        });
+        return { output: { taskId, status: 'completed', ...res } };
+      }
+      return { output: { ok: true, taskId, status: 'queued' } };
+    }
+
+    if (toolName === 'wake_parent') {
+      const parentId = String(args.parentAgentId ?? '').trim();
+      const summary = String(args.summary ?? '').trim();
+      if (!parentId || !summary) return { output: { error: 'parentAgentId and summary required' }, isError: true };
+      if (this.agentMessageFn) {
+        const res = await this.agentMessageFn({ fromAgentId: convId, userId, toAgentId: parentId, message: summary });
+        return { output: { ok: true, delivered: res.ok } };
+      }
+      return { output: { error: 'inter-agent relay unavailable' }, isError: true };
+    }
+
+    if (toolName === 'list_routines') {
+      const rows = this.db.db
+        .prepare('SELECT id, name, trigger_type, cron, enabled, last_run_at_ms, last_status FROM automations WHERE agent_id = ? ORDER BY created_at_ms DESC')
+        .all(convId);
+      return { output: { routines: rows } };
+    }
+
+    if (toolName === 'group_broadcast_note') {
+      const note = String(args.note ?? '').trim();
+      if (!note) return { output: { error: 'note required' }, isError: true };
+      const cur = this.db.getAgentMemory(convId).content;
+      const next = cur.trim() ? `${cur.trimEnd()}\n- [Group Note] ${note}` : `- [Group Note] ${note}`;
+      this.db.setAgentMemory(convId, next);
+      return { output: { ok: true, convId, recorded: true } };
+    }
+
+    if (toolName === 'proactive_schedule_hint') {
+      const promptHint = String(args.promptHint ?? '').trim();
+      const enabled = args.enabled !== false;
+      const now = Date.now();
+      this.db.db
+        .prepare(
+          `INSERT INTO proactive_configs (agent_id, enabled, cooldown_minutes, prompt_hint, updated_at_ms)
+           VALUES (?, ?, 60, ?, ?)
+           ON CONFLICT(agent_id) DO UPDATE SET
+             enabled = excluded.enabled,
+             prompt_hint = excluded.prompt_hint,
+             updated_at_ms = excluded.updated_at_ms`,
+        )
+        .run(convId, enabled ? 1 : 0, promptHint, now);
+      return { output: { ok: true, agentId: convId, enabled, promptHint } };
+    }
+
+    if (toolName === 'box_exec' || toolName === 'await_shell') {
+      const cmd = String(args.command ?? 'echo ok');
+      const client = await this.ensureBoxClient(convId);
+      if (!client) {
+        return { output: { error: 'Cloud computer box is unavailable' }, isError: true };
+      }
+      const { env, plaintexts } = getDecryptedEnvForAgent(this.db, userId, convId);
+      try {
+        const res = await client.exec({
+          cmd,
+          cwd: typeof args.cwd === 'string' ? args.cwd : undefined,
+          timeoutMs: typeof args.timeoutMs === 'number' ? args.timeoutMs : undefined,
+          ...(Object.keys(env).length > 0 ? { env } : {}),
+        });
+        const rawStdout = res.stdoutBase64 ? Buffer.from(res.stdout, 'base64').toString('utf8') : res.stdout;
+        const rawStderr = res.stderrBase64 ? Buffer.from(res.stderr, 'base64').toString('utf8') : res.stderr;
+        const stdout = scrubSecrets(rawStdout, plaintexts);
+        const stderr = scrubSecrets(rawStderr, plaintexts);
+        return { output: { ...res, stdout, stderr }, isError: res.exitCode !== 0 };
+      } catch (err) {
+        const msg = scrubSecrets(err instanceof Error ? err.message : String(err), plaintexts);
+        return { output: { error: msg }, isError: true };
+      }
+    }
+
+    if (toolName === 'send_file' || toolName === 'box_send_file') {
+      const rawPath = String(args.path ?? '').trim();
+      if (!rawPath) {
+        return { output: { error: 'path is required' }, isError: true };
+      }
+      const caption = typeof args.caption === 'string' ? args.caption.trim() : undefined;
+      const requestedName =
+        typeof args.fileName === 'string' && args.fileName.trim()
+          ? path.basename(args.fileName.trim())
+          : path.basename(rawPath) || 'attachment.bin';
+      const safeName = requestedName.replace(/[^A-Za-z0-9._\-\u4e00-\u9fff]/g, '_') || 'attachment.bin';
+      const maxBytes = 25 * 1024 * 1024;
+      let fileBuf: Buffer | null = null;
+
+      try {
+        const agentStorageRoot = path.resolve(this.db.agentsDir, convId);
+        const realAgentStorageRoot = fs.existsSync(agentStorageRoot) ? fs.realpathSync(agentStorageRoot) : agentStorageRoot;
+        const resolvedLocal = path.resolve(rawPath);
+        if (resolvedLocal.startsWith(agentStorageRoot + path.sep) && fs.existsSync(resolvedLocal)) {
+          const lst = fs.lstatSync(resolvedLocal);
+          if (lst.isSymbolicLink() || !lst.isFile()) {
+            return { output: { error: 'symlinks and non-regular files are forbidden in send_file' }, isError: true };
+          }
+          const realLocal = fs.realpathSync(resolvedLocal);
+          if (!realLocal.startsWith(realAgentStorageRoot + path.sep)) {
+            return { output: { error: 'resolved path escapes current agent storage' }, isError: true };
+          }
+          const stat = fs.statSync(resolvedLocal);
+          if (stat.size > maxBytes) {
+            return { output: { error: `file too large (${stat.size} bytes > 25MB)` }, isError: true };
+          }
+          fileBuf = fs.readFileSync(resolvedLocal);
+        } else if (resolvedLocal.startsWith(path.resolve(this.db.agentsDir) + path.sep)) {
+          return { output: { error: 'access denied to other agent storage' }, isError: true };
+        } else {
+          const client = await this.ensureBoxClient(convId);
+          if (!client) {
+            return { output: { error: BOX_UNCONFIGURED_MSG }, isError: true };
+          }
+          const chunks: Buffer[] = [];
+          let offset = 0;
+          let totalRead = 0;
+          for (let page = 0; page < 32; page++) {
+            const res = await client.readFileChunk(rawPath, offset, 1048576);
+            const chunk = Buffer.from(res.data ?? '', 'base64');
+            if (chunk.length > 0) {
+              totalRead += chunk.length;
+              if (totalRead > maxBytes) {
+                return { output: { error: `file exceeds 25MB limit (${totalRead} bytes)` }, isError: true };
+              }
+              chunks.push(chunk);
+              offset += chunk.length;
+            }
+            if (res.eof || chunk.length === 0 || (res.size > 0 && offset >= res.size)) {
+              break;
+            }
+          }
+          fileBuf = Buffer.concat(chunks);
+        }
+
+        const mime = mimeForFilename(safeName);
+        if (mime.startsWith('image/')) {
+          const dims = readImageDimensions(fileBuf);
+          const width = dims?.width ?? 0;
+          const height = dims?.height ?? 0;
+          const att = this.saveImageAttachment(convId, userId, safeName, fileBuf, mime, width, height, caption);
+          return {
+            output: {
+              ok: true,
+              path: att.path,
+              fileName: att.fileName,
+              mimeType: att.mimeType,
+              width: att.width,
+              height: att.height,
+              sizeBytes: att.sizeBytes,
+              sentToChat: true,
+            },
+            imageAttachment: att,
+          };
+        }
+
+        const attDir = path.join(this.db.agentsDir, convId, 'attachments');
+        fs.mkdirSync(attDir, { recursive: true });
+        const absPath = path.join(attDir, `${Date.now()}-${uuid().slice(0, 8)}-${safeName}`);
+        fs.writeFileSync(absPath, fileBuf);
+        this.db.db
+          .prepare(
+            `INSERT INTO attachments (id, agent_id, user_id, file_name, file_path, mime_type, size_bytes, sha256, created_at_ms)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          )
+          .run(uuid(), convId, userId, safeName, absPath, mime, fileBuf.length, sha256Hex(fileBuf), Date.now());
+        return {
+          output: {
+            ok: true,
+            path: absPath,
+            fileName: safeName,
+            mimeType: mime,
+            sizeBytes: fileBuf.length,
+            sentToChat: true,
+          },
+          fileAttachment: {
+            path: absPath,
+            fileName: safeName,
+            mimeType: mime,
+            sizeBytes: fileBuf.length,
+            ...(caption ? { caption } : {}),
+          },
+        };
+      } catch (err) {
+        return { output: { error: err instanceof Error ? err.message : String(err) }, isError: true };
+      }
+    }
+
+    if (
+      toolName === 'box_read_file' ||
+      toolName === 'box_write_file' ||
+      toolName === 'box_list_files' ||
+      toolName === 'box_mkdir' ||
+      toolName === 'box_screenshot' ||
+      toolName === 'box_gui_action' ||
+      toolName === 'box_request_takeover'
+    ) {
+      if (toolName === 'box_gui_action' && this.boxManager.getScreenSeat(convId) === 'user') {
+        return {
+          output: {
+            error: 'Screen control is currently held by the user (screenSeat=user). Wait for handBackForeverBox before performing GUI actions.',
+          },
+          isError: true,
+        };
+      }
+      const client = await this.ensureBoxClient(convId);
+      if (!client) {
+        return { output: { error: BOX_UNCONFIGURED_MSG }, isError: true };
+      }
+
+      try {
+        if (toolName === 'box_read_file') {
+          const filePath = String(args.path ?? '');
+          const offset = typeof args.offset === 'number' ? Math.max(0, Math.floor(args.offset)) : 0;
+          const length = typeof args.length === 'number' ? Math.max(1, Math.floor(args.length)) : 1048576;
+          const res = await client.readFileChunk(filePath, offset, length);
+          const content = Buffer.from(res.data, 'base64').toString('utf8');
+          return {
+            output: {
+              path: res.path,
+              content,
+              offset: res.offset,
+              length: res.length,
+              size: res.size,
+              eof: res.eof,
+              sha256: res.sha256,
+            },
+          };
+        }
+
+        if (toolName === 'box_write_file') {
+          const filePath = String(args.path ?? '');
+          const content = String(args.content ?? '');
+          const mkdirs = args.mkdirs !== false;
+          const res = await client.writeFileChunk({
+            path: filePath,
+            offset: 0,
+            data: Buffer.from(content, 'utf8').toString('base64'),
+            truncate: true,
+            mkdirs,
+            final: true,
+          });
+          return { output: res };
+        }
+
+        if (toolName === 'box_list_files') {
+          const dirPath = String(args.path ?? '/workspace');
+          const hidden = Boolean(args.hidden);
+          return { output: await client.listFiles(dirPath, hidden) };
+        }
+
+        if (toolName === 'box_mkdir') {
+          const dirPath = String(args.path ?? '');
+          return { output: await client.mkdir(dirPath) };
+        }
+
+        if (toolName === 'box_screenshot') {
+          const format = args.format === 'jpeg' ? 'jpeg' : 'png';
+          const scale = typeof args.scale === 'number' && args.scale > 0 && args.scale <= 1 ? args.scale : 1;
+          const shareToChat = args.shareToChat === true;
+          const shot = await client.screenshot(format, 80, scale);
+          const att = this.saveImageAttachment(
+            convId,
+            userId,
+            `box-screenshot.${format === 'jpeg' ? 'jpg' : 'png'}`,
+            shot.bytes,
+            shot.contentType,
+            shot.width,
+            shot.height,
+            shareToChat ? 'Cloud computer screenshot' : undefined,
+          );
+          return {
+            output: {
+              path: att.path,
+              fileName: att.fileName,
+              mimeType: att.mimeType,
+              width: shot.width,
+              height: shot.height,
+              sizeBytes: shot.bytes.length,
+              sharedToChat: shareToChat,
+            },
+            ...(shareToChat ? { imageAttachment: att } : {}),
+          };
+        }
+
+        if (toolName === 'box_gui_action') {
+          return await this.executeBoxGuiAction(client, args, convId);
+        }
+
+        // box_request_takeover
+        const status = await this.boxManager.ensureBox(convId);
+        const reason = String(args.reason ?? 'User takeover requested');
+        const boxId = `box-${convId}`;
+        this.boxManager.setHandoff(convId, {
+          boxId,
+          reason,
+          vncUrl: status.vncUrl,
+          requestedAtMs: Date.now(),
+          active: true,
+        });
+        return {
+          output: { ok: true, boxId, state: status.state, vncUrl: status.vncUrl, reason },
+          handoffCard: { boxId, vncUrl: status.vncUrl, reason },
+        };
+      } catch (err) {
+        return { output: { error: err instanceof Error ? err.message : String(err) }, isError: true };
+      }
+    }
+
+    if (this.isCuaToolName(toolName)) {
+      if (!this.cuaRelay) {
+        return { output: { error: 'CUA relay not configured' }, isError: true };
+      }
+      const action = this.normalizeCuaAction(toolName);
+      const computerId = typeof args.computerId === 'string' && args.computerId ? args.computerId : 'local';
+      const timeoutMs = typeof args.timeoutMs === 'number' ? args.timeoutMs : 15_000;
+      const result = await this.cuaRelay.dispatchCommand(computerId, action, args, timeoutMs);
+
+      if (result.screenshotBase64) {
+        const buf = Buffer.from(result.screenshotBase64, 'base64');
+        const mime = result.mimeType ?? 'image/png';
+        const ext = mime.includes('jpeg') ? 'jpg' : 'png';
+        const att = this.saveImageAttachment(
+          convId,
+          userId,
+          `cua-screenshot.${ext}`,
+          buf,
+          mime,
+          result.width ?? 1280,
+          result.height ?? 800,
+          `Desktop CUA ${action} capture`,
+        );
+        const { screenshotBase64: _omit, ...rest } = result;
+        const isExplicitShot = action === 'screenshot' || action === 'cua_screenshot';
+        const shareToChat = isExplicitShot ? args.shareToChat !== false : args.shareToChat === true;
+        return {
+          output: { ...rest, attachmentPath: att.path, sharedToChat: shareToChat },
+          isError: !result.ok,
+          ...(shareToChat ? { imageAttachment: att } : {}),
+        };
+      }
+
+      return {
+        output: result,
+        isError: !result.ok,
+      };
+    }
+
+    if (this.connectors) {
+      const owner = this.connectors.findToolOwner(toolName);
+      if (owner) {
+        return await this.connectors.executeTool(owner.connector.id, owner.tool.name, args);
+      }
+    }
+
+    const pluginEngine = getPluginEngine(this.db);
+    if (pluginEngine.findEnabledTool(toolName)) {
+      return await pluginEngine.executeTool(agentId, userId, toolName, args);
+    }
+
+    return { output: { error: `Unknown tool: ${toolName}` }, isError: true };
+  }
+}

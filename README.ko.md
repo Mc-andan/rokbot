@@ -30,9 +30,9 @@
 
 <div align="center">
   <a href="docs/assets/rokbot-intro.mp4">
-    <img src="docs/assets/intro-poster.png" alt="RokBot 1080p 제품 소개 영상 보기 (0:35)" width="90%" />
+    <img src="docs/assets/intro-poster.png" alt="RokBot 1080p 제품 소개 영상 보기 (2:17 · 내레이션 & BGM)" width="90%" />
   </a>
-  <p><sub>썸네일을 클릭해 <strong>1080p HD 소개 영상</strong>(0:35 · 배경음악 포함)을 재생하세요 — <a href="docs/assets/rokbot-intro.mp4">rokbot-intro.mp4 직접 열기</a></sub></p>
+  <p><sub>썸네일을 클릭해 <strong>1080p HD 내레이션 런칭 필름</strong>(2:17 · 데스크톱/모바일 라이브 데모 · AI BGM · 효과음 · 자막 포함)을 재생하세요 — <a href="docs/assets/rokbot-intro.mp4">rokbot-intro.mp4 직접 열기</a></sub></p>
 </div>
 
 ## 라이브 제품 데모

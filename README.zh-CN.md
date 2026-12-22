@@ -30,9 +30,9 @@
 
 <div align="center">
   <a href="docs/assets/rokbot-intro.mp4">
-    <img src="docs/assets/intro-poster.png" alt="观看 RokBot 1080p 产品介绍视频（0:35）" width="90%" />
+    <img src="docs/assets/intro-poster.png" alt="观看 RokBot 1080p 产品宣传片（2:17 · 含旁白配音与配乐）" width="90%" />
   </a>
-  <p><sub>点击封面观看 <strong>1080p HD 产品介绍视频</strong>（0:35 · 含配乐）— <a href="docs/assets/rokbot-intro.mp4">直接打开 rokbot-intro.mp4</a></sub></p>
+  <p><sub>点击封面观看 <strong>1080p HD 有声宣传大片</strong>（2:17 · 桌面/移动端实机动态演示 · 英文旁白配音、AI 原创配乐、拟音音效与同步字幕）— <a href="docs/assets/rokbot-intro.mp4">直接打开 rokbot-intro.mp4</a></sub></p>
 </div>
 
 ## 实机动态演示

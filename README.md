@@ -30,9 +30,9 @@
 
 <div align="center">
   <a href="docs/assets/rokbot-intro.mp4">
-    <img src="docs/assets/intro-poster.png" alt="Watch the RokBot Product Intro Video (0:35 · 1080p HD)" width="90%" />
+    <img src="docs/assets/intro-poster.png" alt="Watch the RokBot Launch Film (2:17 · 1080p HD · Voice & BGM)" width="90%" />
   </a>
-  <p><sub>Click the poster to watch the <strong>1080p HD intro video</strong> (0:35 · MP4 with ambient soundtrack) — <a href="docs/assets/rokbot-intro.mp4">Direct link to rokbot-intro.mp4</a></sub></p>
+  <p><sub>Click the poster to watch the <strong>1080p HD narrated launch film</strong> (2:17 · live desktop &amp; mobile walkthrough · voiceover, AI BGM &amp; SFX · subtitles) — <a href="docs/assets/rokbot-intro.mp4">Direct link to rokbot-intro.mp4</a></sub></p>
 </div>
 
 ## Live Product Demos

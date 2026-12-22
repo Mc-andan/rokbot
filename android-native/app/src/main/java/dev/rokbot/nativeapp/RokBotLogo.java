@@ -22,7 +22,7 @@ final class RokBotLogo {
     static final float TILE_RADIUS = 308f;
     static final int TILE_TOP = 0xFFFDFBF6;
     static final int TILE_BOTTOM = 0xFFF1ECE1;
-    static final float GLYPH_SCALE = 0.84f;
+    static final float GLYPH_SCALE = 0.94f;
     static final float GLYPH_CENTER_Y = 512f;
 
     /** Parsed once; drawing only reads it. */

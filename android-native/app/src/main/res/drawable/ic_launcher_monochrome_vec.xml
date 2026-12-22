@@ -5,10 +5,10 @@
     android:viewportWidth="108"
     android:viewportHeight="108">
     <group
-        android:translateX="25.33"
-        android:translateY="25.33"
-        android:scaleX="0.056"
-        android:scaleY="0.056">
+        android:translateX="20.72"
+        android:translateY="20.72"
+        android:scaleX="0.065"
+        android:scaleY="0.065">
         <!-- Pebble Spark monochrome silhouette with +18° rotated cutout eyes and shoulder spark -->
         <path
             android:fillColor="#FF000000"

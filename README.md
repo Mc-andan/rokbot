@@ -1,109 +1,142 @@
 <div align="center">
-  <img src="scripts/site-assets/logo-256.png" width="96" height="96" alt="RokBot Logo" />
-  <h1>RokBot</h1>
-  <p><strong>100% 自研的多 Bot 协作 AI 工作空间</strong></p>
-  <p>支持自托管 Host · 沙箱云电脑 Box · Web · macOS / Windows / Linux · Android · iOS</p>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/banner-dark.png" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/banner-light.png" />
+    <img src="docs/assets/banner-light.png" alt="RokBot — Your Private Multi-Bot AI Workspace" width="100%" />
+  </picture>
+
   <p>
-    <a href="LICENSE"><img src="https://img.shields.io/badge/License-RokBot%20Noncommercial%201.0-111111?style=flat-square" alt="License" /></a>
-    <img src="https://img.shields.io/badge/Node-%3E%3D24.22.1-339933?style=flat-square" alt="Node" />
-    <img src="https://img.shields.io/badge/pnpm-%3E%3D12.16.1-F69220?style=flat-square" alt="pnpm" />
-    <img src="https://img.shields.io/badge/Platforms-Web%20%7C%20Desktop%20%7C%20Android%20%7C%20iOS-2563EB?style=flat-square" alt="Platforms" />
+    <strong>English</strong> ·
+    <a href="README.zh-CN.md">简体中文</a> ·
+    <a href="README.zh-TW.md">繁體中文</a> ·
+    <a href="README.ja.md">日本語</a> ·
+    <a href="README.ko.md">한국어</a>
   </p>
+
   <p>
-    <strong>简体中文</strong> · <a href="README.en.md">English</a>
+    <a href="LICENSE"><img src="https://img.shields.io/badge/License-Noncommercial%201.0-111111?style=flat-square" alt="License" /></a>
+    <img src="https://img.shields.io/badge/Node-%3E%3D24.22.1-339933?style=flat-square" alt="Node.js" />
+    <img src="https://img.shields.io/badge/pnpm-%3E%3D12.16.1-F69220?style=flat-square" alt="pnpm" />
+    <img src="https://img.shields.io/badge/Platforms-Web%20%7C%20macOS%20%7C%20Windows%20%7C%20Linux%20%7C%20iOS%20%7C%20Android-0A84FF?style=flat-square" alt="Platforms" />
+    <img src="https://img.shields.io/badge/Updates-RBDELTA1%20OTA-6366F1?style=flat-square" alt="Delta OTA" />
   </p>
 </div>
 
+**RokBot** is a private, self-hosted **multi-bot AI workspace** built for running specialized, always-on AI teammates under your full control. Give each bot its own persona, persistent Markdown memory, dedicated model route, and sandboxed computer — then collaborate across **Web, macOS, Windows, Linux, iOS, and Android** with native speed, realtime voice, interactive Canvas, and encrypted remote access.
+
 ---
 
-> **重要许可说明**：本仓库采用 **[RokBot Noncommercial License 1.0](LICENSE)**，**仅允许非商业用途**（个人使用、自部署、学习研究、非商业修改与免费分享）。严禁任何形式的商业使用、收费托管、SaaS、商业集成或企业项目使用。
+## Live Product Demo
 
-## 界面预览
+<div align="center">
+  <img src="docs/assets/demo.webp" alt="RokBot live workspace walkthrough — multi-bot sidebar, interactive cards, code blocks, OAuth model routing, and plugin marketplace" width="92%" />
+</div>
 
-| 桌面端（macOS / Windows / Linux） | Android 原生客户端 | iOS 原生客户端 |
-| :---: | :---: | :---: |
-| <img src="scripts/site-assets/desktop-chat.png" width="380" alt="Desktop Chat" /> | <img src="scripts/site-assets/android-chat.png" width="180" alt="Android Chat" /> | <img src="scripts/site-assets/ios-chat.png" width="180" alt="iOS Chat" /> |
+*Walkthrough of the live Web workspace: switching across specialized bots (`Nova`, `Atlas`, `Pixel`, `Scout`), interactive deployment forms, syntax-highlighted code blocks, live OAuth/API model routing, and the unified plugin marketplace.*
 
-| 交互式画布与分享 | 模型用量分析 | 插件市场 |
-| :---: | :---: | :---: |
-| <img src="scripts/site-assets/canvas-share.png" width="260" alt="Canvas Share" /> | <img src="scripts/site-assets/usage-analytics.png" width="260" alt="Usage Analytics" /> | <img src="scripts/site-assets/web-plugins.png" width="260" alt="Web Plugins" /> |
+---
 
-## 核心特性
+## Why RokBot?
 
-| 模块 | 说明 |
+| Capability | What You Get |
 | :--- | :--- |
-| **多 Bot 协作与对话** | 独立记忆、Markdown 指令编辑器、Bot 间对话折叠与只读协作记录、Skill 富文本徽章（`sand-workflow:` / `sand-skill:`）、链接长按菜单、全文检索与引用回复。 |
-| **自研 Host 运行时** | Node.js + TypeScript + SQLite，支持多用户租户隔离、多模型服务商（API Key / OAuth）、热重载路由、Bot 专属模型分配、详细用量统计与 CSV 导出。 |
-| **沙箱云电脑 (Box)** | 基于 `boxd` (`rokbot-box/v1`) 的隔离桌面环境，提供 exec、窗口控制、noVNC 实时画面预览与键鼠接管、多开 Fork 实例与剪贴板同步。 |
-| **交互画布 (Canvas)** | 实时 HTML/JS 交互式画布生成、内联预览、独立分享链接与可见性控制。 |
-| **全端原生客户端** | Web（React 19 + Vite）、桌面端（Electron）、Android（Kotlin + Jetpack Compose）、iOS（SwiftUI），共享 `@rokbot/protocol` 与 `@rokbot/design-tokens`。 |
-| **语音通话与消息推送** | 实时语音通话、语音条转写展开与连续播放、TTS 合成、后台 SSE 推送与多账号切换。 |
-| **插件体系** | 支持内置插件（如 `agy-remote` 远程控制台代理）、插件市场、第三方注册表与安全沙箱命令通道。 |
-| **增量自动更新** | 内置 `RBDELTA1` 增量补丁生成与 Cloudflare R2 + CDN 分发方案，客户端自动检测与差分升级。 |
+| **Multi-Bot Teams & Rooms** | Deploy specialized teammates with distinct organic avatars, roles, persistent **Markdown memory & instructions**, inter-bot collaboration records, full-text search, and rich reply cards. |
+| **Sandboxed Bot Computers (`boxd`)** | Isolated Linux desktop containers with exec/window APIs (`rokbot-box/v1`), live **noVNC** screen previews, interactive keyboard/mouse takeover, forked instances, and clipboard sync. |
+| **BYOM + OAuth Hot-Reload** | Connect API keys or sign in directly via **OAuth** (OpenAI, Claude, Gemini, GitHub Copilot, Qwen, custom endpoints). Switch models **per bot without restarting the Host**. |
+| **Realtime Voice & Notes** | Low-latency voice calls with VAD, live voice-note transcription expanded inline under the bubble, continuous playlist playback, and customizable TTS. |
+| **Interactive Canvas** | Generate, preview, and share live HTML/JS interactive mini-apps and dashboards directly inside chat with controlled visibility links. |
+| **Native Cross-Platform Apps** | Crafted experiences on **Web** (React 19 + Vite), **Desktop** (Electron), **iOS** (SwiftUI), and **Android** (Kotlin + Jetpack Compose) sharing one typed protocol and design-token system. |
+| **Built-in Tailcat Remote Access** | Connect your mobile and desktop apps to your private Host across NAT/firewalls without exposing public ports or managing complex VPN configs. |
+| **Unified Plugin Platform** | Extend themes, declarative UI slots, slash commands, and remote bridges (including built-in `agy-remote`) via the in-app marketplace. |
+| **Delta OTA Updates (`RBDELTA1`)** | Binary delta patches served from Cloudflare R2 + CDN keep desktop and mobile clients updated in megabytes instead of full redownloads. |
 
-## 系统架构
+---
+
+## Product Comparison
+
+How does RokBot compare with leading AI agent workspaces? Below is an objective comparison based on publicly available documentation and product positioning as of December 2026.
+
+| Feature | **RokBot** | **Grok Bot** | **Rakazo** | **OpenBot** *(CopilotKit)* | **OpenClaw** |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| **Hosting & Data Control** | Self-hosted (local / Docker / VPS) | Hosted SaaS (cloud only) | Self-hosted (Docker) or Cloud | Local / Docker / K8s or Cloud | Self-hosted (local / VPS) |
+| **Multi-Bot Teams & Memory** | Yes — dedicated roles, rooms & Markdown memory | Yes — parallel bots & delegation | Yes — role templates & shared learning | Yes — structured teams & channels | Session routing & Markdown workflows |
+| **Sandboxed Bot Computers** | Yes — `boxd` + GUI + **noVNC** takeover | Yes — persistent cloud VMs | Yes — Docker / E2B / Daytona | Yes — sandboxed browser & shell | Host / container shell (user-managed) |
+| **Native Clients** | Web, macOS, Win, Linux, **iOS & Android** | Web, Desktop, Mobile, Slack/Teams/X | Web, Desktop, iOS & Android | Web, Desktop, iOS & Android | Chat apps (WhatsApp/Telegram/Discord/etc.) + Web/CLI |
+| **Realtime Voice & Notes** | Yes — calls + inline transcript & auto-play | Yes — native speech-to-speech | Yes — pluggable TTS/STT providers | Multimodal voice support | Via chat channels / plugins |
+| **Model Flexibility & OAuth** | API keys + **OAuth hot-reload** + per-bot routing | Closed (xAI models only) | BYOM (API keys + Ollama / LM Studio) | BYOM + existing AI subscriptions + AG-UI | BYOM (API keys + Ollama) |
+| **Interactive Canvas / GenUI** | Yes — live HTML/JS Canvas + share links | Limited | Artifacts / Markdown routines | Yes — Generative UI widgets | Primarily text / chat attachments |
+| **Built-in NAT Traversal** | **Yes — integrated Tailcat** | N/A (cloud-hosted) | User-configured / Cloud | User-configured / Cloud | User-configured / VPS |
+| **Plugin UI Extensions** | Yes — marketplace + declarative UI slots | Proprietary integrations | MCP & app connectors | MCP, Composio & AG-UI | 20+ messaging channels & skills |
+| **Delta OTA Updates** | **Yes — `RBDELTA1` + Cloudflare CDN** | Managed by vendor | Standard releases | Standard releases | Manual / container pull |
+| **Pricing** | Free for non-commercial self-hosting | Paid subscription | Free self-host / Cloud `$15–$199+/mo` | Free core / Cloud from `~$5/mo` + Enterprise | Free self-host (pay LLM/VPS only) |
+| **License** | Noncommercial 1.0 (commercial available) | Proprietary | Apache-2.0 | MIT (core template) | Open source |
+
+### Choosing the Right Tool
+
+- **Choose RokBot** if you want a **private, self-hosted** multi-bot workspace with **OAuth + per-bot live model switching**, **integrated noVNC bot computers**, **native iOS/Android/Desktop apps**, **built-in Tailcat traversal**, and **delta OTA updates** — all under one cohesive UX.
+- **Choose Grok Bot** if you prefer a zero-ops hosted SaaS tied to the xAI ecosystem and don't need self-hosting or custom models.
+- **Choose Rakazo** if you want an Apache-2.0 open-source alternative with hosted cloud tiers and managed E2B/Daytona sandboxes.
+- **Choose OpenBot** if you are building enterprise workspaces on Kubernetes with AG-UI custom agent frameworks and SSO governance.
+- **Choose OpenClaw** if you want your assistant to live inside existing messaging apps like WhatsApp, Telegram, and Discord rather than a dedicated workspace UI.
+
+---
+
+## Screenshots
+
+| Desktop Workspace | Android Native | iOS Native |
+| :---: | :---: | :---: |
+| <img src="scripts/site-assets/desktop-chat.png" width="380" alt="Desktop Chat" /> | <img src="scripts/site-assets/android-chat.png" width="175" alt="Android Chat" /> | <img src="scripts/site-assets/ios-chat.png" width="175" alt="iOS Chat" /> |
+
+| Interactive Canvas & Share | Token & Cost Analytics | Plugin Marketplace |
+| :---: | :---: | :---: |
+| <img src="scripts/site-assets/canvas-share.png" width="260" alt="Canvas Share" /> | <img src="scripts/site-assets/usage-analytics.png" width="260" alt="Usage Analytics" /> | <img src="scripts/site-assets/web-plugins.png" width="260" alt="Plugin Marketplace" /> |
+
+---
+
+## Architecture
 
 ```mermaid
 flowchart LR
-  subgraph Clients["客户端 (全端原生)"]
+  subgraph Clients["Native Clients"]
     Web["Web UI (React 19)"]
     Desktop["Desktop (Electron)"]
     Android["Android (Compose)"]
     iOS["iOS (SwiftUI)"]
   end
 
-  subgraph Core["服务端"]
+  subgraph Core["Self-Hosted Backend"]
     Host["@rokbot/host-native<br/>(HTTP / SSE / WS / SQLite)"]
     Box["box-native (boxd)<br/>(Exec / GUI / noVNC)"]
   end
 
-  CDN["Cloudflare R2 + CDN<br/>(RBDELTA1 增量更新)"]
+  CDN["Cloudflare R2 + CDN<br/>(RBDELTA1 Delta OTA)"]
 
   Web & Desktop & Android & iOS <-->|"REST / SSE / WebSocket"| Host
   Host <-->|"rokbot-box/v1"| Box
-  Desktop & Android & iOS -.->|"检查更新 / 差分补丁"| CDN
+  Desktop & Android & iOS -.->|"Update Check / Delta Patch"| CDN
 ```
 
-## 仓库结构
+---
 
-```text
-.
-├── packages/
-│   ├── protocol/         # @rokbot/protocol — 类型定义、Zod 校验、JSON Schema 与 HTTP/SSE 客户端
-│   ├── design-tokens/    # @rokbot/design-tokens — 浅/深色主题令牌、CSS/Kotlin/Swift 代码生成与资源
-│   ├── host-native/      # @rokbot/host-native — 自研 Host 服务端、多模型路由、插件引擎与 SQLite 存储
-│   └── web-ui/           # @rokbot/web-ui — React 19 + Vite Web 工作台（桌面端复用）
-├── desktop-app/          # @rokbot/desktop-app — Electron 桌面端（macOS / Windows / Linux）
-├── android-native/       # Kotlin + Jetpack Compose 原生 Android 客户端
-├── ios-native/           # SwiftUI 原生 iOS 客户端
-├── box-native/           # boxd 守护进程、Docker 镜像与 Compose 部署编排
-├── cloudflare/           # Cloudflare Workers CDN 与 R2 更新分发服务
-├── scripts/              # 多端发布、RBDELTA1 增量补丁生成与官网资源脚本
-├── spec/                 # API 契约 (API_CONTRACT.md) 与交互规范 (UX_SPEC.md)
-└── docs/                 # 架构、部署、客户端构建与插件开发文档
-```
+## Quick Start
 
-## 快速开始
-
-### 1. Docker Compose 一键部署（Host + Box）
+### 1. Docker Compose (Host + Box)
 
 ```bash
 cd box-native
 docker compose -f docker-compose.native.yml up -d --build
 ```
 
-默认服务端口：
-- Host Web 与 API：`http://127.0.0.1:18990`（浏览器打开 `/web/`，管理面板 `/admin/`）
-- Box Exec / Window：`127.0.0.1:13370` / `127.0.0.1:13390`
-- Box noVNC：`127.0.0.1:16080` / `127.0.0.1:16081`
+Default endpoints:
+- **Host Web UI & API**: `http://127.0.0.1:18990` (Workspace `/web/`, Admin Console `/admin/`)
+- **Box Exec / Window**: `127.0.0.1:13370` / `127.0.0.1:13390`
+- **Box noVNC**: `127.0.0.1:16080` / `127.0.0.1:16081`
 
-详细环境变量、模型接入、Tailcat 远程穿透与备份策略见 [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)。
+See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) for environment variables, OAuth/API provider setup, Tailcat remote access, and backups.
 
-### 2. 本地开发
+### 2. Local Development
 
-环境要求：
-- `Node.js >= 24.22.1`
-- `pnpm >= 12.16.1`
+Requirements: **Node.js ≥ 24.22.1**, **pnpm ≥ 12.16.1**
 
 ```bash
 pnpm install
@@ -114,24 +147,28 @@ pnpm --filter @rokbot/web-ui build && pnpm --filter @rokbot/web-ui test
 pnpm --filter @rokbot/desktop-app build && pnpm --filter @rokbot/desktop-app test
 ```
 
-### 3. 原生移动端构建
+### 3. Mobile Clients
 
-- **Android**：`cd android-native && ./gradlew :app:testDebugUnitTest`（发行版 `:app:assembleRelease`）
-- **iOS**：使用 Xcode / SwiftPM 打开 `ios-native/`
+- **Android**: `cd android-native && ./gradlew :app:testDebugUnitTest` (release APK: `:app:assembleRelease`)
+- **iOS**: Open `ios-native/` with Xcode or run `swift test`
 
-详细签名与打包流程见 [docs/CLIENTS.md](docs/CLIENTS.md)。
+Full packaging and code-signing instructions live in [docs/CLIENTS.md](docs/CLIENTS.md).
 
-## 文档导航
+---
 
-- [系统架构说明](docs/ARCHITECTURE.md)
-- [服务端部署与运维指南](docs/DEPLOYMENT.md)
-- [全端客户端构建与签名](docs/CLIENTS.md)
-- [插件系统与开发指南](docs/PLUGINS.md)
-- [API 契约规范](spec/API_CONTRACT.md) · [交互设计规范](spec/UX_SPEC.md)
-- [安全政策](SECURITY.md) · [贡献指南](CONTRIBUTING.md)
+## Documentation
 
-## 许可证
+- [Architecture Overview](docs/ARCHITECTURE.md)
+- [Deployment & Operations Guide](docs/DEPLOYMENT.md)
+- [Cross-Platform Client Builds & Signing](docs/CLIENTS.md)
+- [Plugin System & Developer Guide](docs/PLUGINS.md)
+- [API Contract](spec/API_CONTRACT.md) · [UX Specification](spec/UX_SPEC.md)
+- [Security Policy](SECURITY.md) · [Contributing](CONTRIBUTING.md)
 
-Copyright (c) 2026 RokBot contributors.
+---
 
-本项目基于 **[RokBot Noncommercial License 1.0](LICENSE)**（`LicenseRef-RokBot-Noncommercial-1.0`）发布，**严禁任何商业用途**。如需商业授权，请通过仓库主页联系版权人。
+## License
+
+Copyright © 2026 RokBot contributors.
+
+Licensed under the **[RokBot Noncommercial License 1.0](LICENSE)** (`LicenseRef-RokBot-Noncommercial-1.0`). Personal use, self-hosting, research, and non-commercial sharing are permitted. Commercial use requires a separate commercial license — contact the copyright holder via the repository page.

@@ -246,7 +246,7 @@ fun RokBotLivingLogo(
             )
 
             // Fuller pure Option C matte-obsidian pebble + cast shadow + deeply recessed eyes + sapphire bead
-            val chassisScale = (tileSize / 1024f) * 0.82f
+            val chassisScale = (tileSize / 1024f) * 0.92f
             val chassisOffX = cx - 512f * chassisScale
             val chassisOffY = cy - 504f * chassisScale
             val shadowPath = buildRokBotChassisPath(
@@ -363,7 +363,7 @@ fun RokBotLivingLogo(
             }
 
             // 3D Cobalt-sapphire glass cabochon droplet at upper-right shoulder + caustic shadow
-            val beaconCenter = Offset(chassisOffX + 860f * chassisScale, chassisOffY + 178f * chassisScale)
+            val beaconCenter = Offset(chassisOffX + 844f * chassisScale, chassisOffY + 186f * chassisScale)
             val beaconPulse = if (reducedMotion) 1f else 1f + sin(phase * 1.5f) * 0.14f
             val beaconRadius = 52f * chassisScale * beaconPulse
             drawCircle(

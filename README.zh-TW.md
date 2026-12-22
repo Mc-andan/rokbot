@@ -1,0 +1,145 @@
+<div align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/banner-dark.png" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/banner-light.png" />
+    <img src="docs/assets/banner-light.png" alt="RokBot — 私有化多 Bot 協作 AI 工作空間" width="100%" />
+  </picture>
+
+  <p>
+    <a href="README.md">English</a> ·
+    <a href="README.zh-CN.md">简体中文</a> ·
+    <strong>繁體中文</strong> ·
+    <a href="README.ja.md">日本語</a> ·
+    <a href="README.ko.md">한국어</a>
+  </p>
+
+  <p>
+    <a href="LICENSE"><img src="https://img.shields.io/badge/License-Noncommercial%201.0-111111?style=flat-square" alt="License" /></a>
+    <img src="https://img.shields.io/badge/Node-%3E%3D24.22.1-339933?style=flat-square" alt="Node.js" />
+    <img src="https://img.shields.io/badge/pnpm-%3E%3D12.16.1-F69220?style=flat-square" alt="pnpm" />
+    <img src="https://img.shields.io/badge/Platforms-Web%20%7C%20macOS%20%7C%20Windows%20%7C%20Linux%20%7C%20iOS%20%7C%20Android-0A84FF?style=flat-square" alt="Platforms" />
+    <img src="https://img.shields.io/badge/Updates-RBDELTA1%20OTA-6366F1?style=flat-square" alt="Delta OTA" />
+  </p>
+</div>
+
+**RokBot** 是一款專為個人與團隊打造的私有化、可自託管**多 Bot 協作 AI 工作空間**。你可以為每個 Bot 設定獨立角色、持久化 Markdown 記憶、專屬模型路由與沙盒雲端電腦，並在 **Web、macOS、Windows、Linux、iOS 與 Android** 全端享有流暢的原生體驗、即時語音通話、互動式畫布以及免公網連接埠的加密遠端連線。
+
+---
+
+## 產品實機展示
+
+<div align="center">
+  <img src="docs/assets/demo.webp" alt="RokBot 實機工作空間展示：多 Bot 協作清單、互動表單卡片、程式碼高亮、OAuth 模型路由與外掛市集" width="92%" />
+</div>
+
+*實機錄影展示：切換多個角色 Bot（`Nova`、`Atlas`、`Pixel`、`Scout`）、互動式部署表單卡片、語法高亮程式碼區塊、API/OAuth 模型即時熱重載路由與統一外掛市集。*
+
+---
+
+## 核心特色
+
+| 模組 | 功能說明 |
+| :--- | :--- |
+| **多 Bot 團隊與協作** | 支援獨立有機輪廓頭像、角色分工、持久化 **Markdown 記憶與指令編輯器**、Bot 間協作紀錄摺疊顯示、全文檢索與富文本回覆。 |
+| **沙盒雲端電腦 (`boxd`)** | 隔離的 Linux 桌面容器，提供 exec/視窗介面（`rokbot-box/v1`）、**noVNC** 即時畫面預覽與鍵鼠接管、多開 Fork 執行個體與剪貼簿同步。 |
+| **多模型接入 + OAuth 熱重載** | 同時支援 API Key 與 **OAuth 直接登入**（OpenAI、Claude、Gemini、GitHub Copilot、Qwen 與自訂端點），**單一 Bot 切換模型即時生效，無需重啟 Host**。 |
+| **即時語音與語音訊息** | 低延遲即時語音通話（支援 VAD）、氣泡內展開語音轉文字與複製、自動連續播放與自訂 TTS。 |
+| **互動式畫布 (Canvas)** | 於對話中即時生成、預覽並分享可互動 HTML/JS 應用與圖表，支援受控可見性的獨立分享連結。 |
+| **全端原生體驗** | **Web**（React 19 + Vite）、**桌面端**（Electron）、**iOS**（SwiftUI）、**Android**（Kotlin + Jetpack Compose）共用同一套型別協議與設計權杖。 |
+| **內建 Tailcat 遠端穿透** | 無需開放公網連接埠或繁瑣設定 VPN，手機與電腦客戶端皆可安全連線至私有 Host。 |
+| **統一外掛平台** | 支援主題樣式覆寫、宣告式 UI 插槽、斜線指令與遠端橋接外掛（內建 `agy-remote`）。 |
+| **增量自動更新 (`RBDELTA1`)** | 透過 Cloudflare R2 + CDN 分發二進位差分修補程式，客戶端僅需下載數 MB 即可完成升級。 |
+
+---
+
+## 同類產品比較
+
+以下依據公開文件與產品定位，客觀比較 RokBot 與主流 AI Agent 工作空間（截至 2026 年 12 月）：
+
+| 項目 | **RokBot** | **Grok Bot** | **Rakazo** | **OpenBot** *(CopilotKit)* | **OpenClaw** |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| **部署與資料自主** | 自託管（本機 / Docker / VPS） | 雲端 SaaS（僅託管） | 自託管（Docker）或官方雲 | 本機 / Docker / K8s 或雲端 | 自託管（本機 / VPS） |
+| **多 Bot 團隊與記憶** | 支援 — 獨立角色、群聊與 Markdown 記憶 | 支援 — 多 Bot 並行與任務委派 | 支援 — 角色範本與共享記憶 | 支援 — 結構化團隊與頻道 | 工作階段路由與 Markdown 工作流 |
+| **沙盒雲端電腦** | 支援 — `boxd` + GUI + **noVNC** 接管 | 支援 — 持久雲端虛擬機 | 支援 — Docker / E2B / Daytona | 支援 — 沙盒瀏覽器與 Shell | 主機 / 容器 Shell（自管安全） |
+| **原生客戶端支援** | Web、macOS、Win、Linux、**iOS & Android** | Web、桌面端、行動端、Slack/Teams/X | Web、桌面端、iOS & Android | Web、桌面端、iOS & Android | 聊天軟體（WhatsApp/Telegram/Discord 等）+ Web/CLI |
+| **即時語音與轉寫** | 支援 — 通話 + 氣泡內轉寫與連播 | 支援 — 原生端對端語音 | 支援 — 可插拔 TTS/STT | 多模態語音支援 | 依賴聊天通路 / 外掛 |
+| **模型彈性與 OAuth** | API Key + **OAuth 熱重載** + 單 Bot 路由 | 封閉（僅限 xAI 模型） | BYOM（API Key + Ollama / LM Studio） | BYOM + 現有 AI 訂閱 + AG-UI | BYOM（API Key + Ollama） |
+| **互動畫布 / GenUI** | 支援 — 即時 HTML/JS 畫布 + 分享連結 | 有限 | Artifacts / Markdown 例程 | 支援 — 生成式 UI 元件 | 以文字 / 附件為主 |
+| **內建內網穿透** | **支援 — 整合 Tailcat** | 不適用（雲端託管） | 使用者自配 / 官方雲 | 使用者自配 / 官方雲 | 使用者自配 / VPS |
+| **外掛 UI 擴充** | 支援 — 市集 + 宣告式 UI 插槽 | 閉源整合 | MCP 與應用連接器 | MCP、Composio 與 AG-UI | 20+ 訊息通路與技能 |
+| **增量 OTA 更新** | **支援 — `RBDELTA1` + Cloudflare CDN** | 廠商託管更新 | 一般發版 | 一般發版 | 手動 / 映像檔拉取 |
+| **定價模式** | 非商業自託管免費 | 付費訂閱 | 自託管免費 / 雲端 `$15–$199+/月` | 核心免費 / 雲端 `~$5/月` 起 + 企業版 | 自託管免費（僅付模型/伺服器費用） |
+| **授權條款** | Noncommercial 1.0（提供商業授權） | 閉源專有 | Apache-2.0 | MIT（核心範本） | 開源 |
+
+---
+
+## 介面預覽
+
+| 桌面端工作台 | Android 原生客戶端 | iOS 原生客戶端 |
+| :---: | :---: | :---: |
+| <img src="scripts/site-assets/desktop-chat.png" width="380" alt="Desktop Chat" /> | <img src="scripts/site-assets/android-chat.png" width="175" alt="Android Chat" /> | <img src="scripts/site-assets/ios-chat.png" width="175" alt="iOS Chat" /> |
+
+| 互動式畫布與分享 | 模型用量分析 | 外掛市集 |
+| :---: | :---: | :---: |
+| <img src="scripts/site-assets/canvas-share.png" width="260" alt="Canvas Share" /> | <img src="scripts/site-assets/usage-analytics.png" width="260" alt="Usage Analytics" /> | <img src="scripts/site-assets/web-plugins.png" width="260" alt="Plugin Marketplace" /> |
+
+---
+
+## 系統架構
+
+```mermaid
+flowchart LR
+  subgraph Clients["全端原生客戶端"]
+    Web["Web UI (React 19)"]
+    Desktop["Desktop (Electron)"]
+    Android["Android (Compose)"]
+    iOS["iOS (SwiftUI)"]
+  end
+
+  subgraph Core["自託管服務端"]
+    Host["@rokbot/host-native<br/>(HTTP / SSE / WS / SQLite)"]
+    Box["box-native (boxd)<br/>(Exec / GUI / noVNC)"]
+  end
+
+  CDN["Cloudflare R2 + CDN<br/>(RBDELTA1 增量更新)"]
+
+  Web & Desktop & Android & iOS <-->|"REST / SSE / WebSocket"| Host
+  Host <-->|"rokbot-box/v1"| Box
+  Desktop & Android & iOS -.->|"檢查更新 / 差分修補"| CDN
+```
+
+---
+
+## 快速開始
+
+```bash
+# 1. Docker Compose 一鍵部署（Host + Box）
+cd box-native
+docker compose -f docker-compose.native.yml up -d --build
+```
+
+預設端點：
+- **Host Web 與 API**：`http://127.0.0.1:18990`（工作台 `/web/`、管理後台 `/admin/`）
+- **Box Exec / Window**：`127.0.0.1:13370` / `127.0.0.1:13390`
+- **Box noVNC**：`127.0.0.1:16080` / `127.0.0.1:16081`
+
+本地開發與行動端建置請參考 [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) 與 [docs/CLIENTS.md](docs/CLIENTS.md)。
+
+---
+
+## 文件導覽
+
+- [系統架構說明](docs/ARCHITECTURE.md)
+- [服務端部署與維運指南](docs/DEPLOYMENT.md)
+- [全端客戶端建置與簽章](docs/CLIENTS.md)
+- [外掛系統與開發指南](docs/PLUGINS.md)
+- [API 契約規範](spec/API_CONTRACT.md) · [互動設計規範](spec/UX_SPEC.md)
+- [安全政策](SECURITY.md) · [貢獻指南](CONTRIBUTING.md)
+
+---
+
+## 授權條款
+
+Copyright © 2026 RokBot contributors.
+
+本專案採用 **[RokBot Noncommercial License 1.0](LICENSE)**（`LicenseRef-RokBot-Noncommercial-1.0`）授權，允許個人使用、自託管、研究學習與非商業分享。任何商業用途須另行取得商業授權，請透過倉庫頁面聯繫著作權人。

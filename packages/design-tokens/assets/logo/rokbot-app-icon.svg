@@ -30,7 +30,7 @@
   </defs>
   <rect width="1024" height="1024" rx="236" fill="url(#rokbot-app-tile)"/>
   <rect x="8" y="8" width="1008" height="1008" rx="228" fill="none" stroke="#ffffff" stroke-opacity="0.88" stroke-width="8"/>
-  <g transform="translate(504 514) scale(0.86) translate(-512 -512)">
+  <g transform="translate(506 512) scale(0.96) translate(-512 -512)">
     <ellipse cx="536" cy="552" rx="355" ry="355" fill="url(#rokbot-app-cast)"/>
     <path
       d="M 512 172 C 740 172 862 294 862 522 C 862 750 740 872 512 872 C 284 872 162 750 162 522 C 162 294 284 172 512 172 Z"
@@ -41,7 +41,7 @@
     />
     <rect x="334" y="394" width="116" height="256" rx="58" fill="#fffaf0" transform="rotate(18 392 522)"/>
     <rect x="574" y="394" width="116" height="256" rx="58" fill="#fffaf0" transform="rotate(18 632 522)"/>
-    <circle cx="852" cy="182" r="50" fill="url(#rokbot-app-spark)"/>
-    <circle cx="835" cy="165" r="14" fill="#ffffff" fill-opacity="0.72"/>
+    <circle cx="840" cy="188" r="50" fill="url(#rokbot-app-spark)"/>
+    <circle cx="823" cy="171" r="14" fill="#ffffff" fill-opacity="0.72"/>
   </g>
 </svg>

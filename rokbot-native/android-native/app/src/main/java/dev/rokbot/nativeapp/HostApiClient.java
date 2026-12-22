@@ -1036,16 +1036,29 @@ public class HostApiClient {
     /** The same report as CSV (export=csv): { filename, csv, count }, every filtered request of the range. */
     public static JSONObject exportUsageCsv(Context context, String range, String from, String to,
                                             Map<String, String> filters) throws Exception {
-        String tz = TimeZone.getDefault().getID();
-        HttpResult res = authedRequest(context, "GET", UsageReport.query(tz, range, from, to, filters, 0, 0, true), null, 60000);
-        return requireJsonObject(res);
+        return exportUsageCsv(context, range, from, to, filters, null);
     }
 
     public static JSONObject exportUsageCsv(Context context, String range, String from, String to,
                                             Map<String, String> filters, String scope) throws Exception {
         String tz = TimeZone.getDefault().getID();
-        HttpResult res = authedRequest(context, "GET", UsageReport.query(tz, range, from, to, filters, 0, 0, true, scope), null, 60000);
-        return requireJsonObject(res);
+        Map<String, String> headers = new java.util.HashMap<>();
+        headers.put("Accept", "application/json");
+        HttpResult res = authedRequest(context, "GET",
+                UsageReport.query(tz, range, from, to, filters, 0, 0, true, scope),
+                null, 60000, headers);
+        String body = res.body == null ? "" : new String(res.body, StandardCharsets.UTF_8);
+        if (res.code < 200 || res.code >= 300) {
+            return requireJsonObject(res);
+        }
+        String trimmed = body.trim();
+        if (trimmed.startsWith("{")) {
+            return new JSONObject(trimmed);
+        }
+        JSONObject wrapped = new JSONObject();
+        wrapped.put("filename", "rokbot-usage-" + (range != null && !range.isEmpty() ? range : "today") + ".csv");
+        wrapped.put("csv", body);
+        return wrapped;
     }
 
     public static JSONObject getComputers(Context context) throws Exception {

@@ -148,6 +148,87 @@ export const TokenCompositionBar: React.FC<TokenCompositionBarProps> = ({
   );
 };
 
+export interface UsageDonutItem {
+  key: string;
+  label: string;
+  value: number;
+  color: string;
+}
+
+export const UsageDonutChart: React.FC<{
+  items: UsageDonutItem[];
+  totalLabel: string;
+  centerSub?: string;
+  onSelect?: (key: string) => void;
+}> = ({ items, totalLabel, centerSub, onSelect }) => {
+  const total = Math.max(1, items.reduce((acc, it) => acc + Math.max(0, it.value), 0));
+  const r = 42;
+  const strokeW = 14;
+  const circ = 2 * Math.PI * r;
+  let offset = 0;
+
+  return (
+    <div className="flex items-center gap-4">
+      <div className="relative w-28 h-28 shrink-0">
+        <svg viewBox="0 0 112 112" className="w-full h-full -rotate-90">
+          <circle cx={56} cy={56} r={r} fill="none" stroke="var(--rok-bg-surface-2)" strokeWidth={strokeW} />
+          {items.map((it) => {
+            const val = Math.max(0, it.value);
+            if (val <= 0) return null;
+            const len = (val / total) * circ;
+            const el = (
+              <circle
+                key={it.key}
+                cx={56}
+                cy={56}
+                r={r}
+                fill="none"
+                stroke={it.color}
+                strokeWidth={strokeW}
+                strokeDasharray={`${Math.max(1, len)} ${circ}`}
+                strokeDashoffset={-offset}
+                className={onSelect ? 'cursor-pointer transition-opacity hover:opacity-80' : ''}
+                onClick={onSelect ? () => onSelect(it.key) : undefined}
+              />
+            );
+            offset += len;
+            return el;
+          })}
+        </svg>
+        <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none">
+          <span className="text-[13px] font-bold font-mono tabular-nums text-[var(--rok-text-primary)] leading-tight">
+            {totalLabel}
+          </span>
+          {centerSub && (
+            <span className="text-[9.5px] text-[var(--rok-text-muted)] mt-0.5">{centerSub}</span>
+          )}
+        </div>
+      </div>
+      <div className="flex-1 min-w-0 space-y-1.5">
+        {items.slice(0, 6).map((it) => {
+          const pct = Math.round((Math.max(0, it.value) / total) * 100);
+          return (
+            <button
+              key={it.key}
+              type="button"
+              onClick={onSelect ? () => onSelect(it.key) : undefined}
+              className="w-full flex items-center justify-between gap-2 text-[11.5px] text-left hover:opacity-80 cursor-pointer"
+            >
+              <span className="inline-flex items-center gap-1.5 min-w-0">
+                <span className="w-2.5 h-2.5 rounded-[3px] shrink-0" style={{ backgroundColor: it.color }} />
+                <span className="truncate text-[var(--rok-text-secondary)]">{it.label}</span>
+              </span>
+              <span className="font-mono tabular-nums text-[var(--rok-text-primary)] shrink-0">
+                {pct}%
+              </span>
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+};
+
 export interface UsageStackedTrendChartProps {
   buckets: UsageBucketLike[];
   unit?: string;
@@ -269,7 +350,9 @@ export const UsageStackedTrendChart: React.FC<UsageStackedTrendChartProps> = ({
             {bi('趋势', 'Trend', lang)}
             {unit === 'hour'
               ? bi(' · 每小时', ' · Hourly', lang)
-              : bi(' · 每天', ' · Daily', lang)}
+              : unit === 'month'
+                ? bi(' · 每月', ' · Monthly', lang)
+                : bi(' · 每天', ' · Daily', lang)}
           </span>
         </div>
 
@@ -309,6 +392,7 @@ export const UsageStackedTrendChart: React.FC<UsageStackedTrendChartProps> = ({
           <span className="font-semibold text-[var(--rok-text-primary)]">
             {(() => {
               const raw = activeBucket.start ?? activeBucket.date ?? activeBucket.label ?? '';
+              if (unit === 'month') return raw.slice(0, 7);
               if (unit === 'hour' || raw.includes('T')) return `${raw.slice(0, 10)} ${formatBucketTick(raw, unit)}`;
               return raw.slice(0, 10);
             })()}
@@ -322,6 +406,9 @@ export const UsageStackedTrendChart: React.FC<UsageStackedTrendChartProps> = ({
             {bi('入', 'In', lang)} {Number(activeBucket.input ?? 0).toLocaleString()} ·{' '}
             {bi('缓', 'Cache', lang)} {Number(activeBucket.cached ?? 0).toLocaleString()} ·{' '}
             {bi('出', 'Out', lang)} {Number(activeBucket.output ?? 0).toLocaleString()}
+            {Number(activeBucket.reasoning ?? 0) > 0
+              ? ` · ${bi('推', 'Reason', lang)} ${Number(activeBucket.reasoning ?? 0).toLocaleString()}`
+              : ''}
           </span>
         </div>
       )}

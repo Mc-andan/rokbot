@@ -1323,10 +1323,14 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
             failed?: number;
             cacheHitRate?: number | null;
             avgDurationMs?: number | null;
+            p50DurationMs?: number | null;
+            p95DurationMs?: number | null;
             avgTtftMs?: number | null;
+            outputTokensPerSec?: number | null;
           };
           const changes = (usageReport as {
             changes?: {
+              total?: number | null;
               totalTokens?: number | null;
               requests?: number | null;
             } | null;
@@ -1334,12 +1338,15 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
           const buckets = ((usageReport as { buckets?: UsageBucketLike[] } | null)?.buckets ?? []);
           const reportUnit = (usageReport as { range?: { unit?: string } } | null)?.range?.unit ?? (usageRange === 'today' ? 'hour' : 'day');
           const reportSeries = ((usageReport as { series?: string[] } | null)?.series ?? []);
-          const recentItems = ((usageReport as { items?: Array<Record<string, unknown>> } | null)?.items ?? []).slice(0, 10);
+          const recentItems = (
+            (usageReport?.requests?.items as Array<Record<string, unknown>> | undefined) ??
+            ((usageReport as { items?: Array<Record<string, unknown>> } | null)?.items ?? [])
+          ).slice(0, 10);
           const models = usageReport?.dimensions?.model ?? [];
           const kinds = usageReport?.dimensions?.kind ?? [];
           const maxModelTotal = Math.max(1, ...models.map((m) => m.total));
           const maxKindTotal = Math.max(1, ...kinds.map((k) => k.total));
-          const deltaTotal = formatDeltaPct(changes?.totalTokens);
+          const deltaTotal = formatDeltaPct(changes?.total ?? changes?.totalTokens);
           const deltaReqs = formatDeltaPct(changes?.requests);
           const cacheHitPct =
             totalsObj.cacheHitRate != null
@@ -1444,7 +1451,13 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
                   <div className="text-[10.5px] text-[var(--rok-text-muted)] tabular-nums mt-0.5">
                     {totalsObj.avgTtftMs != null
                       ? `${bi('首字', 'TTFT', lang)} ${formatLatencyMs(totalsObj.avgTtftMs)}`
-                      : bi('端到端平均', 'End-to-end avg', lang)}
+                      : totalsObj.p50DurationMs != null
+                        ? `P50 ${formatLatencyMs(totalsObj.p50DurationMs)}`
+                        : bi('端到端平均', 'End-to-end avg', lang)}
+                    {totalsObj.p95DurationMs != null ? ` · P95 ${formatLatencyMs(totalsObj.p95DurationMs)}` : ''}
+                    {totalsObj.outputTokensPerSec != null && totalsObj.outputTokensPerSec > 0
+                      ? ` · ${totalsObj.outputTokensPerSec.toFixed(1)} tok/s`
+                      : ''}
                   </div>
                 </div>
 

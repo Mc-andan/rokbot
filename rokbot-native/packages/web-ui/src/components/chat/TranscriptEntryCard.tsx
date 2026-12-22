@@ -1072,10 +1072,16 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
     const allFrom = peerList.every((p) => p.direction === 'from');
     const summaryText =
       peerList.length === 1
-        ? `${allFrom ? bi('消息来自', 'Message from', lang) : bi('联系了', 'Contacted', lang)} ${peerList[0]!.name}`
+        ? item.entries.length > 1
+          ? bi(
+              `${item.entries.length} 条消息，与 ${peerList[0]!.name}`,
+              `${item.entries.length} messages with ${peerList[0]!.name}`,
+              lang,
+            )
+          : `${allFrom ? bi('消息来自', 'From', lang) : bi('已发消息给', 'Messaged', lang)} ${peerList[0]!.name}`
         : bi(
-            `${allFrom ? '与' : '联系了'} ${peerList[0]!.name} 等 ${peerList.length} 个 Bot`,
-            `${allFrom ? 'Exchanged with' : 'Contacted'} ${peerList[0]!.name} +${peerList.length - 1}`,
+            `${item.entries.length} 条消息，与 ${peerList[0]!.name} 等 ${peerList.length} 个 Bot`,
+            `${item.entries.length} messages with ${peerList[0]!.name} +${peerList.length - 1}`,
             lang,
           );
 
@@ -2375,44 +2381,7 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
           : ''
       }`}
     >
-      {/* Borderless centered AgentCommEventRow */}
-      {interBotAttr && interBotPeerName && (
-        <div className="flex justify-center mb-1.5">
-          <button
-            type="button"
-            data-testid={`interbot-pill-${interBotAttr.direction}-${entry.id}`}
-            onClick={(e) => {
-              e.stopPropagation();
-              openAgentExchange({
-                agentId,
-                peerAgentId: interBotPeerId,
-                peerName: interBotPeerName,
-              });
-            }}
-            className="inline-flex items-center gap-1.5 px-2 py-0.5 text-[13px] text-[var(--rok-text-secondary)] hover:text-[var(--rok-text-primary)] cursor-pointer transition-colors"
-          >
-            <RokBotLivingAvatar
-              id={interBotPeerId || interBotPeerName}
-              name={interBotPeerName}
-              avatarStyle={(interBotPeerAgent as { avatarStyle?: string } | undefined)?.avatarStyle}
-              avatarShape={(interBotPeerAgent as { avatarShape?: string } | undefined)?.avatarShape}
-              avatarColor={(interBotPeerAgent as { avatarColor?: string } | undefined)?.avatarColor}
-              avatarUrl={interBotPeerAgent?.avatarUrl}
-              avatarDataUrl={interBotPeerAgent?.avatarDataUrl}
-              avatarVersion={(interBotPeerAgent as { avatarVersion?: string | number | null } | undefined)?.avatarVersion}
-              size={18}
-            />
-            <span>
-              {interBotAttr.direction === 'from'
-                ? bi('消息来自', 'Message from', lang)
-                : bi('联系了', 'Contacted', lang)}
-            </span>
-            <span className="font-medium text-[var(--rok-text-primary)]">
-              {interBotPeerName}
-            </span>
-          </button>
-        </div>
-      )}
+      {/* Inter-bot attribution is rendered solely as centered agent-comm-group rows in TranscriptList */}
 
       {/* Right-swipe reply cue */}
       {replySwipeProgress > 0 && (

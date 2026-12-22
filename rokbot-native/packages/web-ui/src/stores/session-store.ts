@@ -721,7 +721,8 @@ export const useSessionStore = create<SessionState>((set, get) => {
         const nextModelSummary =
           modelSummaryRes.status === 'fulfilled' &&
           modelSummaryRes.value &&
-          Array.isArray(modelSummaryRes.value.profiles)
+          Array.isArray(modelSummaryRes.value.profiles) &&
+          (modelSummaryRes.value.ok !== false || modelSummaryRes.value.profiles.length > 0 || !s.modelSummary)
             ? modelSummaryRes.value
             : s.modelSummary;
         return {
@@ -757,7 +758,12 @@ export const useSessionStore = create<SessionState>((set, get) => {
       inFlightModelSummary = api
         .getModelSummary()
         .then((summary) => {
-          if (summary && typeof summary === 'object' && Array.isArray(summary.profiles)) {
+          if (
+            summary &&
+            typeof summary === 'object' &&
+            Array.isArray(summary.profiles) &&
+            (summary.ok !== false || summary.profiles.length > 0)
+          ) {
             set((s) => ({
               modelSummary: summary,
               modelSummaryRevision: s.modelSummaryRevision + 1,

@@ -33,6 +33,7 @@ import {
 import { useChatStore } from '@/stores/chat-store';
 import { useRosterStore } from '@/stores/roster-store';
 import { useSessionStore } from '@/stores/session-store';
+import { getDesktopBridge } from '@/transport/desktop-bridge';
 import { useUiStore, type VoiceCallPhase } from '@/stores/ui-store';
 import { api } from '@/transport';
 import { RokBotLivingAvatar } from '@/components/common/LivingAvatar';
@@ -1219,7 +1220,13 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
             callIdRef.current = String((session as { callId?: string }).callId);
           }
           const protocol = `xai-client-secret.${session.clientSecret}`;
-          const ws = new WebSocket(session.websocketUrl, [protocol]);
+          const resolveWs = getDesktopBridge()?.host?.resolveVoiceWsUrl;
+          const wsUrl =
+            typeof resolveWs === 'function'
+              ? await resolveWs(session.websocketUrl).catch(() => session.websocketUrl)
+              : session.websocketUrl;
+          if (cancelled || userEndedRef.current) return;
+          const ws = new WebSocket(wsUrl, [protocol]);
           wsRef.current = ws;
 
           ws.onopen = async () => {

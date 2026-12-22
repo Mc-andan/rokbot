@@ -347,7 +347,27 @@ describe('Wave 1 Cleanroom Parity', () => {
       <>
         <TranscriptEntryCard
           agentId="bot-main"
-          item={{ kind: 'entry', entry: fromPeerEntry }}
+          item={{
+            kind: 'agent-comm-group',
+            id: 'comm-msg-from-qa',
+            timestampMs: 4000,
+            entries: [fromPeerEntry],
+          }}
+          allEntries={[fromPeerEntry]}
+          allImages={[]}
+          showAuthorHeader={false}
+          onOpenToolDrawer={vi.fn()}
+        />
+        <TranscriptEntryCard
+          agentId="bot-main"
+          item={{
+            kind: 'entry',
+            entry: {
+              ...fromPeerEntry,
+              id: 'msg-mentions-only',
+              fromAgent: undefined,
+            },
+          }}
           allEntries={[fromPeerEntry]}
           allImages={[]}
           showAuthorHeader={false}
@@ -357,8 +377,8 @@ describe('Wave 1 Cleanroom Parity', () => {
       </>,
     );
 
-    // Centered attribution pill opens AgentExchangeDrawer
-    const pill = screen.getByTestId('interbot-pill-from-msg-from-qa');
+    // Centered attribution row (collapsed even for single message) opens AgentExchangeDrawer
+    const pill = screen.getByTestId('agent-comm-row-btn-comm-msg-from-qa');
     expect(pill).toHaveTextContent('消息来自');
     expect(pill).toHaveTextContent('QABot');
     await userEvent.click(pill);

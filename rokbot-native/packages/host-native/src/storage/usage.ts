@@ -334,17 +334,69 @@ export function buildUsageReport(
   const previousTotals = rangeId === 'all' ? null : summarizeCounts(prevRows);
 
   const totals = summarizeCounts(filtered);
-  const pctDelta = (cur: number, prev: number): number | null => (prev > 0 ? Math.round(((cur - prev) / prev) * 1000) / 1000 : null);
+  const pctDelta = (cur: number | null, prev: number | null): number | null =>
+    cur !== null && prev !== null && prev > 0 ? Math.round(((cur - prev) / prev) * 1000) / 1000 : null;
   const changes = previousTotals
     ? {
         requests: pctDelta(totals.requests, previousTotals.requests),
+        total: pctDelta(totals.total, previousTotals.total),
+        input: pctDelta(totals.input, previousTotals.input),
+        output: pctDelta(totals.output, previousTotals.output),
+        cached: pctDelta(totals.cached, previousTotals.cached),
+        cacheWrite: pctDelta(totals.cacheWrite, previousTotals.cacheWrite),
+        reasoning: pctDelta(totals.reasoning, previousTotals.reasoning),
+        cacheHitRate: pctDelta(totals.cacheHitRate, previousTotals.cacheHitRate),
+        avgDurationMs: pctDelta(totals.avgDurationMs, previousTotals.avgDurationMs),
+        p50DurationMs: pctDelta(totals.p50DurationMs, previousTotals.p50DurationMs),
+        p95DurationMs: pctDelta(totals.p95DurationMs, previousTotals.p95DurationMs),
+        avgTtftMs: pctDelta(totals.avgTtftMs, previousTotals.avgTtftMs),
+        outputTokensPerSec: pctDelta(totals.outputTokensPerSec, previousTotals.outputTokensPerSec),
+        failureRate: pctDelta(totals.failureRate, previousTotals.failureRate),
+        cost: pctDelta(totals.cost, previousTotals.cost),
+        // Legacy aliases
         totalTokens: pctDelta(totals.total, previousTotals.total),
         inputTokens: pctDelta(totals.input, previousTotals.input),
         outputTokens: pctDelta(totals.output, previousTotals.output),
       }
     : null;
-  const unit = rangeId === 'today' ? 'hour' : 'day';
+  const unit: 'hour' | 'day' | 'month' =
+    rangeId === 'today' ? 'hour' : rangeId === 'all' || days > 120 ? 'month' : 'day';
   const periodBlock = buildPeriodBlock(rangeId === 'today' ? 'today' : rangeId === '30d' ? '30d' : '7d', filtered, tz, nowMs);
+  let reportBuckets = periodBlock.buckets;
+  if (unit === 'month') {
+    const mMap = new Map<string, UsageRow[]>();
+    for (const r of filtered) {
+      const mKey = formatInTz(r.createdAtMs, tz, 'date').slice(0, 7);
+      const arr = mMap.get(mKey) ?? [];
+      arr.push(r);
+      mMap.set(mKey, arr);
+    }
+    reportBuckets = [...mMap.entries()]
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([start, list]) => ({
+        start,
+        ...summarizeCounts(list),
+        models: buildModelsList(list),
+      }));
+  } else if (rangeId === 'custom' && params.from && params.to) {
+    const dMap = new Map<string, UsageRow[]>();
+    for (let ms = sinceMs; ms < untilMs; ms += 86_400_000) {
+      dMap.set(formatInTz(ms, tz, 'date'), []);
+    }
+    for (const r of filtered) {
+      const dKey = formatInTz(r.createdAtMs, tz, 'date');
+      const arr = dMap.get(dKey) ?? [];
+      arr.push(r);
+      dMap.set(dKey, arr);
+    }
+    reportBuckets = [...dMap.entries()]
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([start, list]) => ({
+        start,
+        ...summarizeCounts(list),
+        models: buildModelsList(list),
+      }));
+  }
   const series = buildModelsList(filtered)
     .slice(0, 7)
     .map((m) => m.model);
@@ -447,7 +499,7 @@ export function buildUsageReport(
     previousTotals,
     changes,
     series,
-    buckets: periodBlock.buckets.map((b) => ({
+    buckets: reportBuckets.map((b) => ({
       ...b,
       models: b.models.map((m) => ({ model: m.model, total: m.total })),
     })),

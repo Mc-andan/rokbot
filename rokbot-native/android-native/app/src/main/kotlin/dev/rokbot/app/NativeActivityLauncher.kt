@@ -22,8 +22,12 @@ object NativeActivityLauncher {
         startSimple(context, ModelsActivity::class.java)
     }
 
-    fun launchUsage(context: Context) {
-        startSimple(context, UsageActivity::class.java)
+    fun launchUsage(context: Context, agentId: String? = null, range: String? = null) {
+        val intent = Intent(context, UsageActivity::class.java).apply {
+            if (!agentId.isNullOrBlank()) putExtra(UsageActivity.EXTRA_AGENT_ID, agentId)
+            if (!range.isNullOrBlank()) putExtra(UsageActivity.EXTRA_RANGE, range)
+        }
+        startWithTransition(context, intent)
     }
 
     fun launchPlugins(context: Context) {

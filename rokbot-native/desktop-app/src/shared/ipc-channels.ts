@@ -36,6 +36,8 @@ export const IPC = {
   HOST_ABORT: 'rokbot:host:abort',
   HOST_RPC: 'rokbot:host:rpc',
   HOST_RESOLVE_VNC_URL: 'host:resolveVncUrl',
+  HOST_RESOLVE_VOICE_WS_URL: 'rokbot:host:resolve-voice-ws-url',
+  HOST_AUTH_INVALID: 'rokbot:host:auth-invalid',
   HOST_NETWORK_DIAGNOSTICS: 'rokbot:host:network-diagnostics',
   HOST_STREAM_SUBSCRIBE: 'rokbot:host:stream-subscribe',
   HOST_STREAM_UNSUBSCRIBE: 'rokbot:host:stream-unsubscribe',

@@ -39,10 +39,11 @@ export interface DesktopAccount {
 }
 
 export interface DesktopPairRequest {
-  /** Host origin typed by the user, e.g. `http://127.0.0.1:18990`. */
+  /** Host origin typed by the user, e.g. `http://127.0.0.1:18990` or a Tailcat link. */
   gatewayUrl: string;
   username?: string;
-  password: string;
+  password?: string;
+  pairingKey?: string;
   deviceName?: string;
   /** When true (adding an additional account), always generates a unique per-account clientDeviceId. */
   keepPrevious?: boolean;
@@ -420,6 +421,10 @@ export interface RokBotDesktopBridge {
      * without attaching any Bearer token, so `<iframe src>` can upgrade to `ws://`/`wss://` directly.
      */
     resolveVncUrl?(path: string): Promise<string>;
+    /** Rebase a voice realtime WebSocket URL onto the effective Host / Tailcat loopback URL. */
+    resolveVoiceWsUrl?(rawUrl: string): Promise<string>;
+    /** Fires when main confirms the active session token is invalid (401 on /connect/status). */
+    onAuthInvalid?(cb: (info: { status: number; stream?: string; message?: string }) => void): Unsub;
   };
 
   notify: {

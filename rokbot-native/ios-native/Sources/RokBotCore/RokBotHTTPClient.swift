@@ -1049,8 +1049,86 @@ public actor RokBotHTTPClient {
             let json = try await getJSON("/local/model/summary")
             return ModelSummaryResponse(json: json)
         } catch let err as RokBotError where err.statusCode == 404 || err.statusCode == 405 || err.statusCode == 501 {
-            return ModelSummaryResponse(ok: false, canEditDefaultRoute: false)
+            do {
+                let raw = try await getJSON("/local/model")
+                return Self.synthesizeModelSummary(fromLegacy: raw)
+            } catch let inner as RokBotError where inner.statusCode == 404 || inner.statusCode == 405 || inner.statusCode == 501 {
+                return ModelSummaryResponse(ok: false, canEditDefaultRoute: false)
+            }
         }
+    }
+
+    private static func synthesizeModelSummary(fromLegacy raw: JSONValue) -> ModelSummaryResponse {
+        let cfg = raw["config"] ?? raw
+        let providersArr = cfg["providers"]?.array ?? []
+        let profilesArr = cfg["profiles"]?.array ?? []
+        var providerById: [String: JSONValue] = [:]
+        for p in providersArr {
+            if let pid = p["id"]?.string, !pid.isEmpty {
+                providerById[pid] = p
+            }
+        }
+        var summaryProfiles: [ModelSummaryProfile] = []
+        for p in profilesArr {
+            guard let id = p["id"]?.string, !id.isEmpty else { continue }
+            let providerId = p["providerId"]?.string ?? ""
+            let model = p["model"]?.string ?? ""
+            let name = p["name"]?.string.flatMap { $0.isEmpty ? nil : $0 } ?? (model.isEmpty ? id : model)
+            let prov = providerById[providerId]
+            let provNameRaw: String = prov?["name"]?.string ?? ""
+            let provName: String = provNameRaw.isEmpty ? providerId : provNameRaw
+            let authType: String = prov?["authType"]?.string ?? "api-key"
+            let accountLabel: String? = prov?["accountLabel"]?.string
+            let oauthStatus: String? = prov?["oauthStatus"]?.string
+            let oauthExpiresAtMs: Double? = prov?["oauthExpiresAtMs"]?.double
+            let efforts: [String] = p["efforts"]?.array?.compactMap { $0.string } ?? []
+            let profileItem = ModelSummaryProfile(
+                id: id,
+                name: name,
+                providerId: providerId,
+                providerName: provName,
+                model: model,
+                authType: authType,
+                efforts: efforts,
+                accountLabel: accountLabel,
+                oauthStatus: oauthStatus,
+                oauthExpiresAtMs: oauthExpiresAtMs
+            )
+            summaryProfiles.append(profileItem)
+        }
+        let defaultRoute = cfg["defaultRoute"].flatMap { $0 == .null ? nil : ModelRoute(json: $0) }
+        var botRoutes: [String: ModelRoute] = [:]
+        if let br = cfg["botRoutes"]?.object {
+            for (aid, rv) in br {
+                if rv != .null {
+                    botRoutes[aid] = ModelRoute(json: rv)
+                }
+            }
+        }
+        let rev = raw["reload"]?["revision"]?.string ?? "0"
+        let isMember = raw["scope"]?.string?.lowercased() == "member"
+        let canEdit = (raw["canConfigureModel"]?.bool ?? false) || isMember
+        return ModelSummaryResponse(
+            ok: raw["ok"]?.bool ?? true,
+            revision: rev,
+            defaultRoute: defaultRoute,
+            botRoutes: botRoutes,
+            profiles: summaryProfiles,
+            canEditDefaultRoute: canEdit
+        )
+    }
+
+    private static func coerceLegacyEffort(profileId: String, requested: String?, profiles: [JSONValue]) -> String {
+        let valid = Set(
+            profiles
+                .first { $0["id"]?.string == profileId }?["efforts"]?.array?
+                .compactMap { $0.string } ?? []
+        )
+        let trimmed = requested?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !trimmed.isEmpty && (trimmed == "default" || valid.isEmpty || valid.contains(trimmed)) {
+            return trimmed
+        }
+        return "default"
     }
 
     public func setBotModelRoute(
@@ -1067,12 +1145,51 @@ public actor RokBotHTTPClient {
         if let effort, !effort.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             body["effort"] = .string(effort)
         }
-        let json = try await sendJSON(
-            "POST",
-            path: "/local/agents/\(urlEscaped(agentId))/model",
-            body: .object(body)
-        )
-        return SetBotModelRouteResult(json: json, fallbackAgentId: agentId)
+        do {
+            let json = try await sendJSON(
+                "POST",
+                path: "/local/agents/\(urlEscaped(agentId))/model",
+                body: .object(body)
+            )
+            return SetBotModelRouteResult(json: json, fallbackAgentId: agentId)
+        } catch let err as RokBotError where err.statusCode == 404 || err.statusCode == 405 || err.statusCode == 501 {
+            let raw = try await getJSON("/local/model")
+            var cfg = raw["config"]?.object ?? raw.object ?? [:]
+            let profiles = cfg["profiles"]?.array ?? []
+            var botRoutes = cfg["botRoutes"]?.object ?? [:]
+            var nextRoute: ModelRoute? = nil
+            if let pid = profileId?.trimmingCharacters(in: .whitespacesAndNewlines), !pid.isEmpty {
+                let existing = botRoutes[agentId]?.object
+                let eff = Self.coerceLegacyEffort(profileId: pid, requested: effort ?? existing?["effort"]?.string, profiles: profiles)
+                let fallbacks = existing?["fallbacks"] ?? .array([])
+                let routeVal: JSONValue = .object(["profileId": .string(pid), "effort": .string(eff), "fallbacks": fallbacks])
+                botRoutes[agentId] = routeVal
+                nextRoute = ModelRoute(json: routeVal)
+            } else {
+                botRoutes.removeValue(forKey: agentId)
+            }
+            let isMember = raw["scope"]?.string?.lowercased() == "member"
+            let payload: JSONValue
+            if isMember {
+                payload = .object(["botRoutes": .object(botRoutes)])
+            } else {
+                cfg["botRoutes"] = .object(botRoutes)
+                if raw["routingMigrated"]?.bool == true {
+                    cfg["migrateLegacyRouting"] = .bool(true)
+                }
+                payload = .object(cfg)
+            }
+            let saved = try await sendJSON("PUT", path: "/local/model", body: payload, includeAdmin: !isMember)
+            let rev = saved["reload"]?["revision"]?.string ?? raw["reload"]?["revision"]?.string ?? "0"
+            return SetBotModelRouteResult(
+                ok: true,
+                agentId: agentId,
+                applied: "next_turn",
+                wasBusy: false,
+                route: nextRoute,
+                revision: rev
+            )
+        }
     }
 
     public func setDefaultModelRoute(
@@ -1088,13 +1205,44 @@ public actor RokBotHTTPClient {
         if let effort, !effort.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             body["effort"] = .string(effort)
         }
-        let json = try await sendJSON(
-            "POST",
-            path: "/local/model/default-route",
-            body: .object(body),
-            includeAdmin: true
-        )
-        return SetDefaultModelRouteResult(json: json)
+        do {
+            let json = try await sendJSON(
+                "POST",
+                path: "/local/model/default-route",
+                body: .object(body),
+                includeAdmin: true
+            )
+            return SetDefaultModelRouteResult(json: json)
+        } catch let err as RokBotError where err.statusCode == 404 || err.statusCode == 405 || err.statusCode == 501 {
+            let raw = try await getJSON("/local/model")
+            var cfg = raw["config"]?.object ?? raw.object ?? [:]
+            let profiles = cfg["profiles"]?.array ?? []
+            var nextDefault: ModelRoute? = nil
+            let nextDefaultVal: JSONValue
+            if let pid = profileId?.trimmingCharacters(in: .whitespacesAndNewlines), !pid.isEmpty {
+                let existing = cfg["defaultRoute"]?.object
+                let eff = Self.coerceLegacyEffort(profileId: pid, requested: effort ?? existing?["effort"]?.string, profiles: profiles)
+                let fallbacks = existing?["fallbacks"] ?? .array([])
+                nextDefaultVal = .object(["profileId": .string(pid), "effort": .string(eff), "fallbacks": fallbacks])
+                nextDefault = ModelRoute(json: nextDefaultVal)
+            } else {
+                nextDefaultVal = .null
+            }
+            let isMember = raw["scope"]?.string?.lowercased() == "member"
+            let payload: JSONValue
+            if isMember {
+                payload = .object(["userDefaultRoute": nextDefaultVal])
+            } else {
+                cfg["defaultRoute"] = nextDefaultVal
+                if raw["routingMigrated"]?.bool == true {
+                    cfg["migrateLegacyRouting"] = .bool(true)
+                }
+                payload = .object(cfg)
+            }
+            let saved = try await sendJSON("PUT", path: "/local/model", body: payload, includeAdmin: !isMember)
+            let rev = saved["reload"]?["revision"]?.string ?? raw["reload"]?["revision"]?.string ?? "0"
+            return SetDefaultModelRouteResult(ok: true, defaultRoute: nextDefault, revision: rev)
+        }
     }
 
     public func forceModelReload() async throws -> JSONValue {

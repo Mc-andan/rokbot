@@ -2284,11 +2284,12 @@ private data class ScenarioMeta(val key: String, val zh: String, val en: String)
 
 private val MODEL_SCENARIO_LIST = listOf(
     ScenarioMeta("suggestions", "输入框建议", "Input suggestions"),
-    ScenarioMeta("compaction", "上下文压缩", "Context compaction"),
-    ScenarioMeta("memory", "记忆提取", "Memory extraction"),
+    ScenarioMeta("summarization", "上下文压缩", "Context summarization"),
+    ScenarioMeta("memoryExtraction", "记忆提取", "Memory extraction"),
     ScenarioMeta("autoReview", "自动审核", "Auto review"),
     ScenarioMeta("subagent", "子 Agent 执行", "Subagent execution"),
-    ScenarioMeta("automation", "定时任务", "Automations")
+    ScenarioMeta("automation", "定时任务", "Automations"),
+    ScenarioMeta("proactive", "主动互动", "Proactive check-ins")
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -2328,20 +2329,16 @@ fun ModelSettingsSubpage(
             sumRes.onSuccess { summary ->
                 summaryResp = summary
                 loadError = null
-                if (summary.canEditDefaultRoute || isAdmin) {
+                if (summary.canEditDefaultRoute || isAdmin || summary.profiles.isNotEmpty()) {
                     modelResp = runCatching { repository.api.getModelConfig() }.getOrNull()
                 }
             }.onFailure { err ->
-                // Fallback to /local/model only for legacy Hosts missing /local/model/summary
-                if (isAdmin) {
-                    val cfgRes = runCatching { repository.api.getModelConfig() }
-                    cfgRes.onSuccess {
-                        modelResp = it
-                        loadError = null
-                    }.onFailure {
-                        loadError = err.message ?: (if (isZh) "无法加载模型配置" else "Failed to load model config")
-                    }
-                } else {
+                // Fallback to /local/model for legacy Hosts or members with allowModelSwitch
+                val cfgRes = runCatching { repository.api.getModelConfig() }
+                cfgRes.onSuccess {
+                    modelResp = it
+                    loadError = null
+                }.onFailure {
                     loadError = err.message ?: (if (isZh) "无法加载模型配置" else "Failed to load model config")
                 }
             }

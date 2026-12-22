@@ -149,13 +149,15 @@ fun UsageScreen(
     var selectedBucketIndex by remember { mutableStateOf<Int?>(null) }
 
     fun buildQuery(formatCsv: Boolean): String {
+        val tz = java.util.TimeZone.getDefault().id
         val sb = StringBuilder("/local/usage/report?range=").append(URLEncoder.encode(range, "UTF-8"))
+        sb.append("&timeZone=").append(URLEncoder.encode(tz, "UTF-8"))
         sb.append("&scope=").append(URLEncoder.encode(scopeMode, "UTF-8"))
         if (!initialAgentId.isNullOrBlank()) {
-            sb.append("&agentId=").append(URLEncoder.encode(initialAgentId, "UTF-8"))
+            sb.append("&agent=").append(URLEncoder.encode(initialAgentId, "UTF-8"))
         }
         if (formatCsv) {
-            sb.append("&format=csv")
+            sb.append("&export=csv")
         }
         return sb.toString()
     }

@@ -34,6 +34,8 @@ export const SseChannelSchema = z.enum([
   'agent-transcript',
   'agent-state',
   'profile',
+  'notifications-read',
+  'app-update',
 ]);
 export type SseChannel = z.infer<typeof SseChannelSchema>;
 export const SseEventTypeSchema = SseChannelSchema;
@@ -52,7 +54,7 @@ export const TranscriptSsePayloadSchema = z.discriminatedUnion('type', [
   }),
   z.object({
     type: z.literal('snapshot'),
-    activeAgentId: z.string().min(1),
+    activeAgentId: z.string().nullable().optional().default('').transform((v) => v ?? ''),
     entries: z.array(TolerantTranscriptEntrySchema),
   }),
   z.object({
@@ -235,6 +237,14 @@ export const HostSseEnvelopeSchema = z.discriminatedUnion('channel', [
   z.object({
     channel: z.literal('profile'),
     payload: z.record(z.string(), z.unknown()),
+  }),
+  z.object({
+    channel: z.literal('notifications-read'),
+    payload: z.record(z.string(), z.unknown()).optional(),
+  }),
+  z.object({
+    channel: z.literal('app-update'),
+    payload: z.record(z.string(), z.unknown()).optional(),
   }),
 ]);
 export type HostSseEnvelope = z.infer<typeof HostSseEnvelopeSchema>;

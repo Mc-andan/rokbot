@@ -34,7 +34,8 @@ export interface TransportAccount {
 export interface PairParams {
   gatewayUrl: string;
   username?: string;
-  password: string;
+  password?: string;
+  pairingKey?: string;
   deviceName?: string;
   keepPrevious?: boolean;
   tailcatLink?: string;

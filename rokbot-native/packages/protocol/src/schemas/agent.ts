@@ -56,26 +56,39 @@ export const PushMessageContentSchema = z.object({
 });
 export type PushMessageContent = z.infer<typeof PushMessageContentSchema>;
 
+const nullToUndef = <T extends z.ZodTypeAny>(schema: T) =>
+  z.preprocess((v) => (v === null ? undefined : v), schema.optional());
+
+const nullToDefault = <T extends z.ZodTypeAny>(schema: T, fallback: z.output<T>) =>
+  z.preprocess((v) => (v === null || v === undefined ? fallback : v), schema);
+
 export const AgentSummarySchema = z.object({
   id: z.string().min(1),
   name: z.string(),
-  title: z.string().default(''),
-  description: z.string().default(''),
-  role: z.string().default('assistant'),
+  title: nullToDefault(z.string(), ''),
+  description: nullToDefault(z.string(), ''),
+  role: nullToDefault(z.string(), 'assistant'),
   avatarDataUrl: z.string().nullable().optional(),
   avatarUrl: z.string().nullable().optional(),
   avatarVersion: z.union([z.number(), z.string()]).nullable().optional(),
-  avatarShape: z.string().optional(),
-  avatarColor: z.string().optional(),
-  avatarStyle: BotAvatarStyleEnum.optional(),
-  createdAt: z.number().optional(),
-  updatedAt: z.number().optional(),
-  createdAtMs: z.number(),
-  updatedAtMs: z.number(),
+  avatarShape: nullToUndef(z.string()),
+  avatarColor: nullToUndef(z.string()),
+  avatarStyle: nullToUndef(BotAvatarStyleEnum),
+  createdAt: nullToUndef(z.number()),
+  updatedAt: nullToUndef(z.number()),
+  createdAtMs: nullToDefault(z.number(), 0),
+  updatedAtMs: nullToDefault(z.number(), 0),
   isActive: z.boolean().default(false),
   isRunning: z.boolean().default(false),
   isComposingMessage: z.boolean().default(false),
-  lastEntry: LastEntrySchema.nullable().default(null),
+  lastEntry: z.preprocess((v) => {
+    if (v === null || v === undefined) return null;
+    if (typeof v === 'object' && v !== null) {
+      const k = (v as { kind?: unknown }).kind;
+      if (k === 'text' || k === 'attachment') return v;
+    }
+    return null;
+  }, LastEntrySchema.nullable()).default(null),
   lastMessageId: z.string().nullable().default(null),
   lastMessagePreview: z.string().nullable().default(null),
   lastMessagePreviewSource: z.string().nullable().default(null),
@@ -88,18 +101,18 @@ export const AgentSummarySchema = z.object({
   unreadThreadCount: z.number().int().nonnegative().optional(),
   snapshotEpoch: z.number().int().nonnegative().optional(),
   snapshotSeq: z.number().int().nonnegative().optional(),
-  lastViewedAt: z.number().default(0),
-  lastActivityAt: z.number().default(0),
+  lastViewedAt: nullToDefault(z.number(), 0),
+  lastActivityAt: nullToDefault(z.number(), 0),
   awaitingUserResponse: z.unknown().nullable().default(null),
   pendingAction: PendingActionSchema.nullable().optional(),
   activeProgress: z.record(z.string(), z.unknown()).nullable().optional(),
   notificationsEnabled: z.boolean().default(false),
   notifyOnUpdatesEnabled: z.boolean().default(true),
   isHiddenFromSidebar: z.boolean().default(false),
-  origin: z.string().default('user'),
+  origin: nullToDefault(z.string(), 'user'),
   isMain: z.boolean().optional(),
   isGroup: z.boolean().default(false),
-  memberIds: z.array(z.string()).default([]),
+  memberIds: nullToDefault(z.array(z.string()), []),
 }).passthrough();
 export type AgentSummary = z.infer<typeof AgentSummarySchema>;
 

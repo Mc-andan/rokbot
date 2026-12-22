@@ -409,6 +409,12 @@ describe('R7 Desktop Native Parity — Runtime Prefs, Updater, IPC Abort & 4-Cat
       if (url.includes('/events')) {
         return new Response('', { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
       }
+      if (url.includes('/local/voice/status')) {
+        return new Response(JSON.stringify({ ok: true, available: true, configured: true }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
       if (url.includes('/local/voice/session')) {
         return new Response(
           JSON.stringify({ websocketUrl: 'ws://127.0.0.1:18990/local/voice/ws', clientSecret: 'S'.repeat(43) }),

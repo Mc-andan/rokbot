@@ -271,10 +271,19 @@ export async function checkUpdateManifest(options: {
     }
   } else {
     try {
-      const candidatePaths =
-        track === 'beta'
-          ? [`/local/updates/${slug}.json?track=beta`, `/local/updates/${slug}.json`]
-          : [`/local/updates/${slug}.json`];
+      const fallbackSlugs =
+        slug === 'mac'
+          ? ['mac', 'macos', 'darwin-arm64']
+          : slug === 'win'
+            ? ['win', 'windows', 'win32-x64']
+            : [slug, 'linux-x64'];
+      const candidatePaths: string[] = [];
+      for (const s of fallbackSlugs) {
+        if (track === 'beta') {
+          candidatePaths.push(`/local/updates/${s}.json?track=beta`, `/local/updates/${s}-nightly.json`);
+        }
+        candidatePaths.push(`/local/updates/${s}.json`);
+      }
 
       for (const candidatePath of candidatePaths) {
         const resp = await options.hostBridge.request({

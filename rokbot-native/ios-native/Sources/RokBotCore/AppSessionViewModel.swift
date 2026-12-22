@@ -1569,9 +1569,11 @@ public final class AppSessionViewModel {
     }
 
     public func applyModelSummary(_ summary: ModelSummaryResponse) {
-        modelSummary = summary
-        modelSummaryRevision += 1
-        needsModel = summary.profiles.isEmpty
+        if summary.ok || !summary.profiles.isEmpty {
+            modelSummary = summary
+            modelSummaryRevision += 1
+            needsModel = summary.profiles.isEmpty
+        }
     }
 
     @discardableResult

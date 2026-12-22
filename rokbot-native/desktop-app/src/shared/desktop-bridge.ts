@@ -54,10 +54,11 @@ export interface DesktopAccount {
 }
 
 export interface DesktopPairRequest {
-  /** Host origin typed by the user, e.g. `http://127.0.0.1:18990`. */
+  /** Host origin (`http://127.0.0.1:8000`), bare `host:port`, `tailcat://connect/...`, or bare `tc...` token. */
   gatewayUrl: string;
   username?: string;
-  password: string;
+  password?: string;
+  pairingKey?: string;
   deviceName?: string;
   /** When true (adding an additional account), always generates a unique per-account clientDeviceId. */
   keepPrevious?: boolean;
@@ -435,6 +436,8 @@ export interface RokBotDesktopBridge {
      * without attaching any Bearer token, so `<iframe src>` can upgrade to `ws://`/`wss://` directly.
      */
     resolveVncUrl?(path: string): Promise<string>;
+    resolveVoiceWsUrl?(rawUrl: string): Promise<string>;
+    onAuthInvalid?(cb: (accountId: string) => void): Unsub;
   };
 
   notify: {

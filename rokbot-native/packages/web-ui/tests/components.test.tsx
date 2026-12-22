@@ -338,8 +338,8 @@ describe('UI components', () => {
     await userEvent.click(screen.getByTestId('settings-nav-models'));
     await waitFor(() => expect(screen.getByTestId('models-scenario-routes')).toBeInTheDocument());
     expect(screen.getByTestId('scenario-route-suggestions')).toBeInTheDocument();
-    expect(screen.getByTestId('scenario-route-compaction')).toBeInTheDocument();
-    expect(screen.getByTestId('scenario-route-memory')).toBeInTheDocument();
+    expect(screen.getByTestId('scenario-route-summarization')).toBeInTheDocument();
+    expect(screen.getByTestId('scenario-route-memoryExtraction')).toBeInTheDocument();
     expect(screen.getByTestId('scenario-route-autoReview')).toBeInTheDocument();
     expect(screen.getByTestId('scenario-route-subagent')).toBeInTheDocument();
     expect(screen.getByTestId('scenario-route-automation')).toBeInTheDocument();

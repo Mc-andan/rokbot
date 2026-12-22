@@ -560,8 +560,10 @@ async function main(): Promise<void> {
         }
       }
     },
-    onAuthInvalid: () => {
+    startTailcatForward: (link) => tailcat.startForward(link),
+    onAuthInvalid: (accountId) => {
       latestHostStreamOpen = false;
+      broadcastToAllRenderers(IPC.HOST_AUTH_INVALID, accountId);
       syncTrayStatus();
     },
   });
@@ -1258,6 +1260,11 @@ async function main(): Promise<void> {
     IPC_ARG_SCHEMAS[IPC.HOST_RESOLVE_VNC_URL],
     (_event, vncPath) => hostBridge.resolveVncUrl(vncPath),
   );
+  secureIpc.handleValidated(
+    IPC.HOST_RESOLVE_VOICE_WS_URL,
+    IPC_ARG_SCHEMAS[IPC.HOST_RESOLVE_VOICE_WS_URL],
+    (_event, rawUrl) => hostBridge.resolveVoiceWsUrl(rawUrl),
+  );
   secureIpc.handle(IPC.HOST_NETWORK_DIAGNOSTICS, () => hostBridge.runNetworkDiagnostics());
 
   const streamSubscribers = new Map<'events' | 'notifications', Set<number>>([
@@ -1558,6 +1565,10 @@ async function main(): Promise<void> {
     },
   );
 
+  tailcat.setOnReady(() => {
+    hostBridge.restartStreams();
+  });
+
   await pluginHost.reload();
   await tailcat.start();
   void credentialStore
@@ -1596,7 +1607,7 @@ async function main(): Promise<void> {
 
   mainWindow.webContents.session.setSpellCheckerEnabled(runtimeSettingsStore.get().spellCheckEnabled);
 
-  // Strip X-Frame-Options ONLY for active Host /vnc/* subFrames.
+  // Strip X-Frame-Options for active Host / Tailcat /vnc/* subFrames.
   mainWindow.webContents.session.webRequest.onHeadersReceived((details, callback) => {
     const responseHeaders = details.responseHeaders;
     if (details.resourceType !== 'subFrame' || !responseHeaders) {
@@ -1613,7 +1624,10 @@ async function main(): Promise<void> {
         try {
           const target = new URL(details.url);
           const gatewayOrigin = new URL(active.gatewayUrl).origin;
-          if (target.origin !== gatewayOrigin || !target.pathname.startsWith('/vnc/')) {
+          const tailcatLocal = tailcat.getLocalBaseUrl();
+          const tailcatOrigin = tailcatLocal ? new URL(tailcatLocal).origin : null;
+          const originAllowed = target.origin === gatewayOrigin || (tailcatOrigin !== null && target.origin === tailcatOrigin);
+          if (!originAllowed || !target.pathname.startsWith('/vnc/')) {
             callback({ responseHeaders });
             return;
           }
@@ -1629,6 +1643,30 @@ async function main(): Promise<void> {
       })
       .catch(() => callback({ responseHeaders }));
   });
+
+  // Rewrite Origin header for /local/voice/ WebSockets so Legacy Host accepts Electron desktop connections
+  // (host/server/voice.mjs allows `file://` or `null` for desktop platform, rejecting `rokbot-app://app` with 403).
+  mainWindow.webContents.session.webRequest.onBeforeSendHeaders(
+    { urls: ['ws://*/*', 'wss://*/*', 'http://*/*', 'https://*/*'] },
+    (details, callback) => {
+      try {
+        const parsed = new URL(details.url);
+        if (parsed.pathname.includes('/local/voice/')) {
+          const requestHeaders = { ...details.requestHeaders };
+          for (const key of Object.keys(requestHeaders)) {
+            if (key.toLowerCase() === 'origin') {
+              requestHeaders[key] = 'file://';
+            }
+          }
+          callback({ requestHeaders });
+          return;
+        }
+      } catch {
+        // ignore invalid URL
+      }
+      callback({ requestHeaders: details.requestHeaders });
+    },
+  );
 
   nativeTheme.on('updated', () => {
     applyTitleBarOverlayTone(nativeTheme.shouldUseDarkColors ? 'dark' : 'light');

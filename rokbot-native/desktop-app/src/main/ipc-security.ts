@@ -109,16 +109,24 @@ export const IPC_ARG_SCHEMAS = {
   [IPC.APP_SET_OPEN_AT_LOGIN]: z.boolean(),
   [IPC.APP_OPEN_EXTERNAL]: z.string().min(1).max(4096),
 
-  [IPC.ACCOUNTS_PAIR]: z.object({
-    gatewayUrl: z.string().min(1).max(2048),
-    username: z.string().max(256).optional(),
-    password: z.string().max(1024),
-    deviceName: z.string().max(256).optional(),
-    keepPrevious: z.boolean().optional(),
-    tailcatLink: z.string().max(2048).optional(),
-    publicServer: z.string().max(2048).optional(),
-    preferTailcat: z.boolean().optional(),
-  }),
+  [IPC.ACCOUNTS_PAIR]: z
+    .object({
+      gatewayUrl: z.string().min(1).max(2048),
+      username: z.string().max(256).optional(),
+      password: z.string().max(1024).optional(),
+      pairingKey: z.string().max(64).optional(),
+      deviceName: z.string().max(256).optional(),
+      keepPrevious: z.boolean().optional(),
+      tailcatLink: z.string().max(2048).optional(),
+      publicServer: z.string().max(2048).optional(),
+      preferTailcat: z.boolean().optional(),
+    })
+    .refine(
+      (v) =>
+        (typeof v.password === 'string' && v.password.length > 0) ||
+        (typeof v.pairingKey === 'string' && v.pairingKey.trim().length > 0),
+      { message: 'Provide password or pairingKey' },
+    ),
   [IPC.ACCOUNTS_SWITCH]: z.string().min(1).max(128),
   [IPC.ACCOUNTS_REMOVE]: z.string().min(1).max(128),
 
@@ -134,6 +142,7 @@ export const IPC_ARG_SCHEMAS = {
   [IPC.HOST_ABORT]: z.string().min(1).max(256),
   [IPC.HOST_RPC]: z.tuple([z.string().min(1).max(256), z.unknown().optional()]),
   [IPC.HOST_RESOLVE_VNC_URL]: z.string().min(1).max(2048),
+  [IPC.HOST_RESOLVE_VOICE_WS_URL]: z.string().min(1).max(4096),
   [IPC.HOST_STREAM_SUBSCRIBE]: z.object({
     stream: z.enum(['events', 'notifications']),
     channels: z.array(z.string().max(128)).max(64).optional(),

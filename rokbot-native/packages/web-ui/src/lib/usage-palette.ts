@@ -198,6 +198,12 @@ export function formatDeltaPct(delta?: number | null): string | null {
 
 export function formatBucketTick(start: string, unit?: string): string {
   if (!start) return '';
+  if (unit === 'month') {
+    if (/^\d{4}-\d{2}/.test(start)) {
+      return start.slice(0, 7);
+    }
+    return start.slice(0, 7);
+  }
   if (unit === 'hour' || start.includes('T')) {
     const tIdx = start.indexOf('T');
     if (tIdx >= 0 && start.length >= tIdx + 3) {
@@ -212,6 +218,11 @@ export function formatBucketTick(start: string, unit?: string): string {
     return start.slice(5, 10);
   }
   return start.slice(0, 6);
+}
+
+export function formatSpeedTps(tps?: number | null): string {
+  if (tps === null || tps === undefined || !Number.isFinite(tps) || tps <= 0) return '—';
+  return `${tps >= 100 ? Math.round(tps) : tps.toFixed(1)} tok/s`;
 }
 
 export function formatKindLabel(kind: string, lang: 'zh' | 'en'): string {

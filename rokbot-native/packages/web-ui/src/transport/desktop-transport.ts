@@ -59,7 +59,8 @@ export class DesktopTransport implements RokBotTransport {
     try {
       const account = await this.bridge.accounts.pair({
         gatewayUrl: params.gatewayUrl.replace(/\/+$/, ''),
-        password: params.password,
+        ...(params.password ? { password: params.password } : {}),
+        ...(params.pairingKey ? { pairingKey: params.pairingKey } : {}),
         ...(params.username ? { username: params.username } : {}),
         ...(params.deviceName ? { deviceName: params.deviceName } : {}),
         ...(params.keepPrevious !== undefined ? { keepPrevious: params.keepPrevious } : {}),
@@ -171,6 +172,7 @@ export class DesktopTransport implements RokBotTransport {
       onEvent: (env: HostSseEnvelope, id?: string) => void;
       onNotification?: (n: NotificationItem, id?: string) => void;
       onConnection?: (s: HostConnectionState) => void;
+      onAuthError?: (status: number) => void;
     },
     opts?: { channels?: string[] },
   ): Unsub {
@@ -203,10 +205,18 @@ export class DesktopTransport implements RokBotTransport {
       handlers.onConnection?.(s);
     });
 
+    const unsubAuth =
+      typeof this.bridge.host.onAuthInvalid === 'function'
+        ? this.bridge.host.onAuthInvalid((info) => {
+            handlers.onAuthError?.(info.status || 401);
+          })
+        : () => {};
+
     return () => {
       unsubEvents();
       unsubNotif();
       unsubConn();
+      unsubAuth();
     };
   }
 

@@ -316,17 +316,13 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
 
     const flushCommRun = () => {
       if (pendingCommRun.length === 0) return;
-      if (pendingCommRun.length === 1) {
-        items.push({ kind: 'entry', entry: pendingCommRun[0]! });
-      } else {
-        const first = pendingCommRun[0]!;
-        items.push({
-          kind: 'agent-comm-group',
-          id: `comm-${first.id ?? first.seq ?? items.length}`,
-          timestampMs: first.timestampMs ?? Date.now(),
-          entries: pendingCommRun,
-        });
-      }
+      const first = pendingCommRun[0]!;
+      items.push({
+        kind: 'agent-comm-group',
+        id: `comm-${first.id ?? first.seq ?? items.length}`,
+        timestampMs: first.timestampMs ?? Date.now(),
+        entries: pendingCommRun,
+      });
       pendingCommRun = [];
     };
 
@@ -362,7 +358,23 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
       }
 
       const rawComm = e as { fromAgent?: unknown; toAgent?: unknown };
-      if (rawComm.fromAgent || rawComm.toAgent) {
+      const refKind = (v: unknown): string => {
+        if (!v) return '';
+        if (typeof v === 'string') return v.toLowerCase() === 'user' ? 'user' : 'agent';
+        if (typeof v === 'object' && v !== null) {
+          const rec = v as { kind?: unknown; id?: unknown; agentId?: unknown };
+          if (typeof rec.kind === 'string') return rec.kind.toLowerCase();
+          const id = typeof rec.id === 'string' ? rec.id : typeof rec.agentId === 'string' ? rec.agentId : '';
+          return id.toLowerCase() === 'user' ? 'user' : 'agent';
+        }
+        return '';
+      };
+      const fromKind = refKind(rawComm.fromAgent);
+      const toKind = refKind(rawComm.toAgent);
+      if (rawComm.toAgent && !rawComm.fromAgent && toKind && toKind !== 'agent' && toKind !== 'cloud-agent') {
+        continue;
+      }
+      if ((rawComm.fromAgent && (fromKind === 'agent' || fromKind === 'cloud-agent')) || (rawComm.toAgent && (toKind === 'agent' || toKind === 'cloud-agent'))) {
         pendingCommRun.push(e);
         continue;
       }

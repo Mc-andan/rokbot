@@ -637,6 +637,14 @@ internal sealed interface ChatRowModel {
         override val key: String,
         val items: List<NormalizedChatItem.ApprovalCard>
     ) : ChatRowModel
+    data class AgentCommRow(
+        override val key: String,
+        val peers: List<AgentCommPeer>,
+        val messageCount: Int,
+        val primaryPeerId: String,
+        val primaryPeerName: String,
+        val timestampMs: Long
+    ) : ChatRowModel
     data class EntryRow(
         val item: NormalizedChatItem,
         val showGroupAuthor: Boolean,
@@ -978,54 +986,14 @@ private fun ChatJumpToBottomFab(
             }
         }
     }
-    var showOnScrollDown by remember(listState) { mutableStateOf(false) }
-    LaunchedEffect(listState, jumpThresholdPx) {
-        var previous = JumpFabScrollSample(
-            firstVisibleIndex = listState.firstVisibleItemIndex,
-            firstVisibleOffsetPx = listState.firstVisibleItemScrollOffset
-        )
-        snapshotFlow {
-            Triple(
-                listState.firstVisibleItemIndex,
-                listState.firstVisibleItemScrollOffset,
-                listState.isScrollInProgress
-            )
-        }.collect { (index, offset, inProgress) ->
-            val current = JumpFabScrollSample(index, offset)
-            val layout = listState.layoutInfo
-            val avgItemHeight = if (layout.visibleItemsInfo.isNotEmpty()) {
-                layout.visibleItemsInfo.sumOf { it.size }.toFloat() / layout.visibleItemsInfo.size
-            } else {
-                120f
-            }
-            if (!isScrolledPastThreshold) {
-                showOnScrollDown = false
-            } else if (inProgress) {
-                showOnScrollDown = computeJumpFabScrollDownState(
-                    previous = previous,
-                    current = current,
-                    avgItemHeightPx = avgItemHeight,
-                    wasShowingOnScrollDown = showOnScrollDown,
-                    isScrolledPastThreshold = true
-                )
-            }
-            previous = current
-        }
-    }
-    val visible = !isMultiSelect && (arrivalCount > 0 || (isScrolledPastThreshold && showOnScrollDown))
+    val visible = !isMultiSelect && (arrivalCount > 0 || isScrolledPastThreshold)
     BackUnreadButton(
         visible = visible,
         arrivalCount = arrivalCount,
         unreadCount = unreadCount,
         isZh = isZh,
-        onJumpToFirstArrival = {
-            showOnScrollDown = false
-            onJumpToFirstArrival()
-        },
-        onJumpToBottom = {
-            showOnScrollDown = false
-            onJumpToBottom()
-        },
+        onJumpToFirstArrival = onJumpToFirstArrival,
+        onJumpToBottom = onJumpToBottom,
         modifier = modifier
     )
 }
@@ -1056,6 +1024,7 @@ fun ChatScreen(
     onBack: () -> Unit,
     onOpenBotDetail: (String) -> Unit,
     onOpenBotChat: (String) -> Unit = onOpenBotDetail,
+    onOpenAgentExchange: ((agentId: String, peerAgentId: String, peerName: String) -> Unit)? = null,
     initialJumpEntryId: String? = null,
     initialJumpToken: String? = null,
     onConsumeJump: (String) -> Unit = {},
@@ -1645,6 +1614,48 @@ fun ChatScreen(
             }
 
             val bubble = item as? NormalizedChatItem.MessageBubble
+            if (bubble != null && TranscriptNormalizer.shouldDropHiddenOutboundBubble(bubble)) {
+                idx++
+                continue
+            }
+            val peerComm = bubble?.let { TranscriptNormalizer.resolveVisiblePeerComm(it) }
+            if (peerComm != null) {
+                val (isFrom, peerRef, peerNameRaw) = peerComm
+                val peerBot = homeState.agents.find { it.id == peerRef.id || (!peerNameRaw.isNullOrBlank() && it.name == peerNameRaw) }
+                val peerName = peerNameRaw?.takeIf { it.isNotBlank() } ?: peerBot?.name ?: peerRef.id
+                val commPeer = AgentCommPeer(
+                    isFrom = isFrom,
+                    peerId = peerRef.id,
+                    peerAgent = peerBot,
+                    peerName = peerName
+                )
+                val prevCommRow = if (!separatedByHeader) chronological.lastOrNull() as? ChatRowModel.AgentCommRow else null
+                if (prevCommRow != null) {
+                    val mergedPeers = if (prevCommRow.peers.any { it.peerId == commPeer.peerId && it.isFrom == commPeer.isFrom }) {
+                        prevCommRow.peers
+                    } else {
+                        prevCommRow.peers + commPeer
+                    }
+                    chronological[chronological.lastIndex] = prevCommRow.copy(
+                        peers = mergedPeers,
+                        messageCount = prevCommRow.messageCount + 1
+                    )
+                } else {
+                    chronological.add(
+                        ChatRowModel.AgentCommRow(
+                            key = "comm_${ChatTranscriptLayoutRules.stableTranscriptRowKey(item)}",
+                            peers = listOf(commPeer),
+                            messageCount = 1,
+                            primaryPeerId = peerRef.id,
+                            primaryPeerName = peerName,
+                            timestampMs = item.timestampMs
+                        )
+                    )
+                }
+                idx++
+                continue
+            }
+
             val authorKey = bubble?.takeIf { !it.isUser }?.let { b ->
                 b.author?.id?.takeIf { it.isNotBlank() }
                     ?: b.fromAgent?.id?.takeIf { it.isNotBlank() }
@@ -1671,72 +1682,14 @@ fun ChatScreen(
                 chronological[chronological.lastIndex] = prevRow.copy(isSameRunAsNext = true)
             }
 
-            // Collapse consecutive cross-bot fromAgent/toAgent attribution into ONE centered AgentCommEventRow
-            val commPeer = if (bubble != null && !bubble.isUser && (bubble.fromAgent != null || bubble.toAgent != null)) {
-                val isFrom = bubble.fromAgent != null
-                val peerRef = bubble.fromAgent ?: bubble.toAgent!!
-                val peerNameRaw = if (isFrom) bubble.fromAgentName else null
-                val peerBot = homeState.agents.find { it.id == peerRef.id || (!peerNameRaw.isNullOrBlank() && it.name == peerNameRaw) }
-                val peerName = peerNameRaw?.takeIf { it.isNotBlank() } ?: peerBot?.name ?: peerRef.id
-                AgentCommPeer(
-                    isFrom = isFrom,
-                    peerId = peerRef.id,
-                    peerAgent = peerBot,
-                    peerName = peerName
-                )
-            } else {
-                null
-            }
-            var attributionOverride: List<AgentCommPeer>? = null
-            var suppressAttr = false
-            if (commPeer != null && prevRow != null && prevBubble != null && !prevBubble.isUser &&
-                (prevBubble.fromAgent != null || prevBubble.toAgent != null)
-            ) {
-                // Find the first EntryRow of this consecutive cross-bot comm run
-                var runStart = chronological.lastIndex
-                while (runStart > 0) {
-                    val candidate = chronological[runStart - 1] as? ChatRowModel.EntryRow ?: break
-                    val candBubble = candidate.item as? NormalizedChatItem.MessageBubble ?: break
-                    if (candBubble.isUser || (candBubble.fromAgent == null && candBubble.toAgent == null)) break
-                    runStart--
-                }
-                val headRow = chronological[runStart] as? ChatRowModel.EntryRow
-                if (headRow != null) {
-                    val existing = headRow.attributionPeersOverride ?: run {
-                        val b0 = headRow.item as NormalizedChatItem.MessageBubble
-                        val isF0 = b0.fromAgent != null
-                        val ref0 = b0.fromAgent ?: b0.toAgent!!
-                        val raw0 = if (isF0) b0.fromAgentName else null
-                        val bot0 = homeState.agents.find { it.id == ref0.id || (!raw0.isNullOrBlank() && it.name == raw0) }
-                        listOf(
-                            AgentCommPeer(
-                                isFrom = isF0,
-                                peerId = ref0.id,
-                                peerAgent = bot0,
-                                peerName = raw0?.takeIf { it.isNotBlank() } ?: bot0?.name ?: ref0.id
-                            )
-                        )
-                    }
-                    val merged = if (existing.any { it.peerId == commPeer.peerId && it.isFrom == commPeer.isFrom }) {
-                        existing
-                    } else {
-                        existing + commPeer
-                    }
-                    chronological[runStart] = headRow.copy(attributionPeersOverride = merged)
-                    suppressAttr = true
-                }
-            } else if (commPeer != null) {
-                attributionOverride = listOf(commPeer)
-            }
-
             chronological.add(
                 ChatRowModel.EntryRow(
                     item = item,
                     showGroupAuthor = showAuthor,
                     isSameRunAsPrev = sameRunAsPrev,
                     isSameRunAsNext = false,
-                    attributionPeersOverride = attributionOverride,
-                    suppressAttribution = suppressAttr
+                    attributionPeersOverride = null,
+                    suppressAttribution = false
                 )
             )
             idx++
@@ -3588,6 +3541,7 @@ fun ChatScreen(
                                                     is ChatRowModel.NewUnreadDivider -> "new_unread_divider"
                                                     is ChatRowModel.QueuedDivider -> "queued_divider"
                                                     is ChatRowModel.ApprovalStackRow -> "approval_stack"
+                                                    is ChatRowModel.AgentCommRow -> "agent_comm"
                                                     is ChatRowModel.EntryRow -> when (val entry = row.item) {
                                                         is NormalizedChatItem.MessageBubble -> if (entry.isUser) "msg_user" else "msg_assistant"
                                                         is NormalizedChatItem.UserAttachmentTile -> "user_attachment"
@@ -3654,6 +3608,24 @@ fun ChatScreen(
                                                         )
                                                         HorizontalDivider(modifier = Modifier.weight(1f), thickness = 0.8.dp, color = colors.border)
                                                     }
+                                                }
+                                                is ChatRowModel.AgentCommRow -> {
+                                                    AgentCommEventRow(
+                                                        peers = row.peers,
+                                                        allAgents = homeState.agents,
+                                                        gatewayUrl = gatewayUrl,
+                                                        messageCount = row.messageCount,
+                                                        onClick = {
+                                                            RokBotHaptics.tick(hostView)
+                                                            if (onOpenAgentExchange != null) {
+                                                                onOpenAgentExchange(agentId, row.primaryPeerId, row.primaryPeerName)
+                                                            } else {
+                                                                val peerBot = homeState.agents.find { it.id == row.primaryPeerId }
+                                                                activeAgentExchangeTarget = Triple(row.primaryPeerId, peerBot, row.primaryPeerName)
+                                                            }
+                                                        },
+                                                        modifier = Modifier.padding(vertical = 4.dp)
+                                                    )
                                                 }
                                                 is ChatRowModel.ApprovalStackRow -> {
                                                     Box(
@@ -3768,7 +3740,11 @@ fun ChatScreen(
                                                             },
                                                             onClickAgentAttribution = { peerId, peerBot, peerName ->
                                                                 RokBotHaptics.tick(hostView)
-                                                                activeAgentExchangeTarget = Triple(peerId, peerBot, peerName)
+                                                                if (onOpenAgentExchange != null) {
+                                                                    onOpenAgentExchange(agentId, peerId, peerName)
+                                                                } else {
+                                                                    activeAgentExchangeTarget = Triple(peerId, peerBot, peerName)
+                                                                }
                                                             },
                                                             onOpenVoiceReceipt = { receipt ->
                                                                 RokBotHaptics.tick(hostView)

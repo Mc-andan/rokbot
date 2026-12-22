@@ -49,6 +49,7 @@ const streamListeners: Record<StreamKind, Set<(e: HostEvent) => void>> = {
   notifications: new Set(),
 };
 const connListeners = new Set<(s: HostConnectionState) => void>();
+const authInvalidListeners = new Set<(accountId: string) => void>();
 const focusListeners = new Set<(focused: boolean) => void>();
 const windowStateListeners = new Set<(state: WindowStateSnapshot) => void>();
 const updateStateListeners = new Set<(state: DesktopUpdateInfo) => void>();
@@ -96,6 +97,10 @@ ipcRenderer.on(IPC.HOST_STREAM_EVENT, (_event, payload: { stream: StreamKind; ev
 
 ipcRenderer.on(IPC.HOST_CONNECTION_STATE, (_event, state: HostConnectionState) => {
   for (const cb of connListeners) cb(state);
+});
+
+ipcRenderer.on(IPC.HOST_AUTH_INVALID, (_event, accountId: string) => {
+  for (const cb of authInvalidListeners) cb(accountId);
 });
 
 ipcRenderer.on(IPC.WINDOW_FOCUS_CHANGED, (_event, focused: boolean) => {
@@ -244,6 +249,8 @@ const bridge: RokBotDesktopBridge = {
       return `rokbot-host://${accountHost}${cleaned}`;
     },
     resolveVncUrl: (rawPath) => ipcRenderer.invoke(IPC.HOST_RESOLVE_VNC_URL, rawPath),
+    resolveVoiceWsUrl: (rawUrl) => ipcRenderer.invoke(IPC.HOST_RESOLVE_VOICE_WS_URL, rawUrl),
+    onAuthInvalid: (cb) => addListener(authInvalidListeners, cb),
   },
 
   notify: {

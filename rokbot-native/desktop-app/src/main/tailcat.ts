@@ -30,6 +30,11 @@ export interface TailcatOptions {
   enabled?: boolean;
   extraCandidatePaths?: string[];
   onStatusChange?: (status: TailcatStatus) => void;
+  onReady?: (localUrl: string) => void;
+}
+
+export function looksLikeTailcatInput(value: string | null | undefined): boolean {
+  return isTailcatAddress(value);
 }
 
 export function isTailcatAddress(value: string | null | undefined): boolean {
@@ -84,6 +89,8 @@ export class TailcatManager {
   private readonly extraCandidatePaths: string[];
   private readonly stateDir: string;
   private readonly onStatusChange?: (status: TailcatStatus) => void;
+  private onReady?: (localUrl: string) => void;
+  private readonly readyWaiters = new Set<(localUrl: string | null) => void>();
 
   private enabled: boolean;
   private resolvedBinaryPath?: string;
@@ -104,6 +111,7 @@ export class TailcatManager {
     this.stateDir = options.stateDir;
     this.enabled = options.enabled ?? true;
     this.onStatusChange = options.onStatusChange;
+    this.onReady = options.onReady;
     this.resolvedBinaryPath = this.locateBinary();
     this.available = Boolean(this.resolvedBinaryPath);
     if (!this.enabled) {
@@ -286,13 +294,31 @@ export class TailcatManager {
     return this.getStatus();
   }
 
-  async startForward(link: string): Promise<void> {
+  setOnReady(cb: ((localUrl: string) => void) | undefined): void {
+    this.onReady = cb;
+  }
+
+  private resolveReadyWaiters(localUrl: string | null): void {
+    if (this.readyWaiters.size === 0) return;
+    const waiters = Array.from(this.readyWaiters);
+    this.readyWaiters.clear();
+    for (const w of waiters) {
+      try {
+        w(localUrl);
+      } catch {
+        // ignore waiter callback failure
+      }
+    }
+  }
+
+  async startForward(link: string, waitForReadyMs = 12_000): Promise<string | null> {
     const normalized = normalizeTailcatLink(link);
     this.activeLink = normalized;
     if (this.restartTimer) {
       clearTimeout(this.restartTimer);
       this.restartTimer = null;
     }
+    this.resolveReadyWaiters(null);
     await this.stopProcessOnly();
 
     const binary = this.resolvedBinaryPath ?? this.locateBinary();
@@ -300,7 +326,7 @@ export class TailcatManager {
       this.available = false;
       this.state = 'unavailable';
       this.emitStatus();
-      return;
+      return null;
     }
     this.resolvedBinaryPath = binary;
     this.available = true;
@@ -335,9 +361,25 @@ export class TailcatManager {
         this.lastError = err.message;
         this.state = 'error';
         this.emitStatus();
+        this.resolveReadyWaiters(null);
       }
     });
     child.stdin.write(`${JSON.stringify(configPayload)}\n`);
+
+    const readyPromise = waitForReadyMs > 0
+      ? new Promise<string | null>((resolve) => {
+          const timer = setTimeout(() => {
+            this.readyWaiters.delete(onDone);
+            resolve(this.localUrl);
+          }, waitForReadyMs);
+          timer.unref?.();
+          const onDone = (url: string | null) => {
+            clearTimeout(timer);
+            resolve(url);
+          };
+          this.readyWaiters.add(onDone);
+        })
+      : Promise.resolve(this.localUrl);
 
     rl.on('line', (line) => {
       if (this.proc !== child) return;
@@ -353,6 +395,7 @@ export class TailcatManager {
           this.lastError = String(msg.error);
           this.state = 'error';
           this.emitStatus();
+          this.resolveReadyWaiters(null);
           return;
         }
         if (msg.ready) {
@@ -369,6 +412,14 @@ export class TailcatManager {
           this.state = 'running';
           this.lastError = undefined;
           this.emitStatus();
+          if (this.localUrl) {
+            this.resolveReadyWaiters(this.localUrl);
+            try {
+              this.onReady?.(this.localUrl);
+            } catch {
+              // ignore callback errors
+            }
+          }
         } else if (msg.status) {
           if (msg.status.localURL) this.localUrl = msg.status.localURL;
           if (msg.status.path) this.tunnelPath = msg.status.path;
@@ -388,6 +439,7 @@ export class TailcatManager {
         this.lastError = err.message;
         this.state = 'error';
         this.emitStatus();
+        this.resolveReadyWaiters(null);
       }
     });
 
@@ -396,6 +448,7 @@ export class TailcatManager {
       if (this.proc !== child) return;
       this.proc = null;
       this.localUrl = null;
+      this.resolveReadyWaiters(null);
       if (!this.enabled || !this.activeLink) {
         this.state = this.enabled ? 'standby' : 'disabled';
         this.emitStatus();
@@ -413,6 +466,8 @@ export class TailcatManager {
       }, delayMs);
       this.restartTimer.unref?.();
     });
+
+    return await readyPromise;
   }
 
   private async stopProcessOnly(): Promise<void> {

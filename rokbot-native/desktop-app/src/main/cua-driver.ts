@@ -1098,6 +1098,7 @@ export class CuaHostRelay {
   private timer: ReturnType<typeof setTimeout> | null = null;
   private running = false;
   private registeredAccountId: string | null = null;
+  private unsupportedAccountId: string | null = null;
   private errorBackoffMs = 0;
 
   constructor(options: CuaHostRelayOptions) {
@@ -1131,7 +1132,7 @@ export class CuaHostRelay {
       return;
     }
     const status = await this.driver.getStatus();
-    await this.hostBridge.request({
+    const res = await this.hostBridge.request({
       method: 'POST',
       path: '/local/computers/register',
       body: {
@@ -1150,17 +1151,31 @@ export class CuaHostRelay {
         tools: [...CUA_TOOL_NAMES],
       },
     });
-    this.registeredAccountId = account.id;
+    if (res.status === 404 || res.status === 405 || res.status === 501) {
+      // Legacy Host does not expose /local/computers/register; stop polling this host to avoid 404 spam.
+      this.unsupportedAccountId = account.id;
+      this.registeredAccountId = null;
+      return;
+    }
+    if (res.status >= 200 && res.status < 300) {
+      this.unsupportedAccountId = null;
+      this.registeredAccountId = account.id;
+    }
   }
 
   async pollOnce(): Promise<number> {
     const account = await this.store.getActiveAccount();
     if (!account) {
       this.registeredAccountId = null;
+      this.unsupportedAccountId = null;
+      return 0;
+    }
+    if (this.unsupportedAccountId === account.id) {
       return 0;
     }
     if (this.registeredAccountId !== account.id) {
       await this.registerNow();
+      if (this.unsupportedAccountId === account.id) return 0;
     }
     if (!this.driver.isEnabled() || this.driver.isEmergencyStopped()) {
       return 0;

@@ -46,6 +46,87 @@ class HostHttpException(
         get() = statusCode == 401
 }
 
+internal fun synthesizeModelSummaryFromLegacy(
+    rawResp: JsonObject,
+    json: Json = Json { ignoreUnknownKeys = true; isLenient = true; coerceInputValues = true }
+): ModelSummaryResponse {
+    val cfg = rawResp["config"] as? JsonObject ?: rawResp
+    val providersArr = cfg["providers"] as? JsonArray ?: JsonArray(emptyList())
+    val profilesArr = cfg["profiles"] as? JsonArray ?: JsonArray(emptyList())
+    val providerById = mutableMapOf<String, JsonObject>()
+    providersArr.forEach { elem ->
+        val obj = elem as? JsonObject ?: return@forEach
+        val pid = obj["id"]?.str?.takeIf { it.isNotBlank() } ?: return@forEach
+        providerById[pid] = obj
+    }
+    val summaryProfiles = profilesArr.mapNotNull { elem ->
+        val p = elem as? JsonObject ?: return@mapNotNull null
+        val id = p["id"]?.str?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+        val providerId = p["providerId"]?.str.orEmpty()
+        val model = p["model"]?.str.orEmpty()
+        val name = p["name"]?.str?.takeIf { it.isNotBlank() } ?: model.ifBlank { id }
+        val prov = providerById[providerId]
+        val efforts = (p["efforts"] as? JsonArray)
+            ?.mapNotNull { (it as? JsonPrimitive)?.content?.takeIf { s -> s.isNotBlank() } }
+            ?: emptyList()
+        ModelSummaryProfile(
+            id = id,
+            name = name,
+            providerId = providerId,
+            providerName = prov?.get("name")?.str?.takeIf { it.isNotBlank() } ?: providerId,
+            model = model,
+            authType = prov?.get("authType")?.str?.takeIf { it.isNotBlank() } ?: "api-key",
+            accountLabel = prov?.get("accountLabel")?.str,
+            oauthStatus = prov?.get("oauthStatus")?.str,
+            oauthExpiresAtMs = prov?.get("oauthExpiresAtMs")?.longVal,
+            efforts = efforts,
+            contextWindowTokens = p["contextWindowTokens"]?.intVal,
+            summaryThresholdTokens = p["summaryThresholdTokens"]?.intVal
+        )
+    }
+    val defaultRoute = (cfg["defaultRoute"] as? JsonObject)?.let {
+        runCatching { json.decodeFromJsonElement<RouteInfo>(it) }.getOrNull()
+    }
+    val botRoutes = mutableMapOf<String, RouteInfo>()
+    (cfg["botRoutes"] as? JsonObject)?.forEach { (agentId, routeElem) ->
+        val routeObj = routeElem as? JsonObject ?: return@forEach
+        runCatching { json.decodeFromJsonElement<RouteInfo>(routeObj) }.getOrNull()?.let {
+            botRoutes[agentId] = it
+        }
+    }
+    val revision = (rawResp["reload"] as? JsonObject)?.get("revision")?.str ?: "0"
+    val isMemberScope = rawResp["scope"]?.str.equals("member", ignoreCase = true)
+    val canConfigure = rawResp["canConfigureModel"]?.boolVal ?: false
+    val okFlag = rawResp["ok"]?.boolVal ?: true
+    return ModelSummaryResponse(
+        ok = okFlag,
+        revision = revision,
+        defaultRoute = defaultRoute,
+        botRoutes = botRoutes,
+        profiles = summaryProfiles,
+        canEditDefaultRoute = canConfigure || isMemberScope
+    )
+}
+
+private fun coerceLegacyEffort(
+    profileId: String,
+    requestedEffort: String?,
+    profiles: JsonArray
+): String {
+    val valid = profiles
+        .firstOrNull { (it as? JsonObject)?.get("id")?.str == profileId }
+        ?.let { (it as? JsonObject)?.get("efforts") as? JsonArray }
+        ?.mapNotNull { (it as? JsonPrimitive)?.content?.takeIf { s -> s.isNotBlank() } }
+        ?.toSet()
+        .orEmpty()
+    val candidate = requestedEffort?.trim().orEmpty()
+    return if (candidate.isNotEmpty() && (candidate == "default" || valid.isEmpty() || candidate in valid)) {
+        candidate
+    } else {
+        "default"
+    }
+}
+
 class HostApiService(
     private val context: Context,
     val okHttpClient: OkHttpClient,
@@ -1646,7 +1727,8 @@ class HostApiService(
             getJson("/local/model/summary")
         } catch (e: HostHttpException) {
             if (e.statusCode == 404 || e.statusCode == 405 || e.statusCode == 501) {
-                ModelSummaryResponse(ok = false)
+                val rawResp = getModelConfigRaw() ?: return ModelSummaryResponse(ok = false)
+                synthesizeModelSummaryFromLegacy(rawResp, json)
             } else {
                 throw e
             }
@@ -1681,7 +1763,65 @@ class HostApiService(
                 put("effort", effort)
             }
         }
-        return postJson("/local/agents/${encodeSegment(agentId)}/model", body)
+        return try {
+            postJson("/local/agents/${encodeSegment(agentId)}/model", body)
+        } catch (e: HostHttpException) {
+            if (e.statusCode != 404 && e.statusCode != 405 && e.statusCode != 501) throw e
+            val rawResp = getModelConfigRaw() ?: throw e
+            val currentCfg = rawResp["config"] as? JsonObject ?: rawResp
+            val providers = currentCfg["providers"] as? JsonArray ?: JsonArray(emptyList())
+            val profiles = currentCfg["profiles"] as? JsonArray ?: JsonArray(emptyList())
+            val existingBotRoutes = (currentCfg["botRoutes"] as? JsonObject)?.toMutableMap() ?: mutableMapOf()
+            var nextRouteObj: JsonObject? = null
+            var nextRouteModel: RouteInfo? = null
+            if (profileId.isNullOrBlank()) {
+                existingBotRoutes.remove(agentId)
+            } else {
+                val existing = existingBotRoutes[agentId] as? JsonObject
+                val coercedEffort = coerceLegacyEffort(
+                    profileId = profileId,
+                    requestedEffort = effort ?: existing?.get("effort")?.str,
+                    profiles = profiles
+                )
+                val fallbacks = existing?.get("fallbacks") as? JsonArray ?: JsonArray(emptyList())
+                nextRouteObj = buildJsonObject {
+                    put("profileId", profileId)
+                    put("effort", coercedEffort)
+                    put("fallbacks", fallbacks)
+                }
+                existingBotRoutes[agentId] = nextRouteObj
+                nextRouteModel = runCatching { json.decodeFromJsonElement<RouteInfo>(nextRouteObj) }.getOrNull()
+            }
+            val isMemberScope = rawResp["scope"]?.str.equals("member", ignoreCase = true)
+            val saveBody = if (isMemberScope) {
+                buildJsonObject { put("botRoutes", JsonObject(existingBotRoutes)) }
+            } else {
+                buildJsonObject {
+                    put("version", currentCfg["version"]?.intVal ?: 1)
+                    put("providers", providers)
+                    put("profiles", profiles)
+                    currentCfg["defaultRoute"]?.let { put("defaultRoute", it) }
+                    put("botRoutes", JsonObject(existingBotRoutes))
+                    currentCfg["scenarioRoutes"]?.let { put("scenarioRoutes", it) }
+                    currentCfg["adaptiveRouting"]?.let { put("adaptiveRouting", it) }
+                    if (rawResp["routingMigrated"]?.boolVal == true) {
+                        put("migrateLegacyRouting", true)
+                    }
+                }
+            }
+            val saved = putJson<JsonElement>("/local/model", saveBody) as? JsonObject
+            val rev = (saved?.get("reload") as? JsonObject)?.get("revision")?.str
+                ?: (rawResp["reload"] as? JsonObject)?.get("revision")?.str
+                ?: "0"
+            SetBotModelRouteResponse(
+                ok = true,
+                agentId = agentId,
+                applied = "next_turn",
+                wasBusy = false,
+                route = nextRouteModel,
+                revision = rev
+            )
+        }
     }
 
     suspend fun switchDefaultModelRoute(
@@ -1698,7 +1838,60 @@ class HostApiService(
                 put("effort", effort)
             }
         }
-        return postJson("/local/model/default-route", body)
+        return try {
+            postJson("/local/model/default-route", body)
+        } catch (e: HostHttpException) {
+            if (e.statusCode != 404 && e.statusCode != 405 && e.statusCode != 501) throw e
+            val rawResp = getModelConfigRaw() ?: throw e
+            val currentCfg = rawResp["config"] as? JsonObject ?: rawResp
+            val providers = currentCfg["providers"] as? JsonArray ?: JsonArray(emptyList())
+            val profiles = currentCfg["profiles"] as? JsonArray ?: JsonArray(emptyList())
+            var nextDefaultObj: JsonObject? = null
+            var nextDefaultModel: RouteInfo? = null
+            if (!profileId.isNullOrBlank()) {
+                val existing = currentCfg["defaultRoute"] as? JsonObject
+                val coercedEffort = coerceLegacyEffort(
+                    profileId = profileId,
+                    requestedEffort = effort ?: existing?.get("effort")?.str,
+                    profiles = profiles
+                )
+                val fallbacks = existing?.get("fallbacks") as? JsonArray ?: JsonArray(emptyList())
+                nextDefaultObj = buildJsonObject {
+                    put("profileId", profileId)
+                    put("effort", coercedEffort)
+                    put("fallbacks", fallbacks)
+                }
+                nextDefaultModel = runCatching { json.decodeFromJsonElement<RouteInfo>(nextDefaultObj) }.getOrNull()
+            }
+            val isMemberScope = rawResp["scope"]?.str.equals("member", ignoreCase = true)
+            val saveBody = if (isMemberScope) {
+                buildJsonObject {
+                    put("userDefaultRoute", nextDefaultObj ?: JsonNull)
+                }
+            } else {
+                buildJsonObject {
+                    put("version", currentCfg["version"]?.intVal ?: 1)
+                    put("providers", providers)
+                    put("profiles", profiles)
+                    put("defaultRoute", nextDefaultObj ?: JsonNull)
+                    currentCfg["botRoutes"]?.let { put("botRoutes", it) }
+                    currentCfg["scenarioRoutes"]?.let { put("scenarioRoutes", it) }
+                    currentCfg["adaptiveRouting"]?.let { put("adaptiveRouting", it) }
+                    if (rawResp["routingMigrated"]?.boolVal == true) {
+                        put("migrateLegacyRouting", true)
+                    }
+                }
+            }
+            val saved = putJson<JsonElement>("/local/model", saveBody) as? JsonObject
+            val rev = (saved?.get("reload") as? JsonObject)?.get("revision")?.str
+                ?: (rawResp["reload"] as? JsonObject)?.get("revision")?.str
+                ?: "0"
+            SetDefaultModelRouteResponse(
+                ok = true,
+                defaultRoute = nextDefaultModel,
+                revision = rev
+            )
+        }
     }
 
     suspend fun getModelConfigRaw(): JsonObject? {
@@ -1706,39 +1899,8 @@ class HostApiService(
     }
 
     suspend fun setBotModelRoute(agentId: String, profileId: String?, effort: String = "default"): Boolean {
-        val directResult = try {
-            switchBotModelRoute(agentId, profileId, effort)
-            return true
-        } catch (e: HostHttpException) {
-            if (e.statusCode != 404 && e.statusCode != 501) return false
-            false
-        } catch (_: Throwable) {
-            return false
-        }
-        if (directResult) return true
-        val rawResp = getModelConfigRaw() ?: return false
-        val currentCfg = rawResp["config"] as? JsonObject ?: rawResp
-        val providers = currentCfg["providers"] as? JsonArray ?: return false
-        val profiles = currentCfg["profiles"] as? JsonArray ?: return false
-        val existingBotRoutes = (currentCfg["botRoutes"] as? JsonObject)?.toMutableMap() ?: mutableMapOf()
-        if (profileId.isNullOrBlank()) {
-            existingBotRoutes.remove(agentId)
-        } else {
-            existingBotRoutes[agentId] = buildJsonObject {
-                put("profileId", profileId)
-                put("effort", effort)
-            }
-        }
-        val nextCfg = buildJsonObject {
-            put("version", currentCfg["version"]?.intVal ?: 1)
-            put("providers", providers)
-            put("profiles", profiles)
-            currentCfg["defaultRoute"]?.let { put("defaultRoute", it) }
-            put("botRoutes", JsonObject(existingBotRoutes))
-            currentCfg["scenarioRoutes"]?.let { put("scenarioRoutes", it) }
-        }
         return runCatching {
-            putJson<JsonElement>("/local/model", nextCfg)
+            switchBotModelRoute(agentId, profileId, effort)
         }.isSuccess
     }
 

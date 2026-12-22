@@ -356,26 +356,16 @@ fun MessageBubbleView(
             modifier = Modifier.fillMaxWidth(),
             horizontalAlignment = if (item.isUser) Alignment.End else Alignment.Start
         ) {
-            // Collapsed borderless centered AgentCommEventRow (`18.dp` avatar, `13.sp` textSecondary, `gap = 5.dp`)
-            val resolvedAttributionPeers = remember(attributionPeersOverride, suppressAttribution, attributionInfo) {
-                when {
-                    suppressAttribution -> emptyList()
-                    attributionPeersOverride != null -> attributionPeersOverride
-                    attributionInfo != null -> {
-                        val (isFrom, peerId, peerPair) = attributionInfo
-                        listOf(AgentCommPeer(isFrom, peerId, peerPair.first, peerPair.second))
-                    }
-                    else -> emptyList()
-                }
-            }
-            if (!isLiftPreview && resolvedAttributionPeers.isNotEmpty()) {
+            // Inter-bot attribution is rendered solely as centered ChatRowModel.AgentCommRow rows
+            // in ChatScreen (no bubble under attribution). Only keep override fallback for previews.
+            if (!isLiftPreview && !suppressAttribution && attributionPeersOverride != null && attributionPeersOverride.isNotEmpty()) {
                 AgentCommEventRow(
-                    peers = resolvedAttributionPeers,
+                    peers = attributionPeersOverride,
                     allAgents = allAgents,
                     gatewayUrl = gatewayUrl,
                     onClick = onClickAgentAttribution?.let { cb ->
                         {
-                            val primary = resolvedAttributionPeers.first()
+                            val primary = attributionPeersOverride.first()
                             cb(primary.peerId, primary.peerAgent, primary.peerName)
                         }
                     }
@@ -890,6 +880,7 @@ fun AgentCommEventRow(
     peers: List<AgentCommPeer>,
     allAgents: List<AgentSummary>,
     gatewayUrl: String?,
+    messageCount: Int = 1,
     onClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
@@ -897,7 +888,11 @@ fun AgentCommEventRow(
     val colors = RokBotPalette
     val primary = peers.first()
     val distinctPeers = remember(peers) { peers.distinctBy { it.peerId }.take(3) }
-    val directionLabel = if (primary.isFrom) tr("消息来自", "From") else tr("联系了", "Contacted")
+    val directionLabel = when {
+        messageCount > 1 -> tr("${messageCount} 条消息，与", "$messageCount messages with")
+        primary.isFrom -> tr("消息来自", "From")
+        else -> tr("已发消息给", "Messaged")
+    }
     val namesText = remember(distinctPeers) {
         distinctPeers.joinToString(", ") { it.peerName }
     }

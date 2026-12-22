@@ -45,6 +45,7 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import androidx.lifecycle.lifecycleScope
 import dev.rokbot.app.data.repo.ChatRepository
+import dev.rokbot.app.ui.chat.AgentExchangeScreen
 import dev.rokbot.app.ui.chat.ChatScreen
 import dev.rokbot.app.ui.chat.LocalInAppLinkHandler
 import dev.rokbot.app.ui.chat.LocalVoiceCallController
@@ -580,7 +581,7 @@ class MainActivity : ComponentActivity() {
                     return
                 }
                 "usage" -> {
-                    navController.navigate("usage?agentId=")
+                    NativeActivityLauncher.launchUsage(navController.context)
                     return
                 }
                 "computers" -> {
@@ -812,11 +813,78 @@ private fun RokBotNavHost(
                             navController.navigate(buildChatNavRoute(id))
                         }
                     },
+                    onOpenAgentExchange = { selfId, peerId, peerName ->
+                        navController.navigate(
+                            "agent-exchange/${Uri.encode(selfId)}/${Uri.encode(peerId)}?peerName=${Uri.encode(peerName)}"
+                        )
+                    },
                     initialJumpEntryId = if (effectiveJumpToken != null && consumedTokenInSavedState == effectiveJumpToken) null else jumpEntryId,
                     initialJumpToken = effectiveJumpToken,
                     initialOpenSearch = openSearch,
                     onConsumeJump = { token ->
                         entry.savedStateHandle["consumed_jump_token"] = token
+                    }
+                )
+            }
+        }
+
+        composable(
+            route = "agent-exchange/{agentId}/{peerAgentId}?peerName={peerName}",
+            arguments = listOf(
+                navArgument("agentId") { type = NavType.StringType },
+                navArgument("peerAgentId") { type = NavType.StringType },
+                navArgument("peerName") { type = NavType.StringType; defaultValue = "" }
+            )
+        ) { entry ->
+            val selfId = Uri.decode(entry.arguments?.getString("agentId").orEmpty())
+            val peerId = Uri.decode(entry.arguments?.getString("peerAgentId").orEmpty())
+            val peerName = Uri.decode(entry.arguments?.getString("peerName").orEmpty())
+            val previousEntry = remember(entry.id) { navController.previousBackStackEntry }
+            val hapticsEnabled by remember {
+                derivedStateOf { repository.homeState.value.hapticsEnabled }
+            }
+            val interactiveBack: () -> Unit = {
+                if (navController.currentBackStackEntry?.id == entry.id) {
+                    consumedInteractivePop = true
+                    if (!navController.popBackStack()) {
+                        (navController.context as? android.app.Activity)?.finish()
+                    }
+                }
+            }
+            val buttonOrSystemBack: () -> Unit = {
+                if (navController.currentBackStackEntry?.id == entry.id) {
+                    if (!navController.popBackStack()) {
+                        (navController.context as? android.app.Activity)?.finish()
+                    }
+                }
+            }
+            RokBotBackSwipeContainer(
+                onBack = interactiveBack,
+                onNonInteractiveBack = buttonOrSystemBack,
+                hapticsEnabled = hapticsEnabled,
+                underlyingContent = { _, _ ->
+                    UnderlyingRoutePreview(
+                        previousEntry = previousEntry,
+                        repository = repository,
+                        gatewayUrl = gatewayUrl,
+                        onQuickOpenChat = { tappedId -> quickOpenChatFromCompletingBack(entry.id, tappedId) },
+                        onQuickNavigateRoute = { route -> quickNavigateFromCompletingBack(entry.id, route) },
+                        homeScrollPositionHolder = homeScrollPositionHolder
+                    )
+                }
+            ) {
+                AgentExchangeScreen(
+                    agentId = selfId,
+                    peerAgentId = peerId,
+                    peerName = peerName,
+                    repository = repository,
+                    gatewayUrl = gatewayUrl,
+                    onBack = buttonOrSystemBack,
+                    onOpenPeerChat = { targetPeerId ->
+                        if (targetPeerId.isNotBlank() && targetPeerId != selfId) {
+                            repository.primeChatFromMemoryCache(targetPeerId)
+                            navController.navigate(buildChatNavRoute(targetPeerId))
+                        }
                     }
                 )
             }
@@ -877,7 +945,7 @@ private fun RokBotNavHost(
                         navController.navigate("connectors?agentId=${Uri.encode(id)}")
                     },
                     onOpenUsage = { id ->
-                        navController.navigate("usage?agentId=${Uri.encode(id)}")
+                        NativeActivityLauncher.launchUsage(navController.context, agentId = id)
                     },
                     onOpenLibrary = { id, name ->
                         navController.navigate("library/${Uri.encode(id)}?agentName=${Uri.encode(name)}")
@@ -957,7 +1025,7 @@ private fun RokBotNavHost(
                         navController.navigate("pairing?host=&username=&password=")
                     },
                     onOpenUsage = {
-                        navController.navigate("usage?agentId=")
+                        NativeActivityLauncher.launchUsage(navController.context)
                     },
                     onOpenComputers = {
                         navController.navigate("computers")
@@ -1509,6 +1577,19 @@ private fun UnderlyingRoutePreview(
                 SettingsSubpageRoute.INPUT_SUGGESTIONS.route -> InputSuggestionsSubpage(repository) {}
                 SettingsSubpageRoute.ACCOUNT_PROFILE.route -> AccountProfileSubpage(repository = repository, onBack = {})
             }
+        }
+        routePattern.startsWith("agent-exchange/") -> {
+            val selfId = Uri.decode(previousEntry?.arguments?.getString("agentId").orEmpty())
+            val peerId = Uri.decode(previousEntry?.arguments?.getString("peerAgentId").orEmpty())
+            val peerName = Uri.decode(previousEntry?.arguments?.getString("peerName").orEmpty())
+            AgentExchangeScreen(
+                agentId = selfId,
+                peerAgentId = peerId,
+                peerName = peerName,
+                repository = repository,
+                gatewayUrl = gatewayUrl,
+                onBack = {}
+            )
         }
         routePattern.startsWith("usage") -> {
             val agentId = Uri.decode(previousEntry?.arguments?.getString("agentId").orEmpty()).takeIf { it.isNotBlank() }

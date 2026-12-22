@@ -451,35 +451,12 @@ export const AgentExchangeDrawer: React.FC<{
                       <div
                         data-testid={`agent-exchange-item-${rec.id ?? idx}`}
                         data-exchange-side={isFromPeer ? 'peer' : 'self'}
-                        className={`flex flex-col ${isFromPeer ? 'items-start' : 'items-end'} ${
+                        className={`flex flex-col items-start ${
                           showSpeakerHeader ? (showDivider ? 'mt-0.5' : 'mt-3.5') : 'mt-1.5'
                         }`}
                       >
                         {showSpeakerHeader && (
-                          <div
-                            className={`flex items-center gap-1.5 mb-1 px-1 ${
-                              isFromPeer ? 'flex-row' : 'flex-row-reverse'
-                            }`}
-                          >
-                            <RokBotLivingAvatar
-                              id={speakerAgent?.id ?? speakerId}
-                              name={speakerName}
-                              avatarStyle={
-                                (speakerAgent as { avatarStyle?: string } | undefined)?.avatarStyle
-                              }
-                              avatarShape={
-                                (speakerAgent as { avatarShape?: string } | undefined)?.avatarShape
-                              }
-                              avatarColor={
-                                (speakerAgent as { avatarColor?: string } | undefined)?.avatarColor
-                              }
-                              avatarUrl={
-                                speakerAgent?.avatarUrl ??
-                                (isFromPeer ? target.peerAvatar : undefined)
-                              }
-                              avatarDataUrl={speakerAgent?.avatarDataUrl}
-                              size={18}
-                            />
+                          <div className="flex items-center gap-1.5 mb-1 pl-7">
                             <span className="text-[12px] font-medium text-[var(--rok-text-secondary)]">
                               {speakerName}
                             </span>
@@ -491,73 +468,80 @@ export const AgentExchangeDrawer: React.FC<{
                           </div>
                         )}
 
-                        <div
-                          className={`max-w-[min(82%,560px)] px-4 py-2.5 text-[14.5px] leading-[1.48] select-text cursor-text break-words ${
-                            isFromPeer
-                              ? 'bg-[var(--sand-transcript-bubble-agent-fill)] text-[var(--rok-text-primary)] rounded-[20px] rounded-bl-[6px]'
-                              : 'bg-[var(--rok-user-bubble)] text-[var(--rok-user-bubble-text)] rounded-[20px] rounded-br-[6px]'
-                          }`}
-                        >
-                          {body && (
-                            <div
-                              className={
-                                isFromPeer
-                                  ? '[&_.rok-prose]:text-[14.5px] [&_.rok-prose]:leading-[1.48] [&_.rok-prose]:text-inherit'
-                                  : '[&_.rok-prose]:text-[14.5px] [&_.rok-prose]:leading-[1.48] [&_.rok-prose]:text-inherit [&_a]:text-inherit [&_a]:underline [&_code]:bg-white/15'
-                              }
-                            >
-                              <MarkdownContent content={body} />
-                            </div>
-                          )}
+                        <div className="flex items-end gap-2">
+                          <RokBotLivingAvatar
+                            id={speakerAgent?.id ?? speakerId}
+                            name={speakerName}
+                            avatarStyle={
+                              (speakerAgent as { avatarStyle?: string } | undefined)?.avatarStyle
+                            }
+                            avatarShape={
+                              (speakerAgent as { avatarShape?: string } | undefined)?.avatarShape
+                            }
+                            avatarColor={
+                              (speakerAgent as { avatarColor?: string } | undefined)?.avatarColor
+                            }
+                            avatarUrl={
+                              speakerAgent?.avatarUrl ??
+                              (isFromPeer ? target.peerAvatar : undefined)
+                            }
+                            avatarDataUrl={speakerAgent?.avatarDataUrl}
+                            size={20}
+                          />
+                          <div
+                            className="max-w-[min(82%,560px)] px-4 py-2.5 text-[14.5px] leading-[1.48] select-text cursor-text break-words bg-[var(--sand-transcript-bubble-agent-fill)] text-[var(--rok-text-primary)] rounded-[18px]"
+                          >
+                            {body && (
+                              <div className="[&_.rok-prose]:text-[14.5px] [&_.rok-prose]:leading-[1.48] [&_.rok-prose]:text-inherit">
+                                <MarkdownContent content={body} />
+                              </div>
+                            )}
 
-                          {attachments.length > 0 && (
-                            <div className={`flex flex-wrap gap-2 ${body ? 'mt-2' : ''}`}>
-                              {attachments.map((att, attIdx) => {
-                                const rawSrc = att.url ?? att.path;
-                                const src = rawSrc ? api.transport.assetUrl(rawSrc) : '';
-                                const label = att.name ?? att.fileName ?? bi('附件', 'Attachment', lang);
-                                if (src && isImageAttachment(att)) {
-                                  const lbIdx = allLightboxImages.findIndex(
-                                    (img) => img.src === src,
-                                  );
+                            {attachments.length > 0 && (
+                              <div className={`flex flex-wrap gap-2 ${body ? 'mt-2' : ''}`}>
+                                {attachments.map((att, attIdx) => {
+                                  const rawSrc = att.url ?? att.path;
+                                  const src = rawSrc ? api.transport.assetUrl(rawSrc) : '';
+                                  const label = att.name ?? att.fileName ?? bi('附件', 'Attachment', lang);
+                                  if (src && isImageAttachment(att)) {
+                                    const lbIdx = allLightboxImages.findIndex(
+                                      (img) => img.src === src,
+                                    );
+                                    return (
+                                      <button
+                                        key={att.id ?? attIdx}
+                                        type="button"
+                                        onClick={() =>
+                                          openLightbox(
+                                            allLightboxImages.length > 0
+                                              ? allLightboxImages
+                                              : [{ id: `${rec.id ?? idx}-${attIdx}`, src, name: label, agentId: target.agentId }],
+                                            lbIdx >= 0 ? lbIdx : 0,
+                                          )
+                                        }
+                                        className="block rounded-[12px] overflow-hidden border border-black/10 dark:border-white/10 cursor-zoom-in"
+                                      >
+                                        <img
+                                          src={src}
+                                          alt={label}
+                                          className="max-w-[240px] max-h-[200px] object-cover"
+                                        />
+                                      </button>
+                                    );
+                                  }
                                   return (
-                                    <button
+                                    <div
                                       key={att.id ?? attIdx}
-                                      type="button"
-                                      onClick={() =>
-                                        openLightbox(
-                                          allLightboxImages.length > 0
-                                            ? allLightboxImages
-                                            : [{ id: `${rec.id ?? idx}-${attIdx}`, src, name: label, agentId: target.agentId }],
-                                          lbIdx >= 0 ? lbIdx : 0,
-                                        )
-                                      }
-                                      className="block rounded-[12px] overflow-hidden border border-black/10 dark:border-white/10 cursor-zoom-in"
+                                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[10px] text-[12px] bg-[var(--rok-bg-card)] text-[var(--rok-text-secondary)] border border-[var(--rok-border-subtle)]"
                                     >
-                                      <img
-                                        src={src}
-                                        alt={label}
-                                        className="max-w-[240px] max-h-[200px] object-cover"
-                                      />
-                                    </button>
+                                      <FileText className="w-3.5 h-3.5 shrink-0" />
+                                      <span className="truncate max-w-[180px]">{label}</span>
+                                    </div>
                                   );
-                                }
-                                return (
-                                  <div
-                                    key={att.id ?? attIdx}
-                                    className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[10px] text-[12px] ${
-                                      isFromPeer
-                                        ? 'bg-[var(--rok-bg-card)] text-[var(--rok-text-secondary)] border border-[var(--rok-border-subtle)]'
-                                        : 'bg-white/15 text-inherit'
-                                    }`}
-                                  >
-                                    <FileText className="w-3.5 h-3.5 shrink-0" />
-                                    <span className="truncate max-w-[180px]">{label}</span>
-                                  </div>
-                                );
-                              })}
-                            </div>
-                          )}
+                                })}
+                              </div>
+                            )}
+                          </div>
                         </div>
                       </div>
                     </React.Fragment>

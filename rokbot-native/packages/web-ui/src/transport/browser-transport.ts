@@ -153,27 +153,44 @@ export class BrowserTransport implements RokBotTransport {
       params.deviceName?.trim() ||
       (typeof navigator !== 'undefined' ? `RokBot Web (${navigator.platform || 'Browser'})` : 'RokBot Web');
 
+    const isPairingKey = Boolean(params.pairingKey?.trim());
     const body: Record<string, unknown> = {
       deviceName,
-      platform: 'web',
+      platform: isPairingKey ? 'desktop' : 'web',
       clientKind: 'web',
       clientDeviceId,
       bundleId: 'dev.rokbot.web',
-      password: params.password,
-      ...(params.username?.trim() ? { username: params.username.trim() } : {}),
+      ...(isPairingKey
+        ? { pairingKey: params.pairingKey!.trim() }
+        : {
+            password: params.password ?? '',
+            ...(params.username?.trim() ? { username: params.username.trim() } : {}),
+          }),
     };
 
-    const res = await this.fetchImpl(this.resolveUrl('/connect/login', gatewayUrl), {
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+      'x-rokbot-web': '1',
+      'x-rokbot-client': 'rokbot-web/0.1.0',
+    };
+
+    const primaryPath = isPairingKey ? '/connect/pair' : '/connect/login';
+    let res = await this.fetchImpl(this.resolveUrl(primaryPath, gatewayUrl), {
       method: 'POST',
       credentials: 'include',
-      headers: {
-        'Content-Type': 'application/json',
-        Accept: 'application/json',
-        'x-rokbot-web': '1',
-        'x-rokbot-client': 'rokbot-web/0.1.0',
-      },
+      headers,
       body: JSON.stringify(body),
     });
+
+    if (res.status === 404 && !isPairingKey) {
+      res = await this.fetchImpl(this.resolveUrl('/connect/pair', gatewayUrl), {
+        method: 'POST',
+        credentials: 'include',
+        headers,
+        body: JSON.stringify({ ...body, platform: 'desktop' }),
+      });
+    }
 
     const text = await res.text();
     let parsed: unknown = null;

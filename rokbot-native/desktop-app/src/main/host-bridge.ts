@@ -23,6 +23,8 @@ export interface HostSseFrame {
   retry?: number;
 }
 
+import { isTailcatAddress, normalizeTailcatLink } from './tailcat.js';
+
 export interface HostBridgeOptions {
   store: CredentialStore;
   platform: DesktopPlatform;
@@ -38,11 +40,26 @@ export interface HostBridgeOptions {
   /** Returns active Tailcat local loopback base URL (e.g. `http://127.0.0.1:54321`) when tunnel is ready. */
   getTailcatBaseUrl?: () => string | null;
   getTailcatStatus?: () => { enabled: boolean; state: string; localUrl?: string | null; path?: string | null };
+  /** Starts a Tailcat forward tunnel before pairing a Tailcat-only Host; resolves ready local loopback URL. */
+  startTailcatForward?: (link: string) => Promise<string | null>;
+}
+
+function isLoopbackOrigin(rawUrl: string): boolean {
+  try {
+    const u = new URL(rawUrl);
+    return u.hostname === '127.0.0.1' || u.hostname === 'localhost' || u.hostname === '::1' || u.hostname === '[::1]';
+  } catch {
+    return false;
+  }
 }
 
 export function normalizeGatewayUrl(raw: string): string {
   const trimmed = raw.trim().replace(/\/+$/, '');
-  const u = new URL(trimmed);
+  if (!trimmed) {
+    throw new Error('Gateway URL is required');
+  }
+  const withScheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(trimmed) ? trimmed : `http://${trimmed}`;
+  const u = new URL(withScheme);
   if (u.protocol !== 'http:' && u.protocol !== 'https:') {
     throw new Error(`Unsupported gateway protocol: ${u.protocol}`);
   }
@@ -102,7 +119,7 @@ function defaultClientKind(platform: DesktopPlatform): string {
 
 class ManagedSseStream {
   readonly stream: 'events' | 'notifications';
-  private readonly getTarget: () => Promise<{ url: string; token: string; accountId: string } | null>;
+  private readonly getTarget: () => Promise<{ url: string; fallbackUrl?: string; token: string; accountId: string } | null>;
   private readonly fetchImpl: typeof fetch;
   private readonly sleepFn: (ms: number, signal: AbortSignal) => Promise<void>;
   private readonly onEvent: (e: HostEvent) => void;
@@ -123,7 +140,7 @@ class ManagedSseStream {
     stream: 'events' | 'notifications';
     extraHeaders?: Record<string, string>;
     getHeaders?: () => Record<string, string>;
-    getTarget: () => Promise<{ url: string; token: string; accountId: string } | null>;
+    getTarget: () => Promise<{ url: string; fallbackUrl?: string; token: string; accountId: string } | null>;
     fetchImpl: typeof fetch;
     sleepFn: (ms: number, signal: AbortSignal) => Promise<void>;
     onEvent: (e: HostEvent) => void;
@@ -213,11 +230,24 @@ class ManagedSseStream {
           headers['Last-Event-ID'] = this.lastEventId;
         }
 
-        const res = await this.fetchImpl(target.url, {
-          method: 'GET',
-          headers,
-          signal: attemptSignal,
-        });
+        let res: Response;
+        try {
+          res = await this.fetchImpl(target.url, {
+            method: 'GET',
+            headers,
+            signal: attemptSignal,
+          });
+        } catch (primaryErr) {
+          if (target.fallbackUrl && !attemptSignal.aborted) {
+            res = await this.fetchImpl(target.fallbackUrl, {
+              method: 'GET',
+              headers,
+              signal: attemptSignal,
+            });
+          } else {
+            throw primaryErr;
+          }
+        }
 
         if (res.status === 401) {
           this.onUnauthorized(target.accountId);
@@ -350,11 +380,13 @@ export class HostBridge {
   private readonly requiredEventChannels: string[];
   private readonly getTailcatBaseUrl?: () => string | null;
   private readonly getTailcatStatus?: () => { enabled: boolean; state: string; localUrl?: string | null; path?: string | null };
+  private readonly startTailcatForward?: (link: string) => Promise<string | null>;
   private readonly streams = new Map<'events' | 'notifications', ManagedSseStream>();
   private readonly streamStates = new Map<'events' | 'notifications', HostConnectionState>();
   private readonly inflightRequests = new Map<string, AbortController>();
   private subscribedChannels = new Set<string>();
   private foreground = true;
+  private verifyingAuthAccountId: string | null = null;
 
   constructor(options: HostBridgeOptions) {
     this.store = options.store;
@@ -372,6 +404,30 @@ export class HostBridge {
       : [];
     this.getTailcatBaseUrl = options.getTailcatBaseUrl;
     this.getTailcatStatus = options.getTailcatStatus;
+    this.startTailcatForward = options.startTailcatForward;
+  }
+
+  private async confirmAuthInvalid(accountId: string, baseUrl: string, token: string): Promise<void> {
+    if (!this.onAuthInvalid || this.verifyingAuthAccountId === accountId) return;
+    this.verifyingAuthAccountId = accountId;
+    try {
+      const checkRes = await this.fetchImpl(`${baseUrl.replace(/\/+$/, '')}/connect/status`, {
+        method: 'GET',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'x-rokbot-client': `rokbot-desktop/${this.clientVersion}`,
+        },
+      });
+      if (checkRes.status === 401) {
+        this.onAuthInvalid(accountId);
+      }
+    } catch {
+      // Network error while verifying 401 -> do not falsely force-logout user.
+    } finally {
+      if (this.verifyingAuthAccountId === accountId) {
+        this.verifyingAuthAccountId = null;
+      }
+    }
   }
 
   private resolveEffectiveBaseUrl(account: DesktopAccount): { url: string; viaTailcat: boolean } {
@@ -394,10 +450,32 @@ export class HostBridge {
   }
 
   async pair(req: DesktopPairRequest): Promise<DesktopAccount> {
-    const gatewayUrl = normalizeGatewayUrl(req.gatewayUrl);
+    const rawGateway = req.gatewayUrl.trim();
+    const isTailcatEntry = isTailcatAddress(rawGateway);
+    let resolvedTailcatLink = req.tailcatLink ? normalizeTailcatLink(req.tailcatLink) : undefined;
+    let gatewayUrl: string;
+    let pairTargetUrl: string;
+
+    if (isTailcatEntry) {
+      resolvedTailcatLink = normalizeTailcatLink(rawGateway);
+      if (!this.startTailcatForward) {
+        throw buildRpcError(503, { error: 'Tailcat tunnel unavailable' }, 'Tailcat tunnel unavailable');
+      }
+      const localUrl = await this.startTailcatForward(resolvedTailcatLink);
+      if (!localUrl) {
+        throw buildRpcError(503, { error: 'Failed to establish Tailcat tunnel' }, 'Failed to establish Tailcat tunnel');
+      }
+      pairTargetUrl = normalizeGatewayUrl(localUrl);
+      gatewayUrl = req.publicServer ? normalizeGatewayUrl(req.publicServer) : pairTargetUrl;
+    } else {
+      gatewayUrl = normalizeGatewayUrl(rawGateway);
+      pairTargetUrl = gatewayUrl;
+    }
+
     const hasPass = typeof req.password === 'string' && req.password.length > 0;
-    if (!hasPass) {
-      throw buildRpcError(400, { error: 'Provide username and password' }, 'Provide username and password');
+    const pairingKey = typeof req.pairingKey === 'string' ? req.pairingKey.trim() : '';
+    if (!hasPass && !pairingKey) {
+      throw buildRpcError(400, { error: 'Provide password or pairing code' }, 'Provide password or pairing code');
     }
 
     const existingAccounts = await this.store.listAccounts();
@@ -426,18 +504,26 @@ export class HostBridge {
       clientKind: defaultClientKind(this.platform),
       clientDeviceId: resolvedClientDeviceId,
       bundleId: this.bundleId,
-      password: req.password,
+      ...(pairingKey && !hasPass ? { pairingKey } : { password: req.password }),
       ...(req.username?.trim() ? { username: req.username.trim() } : {}),
     };
 
-    const res = await this.fetchImpl(`${gatewayUrl}/connect/login`, {
+    const reqInit: RequestInit = {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         'x-rokbot-client': `rokbot-desktop/${this.clientVersion}`,
       },
       body: JSON.stringify(body),
-    });
+    };
+
+    // Password logins try POST /connect/login first (supported by both Legacy Host and host-native);
+    // pairingKey logins go straight to POST /connect/pair (with 404 fallback for older password mocks).
+    const primaryEndpoint = pairingKey ? '/connect/pair' : '/connect/login';
+    let res = await this.fetchImpl(`${pairTargetUrl}${primaryEndpoint}`, reqInit);
+    if (res.status === 404 && !pairingKey) {
+      res = await this.fetchImpl(`${pairTargetUrl}/connect/pair`, reqInit);
+    }
 
     const parsed = await res.json().catch(() => null);
     if (!res.ok) {
@@ -448,10 +534,34 @@ export class HostBridge {
       deviceId: string;
       token: string;
       gatewayUrl?: string;
+      tailcatLink?: string | null;
+      publicServer?: string | null;
       user?: { id: string; username: string; displayName: string; role: 'admin' | 'member' } | null;
     };
-    const canonicalGateway = normalizeGatewayUrl(reply.gatewayUrl || gatewayUrl);
-    const hostLabel = new URL(canonicalGateway).host;
+    const replyTailcatLink =
+      typeof reply.tailcatLink === 'string' && reply.tailcatLink.trim()
+        ? reply.tailcatLink.trim()
+        : undefined;
+    const finalTailcatLink = replyTailcatLink || resolvedTailcatLink;
+    const finalPublicServer =
+      (typeof reply.publicServer === 'string' && reply.publicServer.trim()
+        ? normalizeGatewayUrl(reply.publicServer.trim())
+        : undefined) ||
+      (req.publicServer ? normalizeGatewayUrl(req.publicServer) : undefined);
+
+    let canonicalGateway = gatewayUrl;
+    if (reply.gatewayUrl) {
+      const candidate = normalizeGatewayUrl(reply.gatewayUrl);
+      if (!isTailcatEntry || !isLoopbackOrigin(candidate)) {
+        canonicalGateway = candidate;
+      }
+    } else if (finalPublicServer && isTailcatEntry) {
+      canonicalGateway = finalPublicServer;
+    }
+
+    const hostLabel = finalTailcatLink && isTailcatEntry && !finalPublicServer
+      ? 'Tailcat Host'
+      : new URL(canonicalGateway).host;
     const label = reply.user?.displayName ? `${reply.user.displayName} @ ${hostLabel}` : hostLabel;
 
     const account = await this.store.upsertAccount({
@@ -461,9 +571,9 @@ export class HostBridge {
       token: reply.token,
       label,
       user: reply.user ?? null,
-      adminTrusted: !reply.user || reply.user.role === 'admin',
-      tailcatLink: req.tailcatLink,
-      publicServer: req.publicServer,
+      adminTrusted: Boolean(hasPass && (!reply.user || reply.user.role === 'admin')),
+      tailcatLink: finalTailcatLink,
+      publicServer: finalPublicServer,
       preferTailcat: req.preferTailcat ?? true,
       makeActive: true,
     });
@@ -590,8 +700,8 @@ export class HostBridge {
         }
       }
 
-      if (res.status === 401) {
-        this.onAuthInvalid?.(creds.account.id);
+      if (res.status === 401 && !req.path.startsWith('/connect/status')) {
+        void this.confirmAuthInvalid(creds.account.id, effective.url, creds.token);
       }
 
       const respHeaders: Record<string, string> = {};
@@ -709,10 +819,11 @@ export class HostBridge {
     const sseStart = Date.now();
     let sseRes: NetworkDiagnosticsReport['categories']['sse'];
     const currentStreamState = this.streamStates.get('events')?.state;
+    const effective = this.resolveEffectiveBaseUrl(creds.account);
     const sseCtrl = new AbortController();
     const sseTimer = setTimeout(() => sseCtrl.abort(), 5000);
     try {
-      const r = await this.fetchImpl(`${gatewayUrl}/events`, {
+      const r = await this.fetchImpl(`${effective.url}/events`, {
         method: 'GET',
         headers: { ...authHeaders, Accept: 'text/event-stream' },
         signal: sseCtrl.signal,
@@ -744,26 +855,25 @@ export class HostBridge {
       clearTimeout(sseTimer);
     }
 
-    // 3. Voice WS readiness probe
+    // 3. Voice WS readiness probe (GET /local/voice/status avoids 404 when 'main' bot doesn't exist on legacy Host)
     const voiceStart = Date.now();
     let voiceRes: NetworkDiagnosticsReport['categories']['voiceWs'];
     try {
       const r = await this.request({
-        method: 'POST',
-        path: '/local/voice/session',
-        body: { agentId: 'main' },
+        method: 'GET',
+        path: '/local/voice/status',
         timeoutMs: 5000,
         responseType: 'json',
       });
       const latencyMs = Math.max(1, Date.now() - voiceStart);
-      const bodyObj = r.body && typeof r.body === 'object' ? (r.body as Record<string, unknown>) : null;
-      const wsUrl = typeof bodyObj?.websocketUrl === 'string' ? bodyObj.websocketUrl : '';
       if (r.status >= 200 && r.status < 300) {
+        const bodyObj = r.body && typeof r.body === 'object' ? (r.body as Record<string, unknown>) : null;
+        const available = bodyObj?.available ?? bodyObj?.configured ?? bodyObj?.ok ?? true;
         voiceRes = {
-          ok: true,
+          ok: Boolean(available),
           status: r.status,
           latencyMs,
-          detail: wsUrl ? `Voice WS ready (${wsUrl})` : `Voice session ready (HTTP ${r.status})`,
+          detail: available ? `Voice ready (HTTP ${r.status})` : 'Voice not configured on Host',
         };
       } else {
         voiceRes = {
@@ -870,15 +980,27 @@ export class HostBridge {
         getTarget: async () => {
           const creds = await this.store.getCredentials();
           if (!creds) return null;
-          const base = this.resolveEffectiveBaseUrl(creds.account).url;
+          const effective = this.resolveEffectiveBaseUrl(creds.account);
+          const directBase = creds.account.gatewayUrl.replace(/\/+$/, '');
+          const fallbackBase = effective.viaTailcat && directBase !== effective.url ? directBase : undefined;
           if (stream === 'notifications') {
-            return { url: `${base}/notifications/events`, token: creds.token, accountId: creds.account.id };
+            return {
+              url: `${effective.url}/notifications/events`,
+              ...(fallbackBase ? { fallbackUrl: `${fallbackBase}/notifications/events` } : {}),
+              token: creds.token,
+              accountId: creds.account.id,
+            };
           }
           const q =
             this.subscribedChannels.size > 0
               ? `?channels=${encodeURIComponent(Array.from(this.subscribedChannels).join(','))}`
               : '';
-          return { url: `${base}/events${q}`, token: creds.token, accountId: creds.account.id };
+          return {
+            url: `${effective.url}/events${q}`,
+            ...(fallbackBase ? { fallbackUrl: `${fallbackBase}/events${q}` } : {}),
+            token: creds.token,
+            accountId: creds.account.id,
+          };
         },
         fetchImpl: this.fetchImpl,
         sleepFn: this.sleepFn,
@@ -961,7 +1083,20 @@ export class HostBridge {
     if (typeof rawPath !== 'string') {
       throw buildRpcError(400, { error: 'Invalid VNC path' }, 'Invalid VNC path');
     }
-    const candidate = rawPath.trim();
+    let candidate = rawPath.trim();
+    // Legacy Host rewrites vncUrl into an absolute URL (http://<host-origin>/vnc/...).
+    // Extract its pathname + search so we can safely rebase it onto the active gateway / Tailcat tunnel.
+    let absOrigin: string | null = null;
+    if (/^https?:\/\//i.test(candidate)) {
+      let abs: URL;
+      try {
+        abs = new URL(candidate);
+      } catch {
+        throw buildRpcError(400, { error: 'Invalid VNC path' }, 'Invalid VNC path');
+      }
+      absOrigin = abs.origin;
+      candidate = `${abs.pathname}${abs.search}`;
+    }
     if (
       !candidate.startsWith('/vnc/') ||
       candidate.startsWith('//') ||
@@ -984,6 +1119,30 @@ export class HostBridge {
       decodedRawPathname.includes('\\')
     ) {
       throw buildRpcError(400, { error: 'Invalid VNC path' }, 'Invalid VNC path');
+    }
+
+    if (absOrigin) {
+      const creds = await this.store.getCredentials();
+      if (!creds) {
+        throw buildRpcError(401, { error: 'Not paired' }, 'Not paired');
+      }
+      const allowedOrigins = new Set<string>();
+      try {
+        allowedOrigins.add(new URL(creds.account.gatewayUrl).origin);
+      } catch {
+        // ignore
+      }
+      const tcBase = this.getTailcatBaseUrl?.();
+      if (tcBase) {
+        try {
+          allowedOrigins.add(new URL(tcBase).origin);
+        } catch {
+          // ignore
+        }
+      }
+      if (!allowedOrigins.has(absOrigin)) {
+        throw buildRpcError(400, { error: 'Invalid VNC path' }, 'Invalid VNC path');
+      }
     }
 
     let parsedCandidate: URL;
@@ -1019,6 +1178,34 @@ export class HostBridge {
     return effective.viaTailcat
       ? `${effective.url}${resolved.pathname}${resolved.search}`
       : resolved.toString();
+  }
+
+  /**
+   * Rewrites a Host-issued Voice WebSocket URL onto the active effective base URL
+   * (supporting Tailcat loopback tunnels and custom public origins).
+   */
+  async resolveVoiceWsUrl(rawUrl: string): Promise<string> {
+    if (typeof rawUrl !== 'string' || !rawUrl.trim()) {
+      throw buildRpcError(400, { error: 'Invalid voice WebSocket URL' }, 'Invalid voice WebSocket URL');
+    }
+    const creds = await this.store.getCredentials();
+    if (!creds) {
+      throw buildRpcError(401, { error: 'Not paired with a RokBot Host' }, 'Not paired with a RokBot Host');
+    }
+    let parsed: URL;
+    const trimmed = rawUrl.trim();
+    if (trimmed.startsWith('/')) {
+      parsed = new URL(trimmed, creds.account.gatewayUrl);
+    } else {
+      parsed = new URL(trimmed);
+    }
+    if (!['ws:', 'wss:', 'http:', 'https:'].includes(parsed.protocol)) {
+      throw buildRpcError(400, { error: 'Invalid voice WebSocket protocol' }, 'Invalid voice WebSocket protocol');
+    }
+    const effective = this.resolveEffectiveBaseUrl(creds.account);
+    const base = new URL(effective.url);
+    const wsProto = base.protocol === 'https:' ? 'wss:' : 'ws:';
+    return `${wsProto}//${base.host}${parsed.pathname}${parsed.search}`;
   }
 }
 

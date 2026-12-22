@@ -6,6 +6,9 @@ import {
   Check,
   CheckCircle2,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  Download,
   ExternalLink,
   Eye,
   EyeOff,
@@ -37,10 +40,12 @@ import {
   formatDeltaPct,
   formatKindLabel,
   formatLatencyMs,
+  formatSpeedTps,
   usageSeriesColor,
 } from '@/lib/usage-palette';
 import {
   TokenCompositionBar,
+  UsageDonutChart,
   UsageStackedTrendChart,
   type UsageBucketLike,
   type UsageTrendMode,
@@ -120,11 +125,12 @@ async function fileToResizedPngDataUrl(file: File, targetSize = 256): Promise<st
 
 const SCENARIOS: Array<{ key: ScenarioKey; zh: string; en: string }> = [
   { key: 'suggestions', zh: '输入框建议', en: 'Input suggestions' },
-  { key: 'compaction', zh: '上下文压缩', en: 'Context compaction' },
-  { key: 'memory', zh: '记忆提取', en: 'Memory extraction' },
+  { key: 'summarization', zh: '上下文压缩', en: 'Context summarization' },
+  { key: 'memoryExtraction', zh: '记忆提取', en: 'Memory extraction' },
   { key: 'autoReview', zh: '自动审核', en: 'Auto review' },
   { key: 'subagent', zh: '子 Agent 执行', en: 'Subagent execution' },
   { key: 'automation', zh: '定时任务', en: 'Automations' },
+  { key: 'proactive', zh: '主动互动', en: 'Proactive check-ins' },
 ];
 
 const TIMEZONES = [
@@ -2290,23 +2296,112 @@ export const ModelsSettingsPanel: React.FC = () => {
 
 export const UsageSettingsPanel: React.FC = () => {
   const lang = useSessionStore((s) => s.lang);
+  const activeAccount = useSessionStore((s) => s.activeAccount);
   const agents = useRosterStore((s) => s.agents);
+  const pushToast = useUiStore((s) => s.pushToast);
   const usageFilterAgentId = useUiStore((s) => s.usageFilterAgentId);
   const setUsageFilterAgentId = useUiStore((s) => s.setUsageFilterAgentId);
-  const [range, setRange] = useState<'today' | '7d' | '30d' | 'all'>('today');
+
+  const isAdmin = activeAccount?.user?.role === 'admin' || activeAccount?.adminTrusted === true;
+  const [range, setRange] = useState<'today' | '7d' | '30d' | 'all' | 'custom'>('today');
+  const [customFrom, setCustomFrom] = useState(() => {
+    const d = new Date();
+    d.setDate(d.getDate() - 6);
+    return d.toISOString().slice(0, 10);
+  });
+  const [customTo, setCustomTo] = useState(() => new Date().toISOString().slice(0, 10));
+  const [scope, setScope] = useState<'self' | 'all'>('all');
+  const [filters, setFilters] = useState<{
+    model?: string;
+    provider?: string;
+    profile?: string;
+    kind?: string;
+    user?: string;
+    status?: string;
+  }>({});
+  const [breakdownDim, setBreakdownDim] = useState<'model' | 'provider' | 'profile' | 'kind' | 'agent' | 'user'>('model');
+  const [sortBy, setSortBy] = useState<'total' | 'requests' | 'cacheHitRate' | 'avgDurationMs' | 'outputTokensPerSec' | 'failureRate' | 'cost'>('total');
+  const [offset, setOffset] = useState(0);
+  const pageSize = 20;
+  const [refreshTick, setRefreshTick] = useState(0);
+  const [loading, setLoading] = useState(false);
+  const [exporting, setExporting] = useState(false);
   const [trendMode, setTrendMode] = useState<UsageTrendMode>('type');
   const [report, setReport] = useState<UsageReportResponse | null>(null);
 
   useEffect(() => {
+    setOffset(0);
+  }, [range, customFrom, customTo, scope, usageFilterAgentId, filters.model, filters.provider, filters.profile, filters.kind, filters.user, filters.status]);
+
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
     void api
       .getUsageReport({
         range,
+        ...(range === 'custom' ? { from: customFrom, to: customTo } : {}),
+        ...(isAdmin ? { scope } : {}),
         ...(usageFilterAgentId ? { agent: usageFilterAgentId } : {}),
-        limit: 50,
+        ...(filters.model ? { model: filters.model } : {}),
+        ...(filters.provider ? { provider: filters.provider } : {}),
+        ...(filters.profile ? { profile: filters.profile } : {}),
+        ...(filters.kind ? { kind: filters.kind } : {}),
+        ...(filters.user ? { user: filters.user } : {}),
+        ...(filters.status ? { status: filters.status } : {}),
+        offset,
+        limit: pageSize,
       })
-      .then(setReport)
-      .catch(() => setReport(null));
-  }, [range, usageFilterAgentId]);
+      .then((res) => {
+        if (!cancelled) setReport(res);
+      })
+      .catch(() => {
+        if (!cancelled) setReport(null);
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [range, customFrom, customTo, scope, isAdmin, usageFilterAgentId, filters, offset, refreshTick]);
+
+  const handleExportCsv = async () => {
+    setExporting(true);
+    try {
+      const res = await api.exportUsageCsv({
+        range,
+        ...(range === 'custom' ? { from: customFrom, to: customTo } : {}),
+        ...(isAdmin ? { scope } : {}),
+        ...(usageFilterAgentId ? { agent: usageFilterAgentId } : {}),
+        ...(filters.model ? { model: filters.model } : {}),
+        ...(filters.provider ? { provider: filters.provider } : {}),
+        ...(filters.profile ? { profile: filters.profile } : {}),
+        ...(filters.kind ? { kind: filters.kind } : {}),
+        ...(filters.user ? { user: filters.user } : {}),
+        ...(filters.status ? { status: filters.status } : {}),
+      });
+      if (!res.csv) {
+        pushToast(bi('暂无可导出的记录', 'No rows to export', lang), 'info');
+        return;
+      }
+      const blob = new Blob([res.csv.startsWith('\uFEFF') ? res.csv : `\uFEFF${res.csv}`], {
+        type: 'text/csv;charset=utf-8;',
+      });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = res.filename || `rokbot-usage-${range}.csv`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      pushToast(bi(`已导出 ${res.filename}`, `Exported ${res.filename}`, lang), 'success');
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : bi('导出失败', 'Export failed', lang), 'danger');
+    } finally {
+      setExporting(false);
+    }
+  };
 
   const totals = (report?.totals ?? {}) as {
     total?: number;
@@ -2317,48 +2412,114 @@ export const UsageSettingsPanel: React.FC = () => {
     reasoning?: number;
     requests?: number;
     failed?: number;
+    cancelled?: number;
     failureRate?: number | null;
     cacheHitRate?: number | null;
     avgDurationMs?: number | null;
+    p50DurationMs?: number | null;
+    p95DurationMs?: number | null;
     avgTtftMs?: number | null;
+    p50TtftMs?: number | null;
+    outputTokensPerSec?: number | null;
+    totalTokensPerSec?: number | null;
     cost?: number | null;
   };
   const changes = (report as {
     changes?: {
+      total?: number | null;
       totalTokens?: number | null;
       requests?: number | null;
-      inputTokens?: number | null;
-      outputTokens?: number | null;
+      input?: number | null;
+      output?: number | null;
+      cacheHitRate?: number | null;
+      avgDurationMs?: number | null;
+      outputTokensPerSec?: number | null;
+      failureRate?: number | null;
+      cost?: number | null;
     } | null;
   } | null)?.changes;
   const buckets = ((report?.buckets ?? []) as UsageBucketLike[]);
-  const reportUnit = (report as { range?: { unit?: string } } | null)?.range?.unit ?? (range === 'today' ? 'hour' : 'day');
-  const reportSeries = ((report as { series?: string[] } | null)?.series ?? []);
+  const reportUnit = report?.range?.unit ?? (range === 'today' ? 'hour' : 'day');
+  const reportSeries = report?.series ?? [];
+  const optionsMap = report?.options ?? {};
   const byModel = report?.dimensions?.model ?? [];
-  const byAgent = report?.dimensions?.agent ?? [];
-  const byKind = report?.dimensions?.kind ?? [];
-  const recentItems = ((report as { items?: Array<Record<string, unknown>> } | null)?.items ?? []).slice(0, 15);
+  const activeDimRows = [...(report?.dimensions?.[breakdownDim] ?? [])].sort((a, b) => {
+    const va = Number((a as Record<string, unknown>)[sortBy] ?? -1);
+    const vb = Number((b as Record<string, unknown>)[sortBy] ?? -1);
+    return vb - va;
+  });
+  const totalTok = totals.total ?? 0;
+  const maxActiveRow = Math.max(1, ...activeDimRows.map((r) => r.total));
+  const reqPage = report?.requests;
+  const recentItems: Array<Record<string, unknown>> =
+    (reqPage?.items as Array<Record<string, unknown>> | undefined) ??
+    ((report as { items?: Array<Record<string, unknown>> } | null)?.items ?? []);
+  const totalRequestsCount = reqPage?.total ?? recentItems.length;
   const botList = agents.filter((a) => !a.isGroup);
 
-  const deltaTotal = formatDeltaPct(changes?.totalTokens);
+  const deltaTone = (raw: number | null | undefined, invert = false) => {
+    if (raw == null || !Number.isFinite(raw) || raw === 0) {
+      return 'bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-muted)]';
+    }
+    const isGood = invert ? raw < 0 : raw > 0;
+    return isGood ? 'bg-[#1BAF7A]/12 text-[#1BAF7A]' : 'bg-[#E5484D]/12 text-[#E5484D]';
+  };
+  const deltaTotal = formatDeltaPct(changes?.total ?? changes?.totalTokens);
   const deltaReqs = formatDeltaPct(changes?.requests);
-  const maxModel = Math.max(1, ...byModel.map((m) => m.total));
-  const maxAgent = Math.max(1, ...byAgent.map((a) => a.total));
-  const maxKind = Math.max(1, ...byKind.map((k) => k.total));
-  const totalTok = totals.total ?? 0;
+  const deltaCache = formatDeltaPct(changes?.cacheHitRate);
+  const deltaDur = formatDeltaPct(changes?.avgDurationMs);
+  const deltaSpeed = formatDeltaPct(changes?.outputTokensPerSec);
+  const deltaFail = formatDeltaPct(changes?.failureRate);
+  const deltaCost = formatDeltaPct(changes?.cost);
+
+  const currencySym = report?.currency === 'CNY' ? '¥' : report?.currency === 'EUR' ? '€' : '$';
+  const activeFilterEntries: Array<{ key: string; label: string; onClear: () => void }> = [];
+  if (usageFilterAgentId) {
+    const bName = botList.find((b) => b.id === usageFilterAgentId)?.name || usageFilterAgentId;
+    activeFilterEntries.push({ key: 'agent', label: `${bi('Bot', 'Bot', lang)}: ${bName}`, onClear: () => setUsageFilterAgentId(null) });
+  }
+  (['model', 'provider', 'profile', 'kind', 'user', 'status'] as const).forEach((k) => {
+    const v = filters[k];
+    if (v) {
+      activeFilterEntries.push({
+        key: k,
+        label: `${k}: ${k === 'kind' ? formatKindLabel(v, lang) : v}`,
+        onClear: () => setFilters((prev) => ({ ...prev, [k]: undefined })),
+      });
+    }
+  });
+
+  const dimTabs: Array<{ id: typeof breakdownDim; zh: string; en: string }> = [
+    { id: 'model', zh: '模型', en: 'Model' },
+    { id: 'provider', zh: '提供商', en: 'Provider' },
+    { id: 'profile', zh: '配置', en: 'Profile' },
+    { id: 'kind', zh: '场景', en: 'Kind' },
+    { id: 'agent', zh: 'Bot', en: 'Bot' },
+    { id: 'user', zh: '用户', en: 'User' },
+  ];
+
+  const donutItems = activeDimRows.slice(0, 6).map((row, idx) => ({
+    key: row.key,
+    label: breakdownDim === 'kind' ? formatKindLabel(row.key, lang) : row.label || row.key,
+    value: row.total,
+    color: usageSeriesColor(idx + 1),
+  }));
+
+  const canPrev = offset > 0;
+  const canNext = offset + pageSize < totalRequestsCount;
 
   return (
     <div data-testid="settings-panel-usage" className="space-y-4">
-      {/* Range tabs + Bot filter */}
+      {/* Range tabs + Scope + Refresh/Export */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="inline-flex flex-wrap gap-1.5">
-          {(['today', '7d', '30d', 'all'] as const).map((r) => (
+          {(['today', '7d', '30d', 'all', 'custom'] as const).map((r) => (
             <button
               key={r}
               type="button"
               data-testid={`usage-range-${r}`}
               onClick={() => setRange(r)}
-              className={`h-8 px-3.5 rounded-full text-xs font-semibold cursor-pointer transition ${
+              className={`h-8 px-3 rounded-full text-xs font-semibold cursor-pointer transition ${
                 range === r
                   ? 'bg-[var(--rok-accent)] text-[var(--rok-accent-text)]'
                   : 'bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-secondary)] hover:text-[var(--rok-text-primary)]'
@@ -2367,43 +2528,164 @@ export const UsageSettingsPanel: React.FC = () => {
               {r === 'today'
                 ? bi('今天', 'Today', lang)
                 : r === '7d'
-                  ? bi('近 7 天', '7 Days', lang)
+                  ? bi('近 7 天', '7D', lang)
                   : r === '30d'
-                    ? bi('近 30 天', '30 Days', lang)
-                    : bi('全部', 'All', lang)}
+                    ? bi('近 30 天', '30D', lang)
+                    : r === 'all'
+                      ? bi('全部', 'All', lang)
+                      : bi('自定义', 'Custom', lang)}
             </button>
           ))}
         </div>
 
+        <div className="flex flex-wrap items-center gap-1.5">
+          {isAdmin && (
+            <div className="inline-flex p-0.5 rounded-full bg-[var(--rok-bg-surface-2)] border border-[var(--rok-border-subtle)]">
+              {(['self', 'all'] as const).map((sc) => (
+                <button
+                  key={sc}
+                  type="button"
+                  data-testid={`usage-scope-${sc}`}
+                  onClick={() => setScope(sc)}
+                  className={`h-7 px-2.5 rounded-full text-[11px] font-semibold cursor-pointer transition ${
+                    scope === sc
+                      ? 'bg-[var(--rok-bg-card)] text-[var(--rok-text-primary)] shadow-xs'
+                      : 'text-[var(--rok-text-muted)]'
+                  }`}
+                >
+                  {sc === 'self' ? bi('仅自己', 'Mine', lang) : bi('全局', 'All', lang)}
+                </button>
+              ))}
+            </div>
+          )}
+
+          <button
+            type="button"
+            onClick={() => setRefreshTick((t) => t + 1)}
+            title={bi('刷新', 'Refresh', lang)}
+            className="h-8 w-8 rounded-full bg-[var(--rok-bg-surface-2)] border border-[var(--rok-border-subtle)] flex items-center justify-center text-[var(--rok-text-secondary)] hover:text-[var(--rok-text-primary)] cursor-pointer"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+          </button>
+
+          <button
+            type="button"
+            data-testid="usage-export-csv"
+            disabled={exporting}
+            onClick={() => void handleExportCsv()}
+            className="h-8 px-3 rounded-full bg-[var(--rok-bg-surface-2)] border border-[var(--rok-border-subtle)] text-xs font-medium text-[var(--rok-text-primary)] hover:bg-[var(--rok-bg-card)] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>CSV</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Custom date picker */}
+      {range === 'custom' && (
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <input
+            type="date"
+            value={customFrom}
+            onChange={(e) => setCustomFrom(e.target.value)}
+            className="h-8 px-2.5 rounded-[10px] bg-[var(--rok-bg-surface-2)] border border-[var(--rok-border-subtle)] text-[var(--rok-text-primary)]"
+          />
+          <span className="text-[var(--rok-text-muted)]">—</span>
+          <input
+            type="date"
+            value={customTo}
+            onChange={(e) => setCustomTo(e.target.value)}
+            className="h-8 px-2.5 rounded-[10px] bg-[var(--rok-bg-surface-2)] border border-[var(--rok-border-subtle)] text-[var(--rok-text-primary)]"
+          />
+        </div>
+      )}
+
+      {/* 7-dimension filters */}
+      <div className="flex flex-wrap items-center gap-1.5">
         <select
           data-testid="usage-agent-filter"
           aria-label={bi('筛选 Bot', 'Filter Bot', lang)}
           value={usageFilterAgentId ?? ''}
           onChange={(e) => setUsageFilterAgentId(e.target.value || null)}
-          className="h-8 px-3 rounded-full bg-[var(--rok-bg-surface-2)] border border-[var(--rok-border-subtle)] text-xs font-medium text-[var(--rok-text-primary)] outline-none cursor-pointer"
+          className="h-7 px-2.5 rounded-full bg-[var(--rok-bg-surface-2)] border border-[var(--rok-border-subtle)] text-[11.5px] text-[var(--rok-text-primary)] outline-none cursor-pointer"
         >
           <option value="">{bi('全部 Bot', 'All Bots', lang)}</option>
           {botList.map((b) => (
-            <option key={b.id} value={b.id}>
-              {b.name}
-            </option>
+            <option key={b.id} value={b.id}>{b.name}</option>
           ))}
         </select>
+
+        {(
+          [
+            { key: 'model', zh: '模型', en: 'Model' },
+            { key: 'provider', zh: '提供商', en: 'Provider' },
+            { key: 'profile', zh: '配置', en: 'Profile' },
+            { key: 'kind', zh: '场景', en: 'Kind' },
+            { key: 'user', zh: '用户', en: 'User' },
+            { key: 'status', zh: '状态', en: 'Status' },
+          ] as const
+        ).map((f) => {
+          const opts = optionsMap[f.key] ?? [];
+          if (opts.length === 0 && !filters[f.key]) return null;
+          return (
+            <select
+              key={f.key}
+              value={filters[f.key] ?? ''}
+              onChange={(e) => setFilters((prev) => ({ ...prev, [f.key]: e.target.value || undefined }))}
+              className="h-7 px-2.5 rounded-full bg-[var(--rok-bg-surface-2)] border border-[var(--rok-border-subtle)] text-[11.5px] text-[var(--rok-text-primary)] outline-none cursor-pointer max-w-[160px]"
+            >
+              <option value="">{bi(`全部${f.zh}`, `All ${f.en}`, lang)}</option>
+              {opts.map((o) => (
+                <option key={o.key} value={o.key}>
+                  {f.key === 'kind' ? formatKindLabel(o.key, lang) : o.label || o.key} ({o.requests})
+                </option>
+              ))}
+            </select>
+          );
+        })}
       </div>
 
-      {/* Rich KPI grid */}
+      {/* Active filter chips */}
+      {activeFilterEntries.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5">
+          {activeFilterEntries.map((entry) => (
+            <button
+              key={entry.key}
+              type="button"
+              onClick={entry.onClear}
+              className="h-6 px-2 rounded-full bg-[var(--rok-accent)]/12 text-[var(--rok-accent)] text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer hover:opacity-80"
+            >
+              <span>{entry.label}</span>
+              <span>×</span>
+            </button>
+          ))}
+          <button
+            type="button"
+            onClick={() => {
+              setUsageFilterAgentId(null);
+              setFilters({});
+            }}
+            className="text-[11px] text-[var(--rok-text-muted)] hover:text-[var(--rok-text-primary)] underline cursor-pointer ml-1"
+          >
+            {bi('清空筛选', 'Clear', lang)}
+          </button>
+        </div>
+      )}
+
+      {/* 8-Card KPI Grid */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
         <div className="p-3 rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)]">
           <div className="flex items-center justify-between gap-1 text-[11px] text-[var(--rok-text-muted)]">
             <span>{bi('总 Token', 'Total Tokens', lang)}</span>
             {deltaTotal && (
-              <span className="px-1.5 py-0.5 rounded-full text-[10px] font-semibold bg-[#2A78D6]/12 text-[#2A78D6]">
+              <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-semibold ${deltaTone(changes?.total ?? changes?.totalTokens)}`}>
                 {deltaTotal}
               </span>
             )}
           </div>
-          <div className="text-[18px] font-bold font-mono tabular-nums mt-0.5">
-            {totalTok.toLocaleString()}
+          <div className="text-[18px] font-bold font-mono tabular-nums mt-0.5">{totalTok.toLocaleString()}</div>
+          <div className="text-[10.5px] text-[var(--rok-text-muted)] tabular-nums mt-0.5">
+            {bi(`入 ${formatCompactCount(totals.input ?? 0, lang)} / 出 ${formatCompactCount(totals.output ?? 0, lang)}`, `In ${formatCompactCount(totals.input ?? 0, lang)} / Out ${formatCompactCount(totals.output ?? 0, lang)}`, lang)}
           </div>
         </div>
 
@@ -2411,23 +2693,28 @@ export const UsageSettingsPanel: React.FC = () => {
           <div className="flex items-center justify-between gap-1 text-[11px] text-[var(--rok-text-muted)]">
             <span>{bi('请求次数', 'Requests', lang)}</span>
             {deltaReqs && (
-              <span className="px-1.5 py-0.5 rounded-full text-[10px] font-semibold bg-[#1BAF7A]/12 text-[#1BAF7A]">
+              <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-semibold ${deltaTone(changes?.requests)}`}>
                 {deltaReqs}
               </span>
             )}
           </div>
-          <div className="text-[18px] font-bold font-mono tabular-nums mt-0.5">
-            {(totals.requests ?? 0).toLocaleString()}
+          <div className="text-[18px] font-bold font-mono tabular-nums mt-0.5">{(totals.requests ?? 0).toLocaleString()}</div>
+          <div className="text-[10.5px] text-[var(--rok-text-muted)] tabular-nums mt-0.5">
+            {(totals.failed ?? 0) > 0
+              ? bi(`失败 ${totals.failed} · 取消 ${totals.cancelled ?? 0}`, `${totals.failed} failed · ${totals.cancelled ?? 0} canceled`, lang)
+              : bi(`取消 ${totals.cancelled ?? 0}`, `${totals.cancelled ?? 0} canceled`, lang)}
           </div>
-          {(totals.failed ?? 0) > 0 && (
-            <div className="text-[10.5px] font-medium text-[#E5484D] mt-0.5">
-              {bi(`失败 ${totals.failed} 次`, `${totals.failed} failed`, lang)}
-            </div>
-          )}
         </div>
 
         <div className="p-3 rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)]">
-          <div className="text-[11px] text-[var(--rok-text-muted)]">{bi('缓存命中率', 'Cache Hit', lang)}</div>
+          <div className="flex items-center justify-between gap-1 text-[11px] text-[var(--rok-text-muted)]">
+            <span>{bi('缓存命中率', 'Cache Hit', lang)}</span>
+            {deltaCache && (
+              <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-semibold ${deltaTone(changes?.cacheHitRate)}`}>
+                {deltaCache}
+              </span>
+            )}
+          </div>
           <div className="text-[18px] font-bold font-mono tabular-nums mt-0.5 text-[#1BAF7A]">
             {totals.cacheHitRate != null ? `${Math.round(totals.cacheHitRate * 100)}%` : '—'}
           </div>
@@ -2437,72 +2724,84 @@ export const UsageSettingsPanel: React.FC = () => {
         </div>
 
         <div className="p-3 rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)]">
-          <div className="text-[11px] text-[var(--rok-text-muted)]">{bi('平均耗时', 'Avg. Duration', lang)}</div>
-          <div className="text-[18px] font-bold font-mono tabular-nums mt-0.5">
-            {formatLatencyMs(totals.avgDurationMs)}
+          <div className="flex items-center justify-between gap-1 text-[11px] text-[var(--rok-text-muted)]">
+            <span>{bi('平均耗时', 'Avg Duration', lang)}</span>
+            {deltaDur && (
+              <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-semibold ${deltaTone(changes?.avgDurationMs, true)}`}>
+                {deltaDur}
+              </span>
+            )}
           </div>
-          {totals.avgTtftMs != null && (
-            <div className="text-[10.5px] text-[var(--rok-text-muted)] tabular-nums mt-0.5">
-              TTFT {formatLatencyMs(totals.avgTtftMs)}
-            </div>
-          )}
-        </div>
-
-        <div className="p-3 rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)]">
-          <div className="flex items-center gap-1.5 text-[11px] text-[var(--rok-text-muted)]">
-            <span className="w-2 h-2 rounded-full" style={{ backgroundColor: USAGE_COMPOSITION_COLORS.uncachedInput }} />
-            <span>{bi('输入 Token', 'Input', lang)}</span>
-          </div>
-          <div className="text-[16px] font-bold font-mono tabular-nums mt-0.5">
-            {(totals.input ?? 0).toLocaleString()}
+          <div className="text-[18px] font-bold font-mono tabular-nums mt-0.5">{formatLatencyMs(totals.avgDurationMs)}</div>
+          <div className="text-[10.5px] text-[var(--rok-text-muted)] tabular-nums mt-0.5">
+            P50 {formatLatencyMs(totals.p50DurationMs)} · P95 {formatLatencyMs(totals.p95DurationMs)}
           </div>
         </div>
 
         <div className="p-3 rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)]">
-          <div className="flex items-center gap-1.5 text-[11px] text-[var(--rok-text-muted)]">
-            <span className="w-2 h-2 rounded-full" style={{ backgroundColor: USAGE_COMPOSITION_COLORS.output }} />
-            <span>{bi('输出 Token', 'Output', lang)}</span>
+          <div className="flex items-center justify-between gap-1 text-[11px] text-[var(--rok-text-muted)]">
+            <span>{bi('输出速度', 'Output Speed', lang)}</span>
+            {deltaSpeed && (
+              <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-semibold ${deltaTone(changes?.outputTokensPerSec)}`}>
+                {deltaSpeed}
+              </span>
+            )}
           </div>
-          <div className="text-[16px] font-bold font-mono tabular-nums mt-0.5">
-            {(totals.output ?? 0).toLocaleString()}
-          </div>
-        </div>
-
-        <div className="p-3 rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)]">
-          <div className="flex items-center gap-1.5 text-[11px] text-[var(--rok-text-muted)]">
-            <span className="w-2 h-2 rounded-full" style={{ backgroundColor: USAGE_COMPOSITION_COLORS.reasoning }} />
-            <span>{bi('推理 Token', 'Reasoning', lang)}</span>
-          </div>
-          <div className="text-[16px] font-bold font-mono tabular-nums mt-0.5">
-            {(totals.reasoning ?? 0).toLocaleString()}
+          <div className="text-[16px] font-bold font-mono tabular-nums mt-0.5">{formatSpeedTps(totals.outputTokensPerSec)}</div>
+          <div className="text-[10.5px] text-[var(--rok-text-muted)] tabular-nums mt-0.5">
+            {bi('总速', 'Total', lang)} {formatSpeedTps(totals.totalTokensPerSec)}
           </div>
         </div>
 
         <div className="p-3 rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)]">
-          <div className="text-[11px] text-[var(--rok-text-muted)]">
-            {totals.cost != null ? bi('总花费', 'Total Cost', lang) : bi('失败率', 'Failure Rate', lang)}
+          <div className="text-[11px] text-[var(--rok-text-muted)]">{bi('首字延迟 (TTFT)', 'TTFT', lang)}</div>
+          <div className="text-[16px] font-bold font-mono tabular-nums mt-0.5">{formatLatencyMs(totals.avgTtftMs)}</div>
+          <div className="text-[10.5px] text-[var(--rok-text-muted)] tabular-nums mt-0.5">
+            P50 {formatLatencyMs(totals.p50TtftMs)}
+          </div>
+        </div>
+
+        <div className="p-3 rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)]">
+          <div className="flex items-center justify-between gap-1 text-[11px] text-[var(--rok-text-muted)]">
+            <span>{bi('失败率', 'Failure Rate', lang)}</span>
+            {deltaFail && (
+              <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-semibold ${deltaTone(changes?.failureRate, true)}`}>
+                {deltaFail}
+              </span>
+            )}
           </div>
           <div
             className="text-[16px] font-bold font-mono tabular-nums mt-0.5"
-            style={{
-              color:
-                totals.cost != null
-                  ? undefined
-                  : (totals.failureRate ?? 0) > 0
-                    ? USAGE_COMPOSITION_COLORS.failed
-                    : USAGE_COMPOSITION_COLORS.cacheRead,
-            }}
+            style={{ color: (totals.failureRate ?? 0) > 0 ? USAGE_COMPOSITION_COLORS.failed : USAGE_COMPOSITION_COLORS.cacheRead }}
           >
-            {totals.cost != null
-              ? `$${totals.cost.toFixed(totals.cost >= 1 ? 2 : 4)}`
-              : totals.failureRate != null
-                ? `${Math.round(totals.failureRate * 1000) / 10}%`
-                : '0%'}
+            {totals.failureRate != null ? `${Math.round(totals.failureRate * 1000) / 10}%` : '0%'}
+          </div>
+          <div className="text-[10.5px] text-[var(--rok-text-muted)] tabular-nums mt-0.5">
+            {bi(`推理 ${formatCompactCount(totals.reasoning ?? 0, lang)}`, `Reason ${formatCompactCount(totals.reasoning ?? 0, lang)}`, lang)}
+          </div>
+        </div>
+
+        <div className="p-3 rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)]">
+          <div className="flex items-center justify-between gap-1 text-[11px] text-[var(--rok-text-muted)]">
+            <span>{bi('预估花费', 'Estimated Cost', lang)}</span>
+            {deltaCost && (
+              <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-semibold ${deltaTone(changes?.cost, true)}`}>
+                {deltaCost}
+              </span>
+            )}
+          </div>
+          <div className="text-[16px] font-bold font-mono tabular-nums mt-0.5">
+            {report?.priced && totals.cost != null
+              ? `${currencySym}${totals.cost.toFixed(totals.cost >= 1 ? 2 : 4)}`
+              : bi('未配置单价', 'Unpriced', lang)}
+          </div>
+          <div className="text-[10.5px] text-[var(--rok-text-muted)] tabular-nums mt-0.5">
+            {bi(`缓存写 ${formatCompactCount(totals.cacheWrite ?? 0, lang)}`, `CacheW ${formatCompactCount(totals.cacheWrite ?? 0, lang)}`, lang)}
           </div>
         </div>
       </div>
 
-      {/* Colorful 4-segment Token composition */}
+      {/* 4-segment Token composition */}
       <TokenCompositionBar
         input={totals.input ?? 0}
         output={totals.output ?? 0}
@@ -2512,7 +2811,7 @@ export const UsageSettingsPanel: React.FC = () => {
         lang={lang}
       />
 
-      {/* Colorful interactive stacked trend chart */}
+      {/* Interactive 3-mode trend chart */}
       <UsageStackedTrendChart
         buckets={buckets}
         unit={reportUnit}
@@ -2522,126 +2821,141 @@ export const UsageSettingsPanel: React.FC = () => {
         lang={lang}
       />
 
-      {/* Colorful Model + Bot + Kind breakdowns */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-        {byModel.length > 0 && (
-          <div className="p-4 rounded-[16px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] space-y-2.5">
-            <div className="text-xs font-semibold text-[var(--rok-text-secondary)]">
-              {bi('按模型分布', 'By Model', lang)}
-            </div>
-            {byModel.map((row, idx) => {
-              const color = usageSeriesColor(idx + 1);
-              const share = totalTok > 0 ? Math.round((row.total / totalTok) * 100) : 0;
-              return (
-                <div key={row.key} className="space-y-1">
-                  <div className="flex items-center justify-between text-xs gap-2">
-                    <span className="inline-flex items-center gap-1.5 min-w-0">
-                      <span className="w-2.5 h-2.5 rounded-[3px] shrink-0" style={{ backgroundColor: color }} />
-                      <span className="font-mono truncate">{row.label || row.key}</span>
-                    </span>
-                    <span className="font-mono tabular-nums text-[var(--rok-text-secondary)] shrink-0">
-                      {formatCompactCount(row.total, lang)} · {share}% · {row.requests}
-                    </span>
-                  </div>
-                  <div className="h-1.5 rounded-full bg-[var(--rok-bg-surface-2)] overflow-hidden">
-                    <div
-                      className="h-full rounded-full"
-                      style={{
-                        width: `${Math.max(3, Math.round((row.total / maxModel) * 100))}%`,
-                        backgroundColor: color,
-                      }}
-                    />
-                  </div>
-                </div>
-              );
-            })}
+      {/* Breakdown Donut + 6-dimension Tabs + Sortable Table */}
+      <div className="p-4 rounded-[16px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="inline-flex flex-wrap gap-1 p-0.5 rounded-[10px] bg-[var(--rok-bg-surface-2)]">
+            {dimTabs.map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                data-testid={`usage-dim-tab-${t.id}`}
+                onClick={() => setBreakdownDim(t.id)}
+                className={`h-6 px-2.5 rounded-[8px] text-[11px] font-semibold cursor-pointer transition ${
+                  breakdownDim === t.id
+                    ? 'bg-[var(--rok-bg-card)] text-[var(--rok-text-primary)] shadow-xs'
+                    : 'text-[var(--rok-text-muted)] hover:text-[var(--rok-text-primary)]'
+                }`}
+              >
+                {bi(t.zh, t.en, lang)}
+              </button>
+            ))}
           </div>
-        )}
 
-        {(byAgent.length > 0 || byKind.length > 0) && (
-          <div className="space-y-3">
-            {byAgent.length > 0 && (
-              <div className="p-4 rounded-[16px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] space-y-2.5">
-                <div className="text-xs font-semibold text-[var(--rok-text-secondary)]">
-                  {bi('按 Bot 分布', 'By Bot', lang)}
-                </div>
-                {byAgent.map((row, idx) => {
-                  const color = usageSeriesColor(idx + 2);
-                  return (
-                    <div key={row.key} className="space-y-1">
-                      <div className="flex items-center justify-between text-xs gap-2">
-                        <button
-                          type="button"
-                          onClick={() => setUsageFilterAgentId(usageFilterAgentId === row.key ? null : row.key)}
-                          className="inline-flex items-center gap-1.5 min-w-0 hover:underline cursor-pointer text-left"
-                        >
-                          <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: color }} />
-                          <span className="truncate font-medium">{row.label || row.key}</span>
-                        </button>
-                        <span className="font-mono tabular-nums text-[var(--rok-text-secondary)] shrink-0">
-                          {formatCompactCount(row.total, lang)} · {row.requests}
-                        </span>
-                      </div>
-                      <div className="h-1.5 rounded-full bg-[var(--rok-bg-surface-2)] overflow-hidden">
-                        <div
-                          className="h-full rounded-full"
-                          style={{
-                            width: `${Math.max(3, Math.round((row.total / maxAgent) * 100))}%`,
-                            backgroundColor: color,
-                          }}
-                        />
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
+          <select
+            value={sortBy}
+            onChange={(e) => setSortBy(e.target.value as typeof sortBy)}
+            className="h-7 px-2 rounded-[8px] bg-[var(--rok-bg-surface-2)] border border-[var(--rok-border-subtle)] text-[11px] text-[var(--rok-text-primary)] outline-none cursor-pointer"
+          >
+            <option value="total">{bi('按 Token 排序', 'Sort: Tokens', lang)}</option>
+            <option value="requests">{bi('按请求数排序', 'Sort: Requests', lang)}</option>
+            <option value="cacheHitRate">{bi('按缓存命中排序', 'Sort: Cache Hit', lang)}</option>
+            <option value="avgDurationMs">{bi('按耗时排序', 'Sort: Latency', lang)}</option>
+            <option value="outputTokensPerSec">{bi('按速度排序', 'Sort: Speed', lang)}</option>
+            <option value="failureRate">{bi('按失败率排序', 'Sort: Failures', lang)}</option>
+            <option value="cost">{bi('按花费排序', 'Sort: Cost', lang)}</option>
+          </select>
+        </div>
 
-            {byKind.length > 0 && (
-              <div className="p-4 rounded-[16px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] space-y-2">
-                <div className="text-xs font-semibold text-[var(--rok-text-secondary)]">
-                  {bi('按场景分布', 'By Kind', lang)}
-                </div>
-                {byKind.map((row, idx) => {
-                  const color = usageSeriesColor(idx + 3);
-                  return (
-                    <div key={row.key} className="space-y-1">
-                      <div className="flex items-center justify-between text-xs gap-2">
-                        <span className="inline-flex items-center gap-1.5">
-                          <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: color }} />
-                          <span>{formatKindLabel(row.key, lang)}</span>
-                        </span>
-                        <span className="font-mono tabular-nums text-[var(--rok-text-secondary)] shrink-0">
-                          {formatCompactCount(row.total, lang)} · {row.requests}
-                        </span>
-                      </div>
-                      <div className="h-1.5 rounded-full bg-[var(--rok-bg-surface-2)] overflow-hidden">
-                        <div
-                          className="h-full rounded-full"
-                          style={{
-                            width: `${Math.max(3, Math.round((row.total / maxKind) * 100))}%`,
-                            backgroundColor: color,
-                          }}
-                        />
-                      </div>
+        {activeDimRows.length === 0 ? (
+          <div className="py-6 text-center text-xs text-[var(--rok-text-muted)]">
+            {bi('暂无分布数据', 'No breakdown data', lang)}
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-5 gap-4 items-center">
+            <div className="md:col-span-2">
+              <UsageDonutChart
+                items={donutItems}
+                totalLabel={formatCompactCount(totalTok, lang)}
+                centerSub="Tokens"
+                onSelect={(key) => {
+                  if (breakdownDim === 'agent') setUsageFilterAgentId(usageFilterAgentId === key ? null : key);
+                  else setFilters((prev) => ({ ...prev, [breakdownDim]: prev[breakdownDim] === key ? undefined : key }));
+                }}
+              />
+            </div>
+            <div className="md:col-span-3 space-y-2 max-h-[260px] overflow-y-auto pr-1">
+              {activeDimRows.map((row, idx) => {
+                const color = usageSeriesColor(idx + 1);
+                const label = breakdownDim === 'kind' ? formatKindLabel(row.key, lang) : row.label || row.key;
+                const share = Math.round((row.share ?? (totalTok > 0 ? row.total / totalTok : 0)) * 100);
+                return (
+                  <div key={row.key} className="space-y-1">
+                    <div className="flex items-center justify-between gap-2 text-[11.5px]">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (breakdownDim === 'agent') setUsageFilterAgentId(usageFilterAgentId === row.key ? null : row.key);
+                          else setFilters((prev) => ({ ...prev, [breakdownDim]: prev[breakdownDim] === row.key ? undefined : row.key }));
+                        }}
+                        className="inline-flex items-center gap-1.5 min-w-0 hover:underline cursor-pointer text-left"
+                      >
+                        <span className="w-2.5 h-2.5 rounded-[3px] shrink-0" style={{ backgroundColor: color }} />
+                        <span className="truncate font-mono">{label}</span>
+                      </button>
+                      <span className="font-mono tabular-nums text-[var(--rok-text-secondary)] shrink-0">
+                        {formatCompactCount(row.total, lang)} ({share}%) · {row.requests} · {formatLatencyMs(row.avgDurationMs)}
+                      </span>
                     </div>
-                  );
-                })}
-              </div>
-            )}
+                    <div className="h-1.5 rounded-full bg-[var(--rok-bg-surface-2)] overflow-hidden">
+                      <div
+                        className="h-full rounded-full"
+                        style={{
+                          width: `${Math.max(3, Math.round((row.total / maxActiveRow) * 100))}%`,
+                          backgroundColor: color,
+                        }}
+                      />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
           </div>
         )}
       </div>
 
-      {/* Recent calls table */}
-      {recentItems.length > 0 && (
-        <div className="p-4 rounded-[16px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] space-y-2">
+      {/* Paginated Request Log (20/page) */}
+      <div className="p-4 rounded-[16px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] space-y-2.5">
+        <div className="flex items-center justify-between gap-2">
           <div className="text-xs font-semibold text-[var(--rok-text-secondary)]">
-            {bi('最近调用记录', 'Recent Calls', lang)}
+            {bi(`请求明细 (${totalRequestsCount})`, `Request Log (${totalRequestsCount})`, lang)}
           </div>
+          {totalRequestsCount > pageSize && (
+            <div className="flex items-center gap-1.5 text-[11px] font-mono tabular-nums">
+              <button
+                type="button"
+                data-testid="usage-requests-prev"
+                disabled={!canPrev}
+                onClick={() => setOffset((o) => Math.max(0, o - pageSize))}
+                className="h-6 w-6 rounded-full bg-[var(--rok-bg-surface-2)] flex items-center justify-center disabled:opacity-40 cursor-pointer"
+              >
+                <ChevronLeft className="w-3.5 h-3.5" />
+              </button>
+              <span className="text-[var(--rok-text-muted)]">
+                {offset + 1}-{Math.min(totalRequestsCount, offset + pageSize)} / {totalRequestsCount}
+              </span>
+              <button
+                type="button"
+                data-testid="usage-requests-next"
+                disabled={!canNext}
+                onClick={() => setOffset((o) => o + pageSize)}
+                className="h-6 w-6 rounded-full bg-[var(--rok-bg-surface-2)] flex items-center justify-center disabled:opacity-40 cursor-pointer"
+              >
+                <ChevronRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+        </div>
+
+        {recentItems.length === 0 ? (
+          <div className="py-5 text-center text-xs text-[var(--rok-text-muted)]">
+            {bi('暂无请求记录', 'No requests recorded', lang)}
+          </div>
+        ) : (
           <div className="divide-y divide-[var(--rok-border-subtle)]">
             {recentItems.map((it, idx) => {
-              const failed = String(it.status ?? '').toLowerCase() === 'error' || String(it.status ?? '').toLowerCase() === 'failed';
+              const st = String(it.status ?? '').toLowerCase();
+              const failed = st === 'error' || st === 'failed';
               return (
                 <div
                   key={String(it.id ?? idx)}
@@ -2652,30 +2966,35 @@ export const UsageSettingsPanel: React.FC = () => {
                       className="w-2 h-2 rounded-full shrink-0"
                       style={{ backgroundColor: failed ? USAGE_COMPOSITION_COLORS.failed : USAGE_COMPOSITION_COLORS.cacheRead }}
                     />
-                    <span className="font-mono truncate text-[var(--rok-text-primary)]">
-                      {String(it.model ?? '—')}
-                    </span>
+                    <span className="font-mono truncate text-[var(--rok-text-primary)]">{String(it.model ?? '—')}</span>
                     <span className="px-1.5 py-0.5 rounded-full bg-[var(--rok-bg-surface-2)] text-[10px] text-[var(--rok-text-secondary)] shrink-0">
                       {formatKindLabel(String(it.kind ?? 'chat'), lang)}
                     </span>
+                    {Boolean(it.provider) && (
+                      <span className="text-[10.5px] text-[var(--rok-text-muted)] truncate">{String(it.provider)}</span>
+                    )}
                     {Boolean(it.agent) && (
-                      <span className="text-[11px] text-[var(--rok-text-muted)] truncate">
-                        {String(it.agent)}
-                      </span>
+                      <span className="text-[10.5px] text-[var(--rok-text-muted)] truncate">· {String(it.agent)}</span>
                     )}
                   </div>
-                  <div className="flex items-center gap-2.5 font-mono tabular-nums text-[var(--rok-text-muted)] shrink-0">
+                  <div className="flex flex-wrap items-center gap-2 font-mono tabular-nums text-[var(--rok-text-muted)] shrink-0">
                     <span>{formatLatencyMs(typeof it.durationMs === 'number' ? it.durationMs : null)}</span>
+                    {typeof it.ttftMs === 'number' && (
+                      <span className="text-[10.5px]">TTFT {formatLatencyMs(it.ttftMs)}</span>
+                    )}
                     <span className="text-[#2A78D6]">{Number(it.input ?? 0).toLocaleString()}↑</span>
                     <span className="text-[#EB6834]">{Number(it.output ?? 0).toLocaleString()}↓</span>
+                    {typeof it.cost === 'number' && (
+                      <span>{currencySym}{it.cost.toFixed(it.cost >= 1 ? 2 : 4)}</span>
+                    )}
                     <span>{formatClockTime((it.at as string | undefined) ?? (it.createdAtMs as number | undefined))}</span>
                   </div>
                 </div>
               );
             })}
           </div>
-        </div>
-      )}
+        )}
+      </div>
     </div>
   );
 };

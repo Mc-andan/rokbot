@@ -1573,7 +1573,12 @@ object TranscriptNormalizer {
         return when (elem) {
             is JsonPrimitive -> {
                 val id = elem.content.trim()
-                if (id.isBlank()) null to null else EntryAgentRef(kind = "agent", id = id) to null
+                if (id.isBlank()) {
+                    null to null
+                } else {
+                    val kind = if (id.equals("user", ignoreCase = true)) "user" else "agent"
+                    EntryAgentRef(kind = kind, id = id) to null
+                }
             }
             is JsonObject -> {
                 val id = elem["id"]?.str?.trim()
@@ -1587,6 +1592,43 @@ object TranscriptNormalizer {
             }
             else -> null to null
         }
+    }
+
+    /**
+     * Drops internal outbound routing entries targeting non-agent destinations (e.g. `user`, `system`)
+     * when no `fromAgent` is attached, matching the original APK transcript filter.
+     */
+    internal fun shouldDropHiddenOutboundBubble(bubble: NormalizedChatItem.MessageBubble): Boolean {
+        val toRef = bubble.toAgent ?: return false
+        if (bubble.fromAgent != null) return false
+        val k = toRef.kind.orEmpty().lowercase()
+        return k != "agent" && k != "cloud-agent" && k.isNotBlank()
+    }
+
+    /**
+     * Resolves whether a message bubble belongs to a visible inter-bot exchange (`fromAgent` or `toAgent`
+     * referencing an agent/cloud-agent), regardless of whether `isUser` is true (Legacy Host often sets
+     * `role="user"` on inbound inter-bot messages).
+     * Returns `Triple(isFromPeer, peerRef, explicitName)` or `null`.
+     */
+    internal fun resolveVisiblePeerComm(
+        bubble: NormalizedChatItem.MessageBubble
+    ): Triple<Boolean, EntryAgentRef, String?>? {
+        val fromRef = bubble.fromAgent
+        if (fromRef != null && fromRef.id.isNotBlank() && !fromRef.id.equals("user", ignoreCase = true)) {
+            val k = fromRef.kind.orEmpty().lowercase()
+            if (k.isBlank() || k == "agent" || k == "cloud-agent") {
+                return Triple(true, fromRef, bubble.fromAgentName)
+            }
+        }
+        val toRef = bubble.toAgent
+        if (toRef != null && toRef.id.isNotBlank() && !toRef.id.equals("user", ignoreCase = true)) {
+            val k = toRef.kind.orEmpty().lowercase()
+            if (k.isBlank() || k == "agent" || k == "cloud-agent") {
+                return Triple(false, toRef, toRef.name)
+            }
+        }
+        return null
     }
 
     private fun parseOptionSpecs(arr: JsonArray?, idPrefix: String): List<FormOptionSpec> {

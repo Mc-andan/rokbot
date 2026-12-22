@@ -76,7 +76,7 @@ function defaultHostUrl(): string {
   if (typeof window !== 'undefined' && window.location.protocol.startsWith('http')) {
     return window.location.origin;
   }
-  return 'http://192.168.31.169:18990';
+  return '';
 }
 
 function hasAutoOrDeepLinkInUrl(): boolean {
@@ -119,9 +119,11 @@ export const LoginPage: React.FC = () => {
   const [stage, setStage] = useState<'welcome' | 'login'>(() =>
     authenticated || pendingConnectLink || hasAutoOrDeepLinkInUrl() ? 'login' : 'welcome',
   );
+  const [authMode, setAuthMode] = useState<'password' | 'pairingKey'>('password');
   const [hostUrl, setHostUrl] = useState(defaultHostUrl);
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
+  const [pairingKey, setPairingKey] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [succeeded, setSucceeded] = useState(false);
@@ -148,6 +150,31 @@ export const LoginPage: React.FC = () => {
         await Promise.all([refreshHostContext(), useRosterStore.getState().loadAgents()]);
       } catch (err) {
         setError(err instanceof Error ? err.message : bi('登录失败', 'Sign in failed', lang));
+      } finally {
+        setSubmitting(false);
+      }
+    },
+    [lang, pair, refreshHostContext],
+  );
+
+  const runPairingKeyLogin = useCallback(
+    async (targetUrl: string, key: string) => {
+      const normalized = key.trim();
+      if (!normalized) {
+        setError(bi('请输入配对码', 'Please enter pairing key', lang));
+        return;
+      }
+      setSubmitting(true);
+      setError(null);
+      try {
+        await pair({
+          gatewayUrl: targetUrl,
+          pairingKey: normalized,
+        });
+        setSucceeded(true);
+        await Promise.all([refreshHostContext(), useRosterStore.getState().loadAgents()]);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : bi('配对失败', 'Pairing failed', lang));
       } finally {
         setSubmitting(false);
       }
@@ -259,7 +286,11 @@ export const LoginPage: React.FC = () => {
       setError(bi('请输入 Host 地址', 'Please enter Host address', lang));
       return;
     }
-    await runPasswordLogin(trimmedHost, username, password);
+    if (authMode === 'pairingKey') {
+      await runPairingKeyLogin(trimmedHost, pairingKey);
+    } else {
+      await runPasswordLogin(trimmedHost, username, password);
+    }
   };
 
   const handleSwitchSaved = async (accountId: string) => {
@@ -655,10 +686,11 @@ export const LoginPage: React.FC = () => {
               <input
                 id="rok-host-input"
                 data-testid="login-host-input"
-                type="url"
+                type="text"
+                inputMode="url"
                 value={hostUrl}
                 onChange={(e) => setHostUrl(e.target.value)}
-                placeholder="http://192.168.31.169:18990"
+                placeholder="http://127.0.0.1:18990 or tailcat://..."
                 className="flex-1 h-10 px-3.5 rounded-[12px] bg-[var(--rok-bg-surface-2)] border border-[var(--rok-border-subtle)] text-[14px] outline-none focus:ring-2 focus:ring-[var(--rok-accent)]"
               />
               <button
@@ -673,7 +705,41 @@ export const LoginPage: React.FC = () => {
             </div>
           </div>
 
-          {/* Username + Password inputs */}
+          {/* Auth mode toggle: Password vs Pairing Key */}
+          <div className="flex p-1 rounded-[12px] bg-[var(--rok-bg-surface-2)] border border-[var(--rok-border-subtle)]">
+            <button
+              type="button"
+              data-testid="login-mode-password"
+              onClick={() => {
+                setAuthMode('password');
+                setError(null);
+              }}
+              className={`flex-1 h-8 rounded-[9px] text-[12.5px] font-semibold transition cursor-pointer ${
+                authMode === 'password'
+                  ? 'bg-[var(--rok-bg-surface)] text-[var(--rok-text-primary)] shadow-sm'
+                  : 'text-[var(--rok-text-muted)] hover:text-[var(--rok-text-primary)]'
+              }`}
+            >
+              {bi('账号密码', 'Password', lang)}
+            </button>
+            <button
+              type="button"
+              data-testid="login-mode-pairing-key"
+              onClick={() => {
+                setAuthMode('pairingKey');
+                setError(null);
+              }}
+              className={`flex-1 h-8 rounded-[9px] text-[12.5px] font-semibold transition cursor-pointer ${
+                authMode === 'pairingKey'
+                  ? 'bg-[var(--rok-bg-surface)] text-[var(--rok-text-primary)] shadow-sm'
+                  : 'text-[var(--rok-text-muted)] hover:text-[var(--rok-text-primary)]'
+              }`}
+            >
+              {bi('配对码', 'Pairing key', lang)}
+            </button>
+          </div>
+
+          {authMode === 'password' ? (
           <div className="space-y-3">
             <div>
               <label
@@ -728,6 +794,29 @@ export const LoginPage: React.FC = () => {
               </div>
             </div>
           </div>
+          ) : (
+            <div>
+              <label
+                htmlFor="rok-pairing-key-input"
+                className="block text-[12.5px] font-semibold text-[var(--rok-text-secondary)] mb-1"
+              >
+                {bi('配对码', 'Pairing key', lang)}
+              </label>
+              <div className="relative flex items-center">
+                <Lock className="w-4 h-4 text-[var(--rok-text-muted)] absolute left-3.5 pointer-events-none" />
+                <input
+                  id="rok-pairing-key-input"
+                  data-testid="login-pairing-key-input"
+                  type="text"
+                  autoComplete="one-time-code"
+                  value={pairingKey}
+                  onChange={(e) => setPairingKey(e.target.value)}
+                  placeholder={bi('输入 6 位配对码或完整密钥', 'Enter 6-digit pairing key', lang)}
+                  className="w-full h-11 pl-10 pr-3.5 rounded-[12px] bg-[var(--rok-bg-surface-2)] border border-[var(--rok-border-subtle)] text-[14.5px] font-mono outline-none focus:ring-2 focus:ring-[var(--rok-accent)]"
+                />
+              </div>
+            </div>
+          )}
 
           {error && (
             <div

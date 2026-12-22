@@ -1977,8 +1977,9 @@ export async function handleLocalRoute(
       const v = url.searchParams.get(k);
       if (v) filters[k] = v;
     }
-    const offset = Number(url.searchParams.get('offset') ?? '0') || 0;
-    const limit = Math.min(500, Number(url.searchParams.get('limit') ?? '100') || 100);
+    const isExportCsv = url.searchParams.get('export') === 'csv';
+    const offset = isExportCsv ? 0 : Number(url.searchParams.get('offset') ?? '0') || 0;
+    const limit = isExportCsv ? 10_000 : Math.min(500, Number(url.searchParams.get('limit') ?? '100') || 100);
 
     const report = buildUsageReport(deps.db, auth.user.id, auth.user.role, {
       timeZone: tz,
@@ -1991,23 +1992,55 @@ export async function handleLocalRoute(
       limit,
     });
 
-    if (url.searchParams.get('export') === 'csv') {
-      const lines = ['id,agentId,providerId,profileId,model,input,output,reasoning,createdAtMs'];
-      for (const r of report.items) {
-        lines.push(`${r.id},${r.agentId},${r.providerId},${r.profileId},${r.model},${r.input},${r.output},${r.reasoning},${r.createdAtMs}`);
+    if (isExportCsv) {
+      const csvCell = (val: unknown): string => {
+        if (val === null || val === undefined) return '';
+        const s = String(val);
+        return /[",\n\r]/.test(s) ? `"${s.replaceAll('"', '""')}"` : s;
+      };
+      const headers = [
+        'id',
+        'agentId',
+        'providerId',
+        'profileId',
+        'model',
+        'input',
+        'output',
+        'reasoning',
+        'createdAtMs',
+        'at',
+        'kind',
+        'status',
+        'agent',
+        'userId',
+        'user',
+        'provider',
+        'profile',
+        'cached',
+        'cacheWrite',
+        'total',
+        'durationMs',
+      ];
+      const lines = [headers.join(',')];
+      for (const r of report.requests.items) {
+        lines.push(headers.map((h) => csvCell((r as Record<string, unknown>)[h])).join(','));
       }
-      const csv = lines.join('\n');
+      const csv = `\uFEFF${lines.join('\n')}`;
+      const filename = 'usage-report.csv';
       const accept = String(req.headers.accept ?? '').toLowerCase();
       if (accept.includes('application/json') && !accept.includes('text/csv')) {
         sendJson(res, 200, {
           ok: true,
-          filename: 'usage-report.csv',
+          filename,
           csv,
-          count: report.items.length,
+          count: report.requests.items.length,
         });
         return true;
       }
-      res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': 'attachment; filename="usage-report.csv"' });
+      res.writeHead(200, {
+        'Content-Type': 'text/csv; charset=utf-8',
+        'Content-Disposition': `attachment; filename="${filename}"`,
+      });
       res.end(csv);
       return true;
     }

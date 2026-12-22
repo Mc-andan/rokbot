@@ -643,8 +643,30 @@ export class RokBotApi {
   }
 
   async localStatus(): Promise<LocalStatusResponse> {
-    const r = await this.transport.request<LocalStatusResponse>({ method: 'GET', path: '/local/status' });
-    return r.data;
+    const r = await this.transport.request<
+      LocalStatusResponse & {
+        userId?: string;
+        role?: 'admin' | 'member' | string;
+        isAdmin?: boolean;
+        hostName?: string;
+      }
+    >({ method: 'GET', path: '/local/status' });
+    const d = r.data;
+    if (d && typeof d === 'object' && !d.user && (d.userId || d.role || d.isAdmin !== undefined)) {
+      const synthesizedRole: 'admin' | 'member' =
+        d.isAdmin === true || d.role === 'admin' ? 'admin' : 'member';
+      const uid = d.userId || (synthesizedRole === 'admin' ? 'admin' : 'member');
+      return {
+        ...d,
+        user: {
+          id: uid,
+          username: uid,
+          displayName: d.hostName || uid,
+          role: synthesizedRole,
+        },
+      } as LocalStatusResponse;
+    }
+    return d;
   }
 
   async webLogout(): Promise<void> {
@@ -742,7 +764,7 @@ export class RokBotApi {
   }
 
   setAgentNotifyOnUpdates(id: string, enabled: boolean): Promise<null> {
-    return this.transport.rpc('setAgentNotifyOnUpdates', { id, enabled });
+    return this.transport.rpc('setAgentNotifyOnUpdates', { id, enabled, isEnabled: enabled });
   }
 
   markAgentRead(id: string): Promise<null> {
@@ -807,8 +829,23 @@ export class RokBotApi {
     return this.transport.rpc('markAgentViewed', { id });
   }
 
-  searchAgents(query: string, limit = 30): Promise<SearchAgentsResponse> {
-    return this.transport.rpc('searchAgents', { query, limit });
+  async searchAgents(query: string, limit = 30): Promise<SearchAgentsResponse> {
+    const raw = await this.transport.rpc<
+      SearchAgentsResponse & { matches?: Array<{ agentId?: string; id?: string; name?: string; title?: string; snippet?: string }> }
+    >('searchAgents', { query, limit });
+    if (Array.isArray(raw?.bots)) return raw;
+    if (Array.isArray(raw?.matches)) {
+      return {
+        ...raw,
+        bots: raw.matches.map((m) => ({
+          id: m.agentId || m.id || '',
+          name: m.name || m.agentId || '',
+          ...(m.title ? { title: m.title } : {}),
+          ...(m.snippet ? { snippet: m.snippet } : {}),
+        })) as unknown as SearchAgentsResponse['bots'],
+      };
+    }
+    return { ...raw, bots: [] };
   }
 
   async searchMessages(
@@ -924,14 +961,27 @@ export class RokBotApi {
 
   // Sending & run control
   sendPrompt(body: SendPromptRequest): Promise<SendPromptResponse> {
-    return this.transport.rpc('sendPrompt', body);
+    const compatBody: Record<string, unknown> = { ...body };
+    const replyTo = (body as Record<string, unknown>).replyTo;
+    if (typeof replyTo === 'string' && replyTo && compatBody.replyToId === undefined) {
+      compatBody.replyToId = replyTo;
+    }
+    const quote = (body as Record<string, unknown>).quote;
+    if (quote !== undefined && compatBody.replyQuote === undefined) {
+      compatBody.replyQuote = quote;
+    }
+    return this.transport.rpc('sendPrompt', compatBody);
   }
 
-  promptAcceptanceStatus(clientNonce: string, agentId?: string): Promise<SendPromptResponse> {
-    return this.transport.rpc('promptAcceptanceStatus', {
+  async promptAcceptanceStatus(clientNonce: string, agentId?: string): Promise<SendPromptResponse> {
+    const res = await this.transport.rpc<SendPromptResponse & { outcome?: string }>('promptAcceptanceStatus', {
       clientNonce,
       ...(agentId ? { agentId } : {}),
     });
+    if (res && typeof res === 'object' && res.accepted === undefined && res.outcome === 'accepted') {
+      return { ...res, accepted: true };
+    }
+    return res;
   }
 
   interruptAgentRun(id: string): Promise<{ accepted: boolean }> {
@@ -1046,11 +1096,16 @@ export class RokBotApi {
     if (method === 'resolveLocalToolPermission' && decision === 'allow') {
       decision = 'allow-once';
     }
-    return this.transport.rpc(method, {
+    const payload: Record<string, unknown> = {
       agentId: params.agentId,
       entryId: params.entryId,
       decision,
-    });
+    };
+    if (method === 'resolveAutoReviewApproval' || method === 'resolveLocalToolPermission') {
+      payload.requestId = params.entryId;
+      payload.resolution = decision === 'deny' ? 'denied' : 'approved';
+    }
+    return this.transport.rpc(method, payload);
   }
 
   respondToWidget(agentId: string, entryId: string, value: unknown): Promise<{ accepted?: boolean } | null> {
@@ -1130,7 +1185,7 @@ export class RokBotApi {
   }
 
   setWindowFocused(focused: boolean): Promise<null> {
-    return this.transport.rpc('setWindowFocused', { focused });
+    return this.transport.rpc('setWindowFocused', { focused, isFocused: focused });
   }
 
   getTrays(): Promise<Array<{ id: string; title?: string; message?: string; level?: string }>> {
@@ -1328,6 +1383,40 @@ export class RokBotApi {
       return r.data;
     } catch (err) {
       if (!isLegacyNotFoundError(err)) throw err;
+      try {
+        const legacy = await this.getModelConfig();
+        if (legacy?.ok && legacy.config) {
+          const providerById = new Map((legacy.config.providers ?? []).map((p) => [p.id, p]));
+          const profiles = (legacy.config.profiles ?? []).map((prof) => {
+            const prov = providerById.get(prof.providerId);
+            return {
+              id: prof.id,
+              name: prof.name,
+              providerId: prof.providerId,
+              providerName: prov?.name || prof.providerId,
+              model: prof.model,
+              authType: prov?.authType ?? 'api-key',
+              ...(prov?.accountLabel ? { accountLabel: prov.accountLabel } : {}),
+              ...(prov?.oauthStatus ? { oauthStatus: prov.oauthStatus } : {}),
+              ...(prov?.oauthExpiresAtMs ? { oauthExpiresAtMs: prov.oauthExpiresAtMs } : {}),
+              ...(prof.efforts ? { efforts: prof.efforts } : {}),
+              ...(prof.contextWindowTokens !== undefined ? { contextWindowTokens: prof.contextWindowTokens } : {}),
+              ...(prof.summaryThresholdTokens !== undefined ? { summaryThresholdTokens: prof.summaryThresholdTokens } : {}),
+            };
+          });
+          const isMemberScope = (legacy as { scope?: string }).scope === 'member';
+          return {
+            ok: true,
+            revision: legacy.reload?.revision ?? '0',
+            defaultRoute: legacy.config.defaultRoute ?? null,
+            botRoutes: legacy.config.botRoutes ?? {},
+            profiles,
+            canEditDefaultRoute: Boolean(legacy.canConfigureModel) || isMemberScope,
+          };
+        }
+      } catch {
+        // Fall through to empty summary if /local/model is also unavailable
+      }
       return {
         ok: false,
         revision: '0',
@@ -1339,25 +1428,122 @@ export class RokBotApi {
     }
   }
 
+  private coerceRouteEffort(
+    profileId: string,
+    effort: string | undefined,
+    profiles: Array<{ id: string; efforts?: string[] }>,
+  ): string {
+    const validEfforts = new Set(profiles.find((p) => p.id === profileId)?.efforts ?? []);
+    if (effort && (effort === 'default' || validEfforts.size === 0 || validEfforts.has(effort))) {
+      return effort;
+    }
+    return 'default';
+  }
+
   async setBotModelRoute(
     agentId: string,
     body: SetBotModelRoute,
   ): Promise<SetBotModelRouteResponse> {
-    const r = await this.transport.request<SetBotModelRouteResponse>({
-      method: 'POST',
-      path: `/local/agents/${encodeURIComponent(agentId)}/model`,
-      body,
-    });
-    return r.data;
+    try {
+      const r = await this.transport.request<SetBotModelRouteResponse>({
+        method: 'POST',
+        path: `/local/agents/${encodeURIComponent(agentId)}/model`,
+        body,
+      });
+      return r.data;
+    } catch (err) {
+      if (!isLegacyNotFoundError(err)) throw err;
+      const legacy = await this.getModelConfig();
+      if (!legacy?.ok || !legacy.config) throw err;
+      const nextBotRoutes = { ...(legacy.config.botRoutes ?? {}) };
+      let nextRoute: SetBotModelRouteResponse['route'] = null;
+      if (body.profileId === null) {
+        delete nextBotRoutes[agentId];
+      } else {
+        const existing = nextBotRoutes[agentId];
+        const effort = this.coerceRouteEffort(
+          body.profileId,
+          body.effort ?? existing?.effort ?? 'default',
+          legacy.config.profiles ?? [],
+        );
+        nextRoute = {
+          profileId: body.profileId,
+          effort: effort as NonNullable<SetBotModelRouteResponse['route']>['effort'],
+          fallbacks: body.fallbacks ?? existing?.fallbacks ?? [],
+        };
+        nextBotRoutes[agentId] = nextRoute;
+      }
+      const isMemberScope = (legacy as { scope?: string }).scope === 'member';
+      const saved = isMemberScope
+        ? await this.transport
+            .request<LocalModelResponse>({
+              method: 'PUT',
+              path: '/local/model',
+              body: { botRoutes: nextBotRoutes },
+            })
+            .then((r) => r.data)
+        : await this.updateModelConfig({
+            ...legacy.config,
+            botRoutes: nextBotRoutes,
+            ...(legacy.routingMigrated === true ? { migrateLegacyRouting: true } : {}),
+          });
+      return {
+        ok: Boolean(saved?.ok),
+        agentId,
+        applied: 'next_turn',
+        wasBusy: false,
+        route: nextRoute,
+        revision: saved?.reload?.revision ?? legacy.reload?.revision ?? '0',
+      };
+    }
   }
 
   async setDefaultModelRoute(body: SetDefaultModelRoute): Promise<SetDefaultModelRouteResponse> {
-    const r = await this.transport.request<SetDefaultModelRouteResponse>({
-      method: 'POST',
-      path: '/local/model/default-route',
-      body,
-    });
-    return r.data;
+    try {
+      const r = await this.transport.request<SetDefaultModelRouteResponse>({
+        method: 'POST',
+        path: '/local/model/default-route',
+        body,
+      });
+      return r.data;
+    } catch (err) {
+      if (!isLegacyNotFoundError(err)) throw err;
+      const legacy = await this.getModelConfig();
+      if (!legacy?.ok || !legacy.config) throw err;
+      let nextDefault: SetDefaultModelRouteResponse['defaultRoute'] = null;
+      if (body.profileId !== null) {
+        const existing = legacy.config.defaultRoute;
+        const effort = this.coerceRouteEffort(
+          body.profileId,
+          body.effort ?? existing?.effort ?? 'default',
+          legacy.config.profiles ?? [],
+        );
+        nextDefault = {
+          profileId: body.profileId,
+          effort: effort as NonNullable<SetDefaultModelRouteResponse['defaultRoute']>['effort'],
+          fallbacks: existing?.fallbacks ?? [],
+        };
+      }
+      const isMemberScope = (legacy as { scope?: string }).scope === 'member';
+      const saved = isMemberScope
+        ? await this.transport
+            .request<LocalModelResponse>({
+              method: 'PUT',
+              path: '/local/model',
+              body: { userDefaultRoute: nextDefault },
+            })
+            .then((r) => r.data)
+        : await this.updateModelConfig({
+            ...legacy.config,
+            defaultRoute: nextDefault,
+            ...(legacy.routingMigrated === true ? { migrateLegacyRouting: true } : {}),
+          });
+      return {
+        ok: Boolean(saved?.ok),
+        defaultRoute: nextDefault,
+        revision: saved?.reload?.revision ?? legacy.reload?.revision ?? '0',
+      };
+    }
   }
 
   async getModelConfig(): Promise<LocalModelResponse> {
@@ -1851,13 +2037,28 @@ export class RokBotApi {
       ok: boolean;
       ticket: string;
       expiresAtMs?: number;
+      expiresAt?: number | string;
       uiUrl?: string;
+      url?: string;
     }>({
       method: 'POST',
       path: '/local/plugins/ui-ticket',
       body: { pluginId },
     });
-    return r.data;
+    const d = r.data;
+    const rawExpires = d?.expiresAtMs ?? d?.expiresAt;
+    const expiresAtMs =
+      typeof rawExpires === 'number'
+        ? rawExpires
+        : typeof rawExpires === 'string'
+          ? Date.parse(rawExpires) || undefined
+          : undefined;
+    return {
+      ok: Boolean(d?.ok),
+      ticket: d?.ticket ?? '',
+      ...(d?.uiUrl || d?.url ? { uiUrl: d.uiUrl || d.url } : {}),
+      ...(expiresAtMs !== undefined ? { expiresAtMs } : {}),
+    };
   }
 
   // Free Model Presets Quick-Connect
@@ -2178,11 +2379,26 @@ export class RokBotApi {
   }
 
   async deleteProfileAvatar(): Promise<{ ok?: boolean; profile?: UserProfilePayload }> {
-    const r = await this.transport.request<{ ok?: boolean; profile?: UserProfilePayload }>({
-      method: 'DELETE',
-      path: '/local/profile/avatar',
-    });
-    return r.data;
+    try {
+      const r = await this.transport.request<{ ok?: boolean; profile?: UserProfilePayload }>({
+        method: 'DELETE',
+        path: '/local/profile/avatar',
+      });
+      return r.data;
+    } catch (err) {
+      if (!isLegacyNotFoundError(err)) throw err;
+      const cur = await this.transport
+        .request<Record<string, unknown>>({ method: 'GET', path: '/local/profile' })
+        .then((r) => (r.data && typeof r.data === 'object' ? r.data : {}))
+        .catch(() => ({} as Record<string, unknown>));
+      const displayName = typeof cur.displayName === 'string' ? cur.displayName : '';
+      const r = await this.transport.request<{ ok?: boolean; profile?: UserProfilePayload }>({
+        method: 'PUT',
+        path: '/local/profile',
+        body: { displayName, avatarDataUrl: null },
+      });
+      return r.data;
+    }
   }
 
   async changePassword(
@@ -2204,21 +2420,148 @@ export class RokBotApi {
 
   // Usage
   async getUsageReport(params: {
-    range?: 'today' | '7d' | '30d' | 'all';
+    range?: 'today' | '7d' | '30d' | 'all' | 'custom';
+    from?: string;
+    to?: string;
+    scope?: 'self' | 'all';
     timeZone?: string;
     agent?: string;
+    model?: string;
+    provider?: string;
+    profile?: string;
+    kind?: string;
+    user?: string;
+    status?: string;
+    offset?: number;
     limit?: number;
   }): Promise<UsageReportResponse> {
     const qs = new URLSearchParams();
+    const tz =
+      params.timeZone ||
+      (typeof Intl !== 'undefined' ? Intl.DateTimeFormat().resolvedOptions().timeZone : 'UTC');
     if (params.range) qs.set('range', params.range);
-    if (params.timeZone) qs.set('timeZone', params.timeZone);
+    if (params.from) qs.set('from', params.from);
+    if (params.to) qs.set('to', params.to);
+    if (params.scope) qs.set('scope', params.scope);
+    if (tz) qs.set('timeZone', tz);
     if (params.agent) qs.set('agent', params.agent);
-    if (params.limit) qs.set('limit', String(params.limit));
-    const r = await this.transport.request<UsageReportResponse>({
+    if (params.model) qs.set('model', params.model);
+    if (params.provider) qs.set('provider', params.provider);
+    if (params.profile) qs.set('profile', params.profile);
+    if (params.kind) qs.set('kind', params.kind);
+    if (params.user) qs.set('user', params.user);
+    if (params.status) qs.set('status', params.status);
+    if (params.offset !== undefined) qs.set('offset', String(params.offset));
+    if (params.limit !== undefined) qs.set('limit', String(params.limit));
+    try {
+      const r = await this.transport.request<UsageReportResponse>({
+        method: 'GET',
+        path: `/local/usage/report?${qs.toString()}`,
+      });
+      return r.data;
+    } catch (err) {
+      if (!isLegacyNotFoundError(err)) throw err;
+      const period = params.range === '7d' || params.range === '30d' ? params.range : 'today';
+      const summary = await this.getUsageSummary(period, tz);
+      const total = Number(summary.total ?? 0);
+      const input = Number(summary.input ?? 0);
+      const output = Number(summary.output ?? 0);
+      const today = new Date().toISOString().slice(0, 10);
+      return {
+        version: 2,
+        timeZone: tz,
+        generatedAt: new Date().toISOString(),
+        today,
+        range: { id: period, from: today, to: today, days: 1, unit: 'hour' },
+        previous: null,
+        filters: {},
+        priced: false,
+        currency: null,
+        totals: {
+          requests: 0,
+          input,
+          output,
+          cached: 0,
+          cacheWrite: 0,
+          reasoning: 0,
+          total,
+          failed: 0,
+          cancelled: 0,
+          statusRecorded: 0,
+          durationRecorded: 0,
+          ttftRecorded: 0,
+          avgDurationMs: null,
+          p50DurationMs: null,
+          p95DurationMs: null,
+          avgTtftMs: null,
+          p50TtftMs: null,
+          outputTokensPerSec: null,
+          totalTokensPerSec: null,
+          failureRate: null,
+          cacheHitRate: null,
+          cost: null,
+          costRecorded: 0,
+        },
+        previousTotals: null,
+        changes: null,
+        series: [],
+        buckets: [],
+        dimensions: { model: [], provider: [], profile: [], kind: [], agent: [], user: [] },
+        options: {},
+        recorded: { rows: 0, agent: 0, duration: 0, status: 0, profile: 0 },
+        requests: { total: 0, offset: 0, limit: params.limit ?? 20, items: [] },
+      };
+    }
+  }
+
+  async exportUsageCsv(params: {
+    range?: 'today' | '7d' | '30d' | 'all' | 'custom';
+    from?: string;
+    to?: string;
+    scope?: 'self' | 'all';
+    timeZone?: string;
+    agent?: string;
+    model?: string;
+    provider?: string;
+    profile?: string;
+    kind?: string;
+    user?: string;
+    status?: string;
+  }): Promise<{ filename: string; csv: string; count?: number }> {
+    const qs = new URLSearchParams({ export: 'csv' });
+    const tz =
+      params.timeZone ||
+      (typeof Intl !== 'undefined' ? Intl.DateTimeFormat().resolvedOptions().timeZone : 'UTC');
+    if (params.range) qs.set('range', params.range);
+    if (params.from) qs.set('from', params.from);
+    if (params.to) qs.set('to', params.to);
+    if (params.scope) qs.set('scope', params.scope);
+    if (tz) qs.set('timeZone', tz);
+    if (params.agent) qs.set('agent', params.agent);
+    if (params.model) qs.set('model', params.model);
+    if (params.provider) qs.set('provider', params.provider);
+    if (params.profile) qs.set('profile', params.profile);
+    if (params.kind) qs.set('kind', params.kind);
+    if (params.user) qs.set('user', params.user);
+    if (params.status) qs.set('status', params.status);
+    const r = await this.transport.request<string | { filename?: string; csv?: string; count?: number }>({
       method: 'GET',
       path: `/local/usage/report?${qs.toString()}`,
+      headers: { Accept: 'application/json' },
     });
-    return r.data;
+    if (typeof r.data === 'string') {
+      const disp = r.headers['content-disposition'] || r.headers['Content-Disposition'] || '';
+      const match = /filename="?([^";]+)"?/i.exec(disp);
+      return {
+        filename: match?.[1] || `rokbot-usage-${params.range ?? 'today'}.csv`,
+        csv: r.data,
+      };
+    }
+    return {
+      filename: r.data?.filename || `rokbot-usage-${params.range ?? 'today'}.csv`,
+      csv: r.data?.csv || '',
+      count: r.data?.count,
+    };
   }
 
   async getUsageSummary(period: 'today' | '7d' | '30d', timeZone?: string): Promise<Record<string, unknown>> {
@@ -2293,8 +2636,13 @@ export class RokBotApi {
   }
 
   async getNotifications(): Promise<NotificationItem[]> {
-    const r = await this.transport.request<NotificationItem[]>({ method: 'GET', path: '/notifications' });
-    return Array.isArray(r.data) ? r.data : [];
+    const r = await this.transport.request<NotificationItem[] | { items?: NotificationItem[] }>({
+      method: 'GET',
+      path: '/notifications',
+    });
+    if (Array.isArray(r.data)) return r.data;
+    if (r.data && typeof r.data === 'object' && Array.isArray(r.data.items)) return r.data.items;
+    return [];
   }
 
   async clearNotifications(): Promise<void> {
@@ -2445,14 +2793,37 @@ export class RokBotApi {
   }
 
   // Avatar generation
-  async generateAvatar(prompt: string, style?: string, agentId?: string): Promise<{ imageBase64?: string; dataUrl?: string }> {
-    const r = await this.transport.request<{ imageBase64?: string; dataUrl?: string }>({
+  async generateAvatar(
+    prompt: string,
+    style?: string,
+    agentId?: string,
+  ): Promise<{ imageBase64?: string; dataUrl?: string; mimeType?: string }> {
+    const r = await this.transport.request<{
+      imageBase64?: string;
+      dataUrl?: string;
+      mimeType?: string;
+      success?: { imageData?: string; mimeType?: string };
+    }>({
       method: 'POST',
       path: '/local/avatar/generate',
-      body: { prompt, ...(style ? { style } : {}), ...(agentId ? { agentId } : {}) },
+      body: {
+        prompt,
+        description: prompt,
+        ...(style ? { style } : {}),
+        ...(agentId ? { agentId } : {}),
+      },
       timeoutMs: 60_000,
     });
-    return r.data;
+    const d = r.data;
+    if (d?.success?.imageData) {
+      const mime = d.success.mimeType || 'image/png';
+      return {
+        imageBase64: d.success.imageData,
+        mimeType: mime,
+        dataUrl: `data:${mime};base64,${d.success.imageData}`,
+      };
+    }
+    return d;
   }
 
   // Proactive

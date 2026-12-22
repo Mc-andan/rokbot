@@ -62,6 +62,7 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -1493,6 +1494,7 @@ private fun AttachmentListSection(
     val haptics = rememberRokBotHaptics()
     var lightboxGallery by remember { mutableStateOf<Pair<List<MediaLightboxItem>, Int>?>(null) }
     var previewFileRef by remember { mutableStateOf<AttachmentRef?>(null) }
+    var fileMenuRef by remember { mutableStateOf<AttachmentRef?>(null) }
 
     fun openGalleryAt(imageRefs: List<AttachmentRef>, resolvedMap: Map<Int, Pair<String, Map<String, String>>>, index: Int, resolvedSrc: String) {
         val galleryItems = imageRefs.mapIndexed { idx, refItem ->
@@ -1603,12 +1605,7 @@ private fun AttachmentListSection(
                         },
                         onLongPressShare = {
                             haptics.lightClick()
-                            scope.launch {
-                                val ok = exportAttachmentToMediaStoreOrShare(context, ref, agentId, repository, saveToGallery = false)
-                                if (!ok) {
-                                    Toast.makeText(context, if (isZh) "无法分享此文件" else "Unable to share file", Toast.LENGTH_SHORT).show()
-                                }
-                            }
+                            fileMenuRef = ref
                         }
                     )
                 }
@@ -1631,6 +1628,165 @@ private fun AttachmentListSection(
             repository = repository,
             onDismiss = { previewFileRef = null },
             onOpenTranscript = onOpenVoiceMemoTranscript
+        )
+    }
+
+    fileMenuRef?.let { target ->
+        val fullName = target.resolvedName
+        val extLabel = remember(fullName, target.resolvedMime) {
+            val ext = fullName.substringAfterLast('.', "").uppercase()
+            if (ext.isNotBlank() && ext.length <= 6) ext
+            else classifyFileKind(fullName, target.resolvedMime).badge
+        }
+        val sizeLabel = target.resolvedSizeBytes?.takeIf { it > 0L }?.let(::formatAttachmentBytes)
+        val metaLine = listOfNotNull(extLabel, sizeLabel).joinToString(" · ")
+        ModalBottomSheet(
+            onDismissRequest = { fileMenuRef = null },
+            containerColor = colors.bgHeader,
+            shape = SquircleSheetShape()
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    FileKindIcon(fileName = fullName, mimeType = target.resolvedMime, size = 40.dp)
+                    Spacer(Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = fullName,
+                            color = colors.textPrimary,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.MiddleEllipsis
+                        )
+                        if (metaLine.isNotBlank()) {
+                            Text(
+                                text = metaLine,
+                                color = colors.textMuted,
+                                fontSize = 12.sp,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+                HorizontalDivider(thickness = RokBotSize.divider, color = colors.borderSubtle)
+                Spacer(Modifier.height(2.dp))
+
+                AttachmentActionSheetRow(
+                    icon = Icons.Rounded.Visibility,
+                    label = tr("预览文件", "Preview"),
+                    onClick = {
+                        haptics.tick()
+                        fileMenuRef = null
+                        previewFileRef = target
+                    }
+                )
+                AttachmentActionSheetRow(
+                    icon = Icons.Rounded.Download,
+                    label = tr("下载到本地", "Download"),
+                    onClick = {
+                        haptics.confirm()
+                        fileMenuRef = null
+                        scope.launch {
+                            val ok = exportAttachmentToMediaStoreOrShare(context, target, agentId, repository, saveToGallery = true)
+                            Toast.makeText(
+                                context,
+                                if (ok) {
+                                    if (isZh) "已保存到「下载/RokBot」" else "Saved to Downloads/RokBot"
+                                } else {
+                                    if (isZh) "下载失败" else "Download failed"
+                                },
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    }
+                )
+                AttachmentActionSheetRow(
+                    icon = Icons.Rounded.Share,
+                    label = tr("分享文件", "Share"),
+                    onClick = {
+                        haptics.tick()
+                        fileMenuRef = null
+                        scope.launch {
+                            val ok = exportAttachmentToMediaStoreOrShare(context, target, agentId, repository, saveToGallery = false)
+                            if (!ok) {
+                                Toast.makeText(context, if (isZh) "无法分享此文件" else "Unable to share file", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    }
+                )
+                AttachmentActionSheetRow(
+                    icon = Icons.AutoMirrored.Rounded.OpenInNew,
+                    label = tr("用其他应用打开", "Open externally"),
+                    onClick = {
+                        haptics.tick()
+                        fileMenuRef = null
+                        scope.launch {
+                            val ok = openAttachmentExternally(context, target, agentId, repository)
+                            if (!ok) {
+                                Toast.makeText(
+                                    context,
+                                    if (isZh) "无法用其他应用打开此文件" else "No app found to open this file",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        }
+                    }
+                )
+                AttachmentActionSheetRow(
+                    icon = Icons.Rounded.ContentCopy,
+                    label = tr("复制文件名", "Copy filename"),
+                    onClick = {
+                        haptics.confirm()
+                        fileMenuRef = null
+                        copyToClipboard(context, target.resolvedName)
+                        Toast.makeText(context, if (isZh) "已复制文件名" else "Filename copied", Toast.LENGTH_SHORT).show()
+                    }
+                )
+                Spacer(Modifier.height(10.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun AttachmentActionSheetRow(
+    icon: ImageVector,
+    label: String,
+    onClick: () -> Unit
+) {
+    val colors = RokBotPalette
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(48.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = colors.textPrimary,
+            modifier = Modifier.size(20.dp)
+        )
+        Spacer(Modifier.width(14.dp))
+        Text(
+            text = label,
+            color = colors.textPrimary,
+            fontSize = 15.sp,
+            fontWeight = FontWeight.Medium
         )
     }
 }
@@ -2552,6 +2708,63 @@ private suspend fun exportAttachmentToMediaStoreOrShare(
     return true
 }
 
+private suspend fun openAttachmentExternally(
+    context: Context,
+    ref: AttachmentRef,
+    agentId: String,
+    repository: ChatRepository
+): Boolean {
+    val p = ref.resolvedPath ?: return false
+    val mime = ref.resolvedMime?.takeIf { it.isNotBlank() } ?: inferMimeFromExtension(ref.resolvedName)
+    val safeName = ref.resolvedName.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "attachment.bin" }
+    val shareDir = File(context.cacheDir, "shared_media").apply { mkdirs() }
+    val tempFile = File(shareDir, "open_${p.hashCode()}_$safeName")
+    val downloaded = withContext(Dispatchers.IO) {
+        if (tempFile.exists() && tempFile.length() > 0L) {
+            true
+        } else if (p.startsWith("content://", true)) {
+            runCatching {
+                context.contentResolver.openInputStream(Uri.parse(p))?.use { input ->
+                    FileOutputStream(tempFile).use { out -> input.copyTo(out) }
+                }
+                tempFile.exists() && tempFile.length() > 0L
+            }.getOrDefault(false)
+        } else {
+            val localFile = resolveLocalDeviceFile(p)
+            if (localFile != null) {
+                runCatching {
+                    localFile.copyTo(tempFile, overwrite = true)
+                    tempFile.exists() && tempFile.length() > 0L
+                }.getOrDefault(false)
+            } else {
+                val strippedPath = stripFileSchemePath(p)
+                val spec = repository.api.attachmentStreamSpec(agentId, strippedPath, download = true)
+                if (spec != null && repository.api.downloadStreamToFile(spec, tempFile)) {
+                    true
+                } else if (repository.api.downloadAttachmentChunksToFile(agentId, p, tempFile) != null) {
+                    true
+                } else {
+                    runCatching {
+                        val (bytes, _) = repository.api.readAttachmentBytes(agentId, p)
+                        tempFile.writeBytes(bytes)
+                        true
+                    }.getOrDefault(false)
+                }
+            }
+        }
+    }
+    if (!downloaded || !tempFile.exists()) return false
+    return runCatching {
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", tempFile)
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, mime)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(Intent.createChooser(intent, ref.resolvedName))
+        true
+    }.getOrDefault(false)
+}
+
 internal fun inferMimeFromExtension(name: String): String {
     val ext = name.substringAfterLast('.', "").lowercase()
     return when (ext) {
@@ -2564,6 +2777,19 @@ internal fun inferMimeFromExtension(name: String): String {
         "ogg" -> "audio/ogg"
         "aac" -> "audio/aac"
         "pdf" -> "application/pdf"
+        "html", "htm", "xhtml" -> "text/html"
+        "css" -> "text/css"
+        "js", "mjs" -> "application/javascript"
+        "svg" -> "image/svg+xml"
+        "csv" -> "text/csv"
+        "tsv" -> "text/tab-separated-values"
+        "xml" -> "application/xml"
+        "doc" -> "application/msword"
+        "docx" -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        "xls" -> "application/vnd.ms-excel"
+        "xlsx" -> "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        "ppt" -> "application/vnd.ms-powerpoint"
+        "pptx" -> "application/vnd.openxmlformats-officedocument.presentationml.presentation"
         "txt", "log" -> "text/plain"
         "md", "markdown" -> "text/markdown"
         "json" -> "application/json"
@@ -2593,6 +2819,33 @@ private fun StreamingVideoAttachmentCard(
     }
     var lightboxItem by remember(ref.resolvedPath) { mutableStateOf<MediaLightboxItem?>(null) }
     var loading by remember(ref.resolvedPath) { mutableStateOf(false) }
+    var showVideoMenu by remember { mutableStateOf(false) }
+
+    fun launchVideoPlayback() {
+        if (loading) return
+        loading = true
+        scope.launch {
+            val spec = resolvePlaybackSpec(context, ref, agentId, repository)
+            loading = false
+            if (spec != null) {
+                lightboxItem = MediaLightboxItem(
+                    source = spec.first.toString(),
+                    name = ref.resolvedName,
+                    mimeType = ref.resolvedMime ?: inferMimeFromExtension(ref.resolvedName),
+                    headers = spec.second,
+                    isVideo = true,
+                    durationMs = durationMs.takeIf { it > 0L },
+                    lazyResolver = {
+                        resolvePlaybackSpec(context, ref, agentId, repository, forceChunkDownload = true)?.let { (uri, hdrs) ->
+                            uri.toString() to hdrs
+                        }
+                    }
+                )
+            } else {
+                Toast.makeText(context, if (isZh) "无法播放视频" else "Unable to play video", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
 
     LaunchedEffect(ref.resolvedPath, agentId) {
         if (posterBitmap == null) {
@@ -2650,34 +2903,11 @@ private fun StreamingVideoAttachmentCard(
                 onClick = {
                     if (loading) return@combinedClickable
                     haptics.tick()
-                    loading = true
-                    scope.launch {
-                        val spec = resolvePlaybackSpec(context, ref, agentId, repository)
-                        loading = false
-                        if (spec != null) {
-                            lightboxItem = MediaLightboxItem(
-                                source = spec.first.toString(),
-                                name = ref.resolvedName,
-                                mimeType = ref.resolvedMime ?: inferMimeFromExtension(ref.resolvedName),
-                                headers = spec.second,
-                                isVideo = true,
-                                durationMs = durationMs.takeIf { it > 0L },
-                                lazyResolver = {
-                                    resolvePlaybackSpec(context, ref, agentId, repository, forceChunkDownload = true)?.let { (uri, hdrs) ->
-                                        uri.toString() to hdrs
-                                    }
-                                }
-                            )
-                        } else {
-                            Toast.makeText(context, if (isZh) "无法播放视频" else "Unable to play video", Toast.LENGTH_SHORT).show()
-                        }
-                    }
+                    launchVideoPlayback()
                 },
                 onLongClick = {
                     haptics.lightClick()
-                    scope.launch {
-                        exportAttachmentToMediaStoreOrShare(context, ref, agentId, repository, saveToGallery = false)
-                    }
+                    showVideoMenu = true
                 }
             ),
         contentAlignment = Alignment.Center
@@ -2754,6 +2984,88 @@ private fun StreamingVideoAttachmentCard(
             initialIndex = 0,
             onDismiss = { lightboxItem = null }
         )
+    }
+
+    if (showVideoMenu) {
+        ModalBottomSheet(
+            onDismissRequest = { showVideoMenu = false },
+            containerColor = colors.bgHeader,
+            shape = SquircleSheetShape()
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = ref.resolvedName,
+                    color = colors.textPrimary,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.MiddleEllipsis,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp)
+                )
+                HorizontalDivider(thickness = RokBotSize.divider, color = colors.borderSubtle)
+                Spacer(Modifier.height(2.dp))
+                AttachmentActionSheetRow(
+                    icon = Icons.Rounded.PlayArrow,
+                    label = tr("播放视频", "Play video"),
+                    onClick = {
+                        haptics.tick()
+                        showVideoMenu = false
+                        launchVideoPlayback()
+                    }
+                )
+                AttachmentActionSheetRow(
+                    icon = Icons.Rounded.Download,
+                    label = tr("保存到相册", "Save to gallery"),
+                    onClick = {
+                        haptics.confirm()
+                        showVideoMenu = false
+                        scope.launch {
+                            val ok = exportAttachmentToMediaStoreOrShare(context, ref, agentId, repository, saveToGallery = true)
+                            Toast.makeText(
+                                context,
+                                if (ok) {
+                                    if (isZh) "已保存到相册" else "Saved to gallery"
+                                } else {
+                                    if (isZh) "保存失败" else "Save failed"
+                                },
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    }
+                )
+                AttachmentActionSheetRow(
+                    icon = Icons.Rounded.Share,
+                    label = tr("分享视频", "Share video"),
+                    onClick = {
+                        haptics.tick()
+                        showVideoMenu = false
+                        scope.launch {
+                            val ok = exportAttachmentToMediaStoreOrShare(context, ref, agentId, repository, saveToGallery = false)
+                            if (!ok) {
+                                Toast.makeText(context, if (isZh) "无法分享此视频" else "Unable to share video", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    }
+                )
+                AttachmentActionSheetRow(
+                    icon = Icons.Rounded.ContentCopy,
+                    label = tr("复制文件名", "Copy filename"),
+                    onClick = {
+                        haptics.confirm()
+                        showVideoMenu = false
+                        copyToClipboard(context, ref.resolvedName)
+                        Toast.makeText(context, if (isZh) "已复制文件名" else "Filename copied", Toast.LENGTH_SHORT).show()
+                    }
+                )
+                Spacer(Modifier.height(10.dp))
+            }
+        }
     }
 }
 

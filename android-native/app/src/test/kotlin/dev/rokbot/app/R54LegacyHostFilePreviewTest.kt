@@ -1,5 +1,7 @@
 package dev.rokbot.app
 
+import dev.rokbot.app.ui.chat.buildDoubleSandboxedHtml
+import dev.rokbot.app.ui.chat.inferMimeFromExtension
 import dev.rokbot.app.ui.chat.isExistingLocalFileUri
 import dev.rokbot.app.ui.chat.resolveLocalDeviceFile
 import dev.rokbot.app.ui.chat.stripFileSchemePath
@@ -57,5 +59,26 @@ class R54LegacyHostFilePreviewTest {
             stripFileSchemePath(raw)
         )
         assertFalse(isExistingLocalFileUri(raw))
+    }
+
+    @Test
+    fun htmlPreviewSandbox_usesValidFrameSrcAndInjectsViewport() {
+        val withoutViewport = buildDoubleSandboxedHtml("<html><head><title>Hi</title></head><body>Hello</body></html>")
+        assertTrue(withoutViewport.contains("frame-src 'self' about: data: blob:"))
+        assertFalse(withoutViewport.contains("frame-src about:srcdoc"))
+        assertTrue(withoutViewport.contains("name=&quot;viewport&quot;"))
+
+        val withViewport = buildDoubleSandboxedHtml(
+            """<html><head><meta name="viewport" content="width=device-width,initial-scale=1"></head><body>Ok</body></html>"""
+        )
+        val viewportCount = Regex("""name=&quot;viewport&quot;""").findAll(withViewport).count()
+        assertEquals(1, viewportCount)
+    }
+
+    @Test
+    fun inferMimeFromExtension_coversWebAndOfficeTypes() {
+        assertEquals("text/html", inferMimeFromExtension("index.html"))
+        assertEquals("text/css", inferMimeFromExtension("style.css"))
+        assertEquals("application/javascript", inferMimeFromExtension("app.js"))
     }
 }

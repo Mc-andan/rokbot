@@ -246,7 +246,7 @@ fun RokBotLivingLogo(
             )
 
             // Fuller pure Option C matte-obsidian pebble + cast shadow + deeply recessed eyes + sapphire bead
-            val chassisScale = (tileSize / 1024f) * 0.92f
+            val chassisScale = (tileSize / 1024f) * 0.83f
             val chassisOffX = cx - 512f * chassisScale
             val chassisOffY = cy - 504f * chassisScale
             val shadowPath = buildRokBotChassisPath(

@@ -8,6 +8,7 @@ import android.media.AudioManager
 import android.net.Uri
 import android.os.ParcelFileDescriptor
 import android.util.LruCache
+import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
@@ -35,6 +36,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
@@ -200,6 +202,8 @@ fun FilePreviewSheet(
     var textContent by remember(ref.resolvedPath) { mutableStateOf<String?>(null) }
     var reloadNonce by remember { mutableIntStateOf(0) }
     var showTranscriptSheet by remember { mutableStateOf(false) }
+    var savingFile by remember { mutableStateOf(false) }
+    var showMoreMenu by remember { mutableStateOf(false) }
 
     LaunchedEffect(ref.resolvedPath, reloadNonce) {
         loadingFile = true
@@ -248,6 +252,36 @@ fun FilePreviewSheet(
             context.startActivity(Intent.createChooser(intent, ref.resolvedName))
         }.onFailure {
             Toast.makeText(context, if (isZh) "分享失败" else "Share failed", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    fun saveFileToDownloads() {
+        if (savingFile) return
+        val f = localFile ?: return
+        savingFile = true
+        scope.launch {
+            try {
+                val bytes = withContext(Dispatchers.IO) {
+                    runCatching { f.readBytes() }.getOrNull()
+                }
+                val ok = if (bytes != null) {
+                    val mime = ref.resolvedMime?.takeIf { it.isNotBlank() } ?: inferMimeFromExtension(ref.resolvedName)
+                    saveMediaBytesToDevice(context, bytes, ref.resolvedName, mime)
+                } else {
+                    false
+                }
+                Toast.makeText(
+                    context,
+                    if (ok) {
+                        if (isZh) "已保存到「下载/RokBot」" else "Saved to Downloads/RokBot"
+                    } else {
+                        if (isZh) "保存失败" else "Save failed"
+                    },
+                    Toast.LENGTH_SHORT
+                ).show()
+            } finally {
+                savingFile = false
+            }
         }
     }
 
@@ -336,21 +370,29 @@ fun FilePreviewSheet(
                             )
                         }
                     }
-                    if (!textContent.isNullOrBlank()) {
-                        IconButton(onClick = {
-                            haptics.confirm()
-                            copyToClipboard(context, textContent.orEmpty())
-                            Toast.makeText(context, if (isZh) "已复制" else "Copied", Toast.LENGTH_SHORT).show()
-                        }) {
-                            Icon(
-                                imageVector = Icons.Rounded.ContentCopy,
-                                contentDescription = tr("复制", "Copy"),
-                                tint = colors.textPrimary,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                    }
                     if (localFile != null) {
+                        IconButton(
+                            enabled = !savingFile,
+                            onClick = {
+                                haptics.confirm()
+                                saveFileToDownloads()
+                            }
+                        ) {
+                            if (savingFile) {
+                                CircularProgressIndicator(
+                                    color = colors.textPrimary,
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Rounded.Download,
+                                    contentDescription = tr("下载保存", "Download"),
+                                    tint = colors.textPrimary,
+                                    modifier = Modifier.size(21.dp)
+                                )
+                            }
+                        }
                         IconButton(onClick = {
                             haptics.tick()
                             shareFile()
@@ -361,6 +403,76 @@ fun FilePreviewSheet(
                                 tint = colors.textPrimary,
                                 modifier = Modifier.size(20.dp)
                             )
+                        }
+                        Box {
+                            IconButton(onClick = {
+                                haptics.tick()
+                                showMoreMenu = true
+                            }) {
+                                Icon(
+                                    imageVector = Icons.Rounded.MoreVert,
+                                    contentDescription = tr("更多操作", "More actions"),
+                                    tint = colors.textPrimary,
+                                    modifier = Modifier.size(21.dp)
+                                )
+                            }
+                            DropdownMenu(
+                                expanded = showMoreMenu,
+                                onDismissRequest = { showMoreMenu = false },
+                                containerColor = colors.bgCard
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text(tr("用其他应用打开", "Open in other app"), color = colors.textPrimary) },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                                            contentDescription = null,
+                                            tint = colors.textPrimary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    },
+                                    onClick = {
+                                        showMoreMenu = false
+                                        haptics.tick()
+                                        openExternally()
+                                    }
+                                )
+                                if (!textContent.isNullOrBlank()) {
+                                    DropdownMenuItem(
+                                        text = { Text(tr("复制内容", "Copy content"), color = colors.textPrimary) },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = Icons.Rounded.ContentCopy,
+                                                contentDescription = null,
+                                                tint = colors.textPrimary,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        },
+                                        onClick = {
+                                            showMoreMenu = false
+                                            haptics.confirm()
+                                            copyToClipboard(context, textContent.orEmpty())
+                                            Toast.makeText(context, if (isZh) "已复制" else "Copied", Toast.LENGTH_SHORT).show()
+                                        }
+                                    )
+                                }
+                                DropdownMenuItem(
+                                    text = { Text(tr("重新加载", "Reload"), color = colors.textPrimary) },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Refresh,
+                                            contentDescription = null,
+                                            tint = colors.textPrimary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    },
+                                    onClick = {
+                                        showMoreMenu = false
+                                        haptics.tick()
+                                        reloadNonce++
+                                    }
+                                )
+                            }
                         }
                     }
                 }
@@ -1126,10 +1238,10 @@ private fun PdfDocumentPreviewer(file: File) {
     }
 }
 
-internal const val HTML_PREVIEW_MAX_BYTES = 512 * 1024
+internal const val HTML_PREVIEW_MAX_BYTES = 2 * 1024 * 1024
 internal const val HTML_PREVIEW_MAX_NODES = 12_000
 internal const val HTML_PREVIEW_STRICT_CSP =
-    "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; frame-src 'none'; form-action 'none'"
+    "default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; frame-src 'none'; form-action 'none'"
 
 /**
  * Wraps arbitrary [rawHtml] in a double-sandboxed outer frame (`<iframe sandbox="allow-scripts"
@@ -1181,20 +1293,23 @@ internal fun buildDoubleSandboxedHtml(rawHtml: String): String {
         </script>
     """.trimIndent()
     val cspMeta = """<meta http-equiv="Content-Security-Policy" content="$HTML_PREVIEW_STRICT_CSP">"""
+    val hasViewport = Regex("""<meta[^>]+name\s*=\s*["']viewport["']""", RegexOption.IGNORE_CASE).containsMatchIn(capped)
+    val viewportMeta = if (hasViewport) "" else """<meta name="viewport" content="width=device-width, initial-scale=1.0">"""
+    val injectedHead = listOf(viewportMeta, cspMeta, innerGuardScript).filter { it.isNotEmpty() }.joinToString("\n")
     val headMatch = Regex("<head[^>]*>", RegexOption.IGNORE_CASE).find(capped)
     val htmlMatch = if (headMatch == null) Regex("<html[^>]*>", RegexOption.IGNORE_CASE).find(capped) else null
     val innerDoc = when {
         headMatch != null -> capped.replaceRange(
             headMatch.range,
-            "${headMatch.value}\n$cspMeta\n$innerGuardScript"
+            "${headMatch.value}\n$injectedHead"
         )
         htmlMatch != null -> capped.replaceRange(
             htmlMatch.range,
-            "${htmlMatch.value}\n<head>$cspMeta\n$innerGuardScript</head>"
+            "${htmlMatch.value}\n<head>$injectedHead</head>"
         )
-        else -> "<!doctype html><html><head><meta charset=\"utf-8\">$cspMeta$innerGuardScript</head><body>$capped</body></html>"
+        else -> "<!doctype html><html><head><meta charset=\"utf-8\">\n$injectedHead</head><body>$capped</body></html>"
     }
-    val outerCsp = HTML_PREVIEW_STRICT_CSP.replace("frame-src 'none'", "frame-src about:srcdoc 'self'")
+    val outerCsp = "default-src 'none'; style-src 'unsafe-inline'; frame-src 'self' about: data: blob:; child-src 'self' about: data: blob:; connect-src 'none'; form-action 'none'"
     val escapedSrcdoc = innerDoc
         .replace("&", "&amp;")
         .replace("\"", "&quot;")
@@ -1203,7 +1318,7 @@ internal fun buildDoubleSandboxedHtml(rawHtml: String): String {
 <head>
 <meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="$outerCsp">
-<style>html,body,iframe{margin:0;padding:0;border:0;width:100%;height:100%;overflow:hidden;background:transparent;}</style>
+<style>html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:#ffffff;}iframe{display:block;border:0;width:100%;height:100%;}</style>
 </head>
 <body>
 <iframe sandbox="allow-scripts" referrerpolicy="no-referrer" srcdoc="$escapedSrcdoc"></iframe>
@@ -1280,26 +1395,52 @@ private fun HtmlDocumentPreviewer(
                     )
                 }
             }
+        } else if (htmlText.isBlank()) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = tr("HTML 文件内容为空", "HTML file is empty"),
+                    color = colors.textMuted,
+                    fontSize = 14.sp
+                )
+            }
         } else {
             AndroidView(
                 factory = { ctx ->
                     WebView(ctx).apply {
-                        setBackgroundColor(android.graphics.Color.TRANSPARENT)
-                        setLayerType(android.view.View.LAYER_TYPE_SOFTWARE, null)
+                        layoutParams = android.view.ViewGroup.LayoutParams(
+                            android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                            android.view.ViewGroup.LayoutParams.MATCH_PARENT
+                        )
+                        setBackgroundColor(android.graphics.Color.WHITE)
                         settings.javaScriptEnabled = true
                         settings.allowFileAccess = false
                         settings.allowContentAccess = false
                         settings.domStorageEnabled = false
                         settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                        settings.useWideViewPort = true
+                        settings.loadWithOverviewMode = true
+                        settings.defaultTextEncodingName = "UTF-8"
                         settings.builtInZoomControls = true
                         settings.displayZoomControls = false
+                        webChromeClient = WebChromeClient()
                         webViewClient = object : WebViewClient() {
                             override fun shouldOverrideUrlLoading(
                                 view: WebView?,
                                 request: WebResourceRequest?
                             ): Boolean {
                                 val target = request?.url?.toString().orEmpty()
-                                if (target == "about:blank" || target == "about:srcdoc") return false
+                                if (
+                                    target == "about:blank" ||
+                                    target == "about:srcdoc" ||
+                                    target.startsWith("https://rokbot-preview.local/")
+                                ) {
+                                    return false
+                                }
                                 Toast.makeText(
                                     context,
                                     if (isZh) "预览沙盒已拦截外部跳转" else "External navigation blocked in preview sandbox",
@@ -1320,16 +1461,17 @@ private fun HtmlDocumentPreviewer(
                             }
                         }
                         tag = sandboxedDoc.hashCode()
-                        loadDataWithBaseURL("about:blank", sandboxedDoc, "text/html", "UTF-8", null)
+                        loadDataWithBaseURL("https://rokbot-preview.local/", sandboxedDoc, "text/html", "UTF-8", null)
                     }
                 },
                 update = { wv ->
                     val sig = sandboxedDoc.hashCode()
                     if (wv.tag != sig) {
                         wv.tag = sig
-                        wv.loadDataWithBaseURL("about:blank", sandboxedDoc, "text/html", "UTF-8", null)
+                        wv.loadDataWithBaseURL("https://rokbot-preview.local/", sandboxedDoc, "text/html", "UTF-8", null)
                     }
                 },
+                onRelease = { it.destroy() },
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()

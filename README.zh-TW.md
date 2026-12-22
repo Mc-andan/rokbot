@@ -29,10 +29,10 @@
 ## 產品介紹影片
 
 <div align="center">
-  <a href="docs/assets/rokbot-intro.mp4">
-    <img src="docs/assets/intro-poster.png" alt="觀看 RokBot 1080p 產品宣傳片（2:17 · 含旁白配音與配樂）" width="90%" />
+  <a href="docs/assets/rokbot-intro-zh.mp4">
+    <img src="docs/assets/intro-poster-zh.png" alt="觀看 RokBot 中文 1080p 產品宣傳片（2:10 · 1.25× 中文旁白與配樂）" width="90%" />
   </a>
-  <p><sub>點擊封面觀看 <strong>1080p HD 有聲宣傳影片</strong>（2:17 · 桌面/行動端實機動態展示 · 旁白配音、AI 配樂、音效與同步字幕）— <a href="docs/assets/rokbot-intro.mp4">直接開啟 rokbot-intro.mp4</a></sub></p>
+  <p><sub>點擊封面觀看 <strong>1080p HD 十幕中文宣傳片</strong>（2:10 · 1.25× 中文旁白 · 群聊協作、互動畫布、雲端電腦與 CUA 操控、多端聯動、原生行動端、即時語音與 Tailcat）— <a href="docs/assets/rokbot-intro-zh.mp4">中文版 (rokbot-intro-zh.mp4)</a> · <a href="docs/assets/rokbot-intro.mp4">English Version (rokbot-intro.mp4, 2:20)</a></sub></p>
 </div>
 
 ## 實機動態展示

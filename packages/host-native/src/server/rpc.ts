@@ -584,8 +584,8 @@ export class RpcRouter {
       case 'setAgentHiddenFromSidebar': {
         const id = str(args, 'id', method, { min: 1 });
         this.deps.auth.assertAgentAccess(auth, id);
-        const hidden = optBool(args, 'hidden', method);
-        if (hidden === undefined) throw badRequest(`${method}: args.hidden: must be boolean`);
+        const hidden = optBool(args, 'isHidden', method) ?? optBool(args, 'hidden', method);
+        if (hidden === undefined) throw badRequest(`${method}: args.isHidden: must be boolean`);
         const updated = this.deps.db.updateAgentFields(id, { isHiddenFromSidebar: hidden })!;
         this.deps.bus.publish('agent-upserted', { activeAgentId: id, agent: this.deps.db.toAgentSummary(updated, slim) }, { ownerUserId: updated.ownerUserId, agentId: id });
         return null;

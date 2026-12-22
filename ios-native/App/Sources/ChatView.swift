@@ -900,8 +900,9 @@ private struct ChatContentView: View {
             .onChange(of: composerFocused) { _, focused in
                 if focused {
                     suppressSuggestionsUntilRefocus = false
-                    if vm.suggestions.isEmpty && !vm.isSuggestionsDismissed {
-                        Task { await vm.loadSuggestionsIfNeeded() }
+                    if vm.composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                       (vm.suggestions.isEmpty || vm.isSuggestionsDismissed) {
+                        Task { await vm.loadSuggestionsIfNeeded(force: true) }
                     }
                 }
             }
@@ -2987,24 +2988,6 @@ private struct ChatContentView: View {
                     let showExpandToggle = isComposerExpanded || composerMeasuredHeight >= 76 || vm.composerText.filter({ $0 == "\n" }).count >= 3
                     ZStack(alignment: .topTrailing) {
                         ZStack(alignment: .leading) {
-                            if !ghost.isEmpty && isComposerTextSingleLine && editingEntry == nil {
-                                HStack(spacing: 0) {
-                                    Text(vm.composerText)
-                                        .font(.system(size: RokBotType.inputSize))
-                                        .foregroundStyle(.clear)
-                                        .lineLimit(1)
-                                    Text(ghost)
-                                        .font(.system(size: RokBotType.inputSize))
-                                        .foregroundStyle(p.textMuted.opacity(0.6))
-                                        .lineLimit(1)
-                                    Spacer(minLength: 0)
-                                }
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .clipped()
-                                .padding(.vertical, 8)
-                                .allowsHitTesting(false)
-                            }
-
                             if vm.composerText.isEmpty {
                                 Text(placeholderText)
                                     .font(.system(size: RokBotType.inputSize))
@@ -3046,6 +3029,32 @@ private struct ChatContentView: View {
                                     }
                                 }
                             )
+
+                            if !ghost.isEmpty && isComposerTextSingleLine && editingEntry == nil {
+                                HStack(spacing: 0) {
+                                    Text(vm.composerText)
+                                        .font(.system(size: RokBotType.inputSize))
+                                        .foregroundStyle(.clear)
+                                        .lineLimit(1)
+                                        .allowsHitTesting(false)
+                                    Text(ghost)
+                                        .font(.system(size: RokBotType.inputSize))
+                                        .foregroundStyle(p.textMuted.opacity(0.6))
+                                        .lineLimit(1)
+                                        .truncationMode(.tail)
+                                        .contentShape(Rectangle())
+                                        .onTapGesture {
+                                            RokBotHaptics.lightClick()
+                                            vm.acceptGhostCompletion()
+                                        }
+                                    Spacer(minLength: 0)
+                                        .allowsHitTesting(false)
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .clipped()
+                                .padding(.vertical, 8)
+                                .padding(.trailing, showExpandToggle ? 26 : 0)
+                            }
                         }
 
                         if showExpandToggle {
@@ -5337,6 +5346,7 @@ private struct TranscriptRowView: View {
                 isActiveFindEntry: isActiveFindEntry,
                 activeFindOccurrence: activeFindOccurrence,
                 knownBots: knownBots,
+                wrapContentWidth: true,
                 onTapBotMention: onTapBotChip,
                 onOpenDeepLink: onOpenDeepLink,
                 onTableDragActive: onTableDragActive
@@ -5360,6 +5370,7 @@ private struct TranscriptRowView: View {
                         isActiveFindEntry: isActiveFindEntry,
                         activeFindOccurrence: activeFindOccurrence,
                         knownBots: knownBots,
+                        wrapContentWidth: true,
                         onTapBotMention: onTapBotChip,
                         onOpenDeepLink: onOpenDeepLink,
                         onTableDragActive: onTableDragActive

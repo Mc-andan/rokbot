@@ -456,12 +456,11 @@ struct HomeView: View {
                     onOpenAgent(agentId)
                 },
                 onUnhide: { agent in
+                    let wasLastHidden = hiddenAgents.count <= 1
                     Task {
                         do {
-                            try await session.http.setAgentHiddenFromSidebar(id: agent.id, hidden: false)
-                            var updated = agent
-                            updated.isHiddenFromSidebar = false
-                            home.upsertAgent(updated)
+                            try await home.unhideAgent(agent.id)
+                            if wasLastHidden { showHiddenBotsSheet = false }
                             session.showToast(L10n.t("已恢复显示 \(agent.name)", "Unhid \(agent.name)"))
                         } catch {
                             session.showToast(error.localizedDescription)
@@ -495,7 +494,14 @@ struct HomeView: View {
             Button(L10n.t("删除", "Delete"), role: .destructive) {
                 if let target = deleteCandidate {
                     deleteCandidate = nil
-                    Task { try? await home.deleteAgent(target.id) }
+                    Task {
+                        do {
+                            try await home.deleteAgent(target.id)
+                            session.showToast(L10n.t("已删除 \(target.name)", "\(target.name) deleted"))
+                        } catch {
+                            session.showToast(error.localizedDescription)
+                        }
+                    }
                 }
             }
             Button(L10n.t("取消", "Cancel"), role: .cancel) {
@@ -968,11 +974,59 @@ struct HomeView: View {
             } label: {
                 Label(L10n.t("取消置顶", "Unpin"), systemImage: "pin.slash")
             }
+
+            if !agent.isGroup {
+                let isMain = session.home.isMainBot(agent)
+                Button {
+                    RokBotHaptics.menuSelect()
+                    Task {
+                        do {
+                            try await session.home.setMainAgent(isMain ? nil : agent.id)
+                            session.showToast(
+                                isMain
+                                    ? L10n.t("已取消主 Bot 标记", "Cleared Main Bot")
+                                    : L10n.t("已将 \(agent.name) 设为主 Bot", "Set \(agent.name) as Main Bot")
+                            )
+                        } catch {
+                            session.showToast(error.localizedDescription)
+                        }
+                    }
+                } label: {
+                    Label(
+                        isMain ? L10n.t("取消主 Bot", "Unset Main Bot") : L10n.t("设为主 Bot", "Set as Main Bot"),
+                        systemImage: isMain ? "star.fill" : "star"
+                    )
+                }
+            }
         } else {
             Button {
                 Task { try? await session.home.togglePin(agent.id) }
             } label: {
                 Label(L10n.t("置顶", "Pin"), systemImage: "pin")
+            }
+
+            if !agent.isGroup {
+                let isMain = session.home.isMainBot(agent)
+                Button {
+                    RokBotHaptics.menuSelect()
+                    Task {
+                        do {
+                            try await session.home.setMainAgent(isMain ? nil : agent.id)
+                            session.showToast(
+                                isMain
+                                    ? L10n.t("已取消主 Bot 标记", "Cleared Main Bot")
+                                    : L10n.t("已将 \(agent.name) 设为主 Bot", "Set \(agent.name) as Main Bot")
+                            )
+                        } catch {
+                            session.showToast(error.localizedDescription)
+                        }
+                    }
+                } label: {
+                    Label(
+                        isMain ? L10n.t("取消主 Bot", "Unset Main Bot") : L10n.t("设为主 Bot", "Set as Main Bot"),
+                        systemImage: isMain ? "star.fill" : "star"
+                    )
+                }
             }
 
             Menu {
@@ -1049,7 +1103,7 @@ struct HomeView: View {
                 )
             }
 
-            if !agent.isMain {
+            if !session.home.isMainBot(agent) {
                 Divider()
                 Button(role: .destructive) {
                     deleteCandidate = agent
@@ -1292,7 +1346,7 @@ private struct PinnedTile<MenuContent: View>: View {
                         http: session.http
                     )
 
-                    if agent.isMain {
+                    if session.home.isMainBot(agent) {
                         NotchedMainStarBadge(bgColor: p.bgPaper)
                             .offset(x: -3, y: -3)
                     }

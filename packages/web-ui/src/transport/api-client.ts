@@ -691,7 +691,11 @@ export class RokBotApi {
     avatarColor?: string;
     avatarStyle?: string;
   }): Promise<{ agent: AgentSummary; transcript: unknown[] }> {
-    return this.transport.rpc('createAgent', body);
+    return this.transport.rpc('createAgent', {
+      ...body,
+      title: body.title?.trim() ?? '',
+      description: body.description?.trim() ?? '',
+    });
   }
 
   createGroup(body: {
@@ -751,16 +755,21 @@ export class RokBotApi {
     return this.transport.rpc('setAgentAvatarBytes', { id, pngBase64 });
   }
 
-  deleteAgents(ids: string[]): Promise<{ ok: boolean; deletedIds: string[] }> {
-    return this.transport.rpc('deleteAgents', { ids });
+  deleteAgents(ids: string[]): Promise<{
+    ok?: boolean;
+    deletedIds?: string[];
+    failedAgentIds?: string[];
+    refusedAgentIds?: string[];
+  }> {
+    return this.transport.rpc('deleteAgents', { ids }, { timeoutMs: 60_000 });
   }
 
   setAgentUnread(id: string, unread: boolean): Promise<null> {
-    return this.transport.rpc('setAgentUnread', { id, unread });
+    return this.transport.rpc('setAgentUnread', { id, isUnread: unread, unread });
   }
 
   setAgentHiddenFromSidebar(id: string, hidden: boolean): Promise<null> {
-    return this.transport.rpc('setAgentHiddenFromSidebar', { id, hidden });
+    return this.transport.rpc('setAgentHiddenFromSidebar', { id, isHidden: hidden, hidden });
   }
 
   setAgentNotifyOnUpdates(id: string, enabled: boolean): Promise<null> {
@@ -3094,12 +3103,27 @@ export class RokBotApi {
   }
 
   async setMainAgent(agentId: string | null): Promise<MainAgentResponse> {
-    const r = await this.transport.request<MainAgentResponse>({
-      method: 'PUT',
-      path: '/local/main-agent',
-      body: { agentId },
-    });
-    return r.data;
+    const normalized = agentId?.trim() || null;
+    try {
+      const r = await this.transport.request<MainAgentResponse>({
+        method: 'PUT',
+        path: '/local/main-agent',
+        body: { agentId: normalized },
+      });
+      return r.data;
+    } catch (err) {
+      const status =
+        typeof err === 'object' && err !== null && 'status' in err
+          ? Number((err as { status?: unknown }).status)
+          : typeof err === 'object' && err !== null && 'statusCode' in err
+            ? Number((err as { statusCode?: unknown }).statusCode)
+            : NaN;
+      if (status === 404 || status === 405 || status === 501) {
+        await this.setHostSettings({ mainAgentId: normalized } as Partial<HostSettings>);
+        return { ok: true, mainAgentId: normalized };
+      }
+      throw err;
+    }
   }
 
   async listTrays(): Promise<TraysListResponse> {

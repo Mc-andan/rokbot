@@ -6,6 +6,7 @@ import Foundation
 @Observable
 public final class HomeViewModel {
     public static let listArrangementDefaultsKey = "rokbot.listArrangement"
+    private static let localMainClearedSentinel = "__cleared__"
 
     public private(set) var agents: [AgentSummary] = []
     public private(set) var settings: HostSettings = HostSettings()
@@ -17,6 +18,7 @@ public final class HomeViewModel {
     public private(set) var draftsByAgentId: [String: AgentDraft] = [:]
     public private(set) var collapseState: SectionCollapseState = SectionCollapseState()
     public private(set) var collapsedSectionIds: Set<String> = []
+    public private(set) var mainAgentId: String? = nil
     public private(set) var unreadFilter: HomeUnreadFilter = .all
     public private(set) var searchResults: [SearchHit] = []
     public private(set) var searchCoverage: SearchCoverage?
@@ -57,6 +59,32 @@ public final class HomeViewModel {
         draftsByAgentId = await store.loadAllDrafts(hostId: hostId)
     }
 
+    private func localMainAgentKey(_ id: String) -> String {
+        "rokbot.localMainAgent.\(id.isEmpty ? "default" : id)"
+    }
+
+    private func loadLocalMainAgentRaw() -> String? {
+        guard let raw = userDefaults.string(forKey: localMainAgentKey(hostId))?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty else { return nil }
+        return raw
+    }
+
+    private func saveLocalMainAgentOverride(_ value: String?) {
+        let key = localMainAgentKey(hostId)
+        if let value, !value.isEmpty {
+            userDefaults.set(value, forKey: key)
+        } else {
+            userDefaults.removeObject(forKey: key)
+        }
+    }
+
+    public func isMainBot(_ agent: AgentSummary) -> Bool {
+        if let mainAgentId, !mainAgentId.isEmpty {
+            return agent.id == mainAgentId
+        }
+        return agent.isMain
+    }
+
     public func reset() {
         hostId = ""
         agents = []
@@ -65,6 +93,7 @@ public final class HomeViewModel {
         officialSections = []
         flatAgents = []
         draftsByAgentId = [:]
+        mainAgentId = nil
         collapseState = SectionCollapseState()
         collapsedSectionIds = []
         unreadFilter = .all
@@ -120,8 +149,33 @@ public final class HomeViewModel {
         rebuildGroups()
     }
 
-    public func applyFreshData(agents: [AgentSummary], settings: HostSettings) async {
-        self.agents = agents
+    public func applyFreshData(agents: [AgentSummary], settings: HostSettings, mainAgentId: String? = nil) async {
+        let serverMainTrimmed = mainAgentId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let settingsMainTrimmed = settings.mainAgentId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let serverMain: String? = !serverMainTrimmed.isEmpty
+            ? serverMainTrimmed
+            : (!settingsMainTrimmed.isEmpty ? settingsMainTrimmed : nil)
+        let localRaw = loadLocalMainAgentRaw()
+        let resolvedMain: String?
+        if let serverMain {
+            resolvedMain = serverMain
+        } else if localRaw == Self.localMainClearedSentinel {
+            resolvedMain = nil
+        } else if let localRaw {
+            resolvedMain = localRaw
+        } else {
+            resolvedMain = agents.first(where: { $0.isMain })?.id
+        }
+        self.mainAgentId = resolvedMain
+        if serverMain != nil || localRaw != nil {
+            self.agents = agents.map { ag in
+                var copy = ag
+                copy.isMainAgentFlag = (resolvedMain != nil && ag.id == resolvedMain)
+                return copy
+            }
+        } else {
+            self.agents = agents
+        }
         self.settings = settings
         self.collapsedSectionIds = Set(settings.collapsedSectionIds.map(Self.canonicalSectionKey))
         syncCustomCollapseState()
@@ -371,6 +425,24 @@ public final class HomeViewModel {
         updateSettings(updated)
     }
 
+    public func setMainAgent(_ agentId: String?) async throws {
+        let trimmed = agentId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let normalized = trimmed.isEmpty ? nil : trimmed
+        let resolved: String?
+        do {
+            resolved = try await http.setMainAgentId(normalized)
+            saveLocalMainAgentOverride(nil)
+        } catch RokBotError.httpStatus(let code, _) where code == 400 || code == 404 || code == 405 || code == 422 || code == 501 {
+            saveLocalMainAgentOverride(normalized ?? Self.localMainClearedSentinel)
+            resolved = normalized
+        }
+        self.mainAgentId = resolved
+        for idx in agents.indices {
+            agents[idx].isMainAgentFlag = (resolved != nil && agents[idx].id == resolved)
+        }
+        rebuildGroups()
+    }
+
     public func toggleReadState(_ agent: AgentSummary) async throws {
         let group = HomeArrangement.groupFor(agent)
         if group == .unread || agent.hasUnread || agent.unreadCount > 0 {
@@ -412,19 +484,81 @@ public final class HomeViewModel {
         }
     }
 
-    public func hideAgent(_ agentId: String) async throws {
-        try await http.setAgentHiddenFromSidebar(id: agentId, hidden: true)
-        if let idx = agents.firstIndex(where: { $0.id == agentId }) {
-            agents[idx].isHiddenFromSidebar = true
+    private func setAgentHidden(_ agentId: String, hidden: Bool) async throws {
+        let idx = agents.firstIndex(where: { $0.id == agentId })
+        let prevHidden = idx.map { agents[$0].isHiddenFromSidebar }
+        if let idx {
+            agents[idx].isHiddenFromSidebar = hidden
             rebuildGroups()
+        }
+        do {
+            try await http.setAgentHiddenFromSidebar(id: agentId, hidden: hidden)
+        } catch {
+            if let idx = agents.firstIndex(where: { $0.id == agentId }), let prevHidden {
+                agents[idx].isHiddenFromSidebar = prevHidden
+                rebuildGroups()
+            }
+            throw error
         }
     }
 
+    public func hideAgent(_ agentId: String) async throws {
+        try await setAgentHidden(agentId, hidden: true)
+    }
+
+    public func unhideAgent(_ agentId: String) async throws {
+        try await setAgentHidden(agentId, hidden: false)
+    }
+
+    private func isReconcilableDeleteError(_ error: Error) -> Bool {
+        if let rokErr = error as? RokBotError {
+            switch rokErr {
+            case .network:
+                return true
+            case .httpStatus(let code, _):
+                return code == 502 || code == 504 || code == 408
+            default:
+                return false
+            }
+        }
+        let nsErr = error as NSError
+        return nsErr.domain == NSURLErrorDomain
+    }
+
+    private func checkAgentStillExistsOnHost(_ agentId: String) async -> Bool? {
+        if let first = try? await http.listAgents() {
+            if !first.contains(where: { $0.id == agentId }) { return false }
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            if let second = try? await http.listAgents() {
+                return second.contains(where: { $0.id == agentId })
+            }
+            return true
+        }
+        try? await Task.sleep(nanoseconds: 1_500_000_000)
+        if let retry = try? await http.listAgents() {
+            return retry.contains(where: { $0.id == agentId })
+        }
+        return nil
+    }
+
     public func deleteAgent(_ agentId: String) async throws {
-        try await http.deleteAgents(ids: [agentId])
+        let previousAgents = agents
         removeAgent(id: agentId)
-        if !hostId.isEmpty {
-            await store.purgeAgentData(hostId: hostId, agentId: agentId)
+        do {
+            try await http.deleteAgents(ids: [agentId])
+            if !hostId.isEmpty {
+                await store.purgeAgentData(hostId: hostId, agentId: agentId)
+            }
+        } catch {
+            if isReconcilableDeleteError(error), await checkAgentStillExistsOnHost(agentId) == false {
+                if !hostId.isEmpty {
+                    await store.purgeAgentData(hostId: hostId, agentId: agentId)
+                }
+                return
+            }
+            agents = previousAgents
+            rebuildGroups()
+            throw error
         }
     }
 

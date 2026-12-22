@@ -307,7 +307,7 @@ def generate_pbxproj() -> None:
 \t\t\t\tASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 \t\t\t\tCODE_SIGN_STYLE = Automatic;
 \t\t\t\tDEVELOPMENT_TEAM = 33R6USA42W;
-\t\t\t\tCURRENT_PROJECT_VERSION = 36;
+\t\t\t\tCURRENT_PROJECT_VERSION = 37;
 \t\t\t\tGENERATE_INFOPLIST_FILE = NO;
 \t\t\t\tINFOPLIST_FILE = App/Info.plist;
 \t\t\t\tIPHONEOS_DEPLOYMENT_TARGET = 17.0;
@@ -315,7 +315,7 @@ def generate_pbxproj() -> None:
 \t\t\t\t\t"$(inherited)",
 \t\t\t\t\t"@executable_path/Frameworks",
 \t\t\t\t);
-\t\t\t\tMARKETING_VERSION = 0.1.36;
+\t\t\t\tMARKETING_VERSION = 0.1.37;
 \t\t\t\tPRODUCT_BUNDLE_IDENTIFIER = dev.rokbot.app;
 \t\t\t\tPRODUCT_NAME = "$(TARGET_NAME)";
 \t\t\t\tSWIFT_EMIT_LOC_STRINGS = YES;
@@ -330,7 +330,7 @@ def generate_pbxproj() -> None:
 \t\t\t\tASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 \t\t\t\tCODE_SIGN_STYLE = Automatic;
 \t\t\t\tDEVELOPMENT_TEAM = 33R6USA42W;
-\t\t\t\tCURRENT_PROJECT_VERSION = 36;
+\t\t\t\tCURRENT_PROJECT_VERSION = 37;
 \t\t\t\tGENERATE_INFOPLIST_FILE = NO;
 \t\t\t\tINFOPLIST_FILE = App/Info.plist;
 \t\t\t\tIPHONEOS_DEPLOYMENT_TARGET = 17.0;
@@ -338,7 +338,7 @@ def generate_pbxproj() -> None:
 \t\t\t\t\t"$(inherited)",
 \t\t\t\t\t"@executable_path/Frameworks",
 \t\t\t\t);
-\t\t\t\tMARKETING_VERSION = 0.1.36;
+\t\t\t\tMARKETING_VERSION = 0.1.37;
 \t\t\t\tPRODUCT_BUNDLE_IDENTIFIER = dev.rokbot.app;
 \t\t\t\tPRODUCT_NAME = "$(TARGET_NAME)";
 \t\t\t\tSWIFT_EMIT_LOC_STRINGS = YES;

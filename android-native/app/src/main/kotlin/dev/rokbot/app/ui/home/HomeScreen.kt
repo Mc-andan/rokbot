@@ -417,7 +417,6 @@ fun HomeScreen(
     var showHiddenBotsSheet by remember { mutableStateOf(false) }
     var showHiddenHelpSheet by remember { mutableStateOf(false) }
     var showFailuresSheet by remember { mutableStateOf(false) }
-    var showChooseMainAgentSheet by remember { mutableStateOf(false) }
     var showImportTemplateSheet by remember { mutableStateOf(false) }
     var contextMenuRequest by remember { mutableStateOf<HomeContextMenuRequest?>(null) }
     var deleteConfirmAgent by remember { mutableStateOf<AgentSummary?>(null) }
@@ -820,6 +819,7 @@ fun HomeScreen(
                                             PinnedStrip(
                                                 pinnedAgents = pinnedAgents,
                                                 allAgents = state.agents,
+                                                mainAgentId = state.mainAgentId,
                                                 gatewayUrl = effectiveGatewayUrl,
                                                 isOffline = state.isOffline,
                                                 onPrewarmAgent = { agent -> repository.prewarmChat(agent.id) },
@@ -1392,6 +1392,24 @@ fun HomeScreen(
                         .onFailure { snackbarMessage = failMsg(isZh, it) }
                 }
             },
+            onToggleMainBot = { target ->
+                val wasMain = isMainBot(target, state.mainAgentId)
+                contextMenuRequest = null
+                scope.launch {
+                    runCatching { repository.setMainAgent(if (wasMain) null else target.id) }
+                        .onSuccess {
+                            rbHaptics.confirm()
+                            val msg = if (wasMain) {
+                                zhEn(isZh, "已取消主 Bot 标记", "Cleared Main Bot")
+                            } else {
+                                zhEn(isZh, "已将 ${target.name} 设为主 Bot", "Set ${target.name} as Main Bot")
+                            }
+                            activeToast?.cancel()
+                            activeToast = Toast.makeText(context, msg, Toast.LENGTH_SHORT).also { it.show() }
+                        }
+                        .onFailure { snackbarMessage = failMsg(isZh, it) }
+                }
+            },
             onMoveToSection = { target, targetSecId, targetSecName ->
                 contextMenuRequest = null
                 scope.launch {
@@ -1444,7 +1462,7 @@ fun HomeScreen(
             }
         )
 
-        val plusMenuItems = remember(state.unreadNotificationCount, state.trays.size, isZh) {
+        val plusMenuItems = remember(isZh) {
             listOf(
                 SandMenuActionItem(
                     label = zhEn(isZh, "新建 Bot", "New Bot"),
@@ -1477,41 +1495,6 @@ fun HomeScreen(
                         plusMenuAnchorBounds = null
                         createSectionPreselectedAgentId = null
                         showCreateSectionSheet = true
-                    }
-                ),
-                SandMenuActionItem(
-                    label = zhEn(isZh, "选择主 Bot", "Choose Main Bot"),
-                    icon = Icons.Rounded.StarOutline,
-                    onClick = {
-                        plusMenuAnchorBounds = null
-                        showChooseMainAgentSheet = true
-                    }
-                ),
-                SandMenuActionItem(
-                    label = zhEn(isZh, "话题与任务", "Threads & Tasks"),
-                    icon = Icons.Rounded.Forum,
-                    onClick = {
-                        plusMenuAnchorBounds = null
-                        onOpenThreads()
-                    }
-                ),
-                SandMenuActionItem(
-                    label = zhEn(isZh, "异常与失败中心", "Failures & Alerts"),
-                    icon = Icons.Rounded.ErrorOutline,
-                    badgeText = if (totalFailedSends > 0) totalFailedSends.toString() else null,
-                    onClick = {
-                        plusMenuAnchorBounds = null
-                        showFailuresSheet = true
-                    }
-                ),
-                SandMenuActionItem(
-                    label = zhEn(isZh, "通知中心", "Notification Center"),
-                    icon = Icons.Rounded.NotificationsNone,
-                    badgeText = if (state.unreadNotificationCount > 0) state.unreadNotificationCount.toString() else null,
-                    onClick = {
-                        plusMenuAnchorBounds = null
-                        rbHaptics.tick()
-                        showNotificationsSheet = true
                     }
                 )
             )
@@ -1816,19 +1799,28 @@ fun HomeScreen(
                 onOpenChat(agentId)
             },
             onUnhide = { agent ->
+                val wasLastHidden = hiddenAgents.size <= 1
                 scope.launch {
                     runCatching {
-                        repository.api.setAgentHiddenFromSidebar(agent.id, false)
-                        repository.refreshHomeFromHost()
+                        repository.unhideAgent(agent.id)
                     }.onSuccess {
                         rbHaptics.confirm()
+                        if (wasLastHidden) showHiddenBotsSheet = false
                         activeToast?.cancel()
                         activeToast = Toast.makeText(
                             context,
                             zhEn(isZh, "已恢复显示 ${agent.name}", "Unhid ${agent.name}"),
                             Toast.LENGTH_SHORT
                         ).also { it.show() }
-                    }.onFailure { snackbarMessage = failMsg(isZh, it) }
+                    }.onFailure {
+                        rbHaptics.reject()
+                        activeToast?.cancel()
+                        activeToast = Toast.makeText(
+                            context,
+                            failMsg(isZh, it),
+                            Toast.LENGTH_LONG
+                        ).also { t -> t.show() }
+                    }
                 }
             }
         )
@@ -1838,16 +1830,6 @@ fun HomeScreen(
         HiddenChatsHelpSheet(
             hiddenCount = hiddenAgents.size,
             onDismiss = { showHiddenHelpSheet = false }
-        )
-    }
-
-    if (showChooseMainAgentSheet) {
-        ChooseMainAgentSheet(
-            agents = state.agents,
-            currentMainAgentId = state.mainAgentId,
-            gatewayUrl = effectiveGatewayUrl,
-            repository = repository,
-            onDismiss = { showChooseMainAgentSheet = false }
         )
     }
 
@@ -2831,6 +2813,7 @@ private fun HiddenChatsSectionRow(
 private fun PinnedStrip(
     pinnedAgents: List<AgentSummary>,
     allAgents: List<AgentSummary>,
+    mainAgentId: String? = null,
     gatewayUrl: String?,
     isOffline: Boolean,
     onPrewarmAgent: (AgentSummary) -> Unit = {},
@@ -2883,7 +2866,7 @@ private fun PinnedStrip(
 
                     val groupKey = TranscriptNormalizer.classifyGroup(agent)
                     val isUnread = groupKey == HomeGroupKey.UNREAD || agent.hasUnread || agent.unreadCount > 0
-                    val mainBot = isMainBot(agent, allAgents.firstOrNull { it.isMain }?.id)
+                    val mainBot = isMainBot(agent, mainAgentId ?: allAgents.firstOrNull { it.isMain }?.id)
                     val anchorBounds = remember(agent.id) { object { var value: Rect = Rect.Zero } }
                     val tileInteraction = remember(agent.id) { MutableInteractionSource() }
                     LaunchedEffect(tileInteraction, agent.id) {

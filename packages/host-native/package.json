@@ -1,6 +1,6 @@
 {
   "name": "@rokbot/host-native",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "Cleanroom unified RokBot Host server + Agent kernel (Node.js, TypeScript, SQLite)",
   "license": "PolyForm-Noncommercial-1.0.0",
   "type": "module",

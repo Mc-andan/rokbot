@@ -633,7 +633,8 @@ fun MessageBubbleView(
                                                                 allAgents = allAgents,
                                                                 gatewayUrl = gatewayUrl,
                                                                 isGroupChat = isGroupChat,
-                                                                onClickBotChip = onClickBotChip
+                                                                onClickBotChip = onClickBotChip,
+                                                                wrapContentWidth = true
                                                             )
                                                             if (hasEditedBadge && isLastSeg) {
                                                                 Spacer(Modifier.height(3.dp))

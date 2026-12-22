@@ -92,6 +92,7 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -718,6 +719,7 @@ fun ComposerBar(
     inlineCompletion: String,
     onAcceptInlineCompletion: () -> Unit,
     onDismissInlineCompletion: () -> Unit = {},
+    onComposerFocused: () -> Unit = {},
     onSend: () -> Unit,
     onDirectSendText: (String) -> Unit = {},
     onStopRun: () -> Unit,
@@ -1116,7 +1118,7 @@ fun ComposerBar(
         !suggestionsDismissed &&
         suggestionSettings.enabled &&
         suggestions?.enabled != false &&
-        ((isSuggestionsLoading && suggestionSettings.aiEnabled) || emptyModeChips.isNotEmpty())
+        (isSuggestionsLoading || emptyModeChips.isNotEmpty())
 
     val showLocalMatchStrip = isComposerFocused &&
         editingState == null &&
@@ -1470,6 +1472,7 @@ fun ComposerBar(
         }
         val showSendButton = editingState != null || hasContent
         var textLayoutResult by remember { mutableStateOf<TextLayoutResult?>(null) }
+        var fieldContainerWidthPx by remember { mutableIntStateOf(0) }
         val lineHeightPx = with(density) { 24.sp.toPx() }
         val wrapHysteresisPx = with(density) { 12.dp.toPx() }
         val minGhostSpacePx = with(density) { 20.dp.toPx() }
@@ -1744,6 +1747,7 @@ fun ComposerBar(
                                     Box(
                                         modifier = Modifier
                                             .fillMaxWidth()
+                                            .onSizeChanged { fieldContainerWidthPx = it.width }
                                             .defaultMinSize(minHeight = 36.dp)
                                             .padding(
                                                 top = 4.dp,
@@ -1766,7 +1770,9 @@ fun ComposerBar(
                                         }
                                         innerTextField()
 
-                                        // Clipped single-line ghost suffix overlay measured from trailing caret (caretX, lineTop)
+                                        // Full-width single-line ghost suffix overlay measured from trailing caret (caretX);
+                                        // padding(start = caretXDp) precedes clickable so taps on gray ghost text accept
+                                        // immediately while taps on typed text still pass through to BasicTextField.
                                         val layout = textLayoutResult
                                         val canDrawGhost = layout != null &&
                                             inlineCompletion.isNotBlank() &&
@@ -1781,20 +1787,34 @@ fun ComposerBar(
                                                 layout.getCursorRect(textValue.selection.end.coerceIn(0, textValue.text.length))
                                             }.getOrNull()
                                             val caretX = cursorRect?.right ?: 0f
-                                            val lineTop = runCatching { layout.getLineTop(0) }.getOrDefault(0f)
-                                            val fieldWidthPx = layout.size.width.toFloat()
-                                            val remainingPx = fieldWidthPx - caretX
+                                            val endPadPx = if (showExpandEditorButton) with(density) { 30.dp.toPx() } else 0f
+                                            val availableWidthPx = maxOf(
+                                                fieldContainerWidthPx.toFloat() - endPadPx,
+                                                layout.size.width.toFloat()
+                                            )
+                                            val remainingPx = availableWidthPx - caretX
                                             if (remainingPx >= minGhostSpacePx) {
-                                                val remainingDp = with(density) { remainingPx.toDp() }
+                                                val caretXDp = with(density) { caretX.toDp() }
+                                                val ghostInteraction = remember { MutableInteractionSource() }
                                                 Box(
                                                     modifier = Modifier
-                                                        .offset { IntOffset(caretX.toInt(), lineTop.toInt()) }
-                                                        .width(remainingDp)
-                                                        .clipToBounds()
+                                                        .fillMaxWidth()
+                                                        .padding(start = caretXDp)
+                                                        .defaultMinSize(minHeight = 32.dp)
+                                                        .clickable(
+                                                            interactionSource = ghostInteraction,
+                                                            indication = null
+                                                        ) {
+                                                            haptics.tick()
+                                                            onAcceptInlineCompletion()
+                                                        }
+                                                        .clipToBounds(),
+                                                    contentAlignment = Alignment.CenterStart
                                                 ) {
                                                     Text(
                                                         text = inlineCompletion,
                                                         style = inputTextStyle.copy(color = colors.textMuted.copy(alpha = 0.65f)),
+                                                        softWrap = false,
                                                         maxLines = 1,
                                                         overflow = TextOverflow.Ellipsis
                                                     )
@@ -1808,8 +1828,12 @@ fun ComposerBar(
                                     .contentReceiver(receiveContentListener)
                                     .focusRequester(focusRequester)
                                     .onFocusChanged { fs ->
+                                        val wasFocused = isComposerFocused
                                         isComposerFocused = fs.isFocused
-                                        if (!fs.isFocused) {
+                                        if (fs.isFocused && !wasFocused) {
+                                            suppressSuggestionsUntilRefocus = false
+                                            onComposerFocused()
+                                        } else if (!fs.isFocused) {
                                             suppressSuggestionsUntilRefocus = false
                                         }
                                     }

@@ -568,9 +568,45 @@ export const useRosterStore = create<RosterState>((set, get) => ({
   },
 
   deleteAgents: async (ids) => {
-    await api.deleteAgents(ids);
+    const prevAgents = get().agents;
+    const idSet = new Set(ids);
     for (const id of ids) {
       get().removeAgent(id);
+    }
+    try {
+      const res = await api.deleteAgents(ids);
+      const refused = res?.refusedAgentIds ?? [];
+      const failed = res?.failedAgentIds ?? [];
+      if (ids.some((id) => refused.includes(id) || failed.includes(id))) {
+        set({ agents: prevAgents });
+        throw new Error('Host refused or failed to delete bot');
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err ?? '');
+      const status =
+        typeof err === 'object' && err !== null && 'status' in err
+          ? Number((err as { status?: unknown }).status)
+          : NaN;
+      const mayHaveSucceeded =
+        /timeout|timed out|abort|network|fetch|502|504/i.test(msg) ||
+        status === 502 ||
+        status === 504 ||
+        status === 408;
+      if (mayHaveSucceeded) {
+        const checkAllGone = async () => {
+          const fresh = await api.listAgents();
+          return !fresh.some((a) => idSet.has(a.id));
+        };
+        try {
+          if (await checkAllGone()) return;
+          await new Promise((r) => setTimeout(r, 1500));
+          if (await checkAllGone()) return;
+        } catch {
+          // Fall through to rollback below
+        }
+      }
+      set({ agents: prevAgents });
+      throw err;
     }
   },
 

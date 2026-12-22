@@ -91,8 +91,8 @@ export const NewBotDialog: React.FC = () => {
     try {
       await createBot({
         name: trimmed,
-        ...(title.trim() ? { title: title.trim() } : {}),
-        ...(description.trim() ? { description: description.trim() } : {}),
+        title: title.trim(),
+        description: description.trim(),
         avatarShape,
         avatarColor,
         avatarStyle,

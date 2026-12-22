@@ -1534,26 +1534,52 @@ public final class ChatViewModel {
         }
     }
 
-    public func loadSuggestionsIfNeeded() async {
-        guard !isSuggestionsDismissed, composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+    public func loadSuggestionsIfNeeded(force: Bool = false) async {
+        if force {
+            isSuggestionsDismissed = false
+        } else if isSuggestionsDismissed {
+            return
+        }
+        guard composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         isSuggestionsLoading = true
         defer { isSuggestionsLoading = false }
         let lastId = entries.last?.id
         guard let json = try? await http.fetchSuggestions(agentId: agentId, lastEntryId: lastId, prefetch: false) else { return }
         if json["enabled"]?.bool == false { return }
         var chips: [SuggestionChip] = []
+        var seen = Set<String>()
+        func pushChip(id: String, text: String?, kind: String) {
+            let trimmed = text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard !trimmed.isEmpty else { return }
+            let key = "\(kind):\(trimmed.lowercased())"
+            guard seen.insert(key).inserted else { return }
+            chips.append(SuggestionChip(id: id, text: trimmed, kind: kind))
+        }
+        if let phrases = json["quickPhrases"]?.array {
+            for (idx, item) in phrases.enumerated() {
+                let text = item.text ?? item["text"]?.text
+                pushChip(id: "phrase-\(idx)", text: text, kind: "phrase")
+            }
+        }
+        if let aiList = json["aiSuggestions"]?.array {
+            for (idx, item) in aiList.enumerated() {
+                pushChip(id: "ai-\(idx)", text: item.text ?? item["text"]?.text, kind: "ai")
+            }
+        }
         if let items = json["items"]?.array {
             for (idx, item) in items.enumerated() {
-                if let text = item["text"]?.text {
-                    let kind = item["type"]?.text ?? "ai"
-                    chips.append(SuggestionChip(id: item["id"]?.text ?? "\(idx)-\(text)", text: text, kind: kind))
-                }
+                let kind = item["type"]?.text ?? "ai"
+                pushChip(id: item["id"]?.text ?? "item-\(idx)", text: item["text"]?.text, kind: kind)
             }
-        } else if let list = json["suggestions"]?.array {
+        }
+        if let list = json["suggestions"]?.array {
             for (idx, item) in list.enumerated() {
-                if let text = item.text {
-                    chips.append(SuggestionChip(id: "\(idx)-\(text)", text: text, kind: "ai"))
-                }
+                pushChip(id: "sug-\(idx)", text: item.text ?? item["text"]?.text, kind: "ai")
+            }
+        }
+        if let freq = json["frequentSuggestions"]?.array {
+            for (idx, item) in freq.enumerated() {
+                pushChip(id: "freq-\(idx)", text: item.text ?? item["text"]?.text, kind: "frequent")
             }
         }
         self.suggestions = chips

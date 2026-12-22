@@ -83,7 +83,7 @@ internal data class SandMenuActionItem(
 
 internal fun isMainBot(agent: AgentSummary, mainAgentId: String? = null): Boolean =
     if (!mainAgentId.isNullOrBlank()) {
-        agent.id == mainAgentId || agent.isMain
+        agent.id == mainAgentId
     } else {
         agent.isMain ||
             agent.id == "main" ||
@@ -365,6 +365,7 @@ internal fun AndroidSandMenuOverlay(
     onDismiss: () -> Unit,
     onToggleUnread: (AgentSummary) -> Unit,
     onTogglePin: (AgentSummary) -> Unit,
+    onToggleMainBot: (AgentSummary) -> Unit = {},
     onMoveToSection: (agent: AgentSummary, sectionId: String?, sectionName: String?) -> Unit,
     onCreateNewSection: (AgentSummary) -> Unit,
     onRename: (AgentSummary) -> Unit,
@@ -397,7 +398,7 @@ internal fun AndroidSandMenuOverlay(
         onDismiss = onDismiss
     ) { activeRequest, isExiting ->
         val agent = activeRequest.agent
-        val mainBot = remember(agent.id, agent.origin, mainAgentId) { isMainBot(agent, mainAgentId) }
+        val mainBot = remember(agent.id, agent.origin, agent.isMain, mainAgentId) { isMainBot(agent, mainAgentId) }
         val isPinned = isPinnedFor(agent)
         val isUnread = isUnreadFor(agent)
         val currentSectionId = remember(agent.id, sections) {
@@ -441,6 +442,19 @@ internal fun AndroidSandMenuOverlay(
                                     onTogglePin(agent)
                                 }
                             )
+                            if (!agent.isGroup) {
+                                SandMenuDivider()
+                                SandMenuRow(
+                                    label = if (mainBot) tr("取消主 Bot", "Unset Main Bot") else tr("设为主 Bot", "Set as Main Bot"),
+                                    icon = if (mainBot) Icons.Rounded.Star else Icons.Rounded.StarOutline,
+                                    tint = if (mainBot) colors.semanticAmber else colors.textPrimary,
+                                    enabled = !isExiting,
+                                    onClick = {
+                                        haptics.menuSelect()
+                                        onToggleMainBot(agent)
+                                    }
+                                )
+                            }
                         } else {
                             SandMenuRow(
                                 label = if (isPinned) tr("取消置顶", "Unpin") else tr("置顶", "Pin"),
@@ -451,6 +465,19 @@ internal fun AndroidSandMenuOverlay(
                                     onTogglePin(agent)
                                 }
                             )
+                            if (!agent.isGroup) {
+                                SandMenuDivider()
+                                SandMenuRow(
+                                    label = if (mainBot) tr("取消主 Bot", "Unset Main Bot") else tr("设为主 Bot", "Set as Main Bot"),
+                                    icon = if (mainBot) Icons.Rounded.Star else Icons.Rounded.StarOutline,
+                                    tint = if (mainBot) colors.semanticAmber else colors.textPrimary,
+                                    enabled = !isExiting,
+                                    onClick = {
+                                        haptics.menuSelect()
+                                        onToggleMainBot(agent)
+                                    }
+                                )
+                            }
                             SandMenuDivider()
                             SandMenuRow(
                                 label = tr("移入分组", "Move to"),

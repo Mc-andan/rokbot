@@ -173,6 +173,7 @@ struct MarkdownRenderer: View {
     var activeFindOccurrence: Int = 0
     var excludeTables: Bool = false
     var knownBots: [AgentSummary] = []
+    var wrapContentWidth: Bool = false
     var onTapBotMention: ((AgentSummary) -> Void)? = nil
     var onOpenDeepLink: ((URL) -> Void)? = nil
     var onTableDragActive: ((Bool) -> Void)? = nil
@@ -192,7 +193,7 @@ struct MarkdownRenderer: View {
                 renderBlock(block, palette: p)
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(maxWidth: wrapContentWidth ? nil : .infinity, alignment: .leading)
         .textSelection(.enabled)
         .environment(\.openURL, OpenURLAction { url in
             if url.scheme == InlineBotMentionHelper.scheme,
@@ -226,7 +227,7 @@ struct MarkdownRenderer: View {
             inlineText(content, palette: p, fontSize: headingSize(level))
                 .font(.system(size: headingSize(level), weight: .semibold))
                 .foregroundStyle(textColor)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(maxWidth: wrapContentWidth ? nil : .infinity, alignment: .leading)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.top, level <= 3 ? 4 : 2)
 
@@ -236,7 +237,7 @@ struct MarkdownRenderer: View {
                 .lineSpacing(4)
                 .foregroundStyle(textColor)
                 .tint(accentColor)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(maxWidth: wrapContentWidth ? nil : .infinity, alignment: .leading)
                 .fixedSize(horizontal: false, vertical: true)
 
         case .bulletList(_, let items):
@@ -252,12 +253,12 @@ struct MarkdownRenderer: View {
                             .lineSpacing(4)
                             .foregroundStyle(textColor)
                             .tint(accentColor)
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .frame(maxWidth: wrapContentWidth ? nil : .infinity, alignment: .leading)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(maxWidth: wrapContentWidth ? nil : .infinity, alignment: .leading)
 
         case .orderedList(_, let items):
             VStack(alignment: .leading, spacing: 5) {
@@ -274,12 +275,12 @@ struct MarkdownRenderer: View {
                             .lineSpacing(4)
                             .foregroundStyle(textColor)
                             .tint(accentColor)
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .frame(maxWidth: wrapContentWidth ? nil : .infinity, alignment: .leading)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(maxWidth: wrapContentWidth ? nil : .infinity, alignment: .leading)
 
         case .nestedList(_, let items):
             VStack(alignment: .leading, spacing: 5) {

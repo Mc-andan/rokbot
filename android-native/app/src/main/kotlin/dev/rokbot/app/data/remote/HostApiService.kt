@@ -232,7 +232,8 @@ class HostApiService(
                 it == "localToolPermission" ||
                 it == "pinnedAgentIds" ||
                 it == "sidebarSections" ||
-                it == "userTimeZone"
+                it == "userTimeZone" ||
+                it == "mainAgentId"
         }
         return if (hasKnownSettingsKey) {
             json.decodeFromJsonElement<HostSettings>(obj!!)
@@ -279,8 +280,8 @@ class HostApiService(
         "createAgent",
         buildJsonObject {
             put("name", name)
-            if (!title.isNullOrBlank()) put("title", title)
-            if (!description.isNullOrBlank()) put("description", description)
+            put("title", title?.trim().orEmpty())
+            put("description", description?.trim().orEmpty())
             if (!avatarShape.isNullOrBlank()) put("avatarShape", avatarShape)
             if (!avatarColor.isNullOrBlank()) put("avatarColor", avatarColor)
             if (!avatarStyle.isNullOrBlank()) put("avatarStyle", avatarStyle)
@@ -392,9 +393,17 @@ class HostApiService(
     }
 
     suspend fun deleteAgents(ids: List<String>): DeleteAgentsResponse {
-        return rpc("deleteAgents", buildJsonObject {
-            putJsonArray("ids") { ids.forEach { add(it) } }
-        })
+        val raw = rpcRaw(
+            "deleteAgents",
+            buildJsonObject {
+                putJsonArray("ids") { ids.forEach { add(it) } }
+            },
+            timeoutSeconds = 60L
+        )
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty() || trimmed == "null") return DeleteAgentsResponse()
+        return runCatching { json.decodeFromString<DeleteAgentsResponse>(trimmed) }
+            .getOrDefault(DeleteAgentsResponse())
     }
 
     suspend fun setGroupMembers(id: String, memberAgentIds: List<String>): AgentWrapperResponse {
@@ -411,6 +420,7 @@ class HostApiService(
     suspend fun setAgentUnread(id: String, unread: Boolean) {
         rpcUnit("setAgentUnread", buildJsonObject {
             put("id", id)
+            put("isUnread", unread)
             put("unread", unread)
         })
     }
@@ -418,6 +428,7 @@ class HostApiService(
     suspend fun setAgentHiddenFromSidebar(id: String, hidden: Boolean) {
         rpcUnit("setAgentHiddenFromSidebar", buildJsonObject {
             put("id", id)
+            put("isHidden", hidden)
             put("hidden", hidden)
         })
     }
@@ -425,6 +436,7 @@ class HostApiService(
     suspend fun setAgentNotifyOnUpdates(id: String, enabled: Boolean) {
         rpcUnit("setAgentNotifyOnUpdates", buildJsonObject {
             put("id", id)
+            put("isEnabled", enabled)
             put("enabled", enabled)
         })
     }
@@ -3271,16 +3283,30 @@ class HostApiService(
     }
 
     suspend fun setMainAgentId(agentId: String?): String? {
-        val raw = requestRaw(
-            "PUT",
-            "/local/main-agent",
-            buildJsonObject {
-                if (agentId.isNullOrBlank()) put("agentId", JsonNull) else put("agentId", agentId)
-            }.toString(),
-            20L
-        )
-        val obj = runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull() ?: return null
-        return obj["mainAgentId"]?.str?.takeIf { it.isNotBlank() }
+        val normalized = agentId?.trim()?.takeIf { it.isNotBlank() }
+        return try {
+            val raw = requestRaw(
+                "PUT",
+                "/local/main-agent",
+                buildJsonObject {
+                    if (normalized == null) put("agentId", JsonNull) else put("agentId", normalized)
+                }.toString(),
+                20L
+            )
+            val obj = runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull() ?: return normalized
+            obj["mainAgentId"]?.str?.takeIf { it.isNotBlank() }
+        } catch (e: HostHttpException) {
+            if (e.statusCode in setOf(404, 405, 501)) {
+                val updated = setHostSettings(
+                    buildJsonObject {
+                        if (normalized == null) put("mainAgentId", JsonNull) else put("mainAgentId", normalized)
+                    }
+                )
+                updated.mainAgentId?.takeIf { it.isNotBlank() } ?: normalized
+            } else {
+                throw e
+            }
+        }
     }
 
     suspend fun listTrays(): List<TrayItem> {

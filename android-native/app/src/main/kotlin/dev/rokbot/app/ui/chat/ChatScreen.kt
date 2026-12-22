@@ -3348,6 +3348,14 @@ fun ChatScreen(
                                                 activeCompletionFull = null
                                                 repository.api.cancelInlineCompletion()
                                             },
+                                            onComposerFocused = {
+                                                if (!isRunning && textValue.text.isEmpty() && !isBackSwipePreview) {
+                                                    val quotes = quoteState?.let { listOf(it.entryId to it.excerpt) } ?: emptyList()
+                                                    scope.launch {
+                                                        repository.loadSuggestions(agentId, quotes = quotes, force = true)
+                                                    }
+                                                }
+                                            },
                                             onSend = {
                                                 val rawText = textValue.text.trim()
                                                 val q = quoteState

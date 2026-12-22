@@ -379,6 +379,7 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
     prevQuoteEntryIdRef.current = nextQuoteId;
   }, [draft.quote?.entryId]);
   const mirrorOverlayRef = useRef<HTMLDivElement>(null);
+  const ghostOverlayRef = useRef<HTMLDivElement>(null);
   const lastTextareaHeightRef = useRef<number | null>(null);
   const attachContainerRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -508,8 +509,12 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
   const syncMirrorScrollTop = useCallback(() => {
     const el = textareaRef.current;
     const overlay = mirrorOverlayRef.current;
+    const ghostEl = ghostOverlayRef.current;
     if (el && overlay) {
       overlay.scrollTop = el.scrollTop;
+    }
+    if (el && ghostEl) {
+      ghostEl.scrollTop = el.scrollTop;
     }
   }, []);
 
@@ -2197,6 +2202,17 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
             onSelect={syncCaretAtEnd}
             onClick={syncCaretAtEnd}
             onKeyUp={syncCaretAtEnd}
+            onFocus={() => {
+              setSuggestionsSuppressed(false);
+              const wasDismissed = suggestionsDismissed;
+              if (wasDismissed) {
+                setSuggestionsDismissed(false);
+                writeSuggestionsDismissedAt(hostId, agent.id, 0);
+              }
+              if (!isRunning && draft.text.trim().length === 0 && (suggestions.length === 0 || wasDismissed)) {
+                fetchSuggestions(false, { current: false });
+              }
+            }}
             onChange={(e) => {
               const next = e.target.value;
               const nextCaret = e.target.selectionStart ?? next.length;
@@ -2324,8 +2340,8 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
             } ${draft.text ? 'text-transparent caret-[var(--rok-text-primary)] selection:bg-[var(--rok-blue-accent)]/25' : ''}`}
           />
 
-          {/* Synchronized highlight mirror + ghost completion overlay */}
-          {(draft.text || (ghostCompletion && !isComposing && caretAtEnd)) && (
+          {/* Synchronized highlight mirror (behind textarea) */}
+          {draft.text && (
             <div
               ref={mirrorOverlayRef}
               data-testid="composer-highlight-mirror"
@@ -2335,27 +2351,44 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
               }`}
             >
               {highlightedMirrorNodes}
-              {ghostCompletion && !isComposing && caretAtEnd && (
-                <span data-testid="composer-ghost-overlay" className="inline">
-                  <span
-                    data-testid="composer-ghost-text"
-                    onClick={acceptGhostCompletion}
-                    className="pointer-events-auto cursor-pointer text-[var(--rok-text-muted)]/60"
-                  >
-                    {ghostCompletion}
-                  </span>
-                  <button
-                    type="button"
-                    tabIndex={-1}
-                    data-testid="composer-ghost-tab-hint"
-                    onClick={acceptGhostCompletion}
-                    aria-label={bi('接受补全', 'Accept completion', lang)}
-                    className="pointer-events-auto cursor-pointer ml-1.5 inline-flex items-center px-1.5 py-0 rounded border border-[var(--rok-border)] bg-[var(--rok-bg-surface-2)]/85 text-[10.5px] leading-[1.4] font-mono text-[var(--rok-text-muted)] align-baseline hover:text-[var(--rok-text-primary)]"
-                  >
-                    Tab
-                  </button>
-                </span>
-              )}
+            </div>
+          )}
+
+          {/* Synchronized interactive ghost completion overlay (above textarea, click gray text or Tab to accept) */}
+          {ghostCompletion && !isComposing && caretAtEnd && (
+            <div
+              ref={ghostOverlayRef}
+              data-testid="composer-ghost-overlay"
+              className={`pointer-events-none absolute inset-0 py-1.5 z-20 overflow-hidden text-[15px] leading-[1.45] whitespace-pre-wrap break-words ${
+                showExpandToggle ? 'pr-7' : ''
+              }`}
+            >
+              <span className="text-transparent">{draft.text}</span>
+              <span
+                data-testid="composer-ghost-text"
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  acceptGhostCompletion();
+                }}
+                onClick={acceptGhostCompletion}
+                className="pointer-events-auto cursor-pointer text-[var(--rok-text-muted)]/60"
+              >
+                {ghostCompletion}
+              </span>
+              <button
+                type="button"
+                tabIndex={-1}
+                data-testid="composer-ghost-tab-hint"
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  acceptGhostCompletion();
+                }}
+                onClick={acceptGhostCompletion}
+                aria-label={bi('接受补全', 'Accept completion', lang)}
+                className="pointer-events-auto cursor-pointer ml-1.5 inline-flex items-center px-1.5 py-0 rounded border border-[var(--rok-border)] bg-[var(--rok-bg-surface-2)]/85 text-[10.5px] leading-[1.4] font-mono text-[var(--rok-text-muted)] align-baseline hover:text-[var(--rok-text-primary)]"
+              >
+                Tab
+              </button>
             </div>
           )}
         </div>

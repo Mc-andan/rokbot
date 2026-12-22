@@ -198,7 +198,9 @@ data class AgentWrapperResponse(
 @Serializable
 data class DeleteAgentsResponse(
     val ok: Boolean = true,
-    val deletedIds: List<String> = emptyList()
+    val deletedIds: List<String> = emptyList(),
+    val failedAgentIds: List<String> = emptyList(),
+    val refusedAgentIds: List<String> = emptyList()
 )
 
 @Serializable

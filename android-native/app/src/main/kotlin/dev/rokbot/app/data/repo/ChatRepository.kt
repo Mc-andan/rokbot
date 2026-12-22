@@ -802,14 +802,26 @@ class ChatRepository(
                 localNotificationOverride(hostId)
             )
             val isStale = (System.currentTimeMillis() - snap.savedAt) > 7L * 24L * 3600L * 1000L
+            val localMainRaw = localMainAgentRaw(hostId)
+            val snapMainId = when {
+                localMainRaw == LOCAL_MAIN_CLEARED -> null
+                !localMainRaw.isNullOrBlank() -> localMainRaw
+                else -> settings.mainAgentId?.takeIf { it.isNotBlank() } ?: agents.firstOrNull { it.isMain }?.id
+            }
+            val syncedSnapAgents = if (!localMainRaw.isNullOrBlank()) {
+                agents.map { ag -> ag.copy(isMain = snapMainId != null && ag.id == snapMainId) }
+            } else {
+                agents
+            }
             _homeState.update {
                 it.copy(
-                    agents = agents,
+                    agents = syncedSnapAgents,
                     hostSettings = settings,
                     profile = ProfileResponse(
                         displayName = snap.profileName.orEmpty(),
                         avatarDataUrl = snap.profileAvatarUrl
                     ),
+                    mainAgentId = snapMainId,
                     isStaleSnapshot = isStale,
                     isOffline = isStale
                 )
@@ -907,9 +919,15 @@ class ChatRepository(
                 val notifs = notifsDeferred.await() ?: _homeState.value.notifications
                 val route = healthDeferred.await()?.second
                 val pluginRuntime = pluginRuntimeDeferred.await() ?: _homeState.value.pluginRuntime
-                val fetchedMainId = mainAgentDeferred.await()
+                val serverMainId = mainAgentDeferred.await()
                     ?: settings.mainAgentId?.takeIf { it.isNotBlank() }
-                    ?: agents.firstOrNull { it.isMain }?.id
+                val localMainRaw = localMainAgentRaw(currentHostId)
+                val fetchedMainId = when {
+                    serverMainId != null -> serverMainId
+                    localMainRaw == LOCAL_MAIN_CLEARED -> null
+                    !localMainRaw.isNullOrBlank() -> localMainRaw
+                    else -> agents.firstOrNull { it.isMain }?.id
+                }
                 val trays = traysDeferred.await() ?: _homeState.value.trays
                 val modelSummary = modelSummaryDeferred.await() ?: _homeState.value.modelSummary
                 val activityRes = activityInboxDeferred.await()
@@ -943,8 +961,15 @@ class ChatRepository(
                 val savedAccounts = runCatching { SavedAccountStore.load(context) }.getOrDefault(_homeState.value.savedAccounts)
 
                 val cleanedAgents = agents.map {
+                    val base = if (serverMainId == null && !localMainRaw.isNullOrBlank()) {
+                        it.copy(isMain = fetchedMainId != null && it.id == fetchedMainId)
+                    } else if (serverMainId != null) {
+                        it.copy(isMain = it.id == serverMainId)
+                    } else {
+                        it
+                    }
                     val s = sanitizeAgentReadState(
-                        ag = it,
+                        ag = base,
                         activeId = activeAgentId,
                         explicitUnread = explicitlyUnreadAgents,
                         watermarks = localReadWatermarks
@@ -1228,8 +1253,33 @@ class ChatRepository(
         _homeState.update { it.copy(trays = emptyList()) }
     }
 
+    private fun localMainAgentKey(hostId: String): String =
+        "local_main_agent_${hostId.ifBlank { "default" }}"
+
+    private fun localMainAgentRaw(hostId: String = currentHostId): String? =
+        runCatching { Storage.getStringPref(context, localMainAgentKey(hostId), "") }
+            .getOrDefault("")
+            .trim()
+            .takeIf { it.isNotEmpty() }
+
+    private fun saveLocalMainAgentOverride(raw: String?, hostId: String = currentHostId) {
+        runCatching { Storage.setStringPref(context, localMainAgentKey(hostId), raw.orEmpty()) }
+    }
+
     suspend fun setMainAgent(agentId: String?) {
-        val resolved = api.setMainAgentId(agentId)
+        val normalized = agentId?.trim()?.takeIf { it.isNotBlank() }
+        val resolved = try {
+            val fromHost = api.setMainAgentId(normalized)
+            saveLocalMainAgentOverride(null)
+            fromHost
+        } catch (e: HostHttpException) {
+            if (e.statusCode in setOf(400, 404, 405, 422, 501)) {
+                saveLocalMainAgentOverride(normalized ?: LOCAL_MAIN_CLEARED)
+                normalized
+            } else {
+                throw e
+            }
+        }
         _homeState.update { st ->
             st.copy(
                 mainAgentId = resolved,
@@ -1470,16 +1520,70 @@ class ChatRepository(
         }
     }
 
-    suspend fun hideAgent(agentId: String) {
-        api.setAgentHiddenFromSidebar(agentId, true)
+    private suspend fun setAgentHidden(agentId: String, hidden: Boolean) {
+        val prevHidden = _homeState.value.agents.find { it.id == agentId }?.isHiddenFromSidebar
         _homeState.update { st ->
-            st.copy(agents = st.agents.map { if (it.id == agentId) it.copy(isHiddenFromSidebar = true) else it })
+            st.copy(agents = st.agents.map { if (it.id == agentId) it.copy(isHiddenFromSidebar = hidden) else it })
+        }
+        try {
+            api.setAgentHiddenFromSidebar(agentId, hidden)
+            scheduleHomeSnapshotSave()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            if (prevHidden != null) {
+                _homeState.update { st ->
+                    st.copy(agents = st.agents.map { if (it.id == agentId) it.copy(isHiddenFromSidebar = prevHidden) else it })
+                }
+            }
+            throw e
         }
     }
 
+    suspend fun hideAgent(agentId: String) {
+        setAgentHidden(agentId, true)
+    }
+
+    suspend fun unhideAgent(agentId: String) {
+        setAgentHidden(agentId, false)
+    }
+
+    private suspend fun checkAgentStillExistsOnHost(agentId: String): Boolean? {
+        val first = runCatching { api.listAgents() }.getOrNull()
+        if (first != null) {
+            if (first.none { it.id == agentId }) return false
+            delay(1500L)
+            val second = runCatching { api.listAgents() }.getOrNull()
+            return if (second != null) second.any { it.id == agentId } else true
+        }
+        delay(1500L)
+        val retry = runCatching { api.listAgents() }.getOrNull()
+        return retry?.any { it.id == agentId }
+    }
+
     suspend fun deleteAgent(agentId: String) {
-        api.deleteAgents(listOf(agentId))
-        purgeAgentLocalState(agentId)
+        val previousAgents = _homeState.value.agents
+        _homeState.update { st -> st.copy(agents = st.agents.filterNot { it.id == agentId }) }
+        try {
+            val res = api.deleteAgents(listOf(agentId))
+            if (agentId in res.refusedAgentIds || agentId in res.failedAgentIds) {
+                _homeState.update { it.copy(agents = previousAgents) }
+                throw IllegalStateException("Host refused or failed to delete bot")
+            }
+            purgeAgentLocalState(agentId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            val mayHaveSucceeded = e is java.net.SocketTimeoutException ||
+                e is java.io.IOException ||
+                (e is HostHttpException && e.statusCode in setOf(502, 504))
+            if (mayHaveSucceeded && checkAgentStillExistsOnHost(agentId) == false) {
+                purgeAgentLocalState(agentId)
+                return
+            }
+            _homeState.update { it.copy(agents = previousAgents) }
+            throw e
+        }
     }
 
     suspend fun createBot(
@@ -3134,14 +3238,29 @@ class ChatRepository(
         _pendingCallCrashRecovery.value = null
     }
 
-    suspend fun loadSuggestions(agentId: String, quotes: List<Pair<String, String>> = emptyList()) {
-        if (isSuggestionsDismissed(agentId)) return
+    suspend fun loadSuggestions(
+        agentId: String,
+        quotes: List<Pair<String, String>> = emptyList(),
+        force: Boolean = false
+    ) {
+        if (force) {
+            clearSuggestionsDismissed(agentId)
+        } else if (isSuggestionsDismissed(agentId)) {
+            return
+        }
         val lastId = _chatState.value.entries.lastOrNull()?.id.orEmpty()
         val dedupeKey = "$agentId|$lastId|${quotes.joinToString(",") { "${it.first}:${it.second}" }}"
         val now = System.currentTimeMillis()
+        val currentSug = _chatState.value.suggestions
+        val hasDisplayable = currentSug != null &&
+            currentSug.source != "busy" &&
+            (currentSug.aiSuggestions.isNotEmpty() ||
+                currentSug.items.isNotEmpty() ||
+                currentSug.suggestions.isNotEmpty() ||
+                currentSug.frequentSuggestions.isNotEmpty())
         synchronized(suggestionsLock) {
             if (inFlightSuggestionsKey == dedupeKey) return
-            if (lastSuggestionsKey == dedupeKey && now - lastSuggestionsAtMs < 2000L && _chatState.value.suggestions != null) {
+            if (lastSuggestionsKey == dedupeKey && now - lastSuggestionsAtMs < 2000L && (!force || hasDisplayable) && currentSug != null) {
                 return
             }
             inFlightSuggestionsKey = dedupeKey
@@ -3855,6 +3974,8 @@ class ChatRepository(
     }
 
     companion object {
+        private const val LOCAL_MAIN_CLEARED = "__cleared__"
+
         internal fun shouldDeliverFallbackNotification(
             type: String,
             agentId: String,

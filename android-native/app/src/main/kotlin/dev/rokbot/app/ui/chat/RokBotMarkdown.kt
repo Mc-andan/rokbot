@@ -729,6 +729,7 @@ fun RokBotMarkdownBlocks(
     gatewayUrl: String? = null,
     isGroupChat: Boolean = false,
     onClickBotChip: ((AgentSummary) -> Unit)? = null,
+    wrapContentWidth: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val colors = RokBotPalette
@@ -736,9 +737,10 @@ fun RokBotMarkdownBlocks(
     val findHighlights = LocalChatFindHighlights.current
     val findQuery = findHighlights.query.trim()
     val isActiveFindEntry = entryId.isNotBlank() && findHighlights.activeEntryId == entryId
+    val widthMod: Modifier = if (wrapContentWidth) Modifier else Modifier.fillMaxWidth()
 
     Column(
-        modifier = modifier.fillMaxWidth(),
+        modifier = if (wrapContentWidth) modifier else modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         blocks.forEachIndexed { idx, block ->
@@ -747,7 +749,7 @@ fun RokBotMarkdownBlocks(
                 is MarkdownBlock.Prose -> {
                     val proseText = block.markdown
                     val elements = remember(proseText) { RokBotMarkdownParser.parseProseElements(proseText) }
-                    Column(modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = widthMod) {
                         elements.forEachIndexed { elIdx, el ->
                             val prevEl = if (elIdx > 0) elements[elIdx - 1] else null
                             val topGap = computeProseElementTopSpacingDp(prevEl, el).dp
@@ -768,15 +770,12 @@ fun RokBotMarkdownBlocks(
                                         isActiveFindEntry = isActiveFindEntry,
                                         activeOccurrenceIndex = findHighlights.activeOccurrenceIndex,
                                         onClickBotChip = onClickBotChip,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(top = topGap)
+                                        modifier = widthMod.padding(top = topGap)
                                     )
                                 }
                                 is ProseElement.BulletItem -> {
                                     Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
+                                        modifier = widthMod
                                             .padding(start = (el.indentLevel * 14).dp, top = topGap),
                                         verticalAlignment = Alignment.Top
                                     ) {
@@ -797,14 +796,13 @@ fun RokBotMarkdownBlocks(
                                             isActiveFindEntry = isActiveFindEntry,
                                             activeOccurrenceIndex = findHighlights.activeOccurrenceIndex,
                                             onClickBotChip = onClickBotChip,
-                                            modifier = Modifier.weight(1f)
+                                            modifier = Modifier.weight(1f, fill = !wrapContentWidth)
                                         )
                                     }
                                 }
                                 is ProseElement.OrderedItem -> {
                                     Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
+                                        modifier = widthMod
                                             .padding(start = (el.indentLevel * 14).dp, top = topGap),
                                         verticalAlignment = Alignment.Top
                                     ) {
@@ -826,7 +824,7 @@ fun RokBotMarkdownBlocks(
                                             isActiveFindEntry = isActiveFindEntry,
                                             activeOccurrenceIndex = findHighlights.activeOccurrenceIndex,
                                             onClickBotChip = onClickBotChip,
-                                            modifier = Modifier.weight(1f)
+                                            modifier = Modifier.weight(1f, fill = !wrapContentWidth)
                                         )
                                     }
                                 }
@@ -841,9 +839,7 @@ fun RokBotMarkdownBlocks(
                                         isActiveFindEntry = isActiveFindEntry,
                                         activeOccurrenceIndex = findHighlights.activeOccurrenceIndex,
                                         onClickBotChip = onClickBotChip,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(top = topGap)
+                                        modifier = widthMod.padding(top = topGap)
                                     )
                                 }
                             }

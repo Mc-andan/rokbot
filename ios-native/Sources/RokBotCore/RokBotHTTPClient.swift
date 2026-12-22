@@ -163,12 +163,14 @@ public actor RokBotHTTPClient {
                             instructions: String? = nil,
                             avatarShape: String? = nil, avatarColor: String? = nil,
                             avatarStyle: String? = nil) async throws -> AgentSummary {
-        var payload: [String: JSONValue] = ["name": .string(name)]
+        var payload: [String: JSONValue] = [
+            "name": .string(name),
+            "title": .string(title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""),
+            "description": .string(description?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""),
+        ]
         if let avatarShape, !avatarShape.isEmpty { payload["avatarShape"] = .string(avatarShape) }
         if let avatarColor, !avatarColor.isEmpty { payload["avatarColor"] = .string(avatarColor) }
         if let avatarStyle, !avatarStyle.isEmpty { payload["avatarStyle"] = .string(avatarStyle) }
-        if let title, !title.isEmpty { payload["title"] = .string(title) }
-        if let description, !description.isEmpty { payload["description"] = .string(description) }
         if let instructions, !instructions.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             payload["instructions"] = .string(instructions)
         }
@@ -296,7 +298,12 @@ public actor RokBotHTTPClient {
     }
 
     public func deleteAgents(ids: [String]) async throws {
-        _ = try await rpc("deleteAgents", args: .object(["ids": .array(ids.map(JSONValue.string))]))
+        let res = try await rpc("deleteAgents", args: .object(["ids": .array(ids.map(JSONValue.string))]), timeout: 60)
+        let refused = res["refusedAgentIds"]?.array?.compactMap(\.text) ?? []
+        let failed = res["failedAgentIds"]?.array?.compactMap(\.text) ?? []
+        if ids.contains(where: { refused.contains($0) || failed.contains($0) }) {
+            throw RokBotError.invalidResponse("Host refused or failed to delete bot")
+        }
     }
 
     public func setAgentAvatarBytes(id: String, pngBase64: String) async throws -> AgentSummary? {
@@ -313,15 +320,27 @@ public actor RokBotHTTPClient {
     }
 
     public func setAgentUnread(id: String, unread: Bool) async throws {
-        _ = try await rpc("setAgentUnread", args: .object(["id": .string(id), "unread": .bool(unread)]))
+        _ = try await rpc("setAgentUnread", args: .object([
+            "id": .string(id),
+            "isUnread": .bool(unread),
+            "unread": .bool(unread),
+        ]))
     }
 
     public func setAgentHiddenFromSidebar(id: String, hidden: Bool) async throws {
-        _ = try await rpc("setAgentHiddenFromSidebar", args: .object(["id": .string(id), "hidden": .bool(hidden)]))
+        _ = try await rpc("setAgentHiddenFromSidebar", args: .object([
+            "id": .string(id),
+            "isHidden": .bool(hidden),
+            "hidden": .bool(hidden),
+        ]))
     }
 
     public func setAgentNotifyOnUpdates(id: String, enabled: Bool) async throws {
-        _ = try await rpc("setAgentNotifyOnUpdates", args: .object(["id": .string(id), "enabled": .bool(enabled)]))
+        _ = try await rpc("setAgentNotifyOnUpdates", args: .object([
+            "id": .string(id),
+            "isEnabled": .bool(enabled),
+            "enabled": .bool(enabled),
+        ]))
     }
 
     public func searchAgentsResponse(
@@ -780,6 +799,29 @@ public actor RokBotHTTPClient {
 
     public func setHostSettings(_ partial: [String: JSONValue]) async throws -> HostSettings {
         HostSettings(raw: try await rpc("setHostSettings", args: .object(partial)))
+    }
+
+    public func getMainAgentId() async throws -> String? {
+        let json = try await getJSON("/local/main-agent")
+        let raw = json["mainAgentId"]?.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return raw.isEmpty ? nil : raw
+    }
+
+    public func setMainAgentId(_ agentId: String?) async throws -> String? {
+        let trimmed = agentId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let normalized = trimmed.isEmpty ? nil : trimmed
+        do {
+            let body: JSONValue = .object(["agentId": normalized.map(JSONValue.string) ?? .null])
+            let json = try await sendJSON("PUT", path: "/local/main-agent", body: body, timeout: 20)
+            let resolved = json["mainAgentId"]?.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return resolved.isEmpty ? normalized : resolved
+        } catch RokBotError.httpStatus(let code, _) where code == 404 || code == 405 || code == 501 {
+            let updated = try await setHostSettings([
+                "mainAgentId": normalized.map(JSONValue.string) ?? .null,
+            ])
+            let resolved = updated.mainAgentId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return resolved.isEmpty ? normalized : resolved
+        }
     }
 
     public func getHostStatus() async throws -> JSONValue {

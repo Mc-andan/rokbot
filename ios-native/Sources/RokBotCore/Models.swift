@@ -466,6 +466,7 @@ public struct HostSettings: Sendable, Hashable {
     public var botColorInChatEnabled: Bool { raw["botColorInChatEnabled"]?.bool ?? false }
     public var notificationSound: String { raw["notificationSound"]?.text ?? "ping-1-open-blip" }
     public var playNotificationSound: Bool { raw["playNotificationSound"]?.bool ?? true }
+    public var mainAgentId: String? { raw["mainAgentId"]?.text }
     public var sidebarSections: [SidebarSection] {
         raw["sidebarSections"]?.array?.compactMap { s in
             guard let id = s["id"]?.string else { return nil }

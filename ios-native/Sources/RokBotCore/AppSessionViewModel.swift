@@ -690,8 +690,9 @@ public final class AppSessionViewModel {
             async let settingsTask = http.getHostSettings()
             async let profileTask = try? http.getProfile()
             async let notifsTask = try? http.getNotifications()
+            async let mainAgentTask = try? http.getMainAgentId()
 
-            let (status, agents, settings, prof, notifs) = try await (statusTask, agentsTask, settingsTask, profileTask, notifsTask)
+            let (status, agents, settings, prof, notifs, fetchedMainId) = try await (statusTask, agentsTask, settingsTask, profileTask, notifsTask, mainAgentTask)
             guard reqEpoch == sessionEpoch else { return }
             self.needsModel = status.needsModel
             self.routeMode = await http.lastRouteHeader ?? self.routeMode
@@ -736,7 +737,7 @@ public final class AppSessionViewModel {
                 self.botColorInChat = hostBotColor
                 try? await store.saveBotColorInChat(hostBotColor)
             }
-            await home.applyFreshData(agents: agents, settings: settings)
+            await home.applyFreshData(agents: agents, settings: settings, mainAgentId: fetchedMainId)
             await syncCurrentAccountToStore()
             await refreshPluginRuntime()
             await loadModelSummary()

@@ -30,9 +30,9 @@
 
 <div align="center">
   <a href="docs/assets/rokbot-intro.mp4">
-    <img src="docs/assets/intro-poster.png" alt="RokBot 1080p 製品紹介ムービーを見る（2:37・1.25× ナレーション＆BGM）" width="90%" />
+    <img src="docs/assets/intro-poster.png" alt="RokBot 1080p 製品紹介ムービーを見る（2:31・1.25× ナレーション＆BGM）" width="90%" />
   </a>
-  <p><sub>サムネイルをクリックして <strong>1080p HD 10幕紹介動画</strong>（2:37・1.25× 音声・入力候補、プロアクティブ通知、グループチャット、Canvas、実機 <code>boxd</code> クラウドPC &amp; CUA、シーン別・Bot別ルーティング、マルチデバイス同期）を再生 — <a href="docs/assets/rokbot-intro.mp4">English (rokbot-intro.mp4)</a> · <a href="docs/assets/rokbot-intro-zh.mp4">中国語版 (rokbot-intro-zh.mp4, 2:13)</a></sub></p>
+  <p><sub>サムネイルをクリックして <strong>1080p HD 10幕紹介動画</strong>（2:31・1.25× 音声・入力候補、プロアクティブ通知、グループチャット、Canvas、実機 <code>boxd</code> クラウドPC &amp; CUA、シーン別・Bot別ルーティング、マルチデバイス同期）を再生 — <a href="docs/assets/rokbot-intro.mp4">English (rokbot-intro.mp4)</a> · <a href="docs/assets/rokbot-intro-zh.mp4">中国語版 (rokbot-intro-zh.mp4, 2:09)</a></sub></p>
 </div>
 
 ## ライブ製品デモ

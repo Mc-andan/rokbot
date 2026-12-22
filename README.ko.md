@@ -30,9 +30,9 @@
 
 <div align="center">
   <a href="docs/assets/rokbot-intro.mp4">
-    <img src="docs/assets/intro-poster.png" alt="RokBot 1080p 제품 소개 영상 보기 (2:37 · 1.25× 내레이션 & BGM)" width="90%" />
+    <img src="docs/assets/intro-poster.png" alt="RokBot 1080p 제품 소개 영상 보기 (2:31 · 1.25× 내레이션 & BGM)" width="90%" />
   </a>
-  <p><sub>썸네일을 클릭해 <strong>1080p HD 10막 런칭 필름</strong>(2:37 · 1.25× 내레이션 · 스마트 입력 추천, 능동 알림, 그룹 채팅, Canvas, 실제 <code>boxd</code> 클라우드 PC &amp; CUA, 시나리오/Bot별 라우팅, 멀티 디바이스 동기화)을 재생하세요 — <a href="docs/assets/rokbot-intro.mp4">English (rokbot-intro.mp4)</a> · <a href="docs/assets/rokbot-intro-zh.mp4">중국어 버전 (rokbot-intro-zh.mp4, 2:13)</a></sub></p>
+  <p><sub>썸네일을 클릭해 <strong>1080p HD 10막 런칭 필름</strong>(2:31 · 1.25× 내레이션 · 스마트 입력 추천, 능동 알림, 그룹 채팅, Canvas, 실제 <code>boxd</code> 클라우드 PC &amp; CUA, 시나리오/Bot별 라우팅, 멀티 디바이스 동기화)을 재생하세요 — <a href="docs/assets/rokbot-intro.mp4">English (rokbot-intro.mp4)</a> · <a href="docs/assets/rokbot-intro-zh.mp4">중국어 버전 (rokbot-intro-zh.mp4, 2:09)</a></sub></p>
 </div>
 
 ## 라이브 제품 데모

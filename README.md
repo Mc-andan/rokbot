@@ -30,9 +30,9 @@
 
 <div align="center">
   <a href="docs/assets/rokbot-intro.mp4">
-    <img src="docs/assets/intro-poster.png" alt="Watch the RokBot Launch Film (2:37 · 1080p HD · 1.25× Voice & BGM)" width="90%" />
+    <img src="docs/assets/intro-poster.png" alt="Watch the RokBot Launch Film (2:31 · 1080p HD · 1.25× Voice & BGM)" width="90%" />
   </a>
-  <p><sub>Click the poster to watch the <strong>1080p HD 10-act launch film</strong> (2:37 · 1.25× narration · Smart Suggestions, Proactive Check-ins, Group Chat, Canvas, live <code>boxd</code> Cloud Computer &amp; CUA, Per-Scenario &amp; Per-Bot Routing, Multi-Device Sync, Voice &amp; Tailcat) — <a href="docs/assets/rokbot-intro.mp4">English (rokbot-intro.mp4)</a> · <a href="docs/assets/rokbot-intro-zh.mp4">中文版 (rokbot-intro-zh.mp4, 2:13)</a></sub></p>
+  <p><sub>Click the poster to watch the <strong>1080p HD 10-act launch film</strong> (2:31 · 1.25× narration · Smart Suggestions, Proactive Check-ins, Group Chat, Canvas, live <code>boxd</code> Cloud Computer &amp; CUA, Per-Scenario &amp; Per-Bot Routing, Multi-Device Sync, Voice &amp; Tailcat) — <a href="docs/assets/rokbot-intro.mp4">English (rokbot-intro.mp4)</a> · <a href="docs/assets/rokbot-intro-zh.mp4">中文版 (rokbot-intro-zh.mp4, 2:09)</a></sub></p>
 </div>
 
 ## Live Product Demos

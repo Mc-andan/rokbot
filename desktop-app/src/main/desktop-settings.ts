@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
 import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
+import { normalizeLocaleCode, type SupportedLocale } from '@rokbot/protocol';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import type { DesktopRuntimePreferences } from '../shared/desktop-bridge.js';
@@ -90,7 +91,7 @@ export class DesktopRuntimeSettingsStore {
   private openAtLogin = false;
   private tailcatEnabled = true;
   private themeSource: DesktopThemeSource | undefined;
-  private language: 'zh' | 'en' | undefined;
+  private language: SupportedLocale | undefined;
   private initialHardwareAccel: boolean;
 
   constructor(filePath: string) {
@@ -107,7 +108,7 @@ export class DesktopRuntimeSettingsStore {
       this.openAtLogin = typeof parsed.openAtLogin === 'boolean' ? parsed.openAtLogin : false;
       this.tailcatEnabled = typeof parsed.tailcatEnabled === 'boolean' ? parsed.tailcatEnabled : true;
       this.themeSource = parseThemeSource(parsed.themeSource);
-      this.language = parsed.language === 'zh' || parsed.language === 'en' ? parsed.language : undefined;
+      this.language = typeof parsed.language === 'string' && parsed.language.trim() ? normalizeLocaleCode(parsed.language) : undefined;
     } catch {
       this.openAtLogin = false;
       this.tailcatEnabled = true;
@@ -125,12 +126,12 @@ export class DesktopRuntimeSettingsStore {
     };
   }
 
-  getLanguage(): 'zh' | 'en' | undefined {
+  getLanguage(): SupportedLocale | undefined {
     return this.language;
   }
 
-  async setLanguage(lang: 'zh' | 'en'): Promise<'zh' | 'en'> {
-    this.language = lang === 'en' ? 'en' : 'zh';
+  async setLanguage(lang: string): Promise<SupportedLocale> {
+    this.language = normalizeLocaleCode(lang);
     await this.persist();
     return this.language;
   }

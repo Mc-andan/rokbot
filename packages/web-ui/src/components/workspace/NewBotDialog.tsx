@@ -167,7 +167,7 @@ export const NewBotDialog: React.FC = () => {
                   type="button"
                   data-testid={`new-bot-shape-${sh.id}`}
                   aria-pressed={selected}
-                  aria-label={lang === 'zh' ? sh.zh : sh.en}
+                  aria-label={bi(sh.zh, sh.en, lang)}
                   onClick={() => setAvatarShape(sh.id)}
                   style={selected ? ({ '--tw-ring-color': avatarColor } as React.CSSProperties) : undefined}
                   className={`w-14 h-14 rounded-full flex items-center justify-center cursor-pointer transition-transform duration-150 hover:scale-105 active:scale-95 ${
@@ -230,7 +230,7 @@ export const NewBotDialog: React.FC = () => {
                     : 'bg-[var(--rok-bg-surface-2)] border-[var(--rok-border)] hover:border-[var(--rok-text-muted)]'
                 }`}
               >
-                {lang === 'zh' ? st.nameZh : st.nameEn}
+                {bi(st.nameZh, st.nameEn, lang)}
               </button>
             ))}
           </div>

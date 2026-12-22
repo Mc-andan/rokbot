@@ -108,7 +108,7 @@ export const IPC_ARG_SCHEMAS = {
   [IPC.APP_SET_SPELLCHECK]: z.boolean(),
   [IPC.APP_SET_HW_ACCEL]: z.boolean(),
   [IPC.APP_SET_OPEN_AT_LOGIN]: z.boolean(),
-  [IPC.APP_SET_LANGUAGE]: z.enum(['zh', 'en']),
+  [IPC.APP_SET_LANGUAGE]: z.string().min(2).max(16),
   [IPC.APP_OPEN_EXTERNAL]: z.string().min(1).max(4096),
   [IPC.APP_FETCH_LINK_PREVIEW]: z.string().min(1).max(4096),
 

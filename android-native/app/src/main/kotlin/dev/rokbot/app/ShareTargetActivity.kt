@@ -114,11 +114,19 @@ class ShareTargetActivity : ComponentActivity() {
         val payload = extractSharedPayload(intent)
         setContent {
             val homeState by repository.homeState.collectAsState()
-            val isChinese = remember(homeState.language, homeState.isPaired) {
-                Localize.isChinese(this)
+            val effectiveLocaleCode = remember(homeState.language, homeState.isPaired) {
+                Localize.getEffectiveLocaleCode(this)
+            }
+            val isChinese = effectiveLocaleCode == "zh-CN"
+            val layoutDir = if (Localize.findEntry(effectiveLocaleCode).rtl) {
+                androidx.compose.ui.unit.LayoutDirection.Rtl
+            } else {
+                androidx.compose.ui.unit.LayoutDirection.Ltr
             }
             CompositionLocalProvider(
                 LocalIsChinese provides isChinese,
+                dev.rokbot.app.ui.theme.LocalLocaleCode provides effectiveLocaleCode,
+                androidx.compose.ui.platform.LocalLayoutDirection provides layoutDir,
                 LocalAvatarStyle provides BotAvatarStyle.fromId(homeState.avatarStyle)
             ) {
                 RokBotTheme(appearance = homeState.appearance) {

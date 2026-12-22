@@ -2333,6 +2333,20 @@ export class VncProxy {
       return true;
     }
 
+    if (this.boxManager.isBoxDisabled()) {
+      const htmlBuf = Buffer.from(
+        `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>RokBot — No-Box Mode</title><style>body{margin:0;background:#111318;color:#e5e7eb;font:14px/1.5 system-ui,sans-serif;display:grid;place-items:center;height:100vh}.card{padding:24px 28px;border:1px solid #2a2f3a;border-radius:14px;background:#1a1e26;max-width:460px;text-align:center}code{background:#0f1217;padding:2px 6px;border-radius:6px}</style></head><body><div class="card"><h2>No-Box Mode</h2><p>Cloud Computer (Box) is disabled on this Host (<code>mode=none</code>).</p><p>Switch to <code>host</code> or <code>remote</code> mode in the Admin Console to enable it.</p></div></body></html>`,
+        'utf8',
+      );
+      res.writeHead(503, {
+        'Content-Type': MIME_BY_EXT.html!,
+        'Cache-Control': 'no-store',
+        'Content-Length': String(htmlBuf.length),
+      });
+      res.end(htmlBuf);
+      return true;
+    }
+
     const cookies = parseCookies(req.headers.cookie);
     // Extract query ticket (direct `?ticket=` or nested inside `?path=vnc/...?ticket=...`)
     // BEFORE falling back to cookies so a stale cookie never overrides a fresh URL ticket.
@@ -2389,7 +2403,17 @@ export class VncProxy {
     }
 
     if (parsed.asset.endsWith('.html')) {
-      const baseHtml = `<!doctype html>
+      const isHost = this.boxManager.isHostMode();
+      const baseHtml = isHost
+        ? `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>RokBot Host Box (${parsed.slot})</title><link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+<style>body{margin:0;background:#111318;color:#e5e7eb;font:14px/1.5 system-ui,sans-serif;display:grid;place-items:center;height:100vh}
+.card{padding:24px 28px;border:1px solid #2a2f3a;border-radius:14px;background:#1a1e26;max-width:460px;text-align:center}
+code{background:#0f1217;padding:2px 6px;border-radius:6px}</style></head>
+<body><div class="card"><h2>Host Box Mode</h2>
+<p>This Host is running directly on the deployment machine (<code>mode=host</code>).</p>
+<p>Shell and file tools are active; configure <code>ROKBOT_HOST_BOX_VNC_URL</code> for live desktop streaming.</p></div></body></html>`
+        : `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>RokBot Box Viewer (${parsed.slot})</title><link rel="icon" type="image/svg+xml" href="/favicon.svg" />
 <style>body{margin:0;background:#111318;color:#e5e7eb;font:14px/1.5 system-ui,sans-serif;display:grid;place-items:center;height:100vh}
 .card{padding:24px 28px;border:1px solid #2a2f3a;border-radius:14px;background:#1a1e26;max-width:460px;text-align:center}
@@ -2425,6 +2449,12 @@ code{background:#0f1217;padding:2px 6px;border-radius:6px}</style></head>
     const parsed = parseVncPath(url.pathname);
     if (!parsed || !parsed.isWs) {
       socket.write('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+
+    if (this.boxManager.isBoxDisabled()) {
+      socket.write('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n');
       socket.destroy();
       return;
     }

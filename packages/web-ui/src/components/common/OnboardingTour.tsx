@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { BOT_AVATAR_STYLES, type BotAvatarStyleId } from '@rokbot/design-tokens';
 import { RokBotLivingAvatar } from '@/components/common/LivingAvatar';
+import { isSimplifiedChinese } from '@rokbot/protocol';
 import { bi } from '@/lib/i18n';
 import { useRosterStore } from '@/stores/roster-store';
 import { useSessionStore } from '@/stores/session-store';
@@ -268,7 +269,7 @@ export const OnboardingTour: React.FC = () => {
                     type="button"
                     onClick={() => setLocaleMode('zh')}
                     className={`h-7 px-3 rounded-full font-medium cursor-pointer transition ${
-                      lang === 'zh' ? 'bg-[var(--rok-bg-card)] text-[var(--rok-text-primary)] shadow-xs' : 'text-[var(--rok-text-muted)]'
+                      isSimplifiedChinese(lang) ? 'bg-[var(--rok-bg-card)] text-[var(--rok-text-primary)] shadow-xs' : 'text-[var(--rok-text-muted)]'
                     }`}
                   >
                     简体中文

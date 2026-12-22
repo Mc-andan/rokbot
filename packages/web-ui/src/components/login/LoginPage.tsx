@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import type { LogoAnimationState } from '@rokbot/design-tokens';
 import { bi } from '@/lib/i18n';
+import { LanguageSelect } from '@/components/common/LanguageSelect';
 import type { AppearanceMode } from '@/lib/theme';
 import { useRosterStore } from '@/stores/roster-store';
 import { dedupeAccountsByHostAndUser, useSessionStore } from '@/stores/session-store';
@@ -103,6 +104,7 @@ export const LoginPage: React.FC = () => {
   const lang = useSessionStore((s) => s.lang);
   const appearance = useSessionStore((s) => s.appearance);
   const setAppearance = useSessionStore((s) => s.setAppearance);
+  const localeMode = useSessionStore((s) => s.localeMode);
   const setLocaleMode = useSessionStore((s) => s.setLocaleMode);
   const rawAccounts = useSessionStore((s) => s.accounts);
   const savedAccounts = useSessionStore((s) => s.savedAccounts);
@@ -490,15 +492,13 @@ export const LoginPage: React.FC = () => {
           )}
         </div>
         <div className="flex items-center gap-2 rok-titlebar-no-drag">
-          <button
-            type="button"
-            data-testid="login-lang-btn"
-            onClick={() => setLocaleMode(lang === 'zh' ? 'en' : 'zh')}
-            className="h-9 px-3 rounded-full bg-[var(--rok-bg-card)]/90 border border-[var(--rok-border)] text-xs font-semibold flex items-center gap-1.5 hover:bg-[var(--rok-bg-surface-2)] transition cursor-pointer"
-          >
-            <Globe className="w-3.5 h-3.5" />
-            <span>{lang === 'zh' ? 'EN / 中' : '中 / EN'}</span>
-          </button>
+          <LanguageSelect
+            value={localeMode}
+            lang={lang}
+            onChange={(next) => setLocaleMode(next)}
+            compact
+            testIdPrefix="login-lang"
+          />
           <button
             type="button"
             data-testid="login-theme-btn"

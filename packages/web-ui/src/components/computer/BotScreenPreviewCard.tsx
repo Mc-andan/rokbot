@@ -131,12 +131,49 @@ export const BotScreenPreviewCard: React.FC<BotScreenPreviewCardProps> = ({
     openComputerModal(agentId, { initialInteractive: false });
   };
 
-  const isRunningLive = box?.state === 'running' && Boolean(previewVncSrc);
-  const isStarting = starting || box?.state === 'starting';
+  const isDisabledMode = box?.mode === 'none' || box?.state === 'disabled';
+  const isHostHeadless = box?.mode === 'host' && !previewVncSrc;
+  const isRunningLive = !isDisabledMode && box?.state === 'running' && Boolean(previewVncSrc);
+  const isStarting = !isDisabledMode && (starting || box?.state === 'starting');
 
   return (
     <div data-testid="bot-screen-preview-card" className={compact ? 'w-full' : 'w-full space-y-1.5'}>
-      {isRunningLive ? (
+      {isDisabledMode ? (
+        <div
+          data-testid="computer-preview-disabled"
+          className="aspect-[16/10] w-full rounded-[12px] bg-[var(--rok-bg-surface-2)] border border-[var(--rok-border-subtle)] overflow-hidden relative flex flex-col items-center justify-center gap-2 p-4 text-center"
+        >
+          <Monitor className="w-5 h-5 text-[var(--rok-text-muted)]" />
+          <div className="text-[12.5px] font-semibold text-[var(--rok-text-primary)]">
+            {bi('无 Box 模式', 'No-Box Mode', lang)}
+          </div>
+          <div className="text-[11px] text-[var(--rok-text-secondary)] max-w-[240px]">
+            {bi('当前 Host 未启用云电脑（mode=none）。如需执行命令或文件操作，可在管理后台切换至宿主模式或远程 Box。', 'Cloud computer is disabled on this Host (mode=none). Switch to host or remote mode in Admin Console.', lang)}
+          </div>
+        </div>
+      ) : isHostHeadless ? (
+        <div
+          data-testid="computer-preview-host-mode"
+          className="aspect-[16/10] w-full rounded-[12px] bg-[#141414] overflow-hidden relative flex flex-col items-center justify-center gap-2 p-4 text-center text-neutral-200"
+          style={{ boxShadow: 'inset 0 0 0 0.5px rgba(252, 252, 252, 0.12)' }}
+        >
+          <div className="flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 text-[11px] font-medium">
+            <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+            <span>{bi('宿主模式运行中', 'Host Mode Active', lang)}</span>
+          </div>
+          <div className="text-[12.5px] font-medium text-white">
+            {box?.hostname || bi('部署机即 Box', 'Deployment Machine', lang)}
+          </div>
+          {box?.workspaceRoot && (
+            <div className="text-[11px] text-white/60 font-mono truncate max-w-[90%]" title={box.workspaceRoot}>
+              {box.workspaceRoot}
+            </div>
+          )}
+          <div className="text-[10.5px] text-white/45 max-w-[260px]">
+            {bi('Shell 与文件工具已直接挂载到部署机；未配置 VNC 桌面流。', 'Shell and file tools run directly on the deployment host; no VNC stream configured.', lang)}
+          </div>
+        </div>
+      ) : isRunningLive ? (
         <div
           role="button"
           tabIndex={0}

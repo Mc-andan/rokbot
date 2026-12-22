@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import type { BoxdClient, BoxManager } from '../box/client.js';
+import type { BoxClientLike, BoxManager } from '../box/client.js';
 import { CUA_DRIVER_TOOLS } from '../connectors/catalog.js';
 import type { ConnectorsManager } from '../connectors/manager.js';
 import { getPluginEngine } from '../plugins/engine.js';
@@ -23,6 +23,22 @@ export const ALWAYS_ALLOW_TTL_MS = 24 * 60 * 60 * 1000;
 export const APPROVAL_CARD_TTL_MS = 30 * 60 * 1000;
 
 const BOX_UNCONFIGURED_MSG = 'Cloud computer (boxd) is not configured — set ROKBOT_BOX_EXEC_URL';
+const BOX_DISABLED_MSG =
+  'Cloud Box is disabled on this Host (boxMode=none). Switch to host or remote mode in Admin Console or ROKBOT_BOX_MODE.';
+const BOX_DISABLED_TOOLS = new Set([
+  'box_exec',
+  'await_shell',
+  'box_read_file',
+  'box_write_file',
+  'box_list_files',
+  'box_mkdir',
+  'box_screenshot',
+  'box_gui_action',
+  'box_request_takeover',
+  'box_send_file',
+  'CopyToBox',
+  'CopyFromBox',
+]);
 const BOX_MUTATING_TOOLS = new Set(['box_exec', 'box_write_file', 'box_mkdir']);
 const BOX_READ_ONLY_TOOLS = new Set(['box_list_files', 'box_read_file', 'box_screenshot', 'send_file', 'box_send_file']);
 
@@ -981,12 +997,15 @@ export class ToolRunner {
 
   getToolsForAgent(agentId: string): ToolSpec[] {
     const excludeDemo = process.env.ROKBOT_DEMO_LLM === '0';
+    const boxDisabled = this.boxManager.isBoxDisabled();
     const botPerms = this.connectors?.getBotToolPermissions(agentId);
     const specs: ToolSpec[] = (
       excludeDemo
         ? KERNEL_TOOL_SPECS.filter((s) => !DEMO_ONLY_TOOL_NAMES.has(s.name))
         : [...KERNEL_TOOL_SPECS]
-    ).filter((s) => botPerms?.tools[s.name] !== 'deny');
+    )
+      .filter((s) => !(boxDisabled && BOX_DISABLED_TOOLS.has(s.name)))
+      .filter((s) => botPerms?.tools[s.name] !== 'deny');
     const seen = new Set(specs.map((s) => s.name));
 
     if (!this.cuaRelay || this.cuaRelay.isCuaPluginEnabled()) {
@@ -1341,7 +1360,7 @@ export class ToolRunner {
     };
   }
 
-  private async ensureBoxClient(agentId: string): Promise<BoxdClient | null> {
+  private async ensureBoxClient(agentId: string): Promise<BoxClientLike | null> {
     const existingClient = this.boxManager.getClientForAgent(agentId);
     if (!existingClient) return null;
     const row = this.db.db.prepare('SELECT state FROM boxes WHERE agent_id = ?').get(agentId) as
@@ -1354,7 +1373,7 @@ export class ToolRunner {
     return existingClient;
   }
 
-  private async executeBoxGuiAction(client: BoxdClient, args: Record<string, unknown>, convId?: string): Promise<ToolExecutionResult> {
+  private async executeBoxGuiAction(client: BoxClientLike, args: Record<string, unknown>, convId?: string): Promise<ToolExecutionResult> {
     if (convId && this.boxManager.getScreenSeat(convId) === 'user') {
       return {
         output: {
@@ -1699,6 +1718,10 @@ export class ToolRunner {
         return { output: res, isError: !res.ok };
       }
       return { output: { ok: true, content } };
+    }
+
+    if (this.boxManager.isBoxDisabled() && BOX_DISABLED_TOOLS.has(toolName)) {
+      return { output: { error: BOX_DISABLED_MSG }, isError: true };
     }
 
     if (toolName === 'CopyToBox') {
@@ -2325,6 +2348,9 @@ export class ToolRunner {
         } else if (resolvedLocal.startsWith(path.resolve(this.db.agentsDir) + path.sep)) {
           return { output: { error: 'access denied to other agent storage' }, isError: true };
         } else {
+          if (this.boxManager.isBoxDisabled()) {
+            return { output: { error: BOX_DISABLED_MSG }, isError: true };
+          }
           const client = await this.ensureBoxClient(convId);
           if (!client) {
             return { output: { error: BOX_UNCONFIGURED_MSG }, isError: true };
@@ -2506,6 +2532,18 @@ export class ToolRunner {
 
         // box_request_takeover
         const status = await this.boxManager.ensureBox(convId);
+        if (status.mode === 'host' && !status.vncAvailable) {
+          return {
+            output: {
+              ok: false,
+              mode: 'host',
+              vncAvailable: false,
+              error:
+                'Host Box mode is active without a VNC stream; configure ROKBOT_HOST_BOX_VNC_URL for interactive desktop takeover.',
+            },
+            isError: true,
+          };
+        }
         const reason = String(args.reason ?? 'User takeover requested');
         const boxId = `box-${convId}`;
         this.boxManager.setHandoff(convId, {

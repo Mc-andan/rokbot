@@ -10,6 +10,7 @@ import type {
 } from '@rokbot/protocol';
 import {
   applyAppearance,
+  applyDocumentLocale,
   readStoredAppearance,
   readStoredLocale,
   resolveLanguage,
@@ -17,7 +18,8 @@ import {
   type AppearanceMode,
   type LocaleMode,
 } from '@/lib/theme';
-import type { Lang } from '@/lib/i18n';
+import { loadLocalePack, type Lang } from '@/lib/i18n';
+import { getDesktopBridge } from '@/transport/desktop-bridge';
 import { computeHostId, HostLocalCache } from '@/storage/local-cache';
 import {
   api,
@@ -308,6 +310,7 @@ interface SessionState {
   appearance: AppearanceMode;
   localeMode: LocaleMode;
   lang: Lang;
+  localePackVersion: number;
   soundId: SoundName;
   playNotificationSound: boolean;
   hapticsEnabled: boolean;
@@ -465,6 +468,15 @@ export const useSessionStore = create<SessionState>((set, get) => {
   const initialAppearance = readStoredAppearance();
   applyAppearance(initialAppearance);
   const initialLocale = readStoredLocale();
+  const initialResolvedLang = resolveLanguage(initialLocale);
+  applyDocumentLocale(initialResolvedLang);
+  if (initialResolvedLang !== 'en' && initialResolvedLang !== 'zh-CN') {
+    void loadLocalePack(initialResolvedLang).then((loaded) => {
+      if (loaded) {
+        useSessionStore.setState((s) => ({ localePackVersion: s.localePackVersion + 1 }));
+      }
+    });
+  }
 
   return {
     initialized: false,
@@ -478,7 +490,8 @@ export const useSessionStore = create<SessionState>((set, get) => {
 
     appearance: initialAppearance,
     localeMode: initialLocale,
-    lang: resolveLanguage(initialLocale),
+    lang: initialResolvedLang,
+    localePackVersion: 0,
     soundId: 'ping-1-open-blip',
     playNotificationSound: true,
     hapticsEnabled: true,
@@ -934,7 +947,15 @@ export const useSessionStore = create<SessionState>((set, get) => {
 
     setLocaleMode: (localeMode) => {
       saveLocale(localeMode);
-      set({ localeMode, lang: resolveLanguage(localeMode) });
+      const nextLang = resolveLanguage(localeMode);
+      applyDocumentLocale(nextLang);
+      set({ localeMode, lang: nextLang });
+      void getDesktopBridge()?.app?.setLanguage?.(nextLang);
+      void loadLocalePack(nextLang).then((loaded) => {
+        if (loaded) {
+          set((s) => ({ localePackVersion: s.localePackVersion + 1 }));
+        }
+      });
     },
 
     setSoundId: (soundId) => {

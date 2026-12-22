@@ -714,9 +714,18 @@ export const LibraryListResponseSchema = z.object({
 });
 export type LibraryListResponse = z.infer<typeof LibraryListResponseSchema>;
 
+export const BoxModeSchema = z.enum(['remote', 'host', 'none']);
+export type BoxMode = z.infer<typeof BoxModeSchema>;
+
 export const ForeverBoxStatusResponseSchema = z.object({
   agentId: z.string().min(1),
   state: z.string(),
+  mode: BoxModeSchema.optional(),
+  workspaceRoot: z.string().optional(),
+  hostname: z.string().optional(),
+  guiAvailable: z.boolean().optional(),
+  vncAvailable: z.boolean().optional(),
+  reason: z.string().optional(),
   vncUrl: z.string().nullable().optional(),
   windows: z.array(z.object({ windowIndex: z.number().int(), vncUrl: z.string() })).optional(),
   imageUpdateAvailable: z.boolean().optional(),

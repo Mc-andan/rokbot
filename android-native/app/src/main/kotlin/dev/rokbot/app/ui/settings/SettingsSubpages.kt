@@ -139,18 +139,18 @@ internal fun soundKeyToHostId(soundKey: String): String {
 }
 
 internal fun readEffectiveLanguageKey(context: Context, repoLang: String): String {
+    if (repoLang == "auto") return "auto"
     if (repoLang == "zh") {
         val variant = runCatching { Storage.getStringPref(context, PREF_LANG_VARIANT, "") }.getOrDefault("")
         if (variant == "zh-TW") return "zh-TW"
+        return "zh-CN"
     }
-    return repoLang
+    return dev.rokbot.nativeapp.Localize.normalizeLocaleCode(repoLang)
 }
 
-internal fun friendlyLanguageLabel(langKey: String, isZh: Boolean): String = when (langKey) {
-    "zh" -> "简体中文"
-    "zh-TW" -> "繁體中文"
-    "en" -> "English"
-    else -> if (isZh) "跟随系统" else "System"
+internal fun friendlyLanguageLabel(langKey: String, isZh: Boolean): String {
+    if (langKey == "auto") return if (isZh) "跟随系统" else "System"
+    return dev.rokbot.nativeapp.Localize.findEntry(langKey).nativeName
 }
 
 @Composable
@@ -455,32 +455,53 @@ fun LanguageSubpage(
 ) {
     val state by repository.homeState.collectAsState()
     val context = LocalContext.current
+    var search by remember { mutableStateOf("") }
     var selectedKey by remember(state.language) {
         mutableStateOf(readEffectiveLanguageKey(context, state.language))
     }
-    val options = listOf(
-        "auto" to tr("跟随系统", "System"),
-        "zh" to "简体中文",
-        "zh-TW" to "繁體中文",
-        "en" to "English"
-    )
+    val allOptions = remember {
+        dev.rokbot.nativeapp.Localize.SUPPORTED_LOCALES.map { Triple(it.code, it.nativeName, it.englishName) }
+    }
+    val filteredOptions = remember(search) {
+        val q = search.trim().lowercase()
+        if (q.isEmpty()) allOptions
+        else allOptions.filter { (code, native, english) ->
+            code.lowercase().contains(q) || native.lowercase().contains(q) || english.lowercase().contains(q)
+        }
+    }
     SubpageScaffold(title = tr("语言", "Language"), onBack = onBack) {
         Spacer(Modifier.height(8.dp))
+        OutlinedTextField(
+            value = search,
+            onValueChange = { search = it },
+            singleLine = true,
+            placeholder = { Text(tr("搜索语言…", "Search languages...")) },
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 4.dp, vertical = 6.dp)
+        )
         InsetGroup {
-            options.forEachIndexed { idx, (key, label) ->
-                if (idx > 0) InsetDivider()
+            if (search.isBlank()) {
                 InsetNavRow(
-                    title = label,
+                    title = tr("跟随系统", "System"),
+                    trailingIcon = if (selectedKey == "auto") Icons.Rounded.Check else null,
+                    onClick = {
+                        selectedKey = "auto"
+                        Storage.setStringPref(context, PREF_LANG_VARIANT, "")
+                        repository.setLanguage("auto")
+                    }
+                )
+            }
+            filteredOptions.forEachIndexed { idx, (key, nativeName, englishName) ->
+                if (idx > 0 || search.isBlank()) InsetDivider()
+                InsetNavRow(
+                    title = nativeName,
+                    subtitle = if (nativeName != englishName) englishName else null,
                     trailingIcon = if (selectedKey == key) Icons.Rounded.Check else null,
                     onClick = {
                         selectedKey = key
-                        if (key == "zh-TW") {
-                            Storage.setStringPref(context, PREF_LANG_VARIANT, "zh-TW")
-                            repository.setLanguage("zh")
-                        } else {
-                            Storage.setStringPref(context, PREF_LANG_VARIANT, "")
-                            repository.setLanguage(key)
-                        }
+                        Storage.setStringPref(context, PREF_LANG_VARIANT, if (key == "zh-TW") "zh-TW" else "")
+                        repository.setLanguage(key)
                     }
                 )
             }

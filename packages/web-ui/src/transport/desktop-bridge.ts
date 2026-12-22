@@ -257,7 +257,7 @@ export interface DesktopRuntimePreferences {
   hardwareAccelerationEnabled: boolean;
   tailcatEnabled?: boolean;
   openAtLogin?: boolean;
-  language?: 'zh' | 'en';
+  language?: string;
   restartRequired?: boolean;
 }
 
@@ -408,7 +408,7 @@ export interface RokBotDesktopBridge {
     setHardwareAccelerationEnabled?(enabled: boolean): Promise<DesktopRuntimePreferences>;
     getOpenAtLogin?(): Promise<boolean>;
     setOpenAtLogin?(enabled: boolean): Promise<boolean>;
-    setLanguage?(lang: 'zh' | 'en'): Promise<'zh' | 'en'>;
+    setLanguage?(lang: string): Promise<string>;
     relaunchDesktop?(): Promise<void>;
     openHostAdmin?(): Promise<boolean>;
     openExternal(url: string): Promise<void>;

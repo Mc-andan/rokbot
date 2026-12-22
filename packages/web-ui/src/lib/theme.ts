@@ -1,7 +1,31 @@
+import {
+  LOCALE_BY_CODE,
+  SUPPORTED_LOCALES,
+  SUPPORTED_LOCALE_CODES,
+  isRtlLocale,
+  isSimplifiedChinese,
+  normalizeLocaleCode,
+  resolvePreferredLocale,
+  type LocaleMeta,
+  type LocaleMode,
+  type SupportedLocale,
+} from '@rokbot/protocol';
 import { getDesktopBridge } from '@/transport/desktop-bridge';
 
+export {
+  LOCALE_BY_CODE,
+  SUPPORTED_LOCALES,
+  SUPPORTED_LOCALE_CODES,
+  isRtlLocale,
+  isSimplifiedChinese,
+  normalizeLocaleCode,
+  resolvePreferredLocale,
+  type LocaleMeta,
+  type LocaleMode,
+  type SupportedLocale,
+};
+
 export type AppearanceMode = 'light' | 'dark' | 'auto';
-export type LocaleMode = 'zh' | 'en' | 'auto';
 export type UserBubbleAccent = 'monochrome' | 'blue';
 
 const APPEARANCE_KEY = 'rb:global:appearance';
@@ -78,25 +102,44 @@ export function applyAppearance(mode: AppearanceMode): void {
 export function readStoredLocale(): LocaleMode {
   try {
     const v = localStorage.getItem(LOCALE_KEY);
-    if (v === 'zh' || v === 'en' || v === 'auto') return v;
+    if (v === 'auto') return 'auto';
+    if (v && v.trim()) {
+      return normalizeLocaleCode(v);
+    }
   } catch {
     // ignore
   }
-  return 'zh';
+  return 'zh-CN';
 }
 
 export function saveLocale(mode: LocaleMode): void {
+  const normalized: LocaleMode = mode === 'auto' ? 'auto' : normalizeLocaleCode(mode);
   try {
-    localStorage.setItem(LOCALE_KEY, mode);
+    localStorage.setItem(LOCALE_KEY, normalized);
   } catch {
     // ignore
   }
 }
 
-export function resolveLanguage(mode: LocaleMode): 'zh' | 'en' {
-  if (mode === 'zh' || mode === 'en') return mode;
-  if (typeof navigator !== 'undefined' && navigator.language) {
-    return navigator.language.toLowerCase().startsWith('zh') ? 'zh' : 'en';
+export function resolveLanguage(mode: LocaleMode): SupportedLocale {
+  if (mode === 'auto') {
+    const sysLocales =
+      typeof navigator !== 'undefined'
+        ? (Array.isArray(navigator.languages) && navigator.languages.length > 0
+            ? navigator.languages
+            : navigator.language
+              ? [navigator.language]
+              : [])
+        : [];
+    if (sysLocales.length === 0) return 'zh-CN';
+    return resolvePreferredLocale('auto', sysLocales);
   }
-  return 'zh';
+  return normalizeLocaleCode(mode);
+}
+
+export function applyDocumentLocale(lang: SupportedLocale): void {
+  if (typeof document === 'undefined') return;
+  const meta = LOCALE_BY_CODE[lang] ?? LOCALE_BY_CODE['en'];
+  document.documentElement.lang = meta.bcp47;
+  document.documentElement.dir = meta.dir;
 }

@@ -41,6 +41,7 @@ struct RokBotApp: App {
         WindowGroup {
             RootContentView(session: session)
                 .preferredColorScheme(session.appearance.colorScheme)
+                .environment(\.layoutDirection, session.language.isRTL || (session.language == .system && L10n.isRTL) ? .rightToLeft : .leftToRight)
                 .onOpenURL { url in
                     session.handleDeepLink(url)
                 }

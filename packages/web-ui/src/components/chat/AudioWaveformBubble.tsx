@@ -74,7 +74,7 @@ export interface VoiceMemoTranscriptModalProps {
   transcript?: string;
   error?: string;
   onRetry?: () => void;
-  lang?: 'zh' | 'en';
+  lang?: import('@/lib/i18n').Lang;
 }
 
 export const VoiceMemoTranscriptModal: React.FC<VoiceMemoTranscriptModalProps> = ({
@@ -423,7 +423,7 @@ export interface AudioWaveformBubbleProps {
   peaks?: number[];
   voiceMemo?: boolean;
   transcript?: string;
-  lang?: 'zh' | 'en';
+  lang?: import('@/lib/i18n').Lang;
   onOpenTranscript?: () => void;
   onDownload?: () => void;
 }

@@ -2132,7 +2132,8 @@ export const ComputerSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
     window.open(vncSrc, '_blank', 'noopener,noreferrer');
   };
 
-  const isRunning = box?.state === 'running';
+  const isDisabledMode = box?.mode === 'none' || box?.state === 'disabled';
+  const isRunning = !isDisabledMode && box?.state === 'running';
   const isLiveVnc = isRunning && Boolean(vncSrc);
 
   return (
@@ -2148,25 +2149,31 @@ export const ComputerSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
           <div className="flex items-center gap-2 text-[13px] min-w-0">
             <span
               className={`w-2 h-2 rounded-full shrink-0 ${
-                isRunning
-                  ? 'bg-[var(--rok-success)]'
-                  : box?.state === 'starting'
-                    ? 'bg-[var(--rok-warning)] animate-pulse'
-                    : box?.state === 'error'
-                      ? 'bg-[var(--rok-danger)]'
-                      : 'bg-[var(--rok-text-muted)]/50'
+                isDisabledMode
+                  ? 'bg-[var(--rok-text-muted)]/50'
+                  : isRunning
+                    ? 'bg-[var(--rok-success)]'
+                    : box?.state === 'starting'
+                      ? 'bg-[var(--rok-warning)] animate-pulse'
+                      : box?.state === 'error'
+                        ? 'bg-[var(--rok-danger)]'
+                        : 'bg-[var(--rok-text-muted)]/50'
               }`}
             />
             <span className="font-semibold text-[var(--rok-text-primary)] truncate">
-              {isRunning
-                ? bi('运行中', 'Running', lang)
-                : box?.state === 'starting'
-                  ? bi('启动中…', 'Starting…', lang)
-                  : box?.state === 'stopped'
-                    ? bi('已停止', 'Stopped', lang)
-                    : box?.state === 'error'
-                      ? bi('连接异常', 'Error', lang)
-                      : bi('空闲', 'Idle', lang)}
+              {isDisabledMode
+                ? bi('已禁用（无 Box 模式）', 'Disabled (No-Box Mode)', lang)
+                : box?.mode === 'host' && isRunning
+                  ? bi('宿主模式运行中', 'Host Mode Running', lang)
+                  : isRunning
+                    ? bi('运行中', 'Running', lang)
+                    : box?.state === 'starting'
+                      ? bi('启动中…', 'Starting…', lang)
+                      : box?.state === 'stopped'
+                        ? bi('已停止', 'Stopped', lang)
+                        : box?.state === 'error'
+                          ? bi('连接异常', 'Error', lang)
+                          : bi('空闲', 'Idle', lang)}
             </span>
             <span
               data-testid="computer-clipboard-auto-badge"

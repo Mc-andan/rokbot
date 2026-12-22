@@ -44,7 +44,7 @@ const PLUGIN_CATEGORIES: Array<{ id: string; zh: string; en: string }> = [
 function labelOf(v: I18nText | string | undefined, lang: Lang): string {
   if (!v) return '';
   if (typeof v === 'string') return v;
-  return lang === 'zh' ? v.zh || v.en : v.en || v.zh;
+  return bi(v.zh || v.en, v.en || v.zh, lang);
 }
 
 export const PluginMarketplacePanel: React.FC = () => {

@@ -34,7 +34,7 @@ export interface TokenCompositionBarProps {
   cached: number;
   reasoning: number;
   cacheWrite?: number;
-  lang: 'zh' | 'en';
+  lang: import('@/lib/i18n').Lang;
   compact?: boolean;
 }
 
@@ -237,7 +237,7 @@ export interface UsageStackedTrendChartProps {
   series?: string[];
   mode: UsageTrendMode;
   onModeChange: (mode: UsageTrendMode) => void;
-  lang: 'zh' | 'en';
+  lang: import('@/lib/i18n').Lang;
   compact?: boolean;
   chartTestId?: string;
   tooltipTestId?: string;
@@ -597,7 +597,7 @@ export interface ContextWindowVisualizerProps {
   totalTokens: number;
   thresholdTokens?: number | null;
   mode: 'treemap' | 'grid';
-  lang: 'zh' | 'en';
+  lang: import('@/lib/i18n').Lang;
 }
 
 export const ContextWindowVisualizer: React.FC<ContextWindowVisualizerProps> = ({
@@ -681,7 +681,7 @@ export const ContextWindowVisualizer: React.FC<ContextWindowVisualizerProps> = (
                   <div
                     key={item.key}
                     data-context-tile={item.key}
-                    title={`${lang === 'zh' ? item.style.zh : item.style.en}: ${item.value.toLocaleString()}`}
+                    title={`${bi(item.style.zh, item.style.en, lang)}: ${item.value.toLocaleString()}`}
                     style={{
                       flex: `${Math.max(12, shareOfUsed)} 1 0%`,
                       backgroundColor: item.style.fill,
@@ -693,7 +693,7 @@ export const ContextWindowVisualizer: React.FC<ContextWindowVisualizerProps> = (
                       className="text-[11px] font-semibold truncate"
                       style={{ color: item.style.stroke }}
                     >
-                      {lang === 'zh' ? item.style.zh : item.style.en}
+                      {bi(item.style.zh, item.style.en, lang)}
                     </span>
                     {tallEnough && (
                       <span

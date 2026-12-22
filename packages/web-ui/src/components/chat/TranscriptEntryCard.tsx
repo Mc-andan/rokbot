@@ -1113,6 +1113,8 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
   onPeekSwipeChange,
 }) => {
   const lang = useSessionStore((s) => s.lang);
+  const localePackVersion = useSessionStore((s) => s.localePackVersion);
+  void localePackVersion;
   const hostSettings = useSessionStore((s) => s.hostSettings);
   const agents = useRosterStore((s) => s.agents);
   const multiSelectMode = useChatStore((s) => s.multiSelectMode);

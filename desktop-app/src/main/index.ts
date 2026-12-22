@@ -69,6 +69,7 @@ import { CUSTOM_SOUND_EXTENSIONS, readAudioFileAsDataUrl, readSoundBase64 } from
 import { detectSetupWizardMode, runDesktopSetupWizard } from './setup-wizard.js';
 import { getTailcatBinaryName, TailcatManager } from './tailcat.js';
 import { ToastWindowManager } from './toast-window.js';
+import { normalizeDesktopLang, type DesktopLang } from './i18n.js';
 import {
   buildDockMenuTemplate,
   createTrayController,
@@ -270,8 +271,8 @@ async function main(): Promise<void> {
   let isQuitting = false;
   let pendingDeepLink: DesktopDeepLink | null = null;
   let currentBadgeCount = 0;
-  let currentLanguage: 'zh' | 'en' =
-    runtimeSettingsStore.getLanguage() ?? (app.getLocale().toLowerCase().startsWith('zh') ? 'zh' : 'en');
+  let currentLanguage: DesktopLang =
+    runtimeSettingsStore.getLanguage() ?? normalizeDesktopLang(app.getLocale());
   let currentViewingAgentId: string | null = null;
   let latestHostStreamOpen = true;
   let blurIdleTimer: ReturnType<typeof setTimeout> | null = null;
@@ -539,7 +540,7 @@ async function main(): Promise<void> {
       updState?.status === 'error' ||
       !latestHostStreamOpen;
 
-    const isZh = currentLanguage === 'zh';
+    const isZh = currentLanguage === 'zh-CN';
     const status = isUpdating ? 'updating' : needsAttention ? 'attention' : 'connected';
     let detail: string | undefined;
     if (updState?.status === 'downloading') detail = isZh ? '正在下载更新' : 'Downloading update';
@@ -1462,7 +1463,7 @@ async function main(): Promise<void> {
   secureIpc.handleValidated(
     IPC.APP_SET_LANGUAGE,
     IPC_ARG_SCHEMAS[IPC.APP_SET_LANGUAGE],
-    async (_event, lang: 'zh' | 'en') => {
+    async (_event, lang: string) => {
       currentLanguage = await runtimeSettingsStore.setLanguage(lang);
       toastManager.setLanguage(currentLanguage);
       currentAttentionBots = deriveTrayAttentionBots(trackedTrayAgents.values(), 3, currentLanguage);

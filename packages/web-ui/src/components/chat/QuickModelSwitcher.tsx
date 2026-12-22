@@ -24,7 +24,7 @@ const EFFORT_LABELS: Record<string, { zh: string; en: string }> = {
   max: { zh: '最大', en: 'Max' },
 };
 
-function formatEffortLabel(effort: string, lang: 'zh' | 'en'): string {
+function formatEffortLabel(effort: string, lang: import('@/lib/i18n').Lang): string {
   const entry = EFFORT_LABELS[effort];
   if (entry) return bi(entry.zh, entry.en, lang);
   return effort;

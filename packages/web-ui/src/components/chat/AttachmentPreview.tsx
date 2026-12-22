@@ -341,7 +341,7 @@ export const FileAttachmentCard: React.FC<{
   mimeType?: string;
   sizeBytes?: number;
   durationMs?: number;
-  lang?: 'zh' | 'en';
+  lang?: import('@/lib/i18n').Lang;
   onOpen: () => void;
   onDownload?: () => void;
 }> = ({ name, mimeType, sizeBytes, durationMs, lang = 'zh', onOpen, onDownload }) => {
@@ -413,7 +413,7 @@ export const AudioNowPlayingModal: React.FC<{
   name: string;
   durationMs?: number;
   peaks?: number[];
-  lang?: 'zh' | 'en';
+  lang?: import('@/lib/i18n').Lang;
   onOpenTranscript?: () => void;
   onDownload?: () => void;
 }> = ({
@@ -650,7 +650,7 @@ export const DocumentPreviewModal: React.FC<{
   path?: string;
   streamUrl?: string;
   loadBase64?: () => Promise<string>;
-  lang?: 'zh' | 'en';
+  lang?: import('@/lib/i18n').Lang;
   onDownload?: () => void;
 }> = ({ open, onClose, agentId, name, mimeType, path, streamUrl, loadBase64, lang = 'zh', onDownload }) => {
   const appearance = useSessionStore((s) => s.appearance);

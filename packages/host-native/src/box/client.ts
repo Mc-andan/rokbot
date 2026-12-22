@@ -1,6 +1,30 @@
+import os from 'node:os';
+import path from 'node:path';
+import type { BoxMode } from '@rokbot/protocol';
 import type { HostDatabase } from '../storage/db.js';
 import { HttpError } from '../util/http.js';
 import { newToken, sha256Hex, uuid } from '../util/ids.js';
+import { HostLocalBoxClient, type BoxClientLike } from './host-local-box.js';
+
+export type { BoxMode, BoxClientLike };
+
+export interface BoxRuntimeConfig {
+  mode: BoxMode;
+  remoteExecUrl: string;
+  remoteWindowUrl: string;
+  remoteVncUrl: string;
+  remoteDesktopVncUrl: string;
+  remoteToken: string;
+  hostWorkspaceDir: string;
+  hostAllowedRoots: string[];
+  hostFullFs: boolean;
+  hostGuiEnabled: boolean;
+  hostVncUrl: string;
+}
+
+export interface PublicBoxRuntimeConfig extends Omit<BoxRuntimeConfig, 'remoteToken'> {
+  hasRemoteToken: boolean;
+}
 
 export interface BoxdEndpoint {
   execBaseUrl: string;
@@ -48,7 +72,13 @@ export interface BoxdFork {
 
 export interface ForeverBoxStatus {
   agentId: string;
-  state: 'running' | 'starting' | 'stopped' | 'error';
+  state: 'running' | 'starting' | 'stopped' | 'error' | 'disabled';
+  mode?: BoxMode;
+  workspaceRoot?: string;
+  hostname?: string;
+  guiAvailable?: boolean;
+  vncAvailable?: boolean;
+  reason?: string;
   vncUrl: string;
   windows: { windowIndex: number; vncUrl: string; width?: number; height?: number }[];
   imageUpdateAvailable: boolean;
@@ -68,7 +98,7 @@ export class BoxdError extends Error {
   }
 }
 
-export class BoxdClient {
+export class BoxdClient implements BoxClientLike {
   constructor(
     private readonly endpoint: BoxdEndpoint,
     private readonly fetchImpl: typeof fetch = fetch,
@@ -355,6 +385,7 @@ export class BoxManager {
   private readonly vncViewers = new Map<string, VncViewerRecord>();
   private readonly screenSeats = new Map<string, ScreenSeatMode>();
   private readonly bootstrappedForks = new Set<number>();
+  private readonly hostClients = new Map<string, HostLocalBoxClient>();
 
   private async bootstrapForkDesktop(forkId: number, forkClient: BoxdClient): Promise<void> {
     if (this.bootstrappedForks.has(forkId)) return;
@@ -375,30 +406,175 @@ export class BoxManager {
   constructor(
     private readonly db: HostDatabase,
     private readonly opts: {
+      boxMode?: BoxMode;
       defaultExecUrl?: string;
       defaultWindowUrl?: string;
       defaultVncUrl?: string;
       defaultDesktopVncUrl?: string;
       defaultBoxToken?: string;
-      hostVersion: string;
-    },
+      hostWorkspaceDir?: string;
+      hostAllowedRoots?: string[];
+      hostFullFs?: boolean;
+      hostGuiEnabled?: boolean;
+      hostVncUrl?: string;
+      hostVersion?: string;
+    } = {},
   ) {}
 
+  private static normalizeMode(raw: unknown): BoxMode | null {
+    if (typeof raw !== 'string') return null;
+    const v = raw.trim().toLowerCase();
+    if (v === 'remote' || v === 'host' || v === 'none') return v;
+    if (v === 'disabled' || v === 'off' || v === 'no-box' || v === 'nobox') return 'none';
+    if (v === 'local' || v === 'self') return 'host';
+    return null;
+  }
+
+  getConfig(): BoxRuntimeConfig {
+    const stored = this.db.getJsonScope<Partial<BoxRuntimeConfig> | null>('box_config', null) ?? {};
+    const envMode = BoxManager.normalizeMode(process.env.ROKBOT_BOX_MODE);
+    const storedMode = BoxManager.normalizeMode(stored.mode);
+    const optMode = BoxManager.normalizeMode(this.opts.boxMode);
+    const mode: BoxMode = storedMode ?? optMode ?? envMode ?? 'remote';
+
+    const envRoots = (process.env.ROKBOT_HOST_BOX_ROOTS ?? '')
+      .split(path.delimiter)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const hostAllowedRoots = Array.isArray(stored.hostAllowedRoots)
+      ? stored.hostAllowedRoots.map(String).filter(Boolean)
+      : this.opts.hostAllowedRoots ?? envRoots;
+
+    const envFullFs = process.env.ROKBOT_HOST_BOX_FULL_FS === '1' || process.env.ROKBOT_HOST_BOX_FULL_FS === 'true';
+    const envGuiRaw = (process.env.ROKBOT_HOST_BOX_GUI ?? '').trim().toLowerCase();
+    const envGuiEnabled = envGuiRaw ? envGuiRaw !== '0' && envGuiRaw !== 'false' && envGuiRaw !== 'off' : true;
+
+    return {
+      mode,
+      remoteExecUrl: typeof stored.remoteExecUrl === 'string'
+        ? stored.remoteExecUrl
+        : (this.opts.defaultExecUrl ?? process.env.ROKBOT_BOX_EXEC_URL ?? ''),
+      remoteWindowUrl: typeof stored.remoteWindowUrl === 'string'
+        ? stored.remoteWindowUrl
+        : (this.opts.defaultWindowUrl ?? process.env.ROKBOT_BOX_WINDOW_URL ?? ''),
+      remoteVncUrl: typeof stored.remoteVncUrl === 'string'
+        ? stored.remoteVncUrl
+        : (this.opts.defaultVncUrl ?? process.env.ROKBOT_BOX_VNC_URL ?? process.env.ROKBOT_BOX_NOVNC_URL ?? ''),
+      remoteDesktopVncUrl: typeof stored.remoteDesktopVncUrl === 'string'
+        ? stored.remoteDesktopVncUrl
+        : (this.opts.defaultDesktopVncUrl ?? process.env.ROKBOT_BOX_DESKTOP_VNC_URL ?? ''),
+      remoteToken: typeof stored.remoteToken === 'string'
+        ? stored.remoteToken
+        : (this.opts.defaultBoxToken ?? process.env.ROKBOT_BOX_TOKEN ?? ''),
+      hostWorkspaceDir: (typeof stored.hostWorkspaceDir === 'string' && stored.hostWorkspaceDir.trim())
+        ? stored.hostWorkspaceDir.trim()
+        : (this.opts.hostWorkspaceDir || process.env.ROKBOT_HOST_BOX_WORKSPACE || path.join(this.db.dataDir, 'host-workspace')),
+      hostAllowedRoots,
+      hostFullFs: typeof stored.hostFullFs === 'boolean'
+        ? stored.hostFullFs
+        : (this.opts.hostFullFs ?? envFullFs),
+      hostGuiEnabled: typeof stored.hostGuiEnabled === 'boolean'
+        ? stored.hostGuiEnabled
+        : (this.opts.hostGuiEnabled ?? envGuiEnabled),
+      hostVncUrl: typeof stored.hostVncUrl === 'string'
+        ? stored.hostVncUrl.trim()
+        : (this.opts.hostVncUrl ?? process.env.ROKBOT_HOST_BOX_VNC_URL ?? '').trim(),
+    };
+  }
+
+  getPublicConfig(): PublicBoxRuntimeConfig {
+    const { remoteToken, ...rest } = this.getConfig();
+    return {
+      ...rest,
+      hasRemoteToken: Boolean(remoteToken),
+    };
+  }
+
+  updateConfig(patch: Partial<BoxRuntimeConfig>): BoxRuntimeConfig {
+    const current = this.getConfig();
+    const nextMode = patch.mode !== undefined ? BoxManager.normalizeMode(patch.mode) : current.mode;
+    if (!nextMode) {
+      throw new HttpError(400, 'Invalid box mode (expected remote, host, or none)');
+    }
+    const nextToken =
+      typeof patch.remoteToken === 'string' &&
+      patch.remoteToken.trim() !== '' &&
+      patch.remoteToken.trim() !== '••••••••'
+        ? patch.remoteToken
+        : current.remoteToken;
+
+    const next: BoxRuntimeConfig = {
+      mode: nextMode,
+      remoteExecUrl: typeof patch.remoteExecUrl === 'string' ? patch.remoteExecUrl.trim() : current.remoteExecUrl,
+      remoteWindowUrl: typeof patch.remoteWindowUrl === 'string' ? patch.remoteWindowUrl.trim() : current.remoteWindowUrl,
+      remoteVncUrl: typeof patch.remoteVncUrl === 'string' ? patch.remoteVncUrl.trim() : current.remoteVncUrl,
+      remoteDesktopVncUrl:
+        typeof patch.remoteDesktopVncUrl === 'string' ? patch.remoteDesktopVncUrl.trim() : current.remoteDesktopVncUrl,
+      remoteToken: nextToken,
+      hostWorkspaceDir:
+        typeof patch.hostWorkspaceDir === 'string' && patch.hostWorkspaceDir.trim()
+          ? patch.hostWorkspaceDir.trim()
+          : current.hostWorkspaceDir,
+      hostAllowedRoots: Array.isArray(patch.hostAllowedRoots)
+        ? patch.hostAllowedRoots.map((s) => String(s).trim()).filter(Boolean)
+        : current.hostAllowedRoots,
+      hostFullFs: typeof patch.hostFullFs === 'boolean' ? patch.hostFullFs : current.hostFullFs,
+      hostGuiEnabled: typeof patch.hostGuiEnabled === 'boolean' ? patch.hostGuiEnabled : current.hostGuiEnabled,
+      hostVncUrl: typeof patch.hostVncUrl === 'string' ? patch.hostVncUrl.trim() : current.hostVncUrl,
+    };
+
+    this.db.setJsonScope('box_config', next);
+    this.hostClients.clear();
+    return next;
+  }
+
+  getMode(): BoxMode {
+    return this.getConfig().mode;
+  }
+
+  isBoxDisabled(): boolean {
+    return this.getMode() === 'none';
+  }
+
+  isHostMode(): boolean {
+    return this.getMode() === 'host';
+  }
+
+  private getOrCreateHostClient(agentId: string): HostLocalBoxClient {
+    const existing = this.hostClients.get(agentId);
+    if (existing) return existing;
+    const cfg = this.getConfig();
+    const workspaceRoot = path.resolve(cfg.hostWorkspaceDir);
+    const agentHomeDir = path.join(this.db.agentsDir, agentId, 'host-home');
+    const client = new HostLocalBoxClient({
+      agentId,
+      workspaceRoot,
+      agentHomeDir,
+      allowedRoots: cfg.hostAllowedRoots,
+      fullFs: cfg.hostFullFs,
+      guiEnabled: cfg.hostGuiEnabled,
+      vncAvailable: Boolean(cfg.hostVncUrl),
+      blockedPaths: [],
+      hostDataDir: this.db.dataDir,
+    });
+    this.hostClients.set(agentId, client);
+    return client;
+  }
+
   getDefaultEndpoint(): BoxdEndpoint | null {
-    const execUrl = this.opts.defaultExecUrl ?? process.env.ROKBOT_BOX_EXEC_URL ?? '';
-    const windowUrl = this.opts.defaultWindowUrl ?? process.env.ROKBOT_BOX_WINDOW_URL ?? '';
-    const token = this.opts.defaultBoxToken ?? process.env.ROKBOT_BOX_TOKEN ?? '';
+    const cfg = this.getConfig();
+    if (cfg.mode !== 'remote') return null;
+    const execUrl = cfg.remoteExecUrl;
+    const windowUrl = cfg.remoteWindowUrl;
+    const token = cfg.remoteToken;
     if (!execUrl) return null;
     const derivedWindow =
       windowUrl ||
       (/:1337(\/|$)/.test(execUrl) ? execUrl.replace(/:1337(\/|$)/, ':1339$1') : execUrl);
     const derivedVnc =
-      this.opts.defaultVncUrl ??
-      process.env.ROKBOT_BOX_VNC_URL ??
-      process.env.ROKBOT_BOX_NOVNC_URL ??
+      cfg.remoteVncUrl ||
       (/:1337(\/|$)/.test(execUrl) ? execUrl.replace(/:1337(\/|$)/, ':6081$1') : '');
-    const derivedDesktopVnc =
-      this.opts.defaultDesktopVncUrl ?? process.env.ROKBOT_BOX_DESKTOP_VNC_URL ?? '';
+    const derivedDesktopVnc = cfg.remoteDesktopVncUrl || '';
     return {
       execBaseUrl: execUrl,
       windowBaseUrl: derivedWindow,
@@ -408,18 +584,22 @@ export class BoxManager {
     };
   }
 
-  getClientForAgent(agentId: string): BoxdClient | null {
+  getClientForAgent(agentId: string): BoxClientLike | null {
+    const mode = this.getMode();
+    if (mode === 'none') return null;
+    if (mode === 'host') return this.getOrCreateHostClient(agentId);
     const row = this.db.db.prepare('SELECT * FROM boxes WHERE agent_id = ?').get(agentId) as
       | Record<string, unknown>
       | undefined;
-    if (row && String(row.exec_url)) {
+    if (row && String(row.exec_url) && String(row.exec_url) !== 'host://local') {
       const def = this.getDefaultEndpoint();
+      const cfg = this.getConfig();
       return new BoxdClient({
         execBaseUrl: String(row.exec_url),
         windowBaseUrl: String(row.gui_url || String(row.exec_url).replace(':1337', ':1339')),
         vncBaseUrl: String(row.vnc_url || def?.vncBaseUrl || String(row.exec_url).replace(':1337', ':6081')),
         ...(def?.desktopVncBaseUrl ? { desktopVncBaseUrl: def.desktopVncBaseUrl } : {}),
-        token: String(row.token || this.opts.defaultBoxToken || process.env.ROKBOT_BOX_TOKEN || ''),
+        token: String(row.token || cfg.remoteToken || ''),
       });
     }
     const def = this.getDefaultEndpoint();
@@ -527,6 +707,52 @@ export class BoxManager {
   }
 
   async getStatus(agentId: string, binding?: { deviceId?: string; userId?: string }): Promise<ForeverBoxStatus> {
+    const mode = this.getMode();
+    const hostVersion = this.opts.hostVersion ?? '0.0.0';
+    if (mode === 'none') {
+      return {
+        agentId,
+        state: 'disabled',
+        mode: 'none',
+        guiAvailable: false,
+        vncAvailable: false,
+        reason: 'Box is disabled on this Host (mode=none)',
+        vncUrl: '',
+        windows: [],
+        imageUpdateAvailable: false,
+        hostVersion,
+        hostUpdateAvailable: false,
+        handoff: null,
+      };
+    }
+
+    if (mode === 'host') {
+      const cfg = this.getConfig();
+      const client = this.getOrCreateHostClient(agentId);
+      const gui = client.getGuiCapability();
+      const vncAvailable = Boolean(cfg.hostVncUrl);
+      const ticket = vncAvailable ? this.issueVncTicket(agentId, 'desktop', '1', binding) : '';
+      const vncUrl = vncAvailable ? this.buildVncUrl(ticket, 'desktop') : '';
+      const row = this.db.db.prepare('SELECT handoff_json FROM boxes WHERE agent_id = ?').get(agentId) as
+        | { handoff_json?: string | null }
+        | undefined;
+      return {
+        agentId,
+        state: 'running',
+        mode: 'host',
+        workspaceRoot: client.getWorkspaceRoot(),
+        hostname: os.hostname(),
+        guiAvailable: gui.available,
+        vncAvailable,
+        vncUrl,
+        windows: vncAvailable ? [{ windowIndex: 1, vncUrl, width: 1280, height: 800 }] : [],
+        imageUpdateAvailable: false,
+        hostVersion: this.opts.hostVersion ?? '0.0.0',
+        hostUpdateAvailable: false,
+        handoff: row?.handoff_json ? (JSON.parse(String(row.handoff_json)) as Record<string, unknown>) : null,
+      };
+    }
+
     const row = this.db.db.prepare('SELECT * FROM boxes WHERE agent_id = ?').get(agentId) as
       | Record<string, unknown>
       | undefined;
@@ -541,7 +767,7 @@ export class BoxManager {
       try {
         const h = await client.health(false, 2500);
         state = h.ready ? 'running' : 'starting';
-        if (state === 'running' && row?.fork_id) {
+        if (state === 'running' && row?.fork_id && client instanceof BoxdClient) {
           void this.bootstrapForkDesktop(Number(row.fork_id), client);
         }
       } catch {
@@ -552,20 +778,84 @@ export class BoxManager {
     return {
       agentId,
       state,
+      mode: 'remote',
+      vncAvailable: Boolean(this.getRemoteVncOrigin(slot)),
       vncUrl,
       windows: [{ windowIndex: 1, vncUrl, width: 1280, height: 800 }],
       imageUpdateAvailable: false,
-      hostVersion: this.opts.hostVersion,
+      hostVersion: this.opts.hostVersion ?? '0.0.0',
       hostUpdateAvailable: false,
       handoff: row?.handoff_json ? (JSON.parse(String(row.handoff_json)) as Record<string, unknown>) : null,
     };
   }
 
   async ensureBox(agentId: string, binding?: { deviceId?: string; userId?: string }): Promise<ForeverBoxStatus> {
+    const mode = this.getMode();
+    const hostVersion = this.opts.hostVersion ?? '0.0.0';
+    if (mode === 'none') {
+      return {
+        agentId,
+        state: 'disabled',
+        mode: 'none',
+        guiAvailable: false,
+        vncAvailable: false,
+        reason: 'Box is disabled on this Host (mode=none)',
+        vncUrl: '',
+        windows: [],
+        imageUpdateAvailable: false,
+        hostVersion,
+        hostUpdateAvailable: false,
+        handoff: null,
+      };
+    }
+
     const now = Date.now();
     const existing = this.db.db.prepare('SELECT * FROM boxes WHERE agent_id = ?').get(agentId) as
       | Record<string, unknown>
       | undefined;
+
+    if (mode === 'host') {
+      const cfg = this.getConfig();
+      const client = this.getOrCreateHostClient(agentId);
+      const workspaceRoot = client.getWorkspaceRoot();
+      const gui = client.getGuiCapability();
+      const vncAvailable = Boolean(cfg.hostVncUrl);
+      this.db.db
+        .prepare(
+          `INSERT INTO boxes (id, agent_id, name, exec_url, gui_url, vnc_url, token, state, fork_id, fork_port, vnc_token, handoff_json, updated_at_ms)
+           VALUES (?, ?, ?, 'host://local', 'host://local', ?, '', 'running', NULL, NULL, '1', NULL, ?)
+           ON CONFLICT(agent_id) DO UPDATE SET
+             exec_url = 'host://local',
+             gui_url = 'host://local',
+             vnc_url = excluded.vnc_url,
+             token = '',
+             state = 'running',
+             fork_id = NULL,
+             fork_port = NULL,
+             vnc_token = '1',
+             updated_at_ms = excluded.updated_at_ms`,
+        )
+        .run(existing?.id ? String(existing.id) : uuid(), agentId, `host-${agentId}`, cfg.hostVncUrl, now);
+
+      const ticket = vncAvailable ? this.issueVncTicket(agentId, 'desktop', '1', binding) : '';
+      const vncUrl = vncAvailable ? this.buildVncUrl(ticket, 'desktop') : '';
+      return {
+        agentId,
+        state: 'running',
+        mode: 'host',
+        workspaceRoot,
+        hostname: os.hostname(),
+        guiAvailable: gui.available,
+        vncAvailable,
+        vncUrl,
+        windows: vncAvailable ? [{ windowIndex: 1, vncUrl, width: 1280, height: 800 }] : [],
+        imageUpdateAvailable: false,
+        hostVersion: this.opts.hostVersion ?? '0.0.0',
+        hostUpdateAvailable: false,
+        handoff: existing?.handoff_json ? (JSON.parse(String(existing.handoff_json)) as Record<string, unknown>) : null,
+      };
+    }
+
     const def = this.getDefaultEndpoint();
 
     let state: ForeverBoxStatus['state'] = 'running';
@@ -683,10 +973,12 @@ export class BoxManager {
     return {
       agentId,
       state,
+      mode: 'remote',
+      vncAvailable: Boolean(this.getRemoteVncOrigin(slot)),
       vncUrl,
       windows: [{ windowIndex: 1, vncUrl, width: 1280, height: 800 }],
       imageUpdateAvailable: false,
-      hostVersion: this.opts.hostVersion,
+      hostVersion: this.opts.hostVersion ?? '0.0.0',
       hostUpdateAvailable: false,
       handoff: existing?.handoff_json ? (JSON.parse(String(existing.handoff_json)) as Record<string, unknown>) : null,
     };
@@ -712,10 +1004,15 @@ export class BoxManager {
   }
 
   getRemoteVncOrigin(slot: 'desktop' | 'fork'): string | null {
+    const cfg = this.getConfig();
+    if (cfg.mode === 'none') return null;
+    if (cfg.mode === 'host') {
+      return cfg.hostVncUrl ? cfg.hostVncUrl.replace(/\/+$/, '') : null;
+    }
     const def = this.getDefaultEndpoint();
     if (slot === 'desktop') {
       const explicitDesktop =
-        def?.desktopVncBaseUrl ?? this.opts.defaultDesktopVncUrl ?? process.env.ROKBOT_BOX_DESKTOP_VNC_URL ?? '';
+        def?.desktopVncBaseUrl ?? cfg.remoteDesktopVncUrl ?? '';
       if (explicitDesktop) return explicitDesktop.replace(/\/+$/, '');
       if (!def?.vncBaseUrl) return null;
       try {
@@ -736,6 +1033,38 @@ export class BoxManager {
       }
     }
     return def?.vncBaseUrl ? def.vncBaseUrl.replace(/\/+$/, '') : null;
+  }
+
+  async doctor(agentId = 'main'): Promise<Record<string, unknown>> {
+    const mode = this.getMode();
+    if (mode === 'none') {
+      return {
+        ok: true,
+        mode: 'none',
+        message: 'Box is disabled on this Host (mode=none). Cloud computer tools are hidden.',
+      };
+    }
+    if (mode === 'host') {
+      return this.getOrCreateHostClient(agentId).doctor();
+    }
+    const client = this.getClientForAgent(agentId);
+    if (!client) {
+      return {
+        ok: false,
+        mode: 'remote',
+        error: 'Remote boxd is not configured (set ROKBOT_BOX_EXEC_URL or switch to host/none mode).',
+      };
+    }
+    try {
+      const health = await client.health(true, 3000);
+      return { ok: true, mode: 'remote', health, vncOrigin: this.getRemoteVncOrigin('desktop') };
+    } catch (err) {
+      return {
+        ok: false,
+        mode: 'remote',
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
   }
 
   assertBoxToken(token: string | undefined): void {

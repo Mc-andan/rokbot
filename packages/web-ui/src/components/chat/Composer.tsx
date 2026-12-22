@@ -662,7 +662,7 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
     for (const sc of pluginRuntime?.slashCommands ?? []) {
       const cmd = sc.command.startsWith('/') ? sc.command : `/${sc.command}`;
       const desc =
-        (lang === 'zh' ? sc.description?.zh || sc.title?.zh : sc.description?.en || sc.title?.en) ||
+        (bi(sc.description?.zh || sc.title?.zh || '', sc.description?.en || sc.title?.en || '', lang)) ||
         cmd;
       map.set(cmd.toLowerCase(), {
         cmd,
@@ -865,7 +865,7 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
             }
             if (res.toast) {
               pushToast(
-                lang === 'zh' ? res.toast.zh || res.toast.en : res.toast.en || res.toast.zh,
+                bi(res.toast.zh || res.toast.en || '', res.toast.en || res.toast.zh || '', lang),
                 'success',
               );
             }

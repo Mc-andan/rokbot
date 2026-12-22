@@ -12,19 +12,15 @@ private let languageVariantDefaultsKey = "rokbot.languageVariant"
 private let maxQuickPhraseLength = 120
 
 private func effectiveLanguageKey(for language: AppLanguage) -> String {
-    if language == .zh, UserDefaults.standard.string(forKey: languageVariantDefaultsKey) == "zh-TW" {
+    if language == .zhCN, UserDefaults.standard.string(forKey: languageVariantDefaultsKey) == "zh-TW" {
         return "zh-TW"
     }
     return language.rawValue
 }
 
 private func friendlyLanguageLabel(_ key: String) -> String {
-    switch key {
-    case "zh": return "简体中文"
-    case "zh-TW": return "繁體中文"
-    case "en": return "English"
-    default: return L10n.t("跟随系统", "System")
-    }
+    if key == "system" { return L10n.t("跟随系统", "System") }
+    return AppLanguage.fromCode(key).nativeName
 }
 
 private func friendlySoundLabel(_ soundKey: String) -> String {
@@ -2595,50 +2591,59 @@ private struct LanguageSettingsView: View {
     @Bindable var session: AppSessionViewModel
     @Environment(\.colorScheme) private var scheme
     @State private var selectedKey: String = "system"
+    @State private var searchText: String = ""
 
-    private let options: [(key: String, label: String)] = [
-        ("system", L10n.t("跟随系统", "System")),
-        ("zh", "简体中文"),
-        ("zh-TW", "繁體中文"),
-        ("en", "English"),
-    ]
+    private var filteredLanguages: [AppLanguage] {
+        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if q.isEmpty { return AppLanguage.supportedLanguages }
+        return AppLanguage.supportedLanguages.filter {
+            $0.rawValue.lowercased().contains(q)
+                || $0.nativeName.lowercased().contains(q)
+                || $0.englishName.lowercased().contains(q)
+        }
+    }
 
     var body: some View {
         let p = RokBotPalette.forScheme(scheme)
         ScrollView {
-            RokBotCardGroup {
-                ForEach(Array(options.enumerated()), id: \.element.key) { idx, item in
-                    if idx > 0 { RokBotDivider() }
-                    Button {
-                        RokBotHaptics.tick()
-                        selectedKey = item.key
-                        if item.key == "zh-TW" {
-                            UserDefaults.standard.set("zh-TW", forKey: languageVariantDefaultsKey)
-                            session.setLanguage(.zh)
-                        } else {
-                            UserDefaults.standard.set("", forKey: languageVariantDefaultsKey)
-                            session.setLanguage(AppLanguage(rawValue: item.key) ?? .system)
-                        }
-                    } label: {
-                        HStack {
-                            Text(item.key == "system" ? L10n.t("跟随系统", "System") : item.label)
-                                .font(.system(size: RokBotType.navRowSize))
-                                .foregroundStyle(p.textPrimary)
-                            Spacer()
-                            if selectedKey == item.key {
-                                Image(systemName: "checkmark")
-                                    .font(.system(size: 15, weight: .semibold))
-                                    .foregroundStyle(p.accent)
-                            }
-                        }
-                        .padding(.horizontal, 16)
-                        .frame(minHeight: RokBotSize.rowMin)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
+            VStack(spacing: 12) {
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass")
+                        .foregroundStyle(p.textMuted)
+                    TextField(L10n.t("搜索语言…", "Search languages..."), text: $searchText)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
                 }
+                .padding(.horizontal, 12)
+                .frame(height: 40)
+                .background(p.bgCard, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .padding(.horizontal, 16)
+
+                RokBotCardGroup {
+                    if searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        languageRow(key: "system", title: L10n.t("跟随系统", "System"), subtitle: nil, palette: p) {
+                            UserDefaults.standard.set("", forKey: languageVariantDefaultsKey)
+                            session.setLanguage(.system)
+                        }
+                    }
+                    ForEach(Array(filteredLanguages.enumerated()), id: \.element.rawValue) { idx, lang in
+                        if idx > 0 || searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            RokBotDivider()
+                        }
+                        languageRow(
+                            key: lang.rawValue,
+                            title: lang.nativeName,
+                            subtitle: lang.nativeName == lang.englishName ? nil : lang.englishName,
+                            palette: p
+                        ) {
+                            UserDefaults.standard.set(lang == .zhTW ? "zh-TW" : "", forKey: languageVariantDefaultsKey)
+                            session.setLanguage(lang)
+                        }
+                    }
+                }
+                .padding(.horizontal, 16)
             }
-            .padding(16)
+            .padding(.vertical, 16)
         }
         .background(p.bgPaper.ignoresSafeArea())
         .navigationTitle(L10n.t("语言", "Language"))
@@ -2646,6 +2651,43 @@ private struct LanguageSettingsView: View {
         .onAppear {
             selectedKey = effectiveLanguageKey(for: session.language)
         }
+    }
+
+    private func languageRow(
+        key: String,
+        title: String,
+        subtitle: String?,
+        palette p: RokBotPalette,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button {
+            RokBotHaptics.tick()
+            selectedKey = key
+            action()
+        } label: {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(.system(size: RokBotType.navRowSize))
+                        .foregroundStyle(p.textPrimary)
+                    if let subtitle {
+                        Text(subtitle)
+                            .font(.system(size: 12))
+                            .foregroundStyle(p.textMuted)
+                    }
+                }
+                Spacer()
+                if selectedKey == key {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(p.accent)
+                }
+            }
+            .padding(.horizontal, 16)
+            .frame(minHeight: RokBotSize.rowMin)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 }
 

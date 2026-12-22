@@ -976,7 +976,7 @@ export const ProactiveSettingsPanel: React.FC = () => {
                     <span className="text-[13.5px] font-medium truncate">{bot.name}</span>
                     {bot.persona?.labelZh && (
                       <span className="px-2 py-0.5 rounded-full bg-[var(--rok-bg-surface-2)] text-[10.5px] text-[var(--rok-text-secondary)] shrink-0">
-                        {lang === 'zh' ? bot.persona.labelZh : bot.persona.labelEn || bot.persona.labelZh}
+                  {bi(bot.persona.labelZh, bot.persona.labelEn || bot.persona.labelZh, lang)}
                       </span>
                     )}
                   </div>

@@ -1,3 +1,6 @@
+import { isSimplifiedChinese, type SupportedLocale } from '@rokbot/protocol';
+import { bi } from './i18n';
+
 /**
  * Semantic colorful palettes and formatting helpers for Usage & Context Window views,
  * matching Android `UsageModel.java` (`usage-charts.css --rok-usage-c0..c7`) and
@@ -306,13 +309,13 @@ export function contextHealthColor(pct: number): string {
   return '#1BAF7A';
 }
 
-export function formatCompactCount(n: number, lang: 'zh' | 'en'): string {
+export function formatCompactCount(n: number, lang: SupportedLocale | 'zh'): string {
   const abs = Math.abs(n);
   if (!Number.isFinite(n)) return '0';
   if (abs < 1000) return Math.round(n).toLocaleString();
-  if (lang === 'zh') {
-    if (abs >= 100_000_000) return `${(n / 100_000_000).toFixed(2).replace(/\.?0+$/, '')}亿`;
-    if (abs >= 10_000) return `${(n / 10_000).toFixed(abs >= 1_000_000 ? 0 : 1).replace(/\.0$/, '')}万`;
+  if (isSimplifiedChinese(lang) || lang === 'zh-TW') {
+    if (abs >= 100_000_000) return `${(n / 100_000_000).toFixed(2).replace(/\.?0+$/, '')}${lang === 'zh-TW' ? '億' : '亿'}`;
+    if (abs >= 10_000) return `${(n / 10_000).toFixed(abs >= 1_000_000 ? 0 : 1).replace(/\.0$/, '')}${lang === 'zh-TW' ? '萬' : '万'}`;
     return Math.round(n).toLocaleString();
   }
   if (abs >= 1_000_000_000) return `${(n / 1_000_000_000).toFixed(2).replace(/\.?0+$/, '')}B`;
@@ -382,34 +385,34 @@ export function formatSpeedTps(tps?: number | null): string {
   return `${tps >= 100 ? Math.round(tps) : tps.toFixed(1)} tok/s`;
 }
 
-export function formatKindLabel(kind: string, lang: 'zh' | 'en'): string {
+export function formatKindLabel(kind: string, lang: SupportedLocale | 'zh'): string {
   const k = (kind || 'chat').toLowerCase();
   switch (k) {
     case 'chat':
-      return lang === 'zh' ? '对话' : 'Chat';
+      return bi('对话', 'Chat', lang);
     case 'voice':
     case 'voice-call':
     case 'voice_call':
-      return lang === 'zh' ? '语音' : 'Voice';
+      return bi('语音', 'Voice', lang);
     case 'suggestions':
     case 'suggestion':
-      return lang === 'zh' ? '建议' : 'Suggest';
+      return bi('建议', 'Suggest', lang);
     case 'compaction':
     case 'compact':
     case 'summary':
-      return lang === 'zh' ? '压缩' : 'Compact';
+      return bi('压缩', 'Compact', lang);
     case 'automation':
     case 'routine':
     case 'cron':
-      return lang === 'zh' ? '例行' : 'Routine';
+      return bi('例行', 'Routine', lang);
     case 'proactive':
-      return lang === 'zh' ? '主动' : 'Proactive';
+      return bi('主动', 'Proactive', lang);
     case 'title':
-      return lang === 'zh' ? '标题' : 'Title';
+      return bi('标题', 'Title', lang);
     case 'image':
-      return lang === 'zh' ? '生图' : 'Image';
+      return bi('生图', 'Image', lang);
     default:
-      return kind || (lang === 'zh' ? '其他' : 'Other');
+      return kind || bi('其他', 'Other', lang);
   }
 }
 

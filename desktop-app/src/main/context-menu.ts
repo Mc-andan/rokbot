@@ -1,5 +1,6 @@
 import { BrowserWindow, Menu, clipboard, type ContextMenuParams, type MenuItemConstructorOptions, type WebContents } from 'electron';
 import type { DesktopContextMenuRequest } from '../shared/desktop-bridge.js';
+import { tMain } from './i18n.js';
 
 export function validateCopyableLinkUrl(raw?: string | null): string | null {
   if (typeof raw !== 'string') return null;
@@ -31,7 +32,7 @@ export interface ContextMenuBuilderOptions {
   includeSettings?: boolean;
   includeSpotlight?: boolean;
   linkURL?: string;
-  language?: 'zh' | 'en';
+  language?: string;
 }
 
 const MENU_LABELS = {
@@ -79,7 +80,21 @@ export function buildContextMenuDescriptors(
   const items: ContextMenuDescriptorItem[] = [];
   const hasSelection = typeof opts.selectionText === 'string' && opts.selectionText.trim().length > 0;
   const flags = opts.editFlags ?? {};
-  const labels = MENU_LABELS[opts.language === 'zh' ? 'zh' : 'en'];
+  const lang = opts.language ?? 'en';
+  const labels = {
+    undo: tMain('撤销', 'Undo', lang),
+    redo: tMain('重做', 'Redo', lang),
+    cut: tMain('剪切', 'Cut', lang),
+    copy: tMain('复制', 'Copy', lang),
+    paste: tMain('粘贴', 'Paste', lang),
+    selectAll: tMain('全选', 'Select All', lang),
+    copyLink: tMain('复制链接地址', 'Copy Link Address', lang),
+    openPopout: tMain('独立窗口打开对话', 'Open Chat Popout', lang),
+    toggleSpotlight: tMain('快捷唤起', 'Toggle Spotlight', lang),
+    openSettings: tMain('设置…', 'Settings…', lang),
+    reload: tMain('重新加载', 'Reload', lang),
+    inspect: tMain('检查元素', 'Inspect Element', lang),
+  };
 
   if (opts.isEditable) {
     if (opts.misspelledWord && Array.isArray(opts.dictionarySuggestions) && opts.dictionarySuggestions.length > 0) {
@@ -146,7 +161,7 @@ export interface ContextMenuCallbacks {
   onToggleSpotlight?: () => void;
   allowInspect?: boolean;
   suppressOnBlank?: boolean;
-  getLanguage?: () => 'zh' | 'en';
+  getLanguage?: () => string;
 }
 
 export function attachWebContentsContextMenu(

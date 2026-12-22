@@ -1104,7 +1104,34 @@ export const CloudComputerModal: React.FC = () => {
                 data-testid="computer-modal-placeholder"
                 className="w-full h-full flex flex-col items-center justify-center gap-3 text-center p-6 relative"
               >
-                {isStarting ? (
+                {box?.mode === 'none' || box?.state === 'disabled' ? (
+                  <>
+                    <div className="text-[15px] font-semibold text-white/90">
+                      {bi('无 Box 模式', 'No-Box Mode', lang)}
+                    </div>
+                    <div className="text-[12.5px] text-white/60 max-w-[360px]">
+                      {bi('当前 Host 未启用云电脑（mode=none）。如需使用终端、文件或桌面控制，请在管理后台切换至宿主模式或远程 Box 模式。', 'Cloud computer is disabled on this Host (mode=none). Switch to host or remote mode in Admin Console to enable terminal, file, or desktop tools.', lang)}
+                    </div>
+                  </>
+                ) : box?.mode === 'host' && !resolvedBaseUrl ? (
+                  <>
+                    <div className="flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-500/20 text-emerald-300 text-[12px] font-medium">
+                      <span className="w-2 h-2 rounded-full bg-emerald-400" />
+                      <span>{bi('宿主模式运行中（部署机即 Box）', 'Host Mode Active (Deployment Machine)', lang)}</span>
+                    </div>
+                    <div className="text-[14px] font-medium text-white/90">
+                      {box.hostname || bi('部署机', 'Deployment Host', lang)}
+                    </div>
+                    {box.workspaceRoot && (
+                      <div className="text-[12px] font-mono text-white/60 bg-white/8 px-3 py-1 rounded-lg max-w-[420px] truncate">
+                        {box.workspaceRoot}
+                      </div>
+                    )}
+                    <div className="text-[12px] text-white/55 max-w-[380px]">
+                      {bi('Shell 与文件工具已直接在部署机上运行。如需实时远程桌面画面，请在管理后台配置 ROKBOT_HOST_BOX_VNC_URL。', 'Shell and file tools run directly on the deployment host. Configure ROKBOT_HOST_BOX_VNC_URL in Admin Console for live VNC desktop streaming.', lang)}
+                    </div>
+                  </>
+                ) : isStarting ? (
                   <>
                     <Loader2 className="w-6 h-6 text-white/80 animate-spin" />
                     <div className="text-[14px] font-medium text-white/85">

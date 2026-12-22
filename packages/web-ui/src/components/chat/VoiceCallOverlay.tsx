@@ -1533,7 +1533,7 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
                     : 'border-[var(--rok-border)] bg-[var(--rok-bg-card)] text-[var(--rok-text-secondary)] hover:bg-[var(--rok-bg-surface-2)]/60'
                 }`}
               >
-                {lang === 'zh' ? item.zh : item.en}
+                {bi(item.zh, item.en, lang)}
               </button>
             );
           })}

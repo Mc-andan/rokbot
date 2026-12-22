@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
-import type { ModelRoutingConfig } from '@rokbot/protocol';
+import type { BoxMode, ModelRoutingConfig } from '@rokbot/protocol';
 import type { AgentRecord, HostDatabase } from '../storage/db.js';
 import { HttpError } from '../util/http.js';
 
@@ -573,6 +574,10 @@ export interface AssemblePromptParams {
   isGroup?: boolean;
   voiceCallMode?: boolean;
   boxAvailable?: boolean;
+  boxMode?: BoxMode;
+  boxWorkspaceRoot?: string;
+  boxGuiAvailable?: boolean;
+  boxHostname?: string;
   syncedAttachments?: Array<{ name: string; hostPath: string; boxPath: string }>;
 }
 
@@ -790,22 +795,53 @@ export class PromptAssembler {
     }
 
     const attDir = path.join(this.db.agentsDir, conversation.id, 'attachments');
-    const boxLines = [
-      `## Remote computer & storage`,
-      `- Workspace directory: \`/workspace\`, Home directory: \`/home/box\``,
-      `- Cloud computer status: ${params.boxAvailable ? 'connected' : 'check with box_exec / box_list_files when needed'}`,
-    ];
-    if (memoryMounts) {
-      boxLines.push(
-        `- Host attachments & memory are mounted read-only on Box at \`/data/agents/${conversation.id}/attachments\` (host path: \`${attDir}\`), \`/data/agents/${speaker.id}/memory/profile.md\`, and \`/data/user-memory/profile.md\`.`,
-      );
-    } else if (params.syncedAttachments && params.syncedAttachments.length > 0) {
-      boxLines.push(
-        `- Turn attachments synced to Box:`,
-        ...params.syncedAttachments.map((a) => `  - "${a.name}": \`${a.boxPath}\``),
-      );
+    if (params.boxMode === 'none') {
+      sections.push({
+        tier: 'bot',
+        key: 'remote_box',
+        content: [
+          '## Computer & execution environment',
+          '- Cloud Computer (Box) is **disabled** on this Host (`boxMode=none`).',
+          '- Do NOT attempt to invoke `box_*`, `await_shell`, `CopyToBox`, or `CopyFromBox` tools.',
+          '- Fulfill requests using memory (`RecallMemory`, `UpdateMemory`), notes (`notes_save`), interactive Canvas (`canvas_create`), structured cards (`render_card`), web tools (`WebSearch`, `WebFetch`), documents (`doc_extract_text`), connected MCP apps, plugins, or paired Desktop computers (if available).',
+        ].join('\n'),
+      });
+    } else if (params.boxMode === 'host') {
+      const hostName = params.boxHostname || os.hostname();
+      const wsRoot = params.boxWorkspaceRoot || path.join(this.db.dataDir, 'host-workspace');
+      const guiNote = params.boxGuiAvailable
+        ? 'Host GUI tools are available on this machine.'
+        : 'Host is running headless (no GUI display/VNC stream configured); use shell and file tools rather than GUI actions.';
+      sections.push({
+        tier: 'bot',
+        key: 'remote_box',
+        content: [
+          '## Host execution environment (`boxMode=host`)',
+          `- You are running directly on the deployment machine **${hostName}** (${process.platform}/${process.arch}) acting as the Bot Box.`,
+          `- Workspace root: \`${wsRoot}\` (virtual alias \`/workspace\` maps here).`,
+          `- ${guiNote}`,
+          '- **Safety note**: Commands execute directly on the deployment Host OS (not inside a disposable container). Avoid destructive system-wide commands and never modify Host auth/database/vault files.',
+          `- To send generated files or images into chat, call \`send_file(path, caption)\`.`,
+        ].join('\n'),
+      });
+    } else {
+      const boxLines = [
+        `## Remote computer & storage`,
+        `- Workspace directory: \`/workspace\`, Home directory: \`/home/box\``,
+        `- Cloud computer status: ${params.boxAvailable ? 'connected' : 'check with box_exec / box_list_files when needed'}`,
+      ];
+      if (memoryMounts) {
+        boxLines.push(
+          `- Host attachments & memory are mounted read-only on Box at \`/data/agents/${conversation.id}/attachments\` (host path: \`${attDir}\`), \`/data/agents/${speaker.id}/memory/profile.md\`, and \`/data/user-memory/profile.md\`.`,
+        );
+      } else if (params.syncedAttachments && params.syncedAttachments.length > 0) {
+        boxLines.push(
+          `- Turn attachments synced to Box:`,
+          ...params.syncedAttachments.map((a) => `  - "${a.name}": \`${a.boxPath}\``),
+        );
+      }
+      sections.push({ tier: 'bot', key: 'remote_box', content: boxLines.join('\n') });
     }
-    sections.push({ tier: 'bot', key: 'remote_box', content: boxLines.join('\n') });
 
     /* ----------------------- 3. CONVERSATION TIER ----------------------- */
     const sessionLines = [

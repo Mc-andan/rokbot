@@ -165,11 +165,11 @@ function renderPreviewText(
   groupKey: RosterGroupKey,
   draftText: string | undefined,
   agentMap: Map<string, AgentSummary>,
-  lang: 'zh' | 'en',
+  lang: import('@/lib/i18n').Lang,
 ): { prefix?: string; prefixDanger?: boolean; text: string } {
   if (draftText) {
     return {
-      prefix: lang === 'zh' ? '[草稿] ' : '[Draft] ',
+      prefix: bi('[草稿] ', '[Draft] ', lang),
       prefixDanger: true,
       text: draftText,
     };

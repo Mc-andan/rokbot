@@ -33,7 +33,7 @@ export const ApprovalDetailModal: React.FC<{
   onClose: () => void;
   entry: ApprovalTranscriptEntry;
   statusLabel: string;
-  lang: 'zh' | 'en';
+  lang: import('@/lib/i18n').Lang;
 }> = ({ open, onClose, entry, statusLabel, lang }) => {
   const [copied, setCopied] = useState(false);
   const cmd = entry.detail || entry.command;

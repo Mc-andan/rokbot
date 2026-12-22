@@ -61,7 +61,7 @@ const THINKING_PHRASES: ReadonlyArray<{ zh: string; en: string }> = [
 
 export function resolveToolActivityLabel(
   toolName: string | undefined,
-  lang: 'zh' | 'en',
+  lang: import('@/lib/i18n').Lang,
 ): string | null {
   if (!toolName) return null;
   const norm = toolName.trim().toLowerCase();
@@ -271,7 +271,7 @@ export interface BotActivityRowProps {
   isComposingMessage?: boolean;
   needsUser?: boolean;
   hasFailedSend?: boolean;
-  lang: 'zh' | 'en';
+  lang: import('@/lib/i18n').Lang;
   /** Skip quiet-onset grace in unit tests or when immediately visible. */
   immediate?: boolean;
 }

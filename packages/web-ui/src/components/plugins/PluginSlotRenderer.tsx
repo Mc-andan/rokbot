@@ -31,7 +31,7 @@ import { RokBotSwitch } from '@/components/common/RokBotSwitch';
 function tI18n(text: I18nText | string | undefined, lang: Lang): string {
   if (!text) return '';
   if (typeof text === 'string') return text;
-  return lang === 'zh' ? text.zh || text.en : text.en || text.zh;
+  return bi(text.zh || text.en, text.en || text.zh, lang);
 }
 
 // Track CSS custom properties modified by plugin themeTokens so disabling/uninstalling restores cleanly

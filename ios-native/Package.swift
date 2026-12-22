@@ -12,7 +12,10 @@ let package = Package(
     targets: [
         .target(
             name: "RokBotCore",
-            path: "Sources/RokBotCore"
+            path: "Sources/RokBotCore",
+            resources: [
+                .copy("Resources"),
+            ]
         ),
         .testTarget(
             name: "RokBotCoreTests",

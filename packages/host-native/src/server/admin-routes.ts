@@ -4,6 +4,8 @@ import path from 'node:path';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { hashPassword } from '../auth/passwords.js';
 import { ADMIN_COOKIE_NAME, type AuthService } from '../auth/service.js';
+import os from 'node:os';
+import { SUPPORTED_LOCALES, normalizeLocaleCode, isSupportedLocale } from '@rokbot/protocol';
 import type { BoxManager } from '../box/client.js';
 import type { ConnectorsManager } from '../connectors/manager.js';
 import { handleConnectorRoutes } from '../connectors/routes.js';
@@ -157,6 +159,39 @@ export async function handleAdminApi(
       hostVersion: HOST_VERSION,
       demoLlm: deps.router.isDemoForced() || !deps.router.hasRealConfiguredKey(),
     });
+    return true;
+  }
+
+  if (sub === '/locales' && method === 'GET') {
+    sendJson(res, 200, { ok: true, locales: SUPPORTED_LOCALES });
+    return true;
+  }
+
+  const localeMatch = /^\/locales\/([^/]+)$/.exec(sub);
+  if (localeMatch && method === 'GET') {
+    const rawCode = decodeURIComponent(localeMatch[1]!);
+    const code = isSupportedLocale(rawCode) ? rawCode : normalizeLocaleCode(rawCode);
+    if (code === 'en' || code === 'zh-CN') {
+      sendJson(res, 200, { ok: true, code, messages: {} });
+      return true;
+    }
+    const candidates = [
+      path.resolve(process.cwd(), 'packages/host-native/locales', `${code}.json`),
+      path.resolve(process.cwd(), 'locales', `${code}.json`),
+      path.resolve(path.dirname(new URL(import.meta.url).pathname), '../../locales', `${code}.json`),
+    ];
+    for (const file of candidates) {
+      if (fs.existsSync(file)) {
+        try {
+          const messages = JSON.parse(fs.readFileSync(file, 'utf8')) as Record<string, string>;
+          sendJson(res, 200, { ok: true, code, messages });
+          return true;
+        } catch {
+          // try next candidate
+        }
+      }
+    }
+    sendJson(res, 200, { ok: true, code, messages: {} });
     return true;
   }
 
@@ -1572,7 +1607,49 @@ export async function handleAdminApi(
   }
 
   if (sub === '/boxes' && method === 'GET') {
-    sendJson(res, 200, { ok: true, boxes: deps.boxManager.listBoxes() });
+    sendJson(res, 200, { ok: true, mode: deps.boxManager.getMode(), boxes: deps.boxManager.listBoxes() });
+    return true;
+  }
+
+  if (sub === '/box/config' && method === 'GET') {
+    sendJson(res, 200, {
+      ok: true,
+      mode: deps.boxManager.getMode(),
+      config: deps.boxManager.getPublicConfig(),
+      runtime: {
+        hostname: os.hostname(),
+        platform: process.platform,
+        arch: process.arch,
+      },
+    });
+    return true;
+  }
+
+  if (sub === '/box/config' && (method === 'PUT' || method === 'POST')) {
+    const body = (await readJson(req, 32 * 1024)) as Record<string, unknown>;
+    const next = deps.boxManager.updateConfig(body as Parameters<typeof deps.boxManager.updateConfig>[0]);
+    deps.bus.publish('host-settings', { fields: ['boxMode', 'boxConfig'] });
+    deps.bus.publish('forever-box', { mode: next.mode, updatedAtMs: Date.now() });
+    deps.db.recordSecurityAudit({
+      eventType: 'admin_box_config_updated',
+      actorUserId: auth.user.id,
+      targetId: next.mode,
+      outcome: 'allowed',
+      detail: { mode: next.mode, hostFullFs: next.hostFullFs, hostGuiEnabled: next.hostGuiEnabled },
+    });
+    sendJson(res, 200, {
+      ok: true,
+      mode: deps.boxManager.getMode(),
+      config: deps.boxManager.getPublicConfig(),
+    });
+    return true;
+  }
+
+  if (sub === '/box/doctor' && method === 'POST') {
+    const body = (await readJson(req, 16 * 1024).catch(() => ({}))) as Record<string, unknown>;
+    const agentId = typeof body.agentId === 'string' && body.agentId.trim() ? body.agentId.trim() : 'main';
+    const doctor = await deps.boxManager.doctor(agentId);
+    sendJson(res, 200, { ok: true, mode: deps.boxManager.getMode(), doctor });
     return true;
   }
 
@@ -1713,6 +1790,7 @@ export async function handleAdminApi(
       users: deps.db.countUsers(),
       activeDevices: deps.db.countActiveDevices(),
       demoLlm: deps.router.isDemoForced() || !deps.router.hasRealConfiguredKey(),
+      boxMode: deps.boxManager.getMode(),
       oauthHealth,
     });
     return true;

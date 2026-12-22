@@ -272,7 +272,7 @@ export interface DesktopRuntimePreferences {
   hardwareAccelerationEnabled: boolean;
   tailcatEnabled?: boolean;
   openAtLogin?: boolean;
-  language?: 'zh' | 'en';
+  language?: string;
   restartRequired?: boolean;
 }
 

@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Sparkles, X } from 'lucide-react';
+import { isSimplifiedChinese } from '@rokbot/protocol';
 import { bi } from '@/lib/i18n';
 import {
   BUILTIN_CHANGELOG,
@@ -64,7 +65,7 @@ export const ChangelogList: React.FC<ChangelogListProps> = ({
   return (
     <div data-testid="changelog-list" className={compact ? 'space-y-2.5' : 'space-y-3'}>
       {visible.map((rel, idx) => {
-        const bullets = lang === 'en' ? rel.highlightsEn : rel.highlightsZh;
+        const bullets = isSimplifiedChinese(lang) ? rel.highlightsZh : rel.highlightsEn;
         return (
           <div
             key={rel.version}

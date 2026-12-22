@@ -2010,7 +2010,7 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
                                 className="w-2.5 h-2.5 rounded-[3px] shrink-0"
                                 style={{ backgroundColor: style.solid }}
                               />
-                              <span className="truncate font-medium">{lang === 'zh' ? style.zh : style.en}</span>
+                              <span className="truncate font-medium">{bi(style.zh, style.en, lang)}</span>
                             </span>
                             <span className="font-mono tabular-nums text-[var(--rok-text-primary)] shrink-0" title={val.toLocaleString()}>
                               {formatTokenShort(val)}{' '}
@@ -2470,7 +2470,7 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
                       type="button"
                       data-testid={`avatar-studio-shape-${sh.id}`}
                       aria-pressed={selected}
-                      aria-label={lang === 'zh' ? sh.zh : sh.en}
+                      aria-label={bi(sh.zh, sh.en, lang)}
                       onClick={() => void handleShapeChange(sh.id)}
                       style={selected ? ({ '--tw-ring-color': currentAvatarColor } as React.CSSProperties) : undefined}
                       className={`w-14 h-14 rounded-full flex items-center justify-center cursor-pointer transition-transform duration-150 hover:scale-105 active:scale-95 ${
@@ -2535,8 +2535,8 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
                           : 'bg-[var(--rok-bg-surface-2)] border-[var(--rok-border)] hover:border-[var(--rok-text-muted)]'
                       }`}
                     >
-                      {lang === 'zh' ? st.nameZh : st.nameEn}
-                      {st.id === 'orb' ? (lang === 'zh' ? ' · 默认' : ' · Default') : ''}
+                      {bi(st.nameZh, st.nameEn, lang)}
+                      {st.id === 'orb' ? bi(' · 默认', ' · Default', lang) : ''}
                     </button>
                   );
                 })}
@@ -2609,10 +2609,10 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
                     key={preset.id}
                     type="button"
                     data-testid={`avatar-preset-${preset.id}`}
-                    onClick={() => setAvatarPrompt(lang === 'zh' ? preset.promptZh : preset.promptEn)}
+                    onClick={() => setAvatarPrompt(bi(preset.promptZh, preset.promptEn, lang))}
                     className="h-7 px-2.5 rounded-full border border-[var(--rok-border)] bg-[var(--rok-bg-surface-2)]/70 hover:bg-[var(--rok-bg-surface-2)] text-[12px] font-medium cursor-pointer transition"
                   >
-                    {lang === 'zh' ? preset.zh : preset.en}
+                    {bi(preset.zh, preset.en, lang)}
                   </button>
                 ))}
               </div>

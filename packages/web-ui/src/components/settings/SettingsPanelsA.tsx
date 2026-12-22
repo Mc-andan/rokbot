@@ -49,6 +49,8 @@ import {
   type UsageBucketLike,
   type UsageTrendMode,
 } from '@/components/usage/UsageCharts';
+import { isSimplifiedChinese } from '@rokbot/protocol';
+import { LanguageSelect } from '@/components/common/LanguageSelect';
 import { bi } from '@/lib/i18n';
 import { playNotificationSound, SOUND_OPTIONS, triggerHaptic } from '@/lib/sounds';
 import type { AppearanceMode, LocaleMode } from '@/lib/theme';
@@ -576,7 +578,7 @@ export const AccountSettingsPanel: React.FC = () => {
                   />
                   <div className="flex items-center gap-1 mt-0.5">
                     <span className="text-[12.5px] font-semibold text-[var(--rok-text-primary)]">
-                      {lang === 'zh' ? st.nameZh : st.nameEn}
+      {bi(st.nameZh, st.nameEn, lang)}
                     </span>
                     {st.isDefault && (
                       <span className="text-[10px] px-1.5 py-0 rounded-full border border-[var(--rok-border)] text-[var(--rok-text-muted)] font-medium">
@@ -585,7 +587,7 @@ export const AccountSettingsPanel: React.FC = () => {
                     )}
                   </div>
                   <div className="text-[11px] text-[var(--rok-text-muted)] line-clamp-1">
-                    {lang === 'zh' ? st.subZh : st.subEn}
+      {bi(st.subZh, st.subEn, lang)}
                   </div>
                 </button>
               );
@@ -778,23 +780,12 @@ export const AccountSettingsPanel: React.FC = () => {
 
           <div className="pt-3 border-t border-[var(--rok-border-subtle)] flex items-center justify-between gap-3 flex-wrap">
             <span className="text-[13.5px] font-medium">{bi('语言', 'Language', lang)}</span>
-            <div className="flex items-center gap-1.5">
-              {(['zh', 'en', 'auto'] as LocaleMode[]).map((l) => (
-                <button
-                  key={l}
-                  type="button"
-                  data-testid={`settings-lang-${l}`}
-                  onClick={() => setLocaleMode(l)}
-                  className={`h-7 px-3 rounded-full text-xs font-semibold cursor-pointer transition ${
-                    localeMode === l
-                      ? 'bg-[var(--rok-accent)] text-[var(--rok-accent-text)]'
-                      : 'bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-secondary)]'
-                  }`}
-                >
-                  {l === 'zh' ? '简体中文' : l === 'en' ? 'English' : bi('自动', 'Auto', lang)}
-                </button>
-              ))}
-            </div>
+            <LanguageSelect
+              value={localeMode}
+              lang={lang}
+              onChange={(next) => setLocaleMode(next)}
+              testIdPrefix="settings-lang"
+            />
           </div>
 
           <div className="pt-3 border-t border-[var(--rok-border-subtle)] space-y-2">

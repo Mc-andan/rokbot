@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import path from 'node:path';
+import type { BoxMode } from './box/client.js';
 import { createHostServer } from './server/app.js';
 import { newToken } from './util/ids.js';
 
@@ -11,6 +13,12 @@ function parseArgs(argv: string[]) {
     adminPassword?: string;
     autoInit: boolean;
     demo: boolean;
+    boxMode?: BoxMode;
+    hostBoxWorkspaceDir?: string;
+    hostBoxAllowedRoots?: string[];
+    hostBoxFullFs?: boolean;
+    hostBoxGuiEnabled?: boolean;
+    hostBoxVncUrl?: string;
   } = {
     port: Number(process.env.PORT ?? '18990'),
     host: process.env.HOST ?? '127.0.0.1',
@@ -28,11 +36,28 @@ function parseArgs(argv: string[]) {
     else if (a === '--data' && argv[i + 1]) opts.dataDir = argv[++i]!;
     else if (a === '--web-dist' && argv[i + 1]) opts.webDistDir = argv[++i]!;
     else if (a === '--admin-password' && argv[i + 1]) opts.adminPassword = argv[++i]!;
-    else if (a === '--no-auto-init') opts.autoInit = false;
+    else if (a === '--box-mode' && argv[i + 1]) {
+      const m = argv[++i]!.trim().toLowerCase();
+      if (m === 'remote' || m === 'host' || m === 'none') opts.boxMode = m;
+    } else if (a === '--host-box-workspace' && argv[i + 1]) {
+      opts.hostBoxWorkspaceDir = argv[++i]!;
+    } else if (a === '--host-box-roots' && argv[i + 1]) {
+      opts.hostBoxAllowedRoots = argv[++i]!
+        .split(path.delimiter)
+        .map((s) => s.trim())
+        .filter(Boolean);
+    } else if (a === '--host-box-full-fs') {
+      opts.hostBoxFullFs = true;
+    } else if (a === '--host-box-gui' && argv[i + 1]) {
+      const g = argv[++i]!.trim().toLowerCase();
+      opts.hostBoxGuiEnabled = g !== 'off' && g !== 'false' && g !== '0';
+    } else if (a === '--host-box-vnc-url' && argv[i + 1]) {
+      opts.hostBoxVncUrl = argv[++i]!;
+    } else if (a === '--no-auto-init') opts.autoInit = false;
     else if (a === '--demo') opts.demo = true;
     else if (a === '--help' || a === '-h') {
       console.log(
-        'Usage: rokbot-host [--port 18990] [--host 127.0.0.1] [--data ./.data] [--web-dist <dir>] [--admin-password <pw>] [--no-auto-init]',
+        'Usage: rokbot-host [--port 18990] [--host 127.0.0.1] [--data ./.data] [--web-dist <dir>] [--admin-password <pw>] [--box-mode remote|host|none] [--host-box-workspace <dir>] [--host-box-roots <paths>] [--host-box-full-fs] [--host-box-gui auto|on|off] [--host-box-vnc-url <url>] [--no-auto-init]',
       );
       process.exit(0);
     }
@@ -47,6 +72,12 @@ async function main() {
     host: opts.host,
     dataDir: opts.dataDir,
     webDistDir: opts.webDistDir,
+    boxMode: opts.boxMode,
+    hostBoxWorkspaceDir: opts.hostBoxWorkspaceDir,
+    hostBoxAllowedRoots: opts.hostBoxAllowedRoots,
+    hostBoxFullFs: opts.hostBoxFullFs,
+    hostBoxGuiEnabled: opts.hostBoxGuiEnabled,
+    hostBoxVncUrl: opts.hostBoxVncUrl,
     forceDemoLlm: opts.demo && !process.env.ROKBOT_DEMO_LLM ? undefined : opts.demo,
   });
 
@@ -65,12 +96,24 @@ async function main() {
   console.log(
     `[rokbot-host] Demo LLM: ${server.router.isDemoForced() || !server.router.hasRealConfiguredKey() ? 'ON' : 'OFF'}`,
   );
-  const boxEndpoint = server.boxManager.getDefaultEndpoint();
-  if (boxEndpoint) {
-    const desktopVnc = server.boxManager.getRemoteVncOrigin('desktop') ?? boxEndpoint.vncBaseUrl ?? 'disabled';
+  const boxMode = server.boxManager.getMode();
+  if (boxMode === 'none') {
+    console.log('[rokbot-host] Box Mode: none (Cloud Computer disabled)');
+  } else if (boxMode === 'host') {
+    const cfg = server.boxManager.getConfig();
     console.log(
-      `[rokbot-host] Cloud Box: exec=${boxEndpoint.execBaseUrl} window=${boxEndpoint.windowBaseUrl} vnc=${desktopVnc}`,
+      `[rokbot-host] Box Mode: host (deployment machine) workspace=${cfg.hostWorkspaceDir} fullFs=${cfg.hostFullFs} gui=${cfg.hostGuiEnabled} vnc=${cfg.hostVncUrl || 'disabled'}`,
     );
+  } else {
+    const boxEndpoint = server.boxManager.getDefaultEndpoint();
+    if (boxEndpoint) {
+      const desktopVnc = server.boxManager.getRemoteVncOrigin('desktop') ?? boxEndpoint.vncBaseUrl ?? 'disabled';
+      console.log(
+        `[rokbot-host] Box Mode: remote exec=${boxEndpoint.execBaseUrl} window=${boxEndpoint.windowBaseUrl} vnc=${desktopVnc}`,
+      );
+    } else {
+      console.log('[rokbot-host] Box Mode: remote (unconfigured — set ROKBOT_BOX_EXEC_URL or switch to host/none)');
+    }
   }
   if (adminUser) {
     console.log(`[rokbot-host] Account sign-in ready for @${adminUser.username}`);

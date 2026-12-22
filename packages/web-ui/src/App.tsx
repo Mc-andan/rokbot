@@ -16,6 +16,8 @@ import { mapDeepLinkAnchor, WorkspacePage } from '@/components/workspace/Workspa
 export const App: React.FC = () => {
   const initialized = useSessionStore((s) => s.initialized);
   const authenticated = useSessionStore((s) => s.authenticated);
+  const localePackVersion = useSessionStore((s) => s.localePackVersion);
+  void localePackVersion;
   const initSession = useSessionStore((s) => s.initSession);
   const setAppearance = useSessionStore((s) => s.setAppearance);
   const route = useUiStore((s) => s.route);

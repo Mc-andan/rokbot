@@ -1,6 +1,7 @@
 import { app, BrowserWindow, Menu, nativeImage, Tray, type MenuItemConstructorOptions } from 'electron';
 import path from 'node:path';
 import type { DesktopMenuCommand } from '../shared/desktop-bridge.js';
+import { tMain, type DesktopLang } from './i18n.js';
 
 export type TrayStatus = 'connected' | 'updating' | 'attention';
 
@@ -10,7 +11,7 @@ export interface TrayAttentionBot {
   label: string;
 }
 
-export type TrayLanguage = 'zh' | 'en';
+export type TrayLanguage = DesktopLang | 'zh';
 
 export interface TrayStateSnapshot {
   status: TrayStatus;
@@ -61,7 +62,6 @@ export function deriveTrayAttentionBots(
   max = 3,
   language: TrayLanguage = 'en',
 ): TrayAttentionBot[] {
-  const isZh = language === 'zh';
   const candidates: Array<{
     bot: TrayAttentionBot;
     pending: number;
@@ -81,16 +81,10 @@ export function deriveTrayAttentionBots(
           ? Date.parse(rawUpdated) || 0
           : 0;
     const label = pending
-      ? isZh
-        ? '待审批'
-        : 'Approval'
+      ? tMain('待审批', 'Approval', language)
       : unread > 1
-        ? isZh
-          ? `${unread} 条未读`
-          : `${unread} unread`
-        : isZh
-          ? '未读'
-          : 'Unread';
+        ? tMain(`${unread} 条未读`, `${unread} unread`, language)
+        : tMain('未读', 'Unread', language);
     candidates.push({
       bot: { id: a.id, name: a.name || a.id, label },
       pending,
@@ -191,36 +185,24 @@ export interface TrayController {
 }
 
 export function formatTrayStatusLabel(state: TrayStateSnapshot): string {
-  const isZh = state.language === 'zh';
+  const lang = state.language ?? 'en';
   const base =
     state.status === 'updating'
-      ? isZh
-        ? '状态：正在更新…'
-        : 'Status: Updating…'
+      ? tMain('状态：正在更新…', 'Status: Updating…', lang)
       : state.status === 'attention'
-        ? isZh
-          ? '状态：有待处理事项'
-          : 'Status: Attention Needed'
-        : isZh
-          ? '状态：已连接'
-          : 'Status: Connected';
+        ? tMain('状态：有待处理事项', 'Status: Attention Needed', lang)
+        : tMain('状态：已连接', 'Status: Connected', lang);
   return state.detail ? `${base} (${state.detail})` : base;
 }
 
 export function formatTrayTooltip(state: TrayStateSnapshot): string {
-  const isZh = state.language === 'zh';
+  const lang = state.language ?? 'en';
   const suffix =
     state.status === 'updating'
-      ? isZh
-        ? '正在更新…'
-        : 'Updating…'
+      ? tMain('正在更新…', 'Updating…', lang)
       : state.status === 'attention'
-        ? isZh
-          ? '有待处理事项'
-          : 'Attention Needed'
-        : isZh
-          ? '已连接'
-          : 'Connected';
+        ? tMain('有待处理事项', 'Attention Needed', lang)
+        : tMain('已连接', 'Connected', lang);
   return state.detail ? `RokBot — ${suffix} (${state.detail})` : `RokBot — ${suffix}`;
 }
 
@@ -238,18 +220,12 @@ export function buildTrayMenuTemplate(
     | 'onQuit'
   >,
 ): MenuItemConstructorOptions[] {
-  const isZh = state.language === 'zh';
+  const lang = state.language ?? 'en';
   const updateLabel = state.updateReadyToInstall
-    ? isZh
-      ? '重启以安装更新'
-      : 'Restart to Install Update'
+    ? tMain('重启以安装更新', 'Restart to Install Update', lang)
     : state.updateAvailable
-      ? isZh
-        ? '下载可用更新…'
-        : 'Download Available Update…'
-      : isZh
-        ? '检查更新…'
-        : 'Check for Updates…';
+      ? tMain('下载可用更新…', 'Download Available Update…', lang)
+      : tMain('检查更新…', 'Check for Updates…', lang);
   const attentionBots = (state.attentionBots ?? []).slice(0, 3);
 
   return [
@@ -257,7 +233,7 @@ export function buildTrayMenuTemplate(
     { type: 'separator' },
     ...(attentionBots.length > 0
       ? [
-          { label: isZh ? '待处理' : 'Needs Attention', enabled: false } as MenuItemConstructorOptions,
+          { label: tMain('待处理', 'Needs Attention', lang), enabled: false } as MenuItemConstructorOptions,
           ...attentionBots.map((bot) => ({
             label: bot.label ? `${bot.name} — ${bot.label}` : bot.name,
             click: () => {
@@ -268,21 +244,21 @@ export function buildTrayMenuTemplate(
           { type: 'separator' as const },
         ]
       : []),
-    { label: isZh ? '显示主窗口' : 'Show Main Window', click: () => deps.onShowWindow() },
+    { label: tMain('显示主窗口', 'Show Main Window', lang), click: () => deps.onShowWindow() },
     {
-      label: isZh ? '快捷唤起 (Spotlight)' : 'Spotlight',
+      label: tMain('快捷唤起 (Spotlight)', 'Spotlight', lang),
       accelerator: 'CmdOrCtrl+Shift+Space',
       click: () => deps.onToggleSpotlight?.(),
     },
     {
-      label: isZh ? '新建对话' : 'New Chat',
+      label: tMain('新建对话', 'New Chat', lang),
       click: () => {
         deps.onShowWindow();
         deps.onMenuCommand('new-bot');
       },
     },
     {
-      label: isZh ? '新建群聊' : 'New Group',
+      label: tMain('新建群聊', 'New Group', lang),
       click: () => {
         deps.onShowWindow();
         deps.onMenuCommand('new-group');
@@ -294,14 +270,14 @@ export function buildTrayMenuTemplate(
       click: () => deps.onCheckForUpdates?.(),
     },
     {
-      label: isZh ? '设置…' : 'Settings…',
+      label: tMain('设置…', 'Settings…', lang),
       click: () => {
         deps.onShowWindow();
         deps.onMenuCommand('settings');
       },
     },
     {
-      label: isZh ? '打开 Host 管理后台' : 'Open Host Admin Console',
+      label: tMain('打开 Host 管理后台', 'Open Host Admin Console', lang),
       click: () => {
         if (deps.onOpenHostAdmin) deps.onOpenHostAdmin();
         else deps.onMenuCommand('open-host-admin');
@@ -309,7 +285,7 @@ export function buildTrayMenuTemplate(
     },
     { type: 'separator' },
     {
-      label: isZh ? 'CUA 紧急停止' : 'CUA Emergency Stop',
+      label: tMain('CUA 紧急停止', 'CUA Emergency Stop', lang),
       accelerator: 'CmdOrCtrl+Shift+.',
       click: () => {
         if (deps.onCuaEmergencyStop) deps.onCuaEmergencyStop();
@@ -317,7 +293,7 @@ export function buildTrayMenuTemplate(
       },
     },
     { type: 'separator' },
-    { label: isZh ? '退出 RokBot' : 'Quit RokBot', click: () => deps.onQuit() },
+    { label: tMain('退出 RokBot', 'Quit RokBot', lang), click: () => deps.onQuit() },
   ];
 }
 
@@ -393,16 +369,16 @@ export interface DockMenuDeps {
   onOpenAgent?: (agentId: string) => void;
   onOpenHostAdmin?: () => void;
   attentionBots?: TrayAttentionBot[];
-  language?: 'zh' | 'en';
+  language?: TrayLanguage;
 }
 
 export function buildDockMenuTemplate(deps: DockMenuDeps): MenuItemConstructorOptions[] {
-  const isZh = deps.language === 'zh';
+  const lang = deps.language ?? 'en';
   const attentionBots = (deps.attentionBots ?? []).slice(0, 3);
   return [
     ...(attentionBots.length > 0
       ? [
-          { label: isZh ? '待关注' : 'Needs Attention', enabled: false } as MenuItemConstructorOptions,
+          { label: tMain('待关注', 'Needs Attention', lang), enabled: false } as MenuItemConstructorOptions,
           ...attentionBots.map((bot) => ({
             label: bot.label ? `${bot.name} — ${bot.label}` : bot.name,
             click: () => {
@@ -414,33 +390,33 @@ export function buildDockMenuTemplate(deps: DockMenuDeps): MenuItemConstructorOp
         ]
       : []),
     {
-      label: isZh ? '新建 Bot' : 'New Bot',
+      label: tMain('新建 Bot', 'New Bot', lang),
       click: () => {
         deps.onShowWindow();
         deps.onMenuCommand('new-bot');
       },
     },
     {
-      label: isZh ? '新建群聊' : 'New Group',
+      label: tMain('新建群聊', 'New Group', lang),
       click: () => {
         deps.onShowWindow();
         deps.onMenuCommand('new-group');
       },
     },
     {
-      label: isZh ? '快捷搜索' : 'Spotlight',
+      label: tMain('快捷搜索', 'Spotlight', lang),
       click: () => deps.onToggleSpotlight?.(),
     },
     { type: 'separator' },
     {
-      label: isZh ? '设置…' : 'Settings…',
+      label: tMain('设置…', 'Settings…', lang),
       click: () => {
         deps.onShowWindow();
         deps.onMenuCommand('settings');
       },
     },
     {
-      label: isZh ? '打开 Host 管理台' : 'Open Host Admin Console',
+      label: tMain('打开 Host 管理台', 'Open Host Admin Console', lang),
       click: () => {
         if (deps.onOpenHostAdmin) deps.onOpenHostAdmin();
         else deps.onMenuCommand('open-host-admin');
@@ -456,10 +432,10 @@ export function installApplicationMenu(
   onOpenHostAdmin?: () => void,
   onToggleSpotlight?: () => void,
   onCheckForUpdates?: () => void,
-  language: 'zh' | 'en' = 'en',
+  language: TrayLanguage = 'en',
 ): void {
   const isMac = process.platform === 'darwin';
-  const isZh = language === 'zh';
+  const lang = language;
   const send = (cmd: DesktopMenuCommand) => () => {
     const win = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0];
     if (win) {
@@ -475,85 +451,85 @@ export function installApplicationMenu(
           {
             label: app.name,
             submenu: [
-              { role: 'about' as const, label: isZh ? '关于 RokBot' : 'About RokBot' },
+              { role: 'about' as const, label: tMain('关于 RokBot', 'About RokBot', lang) },
               {
-                label: isZh ? '检查更新…' : 'Check for Updates…',
+                label: tMain('检查更新…', 'Check for Updates…', lang),
                 click: () => onCheckForUpdates?.(),
               },
               { type: 'separator' as const },
-              { label: isZh ? '设置…' : 'Settings…', accelerator: 'CmdOrCtrl+,', click: send('settings') },
+              { label: tMain('设置…', 'Settings…', lang), accelerator: 'CmdOrCtrl+,', click: send('settings') },
               {
-                label: isZh ? '打开 Host 管理台' : 'Open Host Admin Console',
+                label: tMain('打开 Host 管理台', 'Open Host Admin Console', lang),
                 click: () => {
                   if (onOpenHostAdmin) onOpenHostAdmin();
                   else onMenuCommand('open-host-admin');
                 },
               },
               { type: 'separator' as const },
-              { role: 'hide' as const, label: isZh ? '隐藏 RokBot' : 'Hide RokBot' },
-              { role: 'hideOthers' as const, label: isZh ? '隐藏其他' : 'Hide Others' },
-              { role: 'unhide' as const, label: isZh ? '全部显示' : 'Show All' },
+              { role: 'hide' as const, label: tMain('隐藏 RokBot', 'Hide RokBot', lang) },
+              { role: 'hideOthers' as const, label: tMain('隐藏其他', 'Hide Others', lang) },
+              { role: 'unhide' as const, label: tMain('全部显示', 'Show All', lang) },
               { type: 'separator' as const },
-              { label: isZh ? '退出 RokBot' : 'Quit RokBot', accelerator: 'CmdOrCtrl+Q', click: onQuit },
+              { label: tMain('退出 RokBot', 'Quit RokBot', lang), accelerator: 'CmdOrCtrl+Q', click: onQuit },
             ],
           },
         ]
       : []),
     {
-      label: isZh ? '文件' : 'File',
+      label: tMain('文件', 'File', lang),
       submenu: [
-        { label: isZh ? '新建 Bot' : 'New Bot', accelerator: 'CmdOrCtrl+N', click: send('new-bot') },
-        { label: isZh ? '新建群聊' : 'New Group', accelerator: 'CmdOrCtrl+Shift+N', click: send('new-group') },
+        { label: tMain('新建 Bot', 'New Bot', lang), accelerator: 'CmdOrCtrl+N', click: send('new-bot') },
+        { label: tMain('新建群聊', 'New Group', lang), accelerator: 'CmdOrCtrl+Shift+N', click: send('new-group') },
         ...(!isMac
           ? [
               { type: 'separator' as const },
-              { label: isZh ? '检查更新…' : 'Check for Updates…', click: () => onCheckForUpdates?.() },
-              { label: isZh ? '设置…' : 'Settings…', accelerator: 'CmdOrCtrl+,', click: send('settings') },
+              { label: tMain('检查更新…', 'Check for Updates…', lang), click: () => onCheckForUpdates?.() },
+              { label: tMain('设置…', 'Settings…', lang), accelerator: 'CmdOrCtrl+,', click: send('settings') },
               {
-                label: isZh ? '打开 Host 管理台' : 'Open Host Admin Console',
+                label: tMain('打开 Host 管理台', 'Open Host Admin Console', lang),
                 click: () => {
                   if (onOpenHostAdmin) onOpenHostAdmin();
                   else onMenuCommand('open-host-admin');
                 },
               },
-              { label: isZh ? '退出' : 'Quit', accelerator: 'CmdOrCtrl+Q', click: onQuit },
+              { label: tMain('退出', 'Quit', lang), accelerator: 'CmdOrCtrl+Q', click: onQuit },
             ]
           : []),
       ],
     },
     {
-      label: isZh ? '编辑' : 'Edit',
+      label: tMain('编辑', 'Edit', lang),
       submenu: [
-        { role: 'undo', label: isZh ? '撤销' : 'Undo' },
-        { role: 'redo', label: isZh ? '重做' : 'Redo' },
+        { role: 'undo', label: tMain('撤销', 'Undo', lang) },
+        { role: 'redo', label: tMain('重做', 'Redo', lang) },
         { type: 'separator' },
-        { role: 'cut', label: isZh ? '剪切' : 'Cut' },
-        { role: 'copy', label: isZh ? '拷贝' : 'Copy' },
-        { role: 'paste', label: isZh ? '粘贴' : 'Paste' },
-        { role: 'selectAll', label: isZh ? '全选' : 'Select All' },
+        { role: 'cut', label: tMain('剪切', 'Cut', lang) },
+        { role: 'copy', label: tMain('拷贝', 'Copy', lang) },
+        { role: 'paste', label: tMain('粘贴', 'Paste', lang) },
+        { role: 'selectAll', label: tMain('全选', 'Select All', lang) },
       ],
     },
     {
-      label: isZh ? '显示' : 'View',
+      label: tMain('显示', 'View', lang),
       submenu: [
-        { label: isZh ? '搜索' : 'Search', accelerator: 'CmdOrCtrl+K', click: send('search') },
+        { label: tMain('搜索', 'Search', lang), accelerator: 'CmdOrCtrl+K', click: send('search') },
         {
-          label: isZh ? '快捷搜索' : 'Spotlight',
+          label: tMain('快捷搜索', 'Spotlight', lang),
           accelerator: 'CmdOrCtrl+Shift+Space',
           click: () => onToggleSpotlight?.(),
         },
-        { label: isZh ? '切换详情面板' : 'Toggle Detail Panel', accelerator: 'CmdOrCtrl+\\', click: send('toggle-right-panel') },
-        { label: isZh ? '键盘快捷键' : 'Keyboard Shortcuts', accelerator: 'CmdOrCtrl+/', click: send('shortcuts') },
+        { label: tMain('切换详情面板', 'Toggle Detail Panel', lang), accelerator: 'CmdOrCtrl+\\', click: send('toggle-right-panel') },
+        { label: tMain('键盘快捷键', 'Keyboard Shortcuts', lang), accelerator: 'CmdOrCtrl+/', click: send('shortcuts') },
         { type: 'separator' },
-        { role: 'resetZoom', label: isZh ? '实际大小' : 'Actual Size' },
-        { role: 'zoomIn', label: isZh ? '放大' : 'Zoom In' },
-        { role: 'zoomOut', label: isZh ? '缩小' : 'Zoom Out' },
+        { role: 'resetZoom', label: tMain('实际大小', 'Actual Size', lang) },
+        { role: 'zoomIn', label: tMain('放大', 'Zoom In', lang) },
+        { role: 'zoomOut', label: tMain('缩小', 'Zoom Out', lang) },
         { type: 'separator' },
-        { label: isZh ? '上一会话' : 'Previous Conversation', accelerator: 'CmdOrCtrl+[', click: send('prev-chat') },
-        { label: isZh ? '下一会话' : 'Next Conversation', accelerator: 'CmdOrCtrl+]', click: send('next-chat') },
-        { label: isZh ? '停止运行' : 'Stop Run', accelerator: 'CmdOrCtrl+.', click: send('stop-run') },
+        { label: tMain('上一会话', 'Previous Conversation', lang), accelerator: 'CmdOrCtrl+[', click: send('prev-chat') },
+        { label: tMain('下一会话', 'Next Conversation', lang), accelerator: 'CmdOrCtrl+]', click: send('next-chat') },
+        { label: tMain('停止运行', 'Stop Run', lang), accelerator: 'CmdOrCtrl+.', click: send('stop-run') },
         {
-          label: isZh ? 'CUA 紧急停止' : 'CUA Emergency Stop',
+          label: tMain('CUA 紧急停止', 'CUA Emergency Stop', lang),
           accelerator: 'CmdOrCtrl+Shift+.',
           click: () => {
             if (onCuaEmergencyStop) onCuaEmergencyStop();
@@ -561,17 +537,17 @@ export function installApplicationMenu(
           },
         },
         { type: 'separator' },
-        { role: 'reload', label: isZh ? '重新加载' : 'Reload' },
-        { role: 'toggleDevTools', label: isZh ? '切换开发者工具' : 'Toggle Developer Tools' },
-        { role: 'togglefullscreen', label: isZh ? '进入/退出全屏' : 'Toggle Full Screen' },
+        { role: 'reload', label: tMain('重新加载', 'Reload', lang) },
+        { role: 'toggleDevTools', label: tMain('切换开发者工具', 'Toggle Developer Tools', lang) },
+        { role: 'togglefullscreen', label: tMain('进入/退出全屏', 'Toggle Full Screen', lang) },
       ],
     },
     {
-      label: isZh ? '窗口' : 'Window',
+      label: tMain('窗口', 'Window', lang),
       submenu: [
-        { role: 'minimize', label: isZh ? '最小化' : 'Minimize' },
-        { role: 'zoom', label: isZh ? '缩放' : 'Zoom' },
-        { role: 'close', label: isZh ? '关闭' : 'Close' },
+        { role: 'minimize', label: tMain('最小化', 'Minimize', lang) },
+        { role: 'zoom', label: tMain('缩放', 'Zoom', lang) },
+        { role: 'close', label: tMain('关闭', 'Close', lang) },
       ],
     },
   ];

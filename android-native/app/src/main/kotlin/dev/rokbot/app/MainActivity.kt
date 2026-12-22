@@ -124,8 +124,14 @@ class MainActivity : ComponentActivity() {
             val pendingCallCrash by repository.pendingCallCrashRecovery.collectAsState()
             val context = LocalContext.current
             val scope = rememberCoroutineScope()
-            val isChinese = remember(homeState.language, homeState.isPaired) {
-                Localize.isChinese(context)
+            val effectiveLocaleCode = remember(homeState.language, homeState.isPaired) {
+                Localize.getEffectiveLocaleCode(context)
+            }
+            val isChinese = effectiveLocaleCode == "zh-CN"
+            val layoutDir = if (Localize.findEntry(effectiveLocaleCode).rtl) {
+                androidx.compose.ui.unit.LayoutDirection.Rtl
+            } else {
+                androidx.compose.ui.unit.LayoutDirection.Ltr
             }
             var resolvedGateway by remember { mutableStateOf(Storage.getGatewayUrl(context)) }
             val navController = rememberNavController()
@@ -251,6 +257,8 @@ class MainActivity : ComponentActivity() {
             CompositionLocalProvider(
                 LocalDensity provides clampedDensity,
                 LocalIsChinese provides isChinese,
+                dev.rokbot.app.ui.theme.LocalLocaleCode provides effectiveLocaleCode,
+                androidx.compose.ui.platform.LocalLayoutDirection provides layoutDir,
                 LocalAvatarStyle provides BotAvatarStyle.fromId(homeState.avatarStyle),
                 LocalVoiceCallController provides voiceCallController,
                 LocalToastController provides toastController,

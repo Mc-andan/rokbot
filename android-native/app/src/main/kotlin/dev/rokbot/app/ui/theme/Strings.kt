@@ -14,14 +14,19 @@ import java.util.Locale
 import java.util.TimeZone
 
 val LocalIsChinese = staticCompositionLocalOf { false }
+val LocalLocaleCode = staticCompositionLocalOf { "zh-CN" }
 
 @Composable
 fun tr(zh: String, en: String): String {
-    return if (LocalIsChinese.current) zh else en
+    val code = LocalLocaleCode.current
+    if (code == "zh-CN" || code == "zh") return zh
+    if (code == "en") return en
+    val context = LocalContext.current
+    return Localize.t(context, zh, en)
 }
 
 fun trCtx(context: Context, zh: String, en: String): String {
-    return if (Localize.isChinese(context)) zh else en
+    return Localize.t(context, zh, en)
 }
 
 data class AvatarColorSwatch(

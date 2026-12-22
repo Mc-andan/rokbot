@@ -6,7 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { hashPassword, verifyPassword } from '../auth/passwords.js';
 import { AuthService, WEB_COOKIE_NAME } from '../auth/service.js';
-import { BoxManager } from '../box/client.js';
+import { BoxManager, type BoxMode } from '../box/client.js';
 import { ConnectorsManager } from '../connectors/manager.js';
 import { OAuthPkceManager } from '../connectors/oauth.js';
 import { EventBus } from '../events/bus.js';
@@ -119,11 +119,17 @@ export interface HostServerOptions {
   maxDevices?: number;
   pairRateLimit?: number;
   fetchImpl?: FetchLike;
+  boxMode?: BoxMode;
   boxExecUrl?: string;
   boxWindowUrl?: string;
   boxVncUrl?: string;
   boxDesktopVncUrl?: string;
   boxToken?: string;
+  hostBoxWorkspaceDir?: string;
+  hostBoxAllowedRoots?: string[];
+  hostBoxFullFs?: boolean;
+  hostBoxGuiEnabled?: boolean;
+  hostBoxVncUrl?: string;
   linkPreviewLookupFn?: DnsLookupFn;
   allowPrivateUpdateUpstream?: boolean;
 }
@@ -198,11 +204,17 @@ export class HostServer {
       oauthManager: this.modelOAuth,
     });
     this.boxManager = new BoxManager(this.db, {
+      boxMode: opts.boxMode,
       defaultExecUrl: opts.boxExecUrl,
       defaultWindowUrl: opts.boxWindowUrl,
       defaultVncUrl: opts.boxVncUrl,
       defaultDesktopVncUrl: opts.boxDesktopVncUrl,
       defaultBoxToken: opts.boxToken,
+      hostWorkspaceDir: opts.hostBoxWorkspaceDir,
+      hostAllowedRoots: opts.hostBoxAllowedRoots,
+      hostFullFs: opts.hostBoxFullFs,
+      hostGuiEnabled: opts.hostBoxGuiEnabled,
+      hostVncUrl: opts.hostBoxVncUrl,
       hostVersion: HOST_VERSION,
     });
     this.connectors = new ConnectorsManager(this.db, { fetchImpl: opts.fetchImpl });

@@ -212,7 +212,7 @@ export const MessagePopover: React.FC<MessagePopoverProps> = ({
                         : 'text-[var(--rok-text-secondary)] hover:bg-[var(--rok-bg-surface-2)]'
                     }`}
                   >
-                    {lang === 'zh' ? cat.labelZh : cat.labelEn}
+                    {bi(cat.labelZh, cat.labelEn, lang)}
                   </button>
                 ))}
               </div>

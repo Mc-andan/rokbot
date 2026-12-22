@@ -122,7 +122,7 @@ export const AvatarPhotoCropperModal: React.FC<{
   open: boolean;
   file: File | null;
   initialSrc?: string | null;
-  lang: 'zh' | 'en';
+  lang: import('@/lib/i18n').Lang;
   saving?: boolean;
   onClose: () => void;
   onSave: (pngBase64: string) => Promise<void> | void;

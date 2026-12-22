@@ -74,8 +74,70 @@ export const ADMIN_SCRIPTS = `
     { id: 'custom', zh: '自定义', en: 'Custom' }
   ];
 
+  var SUPPORTED_LOCALES = [
+    ['zh-CN', '简体中文'], ['zh-TW', '繁體中文'], ['en', 'English'],
+    ['af', 'Afrikaans'], ['ar', 'العربية'], ['bn', 'বাংলা'],
+    ['cs', 'Čeština'], ['da', 'Dansk'], ['de', 'Deutsch'],
+    ['el', 'Ελληνικά'], ['es', 'Español'], ['fi', 'Suomi'],
+    ['fr', 'Français'], ['ha', 'Hausa'], ['he', 'עברית'],
+    ['hi', 'हिन्दी'], ['hu', 'Magyar'], ['id', 'Bahasa Indonesia'],
+    ['it', 'Italiano'], ['ja', '日本語'], ['ko', '한국어'],
+    ['mr', 'मराठी'], ['nb', 'Norsk bokmål'], ['nl', 'Nederlands'],
+    ['pl', 'Polski'], ['pt', 'Português (Brasil)'], ['pt-PT', 'Português (Portugal)'],
+    ['ru', 'Русский'], ['sl', 'Slovenščina'], ['sv', 'Svenska'],
+    ['sw', 'Kiswahili'], ['ta', 'தமிழ்'], ['te', 'తెలుగు'],
+    ['th', 'ไทย'], ['tr', 'Türkçe'], ['uk', 'Українська'],
+    ['ur', 'اردو'], ['vi', 'Tiếng Việt']
+  ];
+  var RTL_LOCALES = { ar: true, he: true, ur: true };
+  var localePacks = {};
+  function normalizeLang(raw) {
+    if (!raw || raw === 'zh') return 'zh-CN';
+    var s = String(raw).trim().replace(/_/g, '-');
+    var low = s.toLowerCase();
+    if (low === 'zh-cn' || low === 'zh-sg' || low.indexOf('zh-hans') === 0) return 'zh-CN';
+    if (low === 'zh-tw' || low === 'zh-hk' || low === 'zh-mo' || low.indexOf('zh-hant') === 0) return 'zh-TW';
+    if (low === 'pt-pt') return 'pt-PT';
+    if (low === 'pt' || low === 'pt-br') return 'pt';
+    if (low === 'no' || low === 'nb' || low === 'nn') return 'nb';
+    if (low === 'iw') return 'he';
+    if (low === 'in') return 'id';
+    for (var i = 0; i < SUPPORTED_LOCALES.length; i++) {
+      if (SUPPORTED_LOCALES[i][0].toLowerCase() === low) return SUPPORTED_LOCALES[i][0];
+    }
+    var pri = low.split('-')[0];
+    for (var j = 0; j < SUPPORTED_LOCALES.length; j++) {
+      if (SUPPORTED_LOCALES[j][0].toLowerCase() === pri) return SUPPORTED_LOCALES[j][0];
+    }
+    return 'en';
+  }
+  function applyDocLocale(code) {
+    document.documentElement.lang = code;
+    document.documentElement.dir = RTL_LOCALES[code] ? 'rtl' : 'ltr';
+  }
+  async function loadAdminLocalePack(code) {
+    var norm = normalizeLang(code);
+    if (norm === 'zh-CN' || norm === 'en' || localePacks[norm]) return;
+    try {
+      var res = await fetch('/admin/api/locales/' + encodeURIComponent(norm));
+      if (res.ok) {
+        var j = await res.json();
+        if (j && j.messages && typeof j.messages === 'object') {
+          localePacks[norm] = j.messages;
+        }
+      }
+    } catch (e) {}
+  }
+  function langSelectHtml(id) {
+    var cur = normalizeLang(state.lang);
+    var opts = SUPPORTED_LOCALES.map(function (entry) {
+      return '<option value="' + esc(entry[0]) + '"' + (cur === entry[0] ? ' selected' : '') + '>' + esc(entry[1]) + '</option>';
+    }).join('');
+    return '<select id="' + esc(id) + '" class="select" style="height:30px;padding:0 8px;font-size:12px;border-radius:999px;min-width:110px">' + opts + '</select>';
+  }
+
   var state = {
-    lang: (localStorage.getItem(LANG_KEY) === 'en') ? 'en' : 'zh',
+    lang: normalizeLang(localStorage.getItem(LANG_KEY) || 'zh-CN'),
     theme: localStorage.getItem(THEME_KEY) || 'auto',
     page: localStorage.getItem(NAV_KEY) || 'overview',
     authenticated: false,
@@ -114,13 +176,20 @@ export const ADMIN_SCRIPTS = `
     users: [],
     diagnostics: null,
     tenantSettings: null,
+    boxConfig: null,
+    boxDoctor: null,
     boxes: [],
     webhooks: [],
     sidebarOpen: false
   };
 
   function t(zh, en) {
-    return state.lang === 'en' ? en : zh;
+    var code = normalizeLang(state.lang);
+    if (code === 'zh-CN') return zh;
+    if (code === 'en') return en;
+    var pack = localePacks[code];
+    if (pack && typeof pack[en] === 'string' && pack[en]) return pack[en];
+    return en;
   }
 
   function esc(str) {
@@ -154,10 +223,18 @@ export const ADMIN_SCRIPTS = `
     render();
   }
 
-  function toggleLang() {
-    state.lang = state.lang === 'zh' ? 'en' : 'zh';
-    try { localStorage.setItem(LANG_KEY, state.lang); } catch (e) {}
+  async function setLang(nextLang) {
+    var code = normalizeLang(nextLang);
+    state.lang = code;
+    try { localStorage.setItem(LANG_KEY, code); } catch (e) {}
+    applyDocLocale(code);
+    await loadAdminLocalePack(code);
     render();
+  }
+
+  function toggleLang() {
+    var code = normalizeLang(state.lang);
+    void setLang(code === 'zh-CN' ? 'en' : 'zh-CN');
   }
 
   function toast(msg, kind) {
@@ -500,13 +577,15 @@ export const ADMIN_SCRIPTS = `
       api('/boxes').catch(function () { return { boxes: [] }; }),
       api('/webhooks').catch(function () { return { webhooks: [] }; }),
       api('/computers').catch(function () { return localApi('/computers').catch(function () { return { computers: [] }; }); }),
-      api('/tenant-settings').catch(function () { return {}; })
+      api('/tenant-settings').catch(function () { return {}; }),
+      api('/box/config').catch(function () { return null; })
     ]);
     state.diagnostics = res[0];
     state.boxes = res[1].boxes || [];
     state.webhooks = res[2].webhooks || [];
     state.computers = res[3].computers || [];
     state.tenantSettings = res[4] || {};
+    state.boxConfig = res[5] || null;
   }
 
   function render() {
@@ -531,9 +610,7 @@ export const ADMIN_SCRIPTS = `
       '<button type="button" class="pill-btn" id="loginThemeBtn">' +
       RokBotSvg.icon(dark ? 'sun' : 'moon', 14) + '<span>' + (dark ? t('浅色', 'Light') : t('深色', 'Dark')) + '</span>' +
       '</button>' +
-      '<button type="button" class="pill-btn" id="loginLangBtn">' +
-      RokBotSvg.icon('globe', 14) + '<span>' + (state.lang === 'zh' ? 'EN' : '中文') + '</span>' +
-      '</button>' +
+      langSelectHtml('loginLangSelect') +
       '</div>' +
       '<div class="auth-card">' +
       '<div class="auth-brand">' +
@@ -572,8 +649,8 @@ export const ADMIN_SCRIPTS = `
   function bindLoginEvents() {
     var themeBtn = document.getElementById('loginThemeBtn');
     if (themeBtn) themeBtn.onclick = toggleTheme;
-    var langBtn = document.getElementById('loginLangBtn');
-    if (langBtn) langBtn.onclick = toggleLang;
+    var langSel = document.getElementById('loginLangSelect');
+    if (langSel) langSel.onchange = function () { void setLang(this.value); };
     var pwBtn = document.getElementById('toggleLoginPw');
     if (pwBtn) pwBtn.onclick = function () {
       var pwEl = document.getElementById('loginPassword');
@@ -674,7 +751,7 @@ export const ADMIN_SCRIPTS = `
       '<div class="sidebar-bottom">' +
       '<div class="sidebar-controls">' +
       '<button type="button" class="pill-btn" id="sbThemeBtn" style="flex:1;justify-content:center">' + RokBotSvg.icon(dark ? 'sun' : 'moon', 13) + '<span>' + (dark ? t('浅色', 'Light') : t('深色', 'Dark')) + '</span></button>' +
-      '<button type="button" class="pill-btn" id="sbLangBtn" style="flex:1;justify-content:center">' + RokBotSvg.icon('globe', 13) + '<span>' + (state.lang === 'zh' ? 'EN' : '中文') + '</span></button>' +
+      langSelectHtml('sbLangSelect') +
       '</div>' +
       '<div class="row" style="justify-content:space-between;gap:6px">' +
       '<span class="badge">' + esc(state.status.hostVersion || '0.1.0-native') + '</span>' +
@@ -718,8 +795,8 @@ export const ADMIN_SCRIPTS = `
     }
     var sbTheme = document.getElementById('sbThemeBtn');
     if (sbTheme) sbTheme.onclick = toggleTheme;
-    var sbLang = document.getElementById('sbLangBtn');
-    if (sbLang) sbLang.onclick = toggleLang;
+    var sbLang = document.getElementById('sbLangSelect');
+    if (sbLang) sbLang.onchange = function () { void setLang(this.value); };
     var mobileBtn = document.getElementById('mobileMenuBtn');
     if (mobileBtn) mobileBtn.onclick = function () {
       state.sidebarOpen = !state.sidebarOpen;
@@ -2122,8 +2199,50 @@ export const ADMIN_SCRIPTS = `
       '<div class="grid-3" style="margin-bottom:16px">' +
       '<div class="kpi-card"><div class="kpi-label">' + t('Host 版本 / Node', 'Host / Node') + '</div><div class="kpi-value" style="font-size:17px">' + esc(d.hostVersion || '0.1.0-native') + '</div><div class="kpi-sub">Node ' + esc(d.nodeVersion || '-') + (d.pid ? (' · PID ' + esc(String(d.pid))) : '') + '</div></div>' +
       '<div class="kpi-card"><div class="kpi-label">' + t('运行时长 / 模式', 'Uptime / LLM Mode') + '</div><div class="kpi-value" style="font-size:17px">' + fmtUptime(d.uptimeSec) + '</div><div class="kpi-sub">' + (d.demoLlm ? 'Demo LLM' : 'Real LLM') + '</div></div>' +
-      '<div class="kpi-card"><div class="kpi-label">' + t('SQLite / Box / 桌面', 'SQLite / Boxes / CUA') + '</div><div class="kpi-value" style="font-size:17px">' + (d.users || 0) + ' ' + t('用户', 'users') + ' · ' + (d.activeDevices || 0) + ' ' + t('设备', 'dev') + '</div><div class="kpi-sub">Box: ' + boxCount + ' · Desktop: ' + compCount + '</div></div>' +
+      '<div class="kpi-card"><div class="kpi-label">' + t('SQLite / Box / 桌面', 'SQLite / Boxes / CUA') + '</div><div class="kpi-value" style="font-size:17px">' + (d.users || 0) + ' ' + t('用户', 'users') + ' · ' + (d.activeDevices || 0) + ' ' + t('设备', 'dev') + '</div><div class="kpi-sub">Mode: ' + esc(d.boxMode || (state.boxConfig && state.boxConfig.mode) || 'remote') + ' · Box: ' + boxCount + ' · Desktop: ' + compCount + '</div></div>' +
       '</div>' +
+
+      (function () {
+        var bc = (state.boxConfig && state.boxConfig.config) || {};
+        var bMode = (state.boxConfig && state.boxConfig.mode) || bc.mode || d.boxMode || 'remote';
+        var bRt = (state.boxConfig && state.boxConfig.runtime) || {};
+        var rootsStr = Array.isArray(bc.hostAllowedRoots) ? bc.hostAllowedRoots.join(':') : '';
+        var docOut = state.boxDoctor ? '<pre style="margin:10px 0 0;padding:10px;border-radius:10px;background:var(--bg-surface-2,rgba(128,128,128,0.08));font-size:11.5px;overflow:auto;max-height:180px">' + esc(JSON.stringify(state.boxDoctor, null, 2)) + '</pre>' : '';
+        return (
+          '<div class="card" style="margin-bottom:18px" id="boxModeConfigCard">' +
+          '<div class="row" style="justify-content:space-between;margin-bottom:12px">' +
+          '<div><div style="font-weight:600">' + t('Box 运行模式', 'Box Runtime Mode') + '</div><div style="font-size:12.5px;color:var(--text-secondary)">' + t('支持无 Box 模式（纯对话/连接器）、宿主模式（部署机直接作为 Box）与独立远程 boxd 模式', 'Choose No-Box mode, Host-as-Box (deployment machine), or remote boxd daemon') + '</div></div>' +
+          '<div class="row" style="gap:8px">' +
+          '<button type="button" class="btn btn-secondary btn-sm" id="runBoxDoctorBtn">' + t('运行自检', 'Run Doctor') + '</button>' +
+          '<button type="button" class="btn btn-sm" id="saveBoxConfigBtn">' + t('保存配置', 'Save') + '</button>' +
+          '</div></div>' +
+          '<div class="field-group"><label class="field-label">' + t('当前运行模式', 'Runtime Mode') + '</label>' +
+          '<select class="select" id="boxModeSelect">' +
+          '<option value="none"' + (bMode === 'none' ? ' selected' : '') + '>' + t('无 Box 模式 (none) — 关闭云电脑工具', 'No-Box Mode (none) — disable cloud computer tools') + '</option>' +
+          '<option value="host"' + (bMode === 'host' ? ' selected' : '') + '>' + t('宿主模式 (host) — 部署机即 Box', 'Host Mode (host) — deployment machine as Box') + (bRt.hostname ? (' (' + esc(bRt.hostname) + ')') : '') + '</option>' +
+          '<option value="remote"' + (bMode === 'remote' ? ' selected' : '') + '>' + t('独立远程 Box (remote) — 连接 boxd', 'Remote Box (remote) — external boxd daemon') + '</option>' +
+          '</select></div>' +
+          '<div id="boxHostFields" style="' + (bMode === 'host' ? '' : 'display:none') + '">' +
+          '<div class="grid-2">' +
+          '<div class="field-group"><label class="field-label">' + t('宿主工作目录', 'Host Workspace Dir') + '</label><input class="input" id="boxHostWorkspace" value="' + esc(bc.hostWorkspaceDir || '') + '" placeholder="./.data/host-workspace" /></div>' +
+          '<div class="field-group"><label class="field-label">' + t('允许访问的额外目录（冒号分隔）', 'Allowed Extra Roots (colon-separated)') + '</label><input class="input" id="boxHostRoots" value="' + esc(rootsStr) + '" placeholder="/path/to/projects:/tmp" /></div>' +
+          '<div class="field-group"><label class="field-label">' + t('可选宿主 VNC 地址', 'Optional Host VNC URL') + '</label><input class="input" id="boxHostVncUrl" value="' + esc(bc.hostVncUrl || '') + '" placeholder="http://127.0.0.1:6080" /></div>' +
+          '<div class="field-group" style="display:flex;flex-direction:column;justify-content:center;gap:8px">' +
+          '<div class="row">' + switchHtml('boxHostFullFs', Boolean(bc.hostFullFs)) + '<span style="font-size:13px">' + t('允许访问部署机完整文件系统', 'Allow full host filesystem access') + '</span></div>' +
+          '<div class="row">' + switchHtml('boxHostGuiEnabled', bc.hostGuiEnabled !== false) + '<span style="font-size:13px">' + t('启用宿主桌面 GUI 工具（若可用）', 'Enable host GUI tools (when available)') + '</span></div>' +
+          '</div></div></div>' +
+          '<div id="boxRemoteFields" style="' + (bMode === 'remote' ? '' : 'display:none') + '">' +
+          '<div class="grid-2">' +
+          '<div class="field-group"><label class="field-label">' + t('boxd Exec URL', 'boxd Exec URL') + '</label><input class="input" id="boxRemoteExecUrl" value="' + esc(bc.remoteExecUrl || '') + '" placeholder="http://127.0.0.1:1337" /></div>' +
+          '<div class="field-group"><label class="field-label">' + t('boxd Window URL', 'boxd Window URL') + '</label><input class="input" id="boxRemoteWindowUrl" value="' + esc(bc.remoteWindowUrl || '') + '" placeholder="http://127.0.0.1:1339" /></div>' +
+          '<div class="field-group"><label class="field-label">' + t('noVNC Fork URL', 'noVNC Fork URL') + '</label><input class="input" id="boxRemoteVncUrl" value="' + esc(bc.remoteVncUrl || '') + '" placeholder="http://127.0.0.1:6081" /></div>' +
+          '<div class="field-group"><label class="field-label">' + t('noVNC Desktop URL', 'noVNC Desktop URL') + '</label><input class="input" id="boxRemoteDesktopVncUrl" value="' + esc(bc.remoteDesktopVncUrl || '') + '" placeholder="http://127.0.0.1:6080" /></div>' +
+          '<div class="field-group"><label class="field-label">' + t('boxd Token（留空保持不变）', 'boxd Token (leave blank to keep)') + '</label><input class="input" type="password" id="boxRemoteToken" placeholder="' + (bc.hasRemoteToken ? '••••••••' : 'BOXD_TOKEN') + '" /></div>' +
+          '</div></div>' +
+          docOut +
+          '</div>'
+        );
+      })() +
 
       '<div class="card" style="margin-bottom:18px" id="tenantSettingsCard">' +
       '<div class="row" style="justify-content:space-between;margin-bottom:12px">' +
@@ -3626,6 +3745,52 @@ export const ADMIN_SCRIPTS = `
   }
 
   function bindDiagnosticsEvents() {
+    var boxModeSel = document.getElementById('boxModeSelect');
+    if (boxModeSel) boxModeSel.onchange = function () {
+      var m = this.value;
+      var hf = document.getElementById('boxHostFields');
+      var rf = document.getElementById('boxRemoteFields');
+      if (hf) hf.style.display = m === 'host' ? '' : 'none';
+      if (rf) rf.style.display = m === 'remote' ? '' : 'none';
+    };
+
+    var saveBoxBtn = document.getElementById('saveBoxConfigBtn');
+    if (saveBoxBtn) saveBoxBtn.onclick = async function () {
+      var modeEl = document.getElementById('boxModeSelect');
+      var rootsRaw = (document.getElementById('boxHostRoots') && document.getElementById('boxHostRoots').value) || '';
+      var tokenVal = (document.getElementById('boxRemoteToken') && document.getElementById('boxRemoteToken').value) || '';
+      var payload = {
+        mode: modeEl ? modeEl.value : 'remote',
+        hostWorkspaceDir: (document.getElementById('boxHostWorkspace') && document.getElementById('boxHostWorkspace').value.trim()) || '',
+        hostAllowedRoots: rootsRaw.split(':').map(function (s) { return s.trim(); }).filter(Boolean),
+        hostFullFs: Boolean(document.getElementById('boxHostFullFs') && document.getElementById('boxHostFullFs').checked),
+        hostGuiEnabled: Boolean(document.getElementById('boxHostGuiEnabled') && document.getElementById('boxHostGuiEnabled').checked),
+        hostVncUrl: (document.getElementById('boxHostVncUrl') && document.getElementById('boxHostVncUrl').value.trim()) || '',
+        remoteExecUrl: (document.getElementById('boxRemoteExecUrl') && document.getElementById('boxRemoteExecUrl').value.trim()) || '',
+        remoteWindowUrl: (document.getElementById('boxRemoteWindowUrl') && document.getElementById('boxRemoteWindowUrl').value.trim()) || '',
+        remoteVncUrl: (document.getElementById('boxRemoteVncUrl') && document.getElementById('boxRemoteVncUrl').value.trim()) || '',
+        remoteDesktopVncUrl: (document.getElementById('boxRemoteDesktopVncUrl') && document.getElementById('boxRemoteDesktopVncUrl').value.trim()) || ''
+      };
+      if (tokenVal.trim()) payload.remoteToken = tokenVal.trim();
+      try {
+        state.boxConfig = await api('/box/config', { method: 'PUT', body: JSON.stringify(payload) });
+        state.boxDoctor = null;
+        toast(t('Box 运行模式已保存并生效', 'Box runtime mode saved'), 'success');
+        await loadDiagnostics();
+        render();
+      } catch (e) { toast(e.message, 'danger'); }
+    };
+
+    var docBoxBtn = document.getElementById('runBoxDoctorBtn');
+    if (docBoxBtn) docBoxBtn.onclick = async function () {
+      try {
+        var r = await api('/box/doctor', { method: 'POST', body: JSON.stringify({ agentId: 'main' }) });
+        state.boxDoctor = r.doctor || r;
+        toast(r.doctor && r.doctor.ok ? t('Box 自检通过', 'Box doctor passed') : t('Box 自检发现问题', 'Box doctor reported an issue'), r.doctor && r.doctor.ok ? 'success' : 'danger');
+        render();
+      } catch (e) { toast(e.message, 'danger'); }
+    };
+
     var hotReloadBtn = document.getElementById('diagHotReloadBtn');
     if (hotReloadBtn) hotReloadBtn.onclick = async function () {
       try {
@@ -3695,6 +3860,8 @@ export const ADMIN_SCRIPTS = `
   }
 
   applyTheme();
+  applyDocLocale(state.lang);
+  loadAdminLocalePack(state.lang).then(function () { if (state.lang !== 'zh-CN' && state.lang !== 'en') render(); });
   boot();
 })();
 `;

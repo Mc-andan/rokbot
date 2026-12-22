@@ -1,5 +1,6 @@
 import { app, BrowserWindow, ipcMain, nativeTheme, screen } from 'electron';
 import fsSync from 'node:fs';
+import { getDesktopBcp47, isDesktopRtl, normalizeDesktopLang, tMain, type DesktopLang } from './i18n.js';
 import path from 'node:path';
 
 export interface ToastNotificationPayload {
@@ -261,15 +262,31 @@ function buildToastHtml(appIconDataUrl: string): string {
     document.documentElement.classList.toggle('dark', Boolean(isDark));
     document.documentElement.classList.toggle('light', !isDark);
   };
-  let __lang = 'zh';
-  window.__setLanguage = (lang) => {
-    __lang = lang === 'en' ? 'en' : 'zh';
+  let __lang = 'zh-CN';
+  let __brandTag = 'RokBot · 刚刚';
+  let __dismissLabel = '关闭';
+  window.__setLocaleMeta = (meta) => {
+    if (!meta || typeof meta !== 'object') return;
+    __lang = meta.lang || __lang;
+    __brandTag = meta.brandTag || __brandTag;
+    __dismissLabel = meta.dismissLabel || __dismissLabel;
+    document.documentElement.lang = meta.bcp47 || 'en-US';
+    document.documentElement.dir = meta.rtl ? 'rtl' : 'ltr';
     for (const card of Array.from(stack.children)) {
       const tag = card.querySelector('.brand-tag');
-      if (tag) tag.textContent = __lang === 'en' ? 'RokBot · Just now' : 'RokBot · 刚刚';
+      if (tag) tag.textContent = __brandTag;
       const btn = card.querySelector('.close-btn');
-      if (btn) btn.setAttribute('aria-label', __lang === 'en' ? 'Dismiss' : '关闭');
+      if (btn) btn.setAttribute('aria-label', __dismissLabel);
     }
+  };
+  window.__setLanguage = (lang) => {
+    window.__setLocaleMeta({
+      lang,
+      bcp47: lang === 'en' ? 'en-US' : 'zh-CN',
+      rtl: lang === 'ar' || lang === 'he' || lang === 'ur',
+      brandTag: lang === 'en' ? 'RokBot · Just now' : 'RokBot · 刚刚',
+      dismissLabel: lang === 'en' ? 'Dismiss' : '关闭',
+    });
   };
   window.__renderToasts = (items) => {
     const existing = new Map();
@@ -294,11 +311,11 @@ function buildToastHtml(appIconDataUrl: string): string {
         '<div class="content">' +
           '<div class="meta-row">' +
             '<span class="title">' + esc(item.title) + '</span>' +
-            '<span class="brand-tag">' + (__lang === 'en' ? 'RokBot · Just now' : 'RokBot · 刚刚') + '</span>' +
+            '<span class="brand-tag">' + esc(__brandTag) + '</span>' +
           '</div>' +
           '<div class="body">' + esc(item.body) + '</div>' +
         '</div>' +
-        '<button type="button" class="close-btn" aria-label="' + (__lang === 'en' ? 'Dismiss' : '关闭') + '">×</button>' +
+        '<button type="button" class="close-btn" aria-label="' + esc(__dismissLabel) + '">×</button>' +
         '<div class="progress"><div class="progress-fill"></div></div>';
       let acted = false;
       const fireClick = (e) => {
@@ -357,7 +374,7 @@ export class ToastWindowManager {
   private seq = 0;
   private appIconDataUrl = '';
   private appIconPath: string;
-  private language: 'zh' | 'en' = 'zh';
+  private language: DesktopLang = 'zh-CN';
   private destroyed = false;
   private readonly onIpcAction = (
     event: Electron.IpcMainEvent,
@@ -401,11 +418,21 @@ export class ToastWindowManager {
     }
   }
 
-  setLanguage(lang: 'zh' | 'en'): void {
-    this.language = lang === 'en' ? 'en' : 'zh';
+  private buildLocaleMeta() {
+    return {
+      lang: this.language,
+      bcp47: getDesktopBcp47(this.language),
+      rtl: isDesktopRtl(this.language),
+      brandTag: tMain('RokBot · 刚刚', 'RokBot · Just now', this.language),
+      dismissLabel: tMain('关闭', 'Dismiss', this.language),
+    };
+  }
+
+  setLanguage(lang: string): void {
+    this.language = normalizeDesktopLang(lang);
     if (this.ready && this.win && !this.win.isDestroyed()) {
       void this.win.webContents
-        .executeJavaScript(`window.__setLanguage(${JSON.stringify(this.language)});`)
+        .executeJavaScript(`window.__setLocaleMeta(${JSON.stringify(this.buildLocaleMeta())});`)
         .catch(() => undefined);
     }
   }
@@ -545,7 +572,7 @@ export class ToastWindowManager {
     }));
     void this.win.webContents
       .executeJavaScript(
-        `window.__setTheme(${JSON.stringify(isDark)});window.__setLanguage(${JSON.stringify(this.language)});window.__renderToasts(${JSON.stringify(publicItems)});`,
+        `window.__setTheme(${JSON.stringify(isDark)});window.__setLocaleMeta(${JSON.stringify(this.buildLocaleMeta())});window.__renderToasts(${JSON.stringify(publicItems)});`,
       )
       .catch(() => undefined);
     if (!this.win.isVisible()) {

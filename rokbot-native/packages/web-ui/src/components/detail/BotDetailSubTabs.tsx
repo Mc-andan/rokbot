@@ -60,6 +60,7 @@ import { CanvasViewerModal } from '@/components/canvas/CanvasViewerModal';
 import { Modal } from '@/components/common/Modal';
 import { RokBotSwitch } from '@/components/common/RokBotSwitch';
 import { BotScreenPreviewCard } from '@/components/computer/BotScreenPreviewCard';
+import { MarkdownDocumentEditor } from '@/components/common/MarkdownDocumentEditor';
 
 function bytesToBase64(buf: ArrayBuffer): string {
   const bytes = new Uint8Array(buf);
@@ -1827,6 +1828,8 @@ export const ContextSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
 
   const [memoryContent, setMemoryContent] = useState('');
   const [savedMemoryContent, setSavedMemoryContent] = useState('');
+  const [memoryEntries, setMemoryEntries] = useState<Array<{ id?: string; date?: string; title?: string; content: string; updatedAtMs?: number }>>([]);
+  const [memoryReadOnly, setMemoryReadOnly] = useState(false);
   const [memoryLoading, setMemoryLoading] = useState(false);
   const [memorySaving, setMemorySaving] = useState(false);
   const [memoryError, setMemoryError] = useState<string | null>(null);
@@ -1843,6 +1846,8 @@ export const ContextSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
       .then((res) => {
         setMemoryContent(res.content ?? '');
         setSavedMemoryContent(res.content ?? '');
+        setMemoryEntries((res.entries ?? []) as Array<{ id?: string; date?: string; title?: string; content: string; updatedAtMs?: number }>);
+        setMemoryReadOnly(Boolean((res as { readOnly?: boolean }).readOnly));
       })
       .catch((err) => {
         setMemoryError(err instanceof Error ? err.message : bi('读取记忆失败', 'Failed to load memory', lang));
@@ -1926,39 +1931,34 @@ export const ContextSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
           </div>
         )}
 
-        <textarea
-          rows={6}
-          data-testid="bot-memory-textarea"
+        <MarkdownDocumentEditor
           value={memoryContent}
-          onChange={(e) => setMemoryContent(e.target.value)}
-          disabled={memoryLoading}
+          onChange={setMemoryContent}
+          savedValue={savedMemoryContent}
+          readOnly={memoryReadOnly}
+          readOnlyNotice={
+            memoryReadOnly
+              ? bi(
+                  '当前从旧版 Host 系统上下文提取记忆（只读）。升级 Host 后支持直接编辑保存。',
+                  'Showing memory extracted from legacy Host context (read-only). Upgrade Host to edit.',
+                  lang,
+                )
+              : undefined
+          }
+          loading={memoryLoading}
+          saving={memorySaving}
+          rows={7}
+          textareaTestId="bot-memory-textarea"
+          saveBtnTestId="bot-memory-save-btn"
+          saveLabel={bi('保存记忆', 'Save Memory', lang)}
+          onSave={() => void handleSaveMemory()}
+          entries={memoryEntries}
           placeholder={
             memoryLoading
               ? bi('读取记忆中…', 'Loading memory…', lang)
-              : bi('暂无记忆内容，可直接在此编辑并保存…', 'No memory recorded yet. Edit and save here…', lang)
+              : bi('暂无记忆内容，可使用 Markdown 编辑并保存…', 'No memory recorded yet. Edit in Markdown and save…', lang)
           }
-          className="w-full p-2.5 rounded-[10px] bg-[var(--rok-bg-surface-2)] text-[12.5px] font-mono leading-relaxed outline-none focus:ring-2 focus:ring-[var(--rok-accent)]"
         />
-
-        <div className="flex items-center justify-between gap-2">
-          <span className="text-[11px] text-[var(--rok-text-muted)] font-mono tabular-nums">
-            {memoryContent.length} {bi('字符', 'chars', lang)}
-          </span>
-          <button
-            type="button"
-            data-testid="bot-memory-save-btn"
-            disabled={memorySaving || memoryLoading || !memoryDirty}
-            onClick={() => void handleSaveMemory()}
-            className="h-8 px-3.5 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45"
-          >
-            {memorySaving ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-            ) : (
-              <Save className="w-3.5 h-3.5" />
-            )}
-            <span>{memorySaving ? bi('保存中…', 'Saving…', lang) : bi('保存记忆', 'Save Memory', lang)}</span>
-          </button>
-        </div>
       </div>
 
       <div className="p-3.5 rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] flex items-center justify-between gap-2">

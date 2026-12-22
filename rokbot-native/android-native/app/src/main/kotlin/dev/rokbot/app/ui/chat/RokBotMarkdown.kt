@@ -1,6 +1,9 @@
 package dev.rokbot.app.ui.chat
 
 import android.annotation.SuppressLint
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.webkit.WebResourceRequest
@@ -19,6 +22,8 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -30,15 +35,20 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.Forum
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Language
+import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.OpenInBrowser
 import androidx.compose.material.icons.rounded.OpenInFull
 import androidx.compose.material.icons.rounded.Psychology
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -52,15 +62,18 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventTimeoutCancellationException
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.Placeholder
 import androidx.compose.ui.text.PlaceholderVerticalAlign
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -69,6 +82,7 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Velocity
@@ -94,8 +108,10 @@ import dev.rokbot.design.tokens.RokBotMotion
 import dev.rokbot.design.tokens.RokBotRadius
 import dev.rokbot.design.tokens.RokBotSize
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.ByteArrayInputStream
 import kotlin.math.abs
+import kotlin.math.hypot
 
 enum class TableAlign {
     LEFT, CENTER, RIGHT
@@ -140,6 +156,112 @@ val LocalTableHorizontalDragLock = staticCompositionLocalOf<MutableState<Boolean
 
 /** Optional in-app URL / deep-link router (`grokbot://`, `rokbot://`). Returns true if handled in-app. */
 val LocalInAppLinkHandler = staticCompositionLocalOf<((String) -> Boolean)?> { null }
+
+enum class MarkdownLinkKind {
+    WEB,
+    SKILL,
+    BOT,
+    MESSAGE_JUMP,
+    MAILTO_TEL,
+    IN_APP
+}
+
+data class MarkdownLinkTarget(
+    val kind: MarkdownLinkKind,
+    val url: String,
+    val label: String
+)
+
+data class SkillLinkTarget(
+    val agentId: String?,
+    val skillId: String
+)
+
+/** Optional parent handler for link long-press action sheets. */
+val LocalLinkLongPressHandler = staticCompositionLocalOf<((MarkdownLinkTarget) -> Unit)?> { null }
+
+/** Shared flag set while a link long-press gesture is active so the message bubble does not lift. */
+val LocalSuppressBubbleLongPress = staticCompositionLocalOf<MutableState<Boolean>?> { null }
+
+private const val ROK_LINK_META_TAG = "rok_link_meta"
+private const val ROK_LINK_META_SEP = "\u0000"
+
+private fun decodeLinkSegment(raw: String): String = runCatching {
+    java.net.URLDecoder.decode(raw, java.nio.charset.StandardCharsets.UTF_8.name())
+}.getOrDefault(raw)
+
+/**
+ * Pure JVM-testable parser for official skill / workflow links:
+ * - `sand-workflow:<workflowId>`
+ * - `sand-skill:<agentId>/<skillId>`
+ * - `sand-skill:<skillId>`
+ */
+fun extractSkillLinkTarget(rawUrl: String): SkillLinkTarget? {
+    val trimmed = rawUrl.trim()
+    val lower = trimmed.lowercase(java.util.Locale.US)
+    if (lower.startsWith("sand-workflow:")) {
+        val rest = trimmed.substring("sand-workflow:".length).substringBefore('?').substringBefore('#').trim().trim('/')
+        if (rest.isEmpty()) return null
+        val decoded = decodeLinkSegment(rest).trim()
+        return if (decoded.isNotEmpty() && !decoded.contains("..")) SkillLinkTarget(agentId = null, skillId = decoded) else null
+    }
+    if (lower.startsWith("sand-skill:")) {
+        val rest = trimmed.substring("sand-skill:".length).substringBefore('?').substringBefore('#').trim().trim('/')
+        if (rest.isEmpty()) return null
+        val parts = rest.split('/').filter { it.isNotBlank() }
+        return when {
+            parts.size >= 2 -> {
+                val aid = decodeLinkSegment(parts[0]).trim()
+                val sid = decodeLinkSegment(parts.drop(1).joinToString("/")).trim()
+                if (aid.isNotEmpty() && sid.isNotEmpty() && !aid.contains("..") && !sid.contains("..")) {
+                    SkillLinkTarget(agentId = aid, skillId = sid)
+                } else null
+            }
+            parts.size == 1 -> {
+                val sid = decodeLinkSegment(parts[0]).trim()
+                if (sid.isNotEmpty() && !sid.contains("..")) SkillLinkTarget(agentId = null, skillId = sid) else null
+            }
+            else -> null
+        }
+    }
+    return null
+}
+
+/** Pure JVM-testable parser for `sand-msg:<entryId>` message jump links. */
+fun extractSandMessageId(rawUrl: String): String? {
+    val trimmed = rawUrl.trim()
+    if (!trimmed.lowercase(java.util.Locale.US).startsWith("sand-msg:")) return null
+    val rest = trimmed.substring("sand-msg:".length).substringBefore('?').substringBefore('#').trim()
+    if (rest.isEmpty()) return null
+    val decoded = decodeLinkSegment(rest).trim()
+    return decoded.takeIf { it.isNotEmpty() && !it.contains('/') && !it.contains("..") }
+}
+
+private fun isMailtoOrTelUrl(url: String): Boolean {
+    val lower = url.trim().lowercase(java.util.Locale.US)
+    return lower.startsWith("mailto:") || lower.startsWith("tel:")
+}
+
+private fun classifyMarkdownLinkKind(url: String): MarkdownLinkKind = when {
+    extractAgentIdFromDeepLink(url) != null -> MarkdownLinkKind.BOT
+    extractSkillLinkTarget(url) != null -> MarkdownLinkKind.SKILL
+    extractSandMessageId(url) != null -> MarkdownLinkKind.MESSAGE_JUMP
+    isMailtoOrTelUrl(url) -> MarkdownLinkKind.MAILTO_TEL
+    isInAppDeepLinkUrl(url) -> MarkdownLinkKind.IN_APP
+    else -> MarkdownLinkKind.WEB
+}
+
+private fun encodeLinkMeta(kind: MarkdownLinkKind, url: String, label: String): String =
+    "${kind.name}$ROK_LINK_META_SEP${url.replace(ROK_LINK_META_SEP, "")}$ROK_LINK_META_SEP${label.replace(ROK_LINK_META_SEP, " ")}"
+
+private fun decodeLinkMeta(encoded: String): MarkdownLinkTarget? {
+    val parts = encoded.split(ROK_LINK_META_SEP, limit = 3)
+    if (parts.size < 3) return null
+    val kind = runCatching { MarkdownLinkKind.valueOf(parts[0]) }.getOrNull() ?: return null
+    val url = parts[1].trim()
+    if (url.isEmpty()) return null
+    return MarkdownLinkTarget(kind = kind, url = url, label = parts[2].ifBlank { url })
+}
 
 private val VALID_DEEP_LINK_AGENT_ID = Regex("^[A-Za-z0-9_.:-]{1,128}$")
 private val DEEP_LINK_VERSION_SEG = Regex("^v\\d+$", RegexOption.IGNORE_CASE)
@@ -201,7 +323,10 @@ fun isInAppDeepLinkUrl(url: String): Boolean {
         lower.startsWith("rokbot://") ||
         lower.startsWith("rokbot-local://") ||
         lower.startsWith("sand://") ||
-        lower.startsWith("canvas://")
+        lower.startsWith("canvas://") ||
+        lower.startsWith("sand-workflow:") ||
+        lower.startsWith("sand-skill:") ||
+        lower.startsWith("sand-msg:")
 }
 
 private val TASK_LINE_REGEX = Regex("^(\\s*)[-*+]\\s+\\[([ xX])]\\s+(.*)$")
@@ -211,8 +336,8 @@ private val INLINE_MATH_REGEX = Regex("(?<!\\\\)\\$(?!\\s)([^\\n$]+?)(?<!\\s)\\$
 private val HEADING_LINE_REGEX = Regex("^\\s{0,3}(#{1,6})\\s+(.*?)(?:\\s+#+)?\\s*$")
 private val BULLET_LINE_REGEX = Regex("^(\\s*)[-*+]\\s+(.*)$")
 private val ORDERED_LINE_REGEX = Regex("^(\\s*)(\\d{1,3}[.)])\\s+(.*)$")
-private val MD_LINK_REGEX = Regex("\\[([^\\]\\n]+)]\\(((?:https?://|grokbot://|rokbot://|rokbot-local://|sand://|canvas://)[^)\\s]+)\\)")
-private val BARE_URL_REGEX = Regex("(https?://|grokbot://|rokbot://|rokbot-local://|sand://|canvas://)[^\\s<>\\[\\]\"']+")
+internal val MD_LINK_REGEX = Regex("\\[([^\\]\\n]+)]\\(((?:https?://|grokbot://|rokbot://|rokbot-local://|sand://|canvas://|sand-workflow:|sand-skill:|sand-msg:|mailto:|tel:)[^)\\s]+)\\)")
+private val BARE_URL_REGEX = Regex("(https?://|grokbot://|rokbot://|rokbot-local://|sand://|canvas://|sand-workflow:|sand-skill:|sand-msg:)[^\\s<>\\[\\]\"']+")
 private val MENTION_TOKEN_REGEX = Regex("@[\\p{L}\\p{N}_.\\-·]+")
 private val NUMERIC_CELL_REGEX = Regex("^[+-]?[$€£¥]?\\s*\\d[\\d,]*(?:\\.\\d+)?%?\\s*$")
 
@@ -814,13 +939,20 @@ internal data class LinkFaviconTarget(
     val url: String
 )
 
+internal data class SkillChipIconTarget(
+    val id: String,
+    val url: String,
+    val target: SkillLinkTarget
+)
+
 private fun Char.isAsciiAlnum(): Boolean =
     (this in 'a'..'z') || (this in 'A'..'Z') || (this in '0'..'9')
 
 /**
  * Renders inline Markdown + lightweight 15.dp avatar + \u2060 + medium-weight Bot mentions
- * (stripping leading `@` on resolved mentions, no heavy bordered pill box) + 18.dp link favicons
- * + clickable Markdown links + plain 0.93x inline code + inline math + find-in-chat highlights.
+ * (stripping leading `@` on resolved mentions, no heavy bordered pill box) + inline skill chips
+ * (`sand-workflow:` / `sand-skill:`) + 18.dp link favicons + clickable Markdown links with
+ * long-press action sheets + plain 0.93x inline code + inline math + find-in-chat highlights.
  */
 @Composable
 fun SandRichInlineText(
@@ -840,10 +972,17 @@ fun SandRichInlineText(
     val colors = RokBotPalette
     val sand = RokBotSandTokens
     val context = LocalContext.current
+    val view = LocalView.current
     val inAppLinkHandler = LocalInAppLinkHandler.current
+    val linkLongPressHandler = LocalLinkLongPressHandler.current
+    val suppressBubbleLongPress = LocalSuppressBubbleLongPress.current
     val currentInAppLinkHandler by rememberUpdatedState(inAppLinkHandler)
+    val currentLinkLongPressHandler by rememberUpdatedState(linkLongPressHandler)
     val currentOnClickBotChip by rememberUpdatedState(onClickBotChip)
     val density = LocalDensity.current
+
+    var textLayoutResult by remember { mutableStateOf<TextLayoutResult?>(null) }
+    var longPressedLink by remember { mutableStateOf<MarkdownLinkTarget?>(null) }
 
     val linkColor = textColor
     val inlineCodeSize = (style.fontSize.value * 0.93f).sp
@@ -873,6 +1012,7 @@ fun SandRichInlineText(
     ) {
         val localMentions = LinkedHashMap<String, MentionTarget>()
         val localFavicons = LinkedHashMap<String, LinkFaviconTarget>()
+        val localSkillIcons = LinkedHashMap<String, SkillChipIconTarget>()
         val base = buildInlineAnnotatedString(
             raw = raw,
             textColor = textColor,
@@ -884,6 +1024,7 @@ fun SandRichInlineText(
             includeFavicons = includeFavicons,
             outTargets = localMentions,
             outFavicons = localFavicons,
+            outSkillIcons = localSkillIcons,
             onOpenUrl = openExternalOrInApp,
             onClickBotChip = { bot ->
                 val cb = currentOnClickBotChip
@@ -897,14 +1038,19 @@ fun SandRichInlineText(
         val highlighted = if (findQuery.isNotEmpty()) {
             applyFindHighlights(base, findQuery, isActiveFindEntry, activeOccurrenceIndex)
         } else base
-        Triple(highlighted, localMentions, localFavicons)
+        arrayOf(highlighted, localMentions, localFavicons, localSkillIcons)
     }
 
-    val annotated = built.first
-    val mentionTargets = built.second
-    val faviconTargets = built.third
+    @Suppress("UNCHECKED_CAST")
+    val annotated = built[0] as AnnotatedString
+    @Suppress("UNCHECKED_CAST")
+    val mentionTargets = built[1] as Map<String, MentionTarget>
+    @Suppress("UNCHECKED_CAST")
+    val faviconTargets = built[2] as Map<String, LinkFaviconTarget>
+    @Suppress("UNCHECKED_CAST")
+    val skillIconTargets = built[3] as Map<String, SkillChipIconTarget>
 
-    val inlineContent = remember(mentionTargets, faviconTargets, allAgents, gatewayUrl, colors.isDark, isUserBubble, textColor) {
+    val inlineContent = remember(mentionTargets, faviconTargets, skillIconTargets, allAgents, gatewayUrl, colors.isDark, isUserBubble, textColor) {
         val map = LinkedHashMap<String, InlineTextContent>()
         val avatarSideSp = with(density) { 15.dp.toSp() }
         mentionTargets.forEach { (key, target) ->
@@ -962,15 +1108,241 @@ fun SandRichInlineText(
                 )
             }
         }
+        val skillWidthSp = with(density) { 18.dp.toSp() }
+        val skillHeightSp = with(density) { 16.dp.toSp() }
+        skillIconTargets.forEach { (key, skillTarget) ->
+            map[key] = InlineTextContent(
+                Placeholder(
+                    width = skillWidthSp,
+                    height = skillHeightSp,
+                    placeholderVerticalAlign = PlaceholderVerticalAlign.Center
+                )
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(end = 2.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(
+                            if (isUserBubble) textColor.copy(alpha = 0.16f)
+                            else colors.bgSurface2
+                        )
+                        .clickable { openExternalOrInApp(skillTarget.url) },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.AutoAwesome,
+                        contentDescription = null,
+                        tint = if (isUserBubble) textColor else colors.textPrimary.copy(alpha = 0.8f),
+                        modifier = Modifier.size(11.dp)
+                    )
+                }
+            }
+        }
         map
+    }
+
+    val linkLongPressModifier = remember(annotated, suppressBubbleLongPress) {
+        if (annotated.getStringAnnotations(ROK_LINK_META_TAG, 0, annotated.length).isEmpty()) {
+            Modifier
+        } else {
+            Modifier.pointerInput(annotated) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                    val layout = textLayoutResult ?: return@awaitEachGesture
+                    val charOffset = layout.getOffsetForPosition(down.position).coerceIn(0, (annotated.length - 1).coerceAtLeast(0))
+                    val hit = annotated.getStringAnnotations(ROK_LINK_META_TAG, charOffset, charOffset).firstOrNull()
+                        ?: if (charOffset > 0) annotated.getStringAnnotations(ROK_LINK_META_TAG, charOffset - 1, charOffset - 1).firstOrNull() else null
+                    val target = hit?.item?.let(::decodeLinkMeta) ?: return@awaitEachGesture
+                    val touchSlop = viewConfiguration.touchSlop
+                    val timeoutMs = viewConfiguration.longPressTimeoutMillis
+                    var lifted = false
+                    var movedTooFar = false
+                    val timedOut = withTimeoutOrNull(timeoutMs) {
+                        while (true) {
+                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                            val ch = event.changes.firstOrNull { it.id == down.id }
+                            if (ch == null || !ch.pressed) {
+                                lifted = true
+                                break
+                            }
+                            val dist = hypot(ch.position.x - down.position.x, ch.position.y - down.position.y)
+                            if (dist > touchSlop) {
+                                movedTooFar = true
+                                break
+                            }
+                        }
+                    } == null
+                    if (timedOut && !lifted && !movedTooFar) {
+                        suppressBubbleLongPress?.value = true
+                        try {
+                            RokBotHaptics.longPressTrigger(view)
+                            val cb = currentLinkLongPressHandler
+                            if (cb != null) {
+                                cb(target)
+                            } else {
+                                longPressedLink = target
+                            }
+                            while (true) {
+                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                                event.changes.forEach { it.consume() }
+                                val ch = event.changes.firstOrNull { it.id == down.id }
+                                if (ch == null || !ch.pressed) break
+                            }
+                        } finally {
+                            suppressBubbleLongPress?.value = false
+                        }
+                    }
+                }
+            }
+        }
     }
 
     Text(
         text = annotated,
         style = style,
         inlineContent = inlineContent,
-        modifier = modifier
+        onTextLayout = { textLayoutResult = it },
+        modifier = modifier.then(linkLongPressModifier)
     )
+
+    val activeSheetLink = longPressedLink
+    if (activeSheetLink != null) {
+        MarkdownLinkActionSheet(
+            target = activeSheetLink,
+            onDismiss = { longPressedLink = null },
+            onOpen = {
+                longPressedLink = null
+                openExternalOrInApp(activeSheetLink.url)
+            }
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun MarkdownLinkActionSheet(
+    target: MarkdownLinkTarget,
+    onDismiss: () -> Unit,
+    onOpen: () -> Unit
+) {
+    val colors = RokBotPalette
+    val context = LocalContext.current
+    val isZh = LocalIsChinese.current
+    val copyText: (String, String) -> Unit = { value, msg ->
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        cm?.setPrimaryClip(ClipData.newPlainText("RokBot", value))
+        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+        onDismiss()
+    }
+    val shareLink: () -> Unit = {
+        runCatching {
+            val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_TEXT, target.url)
+            }
+            context.startActivity(
+                Intent.createChooser(sendIntent, if (isZh) "分享链接" else "Share link")
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+        }
+        onDismiss()
+    }
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = colors.bgCard,
+        scrimColor = Color.Black.copy(alpha = 0.42f),
+        shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 16.dp)
+        ) {
+            Text(
+                text = target.label,
+                color = colors.textPrimary,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(horizontal = 4.dp)
+            )
+            Text(
+                text = target.url,
+                color = colors.textMuted,
+                fontSize = 12.sp,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(start = 4.dp, end = 4.dp, top = 2.dp, bottom = 10.dp)
+            )
+            HorizontalDivider(thickness = RokBotSize.divider, color = colors.borderSubtle)
+            Spacer(Modifier.height(4.dp))
+            when (target.kind) {
+                MarkdownLinkKind.WEB -> {
+                    LinkSheetActionRow(Icons.Rounded.OpenInBrowser, tr("在浏览器中打开", "Open in browser"), onOpen)
+                    LinkSheetActionRow(Icons.Rounded.Link, tr("复制链接", "Copy link")) {
+                        copyText(target.url, if (isZh) "已复制链接" else "Link copied")
+                    }
+                    LinkSheetActionRow(Icons.Rounded.ContentCopy, tr("复制文字", "Copy text")) {
+                        copyText(target.label, if (isZh) "已复制文字" else "Text copied")
+                    }
+                    LinkSheetActionRow(Icons.Rounded.Share, tr("分享链接", "Share link"), shareLink)
+                }
+                MarkdownLinkKind.SKILL -> {
+                    LinkSheetActionRow(Icons.Rounded.AutoAwesome, tr("查看技能", "View skill"), onOpen)
+                    LinkSheetActionRow(Icons.Rounded.ContentCopy, tr("复制技能名称", "Copy skill name")) {
+                        copyText(target.label, if (isZh) "已复制技能名称" else "Skill name copied")
+                    }
+                    LinkSheetActionRow(Icons.Rounded.Link, tr("复制技能引用", "Copy skill reference")) {
+                        copyText("[${target.label}](${target.url})", if (isZh) "已复制技能引用" else "Skill reference copied")
+                    }
+                }
+                MarkdownLinkKind.BOT -> {
+                    LinkSheetActionRow(Icons.Rounded.ChatBubbleOutline, tr("打开对话", "Open chat"), onOpen)
+                    LinkSheetActionRow(Icons.Rounded.ContentCopy, tr("复制名称", "Copy name")) {
+                        copyText(target.label, if (isZh) "已复制名称" else "Name copied")
+                    }
+                }
+                MarkdownLinkKind.MESSAGE_JUMP -> {
+                    LinkSheetActionRow(Icons.Rounded.Forum, tr("跳转到消息", "Jump to message"), onOpen)
+                    LinkSheetActionRow(Icons.Rounded.Link, tr("复制引用", "Copy link")) {
+                        copyText(target.url, if (isZh) "已复制引用" else "Reference copied")
+                    }
+                }
+                MarkdownLinkKind.MAILTO_TEL, MarkdownLinkKind.IN_APP -> {
+                    LinkSheetActionRow(Icons.Rounded.OpenInBrowser, tr("打开", "Open"), onOpen)
+                    LinkSheetActionRow(Icons.Rounded.Link, tr("复制", "Copy")) {
+                        copyText(target.url, if (isZh) "已复制" else "Copied")
+                    }
+                    LinkSheetActionRow(Icons.Rounded.Share, tr("分享", "Share"), shareLink)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LinkSheetActionRow(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    onClick: () -> Unit
+) {
+    val colors = RokBotPalette
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(icon, contentDescription = null, tint = colors.textPrimary, modifier = Modifier.size(20.dp))
+        Spacer(Modifier.width(12.dp))
+        Text(text = label, color = colors.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+    }
 }
 
 @Composable
@@ -1161,6 +1533,7 @@ internal fun buildInlineAnnotatedString(
     includeFavicons: Boolean = false,
     outTargets: MutableMap<String, MentionTarget>,
     outFavicons: MutableMap<String, LinkFaviconTarget> = LinkedHashMap(),
+    outSkillIcons: MutableMap<String, SkillChipIconTarget> = LinkedHashMap(),
     onOpenUrl: (String) -> Unit,
     onClickBotChip: ((AgentSummary) -> Unit)? = null
 ): AnnotatedString = buildAnnotatedString {
@@ -1170,6 +1543,7 @@ internal fun buildInlineAnnotatedString(
 
     var mentionCounter = 0
     var faviconCounter = 0
+    var skillCounter = 0
 
     fun findClosingDelim(src: String, start: Int, end: Int, delim: String, requireWordBoundary: Boolean = false): Int {
         var idx = start
@@ -1227,6 +1601,7 @@ internal fun buildInlineAnnotatedString(
                         val key = "bot_link_${mentionCounter++}"
                         val inkColor = if (isUserBubble) textColor else BotHues.forAgent(resolvedBot, isDark).strong
                         outTargets[key] = MentionTarget(key, resolvedBot.name, resolvedBot, isEveryone = false)
+                        val metaIdx = pushStringAnnotation(ROK_LINK_META_TAG, encodeLinkMeta(MarkdownLinkKind.BOT, url, cleanLabel.ifBlank { resolvedBot.name }))
                         appendInlineContent(id = key, alternateText = "\uFFFD")
                         append('\u2060')
                         withLink(
@@ -1258,10 +1633,59 @@ internal fun buildInlineAnnotatedString(
                                 allowLinksAndFavicons = false
                             )
                         }
+                        pop(metaIdx)
                         i = lm.range.last + 1
                         continue
                     }
-                    if (includeFavicons) {
+                    val skillTarget = extractSkillLinkTarget(url)
+                    if (skillTarget != null) {
+                        val cleanLabel = label.trim().ifBlank { skillTarget.skillId }
+                        val skillKey = "skill_chip_${skillCounter++}"
+                        val skillBg = if (isUserBubble) textColor.copy(alpha = 0.16f) else Color(if (isDark) 0x33FFFFFF else 0x14000000)
+                        val skillInk = textColor
+                        outSkillIcons[skillKey] = SkillChipIconTarget(skillKey, url, skillTarget)
+                        val metaIdx = pushStringAnnotation(ROK_LINK_META_TAG, encodeLinkMeta(MarkdownLinkKind.SKILL, url, cleanLabel))
+                        appendInlineContent(id = skillKey, alternateText = "\uFFFD")
+                        append('\u2060')
+                        withLink(
+                            LinkAnnotation.Clickable(
+                                tag = "skill:$url",
+                                styles = TextLinkStyles(
+                                    style = baseStyle.merge(
+                                        SpanStyle(
+                                            color = skillInk,
+                                            background = skillBg,
+                                            fontWeight = FontWeight.Medium
+                                        )
+                                    )
+                                ),
+                                linkInteractionListener = { onOpenUrl(url) }
+                            )
+                        ) {
+                            val labelStart = lm.range.first + 1
+                            val labelEnd = labelStart + label.length
+                            parseRange(
+                                start = labelStart,
+                                end = labelEnd,
+                                baseStyle = baseStyle.merge(
+                                    SpanStyle(
+                                        color = skillInk,
+                                        background = skillBg,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                ),
+                                allowLinksAndFavicons = false
+                            )
+                        }
+                        pop(metaIdx)
+                        i = lm.range.last + 1
+                        continue
+                    }
+                    val isMailtoTel = isMailtoOrTelUrl(url)
+                    val isMsgJump = extractSandMessageId(url) != null
+                    val metaKind = classifyMarkdownLinkKind(url)
+                    val metaIdx = pushStringAnnotation(ROK_LINK_META_TAG, encodeLinkMeta(metaKind, url, label.trim().ifBlank { url }))
+                    if (includeFavicons && !isMailtoTel && !isMsgJump) {
                         val favKey = "link_fav_${faviconCounter++}"
                         outFavicons[favKey] = LinkFaviconTarget(favKey, url)
                         appendInlineContent(id = favKey, alternateText = "\uFFFD")
@@ -1297,12 +1721,13 @@ internal fun buildInlineAnnotatedString(
                             allowLinksAndFavicons = false
                         )
                     }
+                    pop(metaIdx)
                     i = lm.range.last + 1
                     continue
                 }
             }
 
-            // 1.5 Bare URL (https://, http://, grokbot://, rokbot://, rokbot-local://, sand://, canvas://)
+            // 1.5 Bare URL (https://, http://, grokbot://, rokbot://, rokbot-local://, sand://, canvas://, sand-workflow:, sand-skill:, sand-msg:)
             if (allowLinksAndFavicons &&
                 (raw[i] == 'h' || raw[i] == 'g' || raw[i] == 'r' || raw[i] == 's' || raw[i] == 'c' ||
                     raw[i] == 'H' || raw[i] == 'G' || raw[i] == 'R' || raw[i] == 'S' || raw[i] == 'C') &&
@@ -1320,6 +1745,7 @@ internal fun buildInlineAnnotatedString(
                             val key = "bot_link_${mentionCounter++}"
                             val inkColor = if (isUserBubble) textColor else BotHues.forAgent(resolvedBot, isDark).strong
                             outTargets[key] = MentionTarget(key, resolvedBot.name, resolvedBot, isEveryone = false)
+                            val metaIdx = pushStringAnnotation(ROK_LINK_META_TAG, encodeLinkMeta(MarkdownLinkKind.BOT, url, resolvedBot.name))
                             appendInlineContent(id = key, alternateText = "\uFFFD")
                             append('\u2060')
                             withLink(
@@ -1346,10 +1772,45 @@ internal fun buildInlineAnnotatedString(
                                     append(resolvedBot.name)
                                 }
                             }
+                            pop(metaIdx)
                             i += url.length
                             continue
                         }
-                        if (includeFavicons) {
+                        val skillTarget = extractSkillLinkTarget(url)
+                        if (skillTarget != null) {
+                            val skillKey = "skill_chip_${skillCounter++}"
+                            val skillBg = if (isUserBubble) textColor.copy(alpha = 0.16f) else Color(if (isDark) 0x33FFFFFF else 0x14000000)
+                            val skillInk = textColor
+                            outSkillIcons[skillKey] = SkillChipIconTarget(skillKey, url, skillTarget)
+                            val metaIdx = pushStringAnnotation(ROK_LINK_META_TAG, encodeLinkMeta(MarkdownLinkKind.SKILL, url, skillTarget.skillId))
+                            appendInlineContent(id = skillKey, alternateText = "\uFFFD")
+                            append('\u2060')
+                            withLink(
+                                LinkAnnotation.Clickable(
+                                    tag = "skill:$url",
+                                    styles = TextLinkStyles(
+                                        style = baseStyle.merge(
+                                            SpanStyle(
+                                                color = skillInk,
+                                                background = skillBg,
+                                                fontWeight = FontWeight.Medium
+                                            )
+                                        )
+                                    ),
+                                    linkInteractionListener = { onOpenUrl(url) }
+                                )
+                            ) {
+                                withStyle(baseStyle.merge(SpanStyle(color = skillInk, background = skillBg, fontWeight = FontWeight.Medium))) {
+                                    append(skillTarget.skillId)
+                                }
+                            }
+                            pop(metaIdx)
+                            i += url.length
+                            continue
+                        }
+                        val isMsgJump = extractSandMessageId(url) != null
+                        val metaIdx = pushStringAnnotation(ROK_LINK_META_TAG, encodeLinkMeta(classifyMarkdownLinkKind(url), url, url))
+                        if (includeFavicons && !isMsgJump) {
                             val favKey = "link_fav_${faviconCounter++}"
                             outFavicons[favKey] = LinkFaviconTarget(favKey, url)
                             appendInlineContent(id = favKey, alternateText = "\uFFFD")
@@ -1382,6 +1843,7 @@ internal fun buildInlineAnnotatedString(
                                 append(url)
                             }
                         }
+                        pop(metaIdx)
                         i += url.length
                         continue
                     }

@@ -33,12 +33,14 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -55,6 +57,8 @@ import dev.rokbot.app.data.repo.AgentExchangeMessage
 import dev.rokbot.app.data.repo.ChatRepository
 import dev.rokbot.app.data.repo.TranscriptNormalizer
 import dev.rokbot.app.ui.components.AgentAvatar
+import dev.rokbot.app.ui.components.LocalIsBackSwipePreview
+import dev.rokbot.app.ui.components.RouteScrollRegistry
 import dev.rokbot.app.ui.components.RokBotLivingAvatar
 import dev.rokbot.app.ui.components.RokBotHaptics
 import dev.rokbot.app.ui.theme.LocalIsChinese
@@ -98,14 +102,16 @@ fun AgentExchangeScreen(
     repository: ChatRepository,
     gatewayUrl: String?,
     onBack: () -> Unit,
-    onOpenPeerChat: ((String) -> Unit)? = null
+    onOpenPeerChat: ((String) -> Unit)? = null,
+    scrollRegistry: RouteScrollRegistry? = null
 ) {
     val homeState by repository.homeState.collectAsState()
-    val chatState by repository.chatState.collectAsState()
     val colors = RokBotPalette
     val isZh = LocalIsChinese.current
+    val isBackSwipePreview = LocalIsBackSwipePreview.current
     val hostView = androidx.compose.ui.platform.LocalView.current
     val timeZone = homeState.hostSettings.userTimeZone.takeIf { homeState.hostSettings.userTimeZoneOverride }
+    val scrollKey = "exchange:$agentId:$peerAgentId"
 
     val selfAgent = remember(homeState.agents, agentId) {
         homeState.agents.find { it.id == agentId }
@@ -120,21 +126,19 @@ fun AgentExchangeScreen(
     var limitStep by remember(agentId, peerAgentId) { mutableIntStateOf(0) }
     val activeLimit = limitSteps.getOrElse(limitStep) { 300 }
 
-    var messages by remember(agentId, peerAgentId) { mutableStateOf<List<AgentExchangeMessage>>(emptyList()) }
-    var isLoading by remember(agentId, peerAgentId) { mutableStateOf(true) }
-    var errorMsg by remember(agentId, peerAgentId) { mutableStateOf<String?>(null) }
-    var hasMoreServer by remember(agentId, peerAgentId) { mutableStateOf(false) }
-
-    LaunchedEffect(agentId, peerAgentId, activeLimit) {
-        // Seed immediately from cached local transcript so navigation feels instant.
-        if (messages.isEmpty()) {
+    val initialMessages = remember(agentId, peerAgentId) {
+        val cachedExchange = repository.getCachedAgentExchange(agentId, peerAgentId)
+        if (cachedExchange.isNotEmpty()) {
+            cachedExchange
+        } else {
+            val cachedTranscript = repository.getCachedTranscriptEntries(agentId)
             val localEntries = TranscriptNormalizer.filterAgentExchangeEntries(
-                entries = chatState.entries,
+                entries = cachedTranscript,
                 selfAgentId = agentId,
                 peerAgentId = peerAgentId,
                 peerName = displayPeerName
             )
-            val localMsgs = TranscriptNormalizer.extractAgentExchangeMessages(
+            TranscriptNormalizer.extractAgentExchangeMessages(
                 entries = localEntries,
                 selfAgentId = agentId,
                 selfAgentName = displaySelfName,
@@ -142,11 +146,19 @@ fun AgentExchangeScreen(
                 peerName = displayPeerName,
                 allAgents = homeState.agents
             )
-            if (localMsgs.isNotEmpty()) {
-                messages = localMsgs
-            }
         }
-        isLoading = messages.isEmpty()
+    }
+
+    var messages by remember(agentId, peerAgentId) { mutableStateOf(initialMessages) }
+    var isLoading by remember(agentId, peerAgentId) { mutableStateOf(initialMessages.isEmpty()) }
+    var errorMsg by remember(agentId, peerAgentId) { mutableStateOf<String?>(null) }
+    var hasMoreServer by remember(agentId, peerAgentId) { mutableStateOf(false) }
+
+    LaunchedEffect(agentId, peerAgentId, activeLimit, isBackSwipePreview) {
+        if (isBackSwipePreview) return@LaunchedEffect
+        if (messages.isEmpty()) {
+            isLoading = true
+        }
         errorMsg = null
         runCatching {
             repository.api.getAgentExchange(
@@ -163,8 +175,13 @@ fun AgentExchangeScreen(
                 peerName = displayPeerName,
                 allAgents = homeState.agents
             )
-            if (parsed.isNotEmpty() || messages.isEmpty()) {
-                messages = parsed
+            if (parsed.isNotEmpty()) {
+                if (parsed != messages) {
+                    messages = parsed
+                }
+                repository.putCachedAgentExchange(agentId, peerAgentId, parsed)
+            } else if (messages.isEmpty()) {
+                messages = emptyList()
             }
             hasMoreServer = remoteEntries.size >= activeLimit && limitStep < limitSteps.lastIndex
         }.onFailure { err ->
@@ -224,10 +241,31 @@ fun AgentExchangeScreen(
         out
     }
 
-    val listState = rememberLazyListState()
+    val savedListPos = remember(scrollKey, scrollRegistry) {
+        scrollRegistry?.getListPosition(scrollKey) ?: (0 to 0)
+    }
+    val listState = rememberLazyListState(
+        initialFirstVisibleItemIndex = savedListPos.first,
+        initialFirstVisibleItemScrollOffset = savedListPos.second
+    )
+    var didRestoreScroll by remember(scrollKey) { mutableStateOf(savedListPos.first > 0 || savedListPos.second > 0) }
+    LaunchedEffect(listState, scrollRegistry, scrollKey, isBackSwipePreview) {
+        if (!isBackSwipePreview && scrollRegistry != null) {
+            snapshotFlow { listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset }
+                .collect { (idx, off) -> scrollRegistry.setListPosition(scrollKey, idx, off) }
+        }
+    }
+    DisposableEffect(listState, scrollRegistry, scrollKey, isBackSwipePreview) {
+        onDispose {
+            if (!isBackSwipePreview && scrollRegistry != null) {
+                scrollRegistry.setListPosition(scrollKey, listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset)
+            }
+        }
+    }
     LaunchedEffect(rows.size) {
-        if (rows.isNotEmpty() && limitStep == 0) {
+        if (!didRestoreScroll && rows.isNotEmpty() && limitStep == 0) {
             listState.scrollToItem(rows.lastIndex)
+            didRestoreScroll = true
         }
     }
 

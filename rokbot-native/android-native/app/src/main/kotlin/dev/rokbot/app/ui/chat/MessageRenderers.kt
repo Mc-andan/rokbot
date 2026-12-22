@@ -3027,22 +3027,43 @@ fun HandoffBannerView(
                             )
                         }
                         !liveVncUrl.isNullOrBlank() -> {
-                            val vnc = liveVncUrl!!
-                            val separator = if ('?' in vnc) '&' else '?'
-                            val viewOnlyUrl = "${vnc}${separator}viewOnly=1&preview=1"
+                            val resolvedPreviewUrl = remember(liveVncUrl, repository) {
+                                val raw = liveVncUrl!!.trim()
+                                val baseGw = runCatching { repository?.api?.currentGatewayUrl() }.getOrNull()?.trimEnd('/').orEmpty()
+                                val abs = when {
+                                    raw.startsWith("http://", ignoreCase = true) || raw.startsWith("https://", ignoreCase = true) -> raw
+                                    raw.startsWith("/") && baseGw.isNotBlank() -> "$baseGw$raw"
+                                    baseGw.isNotBlank() -> "$baseGw/$raw"
+                                    else -> raw
+                                }
+                                dev.rokbot.nativeapp.ComputerViewerActivity.enforceVncQueryParams(
+                                    abs,
+                                    false,
+                                    "scale"
+                                )
+                            }
+                            val viewOnlyUrl = resolvedPreviewUrl
                             AndroidView(
                                 factory = { ctx ->
                                     WebView(ctx).apply {
                                         settings.javaScriptEnabled = true
                                         settings.useWideViewPort = true
                                         settings.loadWithOverviewMode = true
-                                        settings.domStorageEnabled = false
+                                        settings.domStorageEnabled = true
                                         settings.allowFileAccess = false
                                         settings.allowContentAccess = false
-                                        settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                                        settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                                         isClickable = false
                                         isFocusable = false
-                                        webViewClient = WebViewClient()
+                                        webViewClient = object : WebViewClient() {
+                                            override fun onPageFinished(view: WebView?, url: String?) {
+                                                super.onPageFinished(view, url)
+                                                view?.evaluateJavascript(
+                                                    "(function(){if(document.getElementById('rok-preview-css'))return;var s=document.createElement('style');s.id='rok-preview-css';s.textContent='#noVNC_control_bar_anchor,#noVNC_hint_anchor,#noVNC_control_bar_hint,#noVNC_status,#noVNC_transition,#noVNC_connect_dlg{display:none!important;}html,body{background:#000!important;margin:0!important;overflow:hidden!important;}';document.head&&document.head.appendChild(s);})();",
+                                                    null
+                                                )
+                                            }
+                                        }
                                         loadUrl(viewOnlyUrl)
                                     }
                                 },

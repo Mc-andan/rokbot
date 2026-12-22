@@ -1638,69 +1638,134 @@ export class RokBotApi {
     return r.data;
   }
 
-  // Bot Memory
-  async getAgentMemory(agentId: string): Promise<BotMemoryResponse> {
-    const r = await this.transport.request<{
-      content?: string;
-      memory?: string;
-      markdown?: string;
-      entries?: Array<{ id?: string; content?: string; text?: string; updatedAtMs?: number }>;
-      updatedAtMs?: number | null;
-    }>({
-      method: 'GET',
-      path: `/local/agents/${encodeURIComponent(agentId)}/memory`,
-    });
-    const d = r.data ?? {};
-    const entries: BotMemoryEntry[] = Array.isArray(d.entries)
-      ? d.entries
-          .map((item) => ({
-            ...(item.id ? { id: item.id } : {}),
-            content: String(item.content ?? item.text ?? ''),
-            ...(item.updatedAtMs !== undefined ? { updatedAtMs: item.updatedAtMs } : {}),
-          }))
-          .filter((item) => item.content.length > 0)
-      : [];
-    const content =
-      typeof d.content === 'string'
-        ? d.content
-        : typeof d.memory === 'string'
-          ? d.memory
-          : typeof d.markdown === 'string'
-            ? d.markdown
-            : entries.map((e) => e.content).join('\n');
-    return {
-      content,
-      entries,
-      updatedAtMs: d.updatedAtMs ?? null,
+  // Bot Memory (with Legacy Host /local/memory & /local/context fallbacks)
+  async getAgentMemory(agentId: string): Promise<BotMemoryResponse & { readOnly?: boolean; source?: string }> {
+    const parsePayload = (d: Record<string, unknown>) => {
+      const rawEntries = Array.isArray(d.entries) ? d.entries : Array.isArray(d.items) ? d.items : [];
+      const entries: Array<BotMemoryEntry & { date?: string; title?: string }> = rawEntries
+        .map((raw) => {
+          const item = (raw ?? {}) as Record<string, unknown>;
+          const contentStr = String(item.content ?? item.text ?? '');
+          return {
+            ...(typeof item.id === 'string' && item.id ? { id: item.id } : {}),
+            ...(typeof item.date === 'string' && item.date ? { date: item.date } : {}),
+            ...(typeof item.title === 'string' && item.title ? { title: item.title } : {}),
+            content: contentStr,
+            ...(typeof item.updatedAtMs === 'number' ? { updatedAtMs: item.updatedAtMs } : {}),
+          };
+        })
+        .filter((item) => item.content.length > 0);
+      const rawContent =
+        typeof d.content === 'string'
+          ? d.content
+          : typeof d.memory === 'string'
+            ? d.memory
+            : typeof d.profile === 'string'
+              ? d.profile
+              : typeof d.markdown === 'string'
+                ? d.markdown
+                : '';
+      const synthesized =
+        rawContent.trim().length > 0
+          ? rawContent
+          : entries
+              .map((e) => {
+                const heading = e.title || e.date;
+                return heading ? `## ${heading}\n${e.content}` : e.content;
+              })
+              .join('\n\n');
+      return {
+        content: synthesized,
+        entries,
+        updatedAtMs: (typeof d.updatedAtMs === 'number' ? d.updatedAtMs : null) as number | null,
+      };
     };
+
+    try {
+      const r = await this.transport.request<Record<string, unknown>>({
+        method: 'GET',
+        path: `/local/agents/${encodeURIComponent(agentId)}/memory`,
+      });
+      return parsePayload((r.data ?? {}) as Record<string, unknown>);
+    } catch (err) {
+      const status = (err as { status?: number; statusCode?: number })?.status ?? (err as { statusCode?: number })?.statusCode;
+      if (status !== 404 && status !== 405 && status !== 501) throw err;
+    }
+
+    try {
+      const r2 = await this.transport.request<Record<string, unknown>>({
+        method: 'GET',
+        path: `/local/memory?agentId=${encodeURIComponent(agentId)}`,
+      });
+      return parsePayload((r2.data ?? {}) as Record<string, unknown>);
+    } catch (err2) {
+      const status2 = (err2 as { status?: number; statusCode?: number })?.status ?? (err2 as { statusCode?: number })?.statusCode;
+      if (status2 !== 404 && status2 !== 405 && status2 !== 501) throw err2;
+    }
+
+    // Legacy Host fallback: extract memory sections from system prompt context inspection
+    try {
+      const ctx = await this.transport.request<{
+        items?: Array<{ category?: string; content?: string; text?: string }>;
+        context?: { items?: Array<{ category?: string; content?: string; text?: string }> };
+      }>({
+        method: 'GET',
+        path: `/local/context/${encodeURIComponent(agentId)}?includeItems=true&category=system`,
+      });
+      const ctxItems = Array.isArray(ctx.data?.items)
+        ? ctx.data!.items
+        : Array.isArray(ctx.data?.context?.items)
+          ? ctx.data!.context!.items
+          : [];
+      const extracted = extractMemoryFromContextItems(ctxItems);
+      return { content: extracted, entries: [], updatedAtMs: null, readOnly: true, source: 'context_fallback' };
+    } catch {
+      return { content: '', entries: [], updatedAtMs: null, readOnly: true, source: 'context_fallback' };
+    }
   }
 
   async updateAgentMemory(
     agentId: string,
     body: { content: string },
   ): Promise<BotMemoryResponse & { ok?: boolean }> {
-    const r = await this.transport.request<{
-      ok?: boolean;
-      content?: string;
-      memory?: string;
-      entries?: BotMemoryEntry[];
-      updatedAtMs?: number | null;
-    }>({
-      method: 'PUT',
-      path: `/local/agents/${encodeURIComponent(agentId)}/memory`,
-      body,
-    });
-    const d = r.data ?? {};
+    let r: { data?: Record<string, unknown> };
+    try {
+      r = await this.transport.request<Record<string, unknown>>({
+        method: 'PUT',
+        path: `/local/agents/${encodeURIComponent(agentId)}/memory`,
+        body,
+      });
+    } catch (err) {
+      const status = (err as { status?: number; statusCode?: number })?.status ?? (err as { statusCode?: number })?.statusCode;
+      if (status === 404 || status === 405 || status === 501) {
+        try {
+          r = await this.transport.request<Record<string, unknown>>({
+            method: 'PUT',
+            path: '/local/memory',
+            body: { agentId, ...body },
+          });
+        } catch (err2) {
+          const status2 = (err2 as { status?: number; statusCode?: number })?.status ?? (err2 as { statusCode?: number })?.statusCode;
+          if (status2 === 404 || status2 === 405 || status2 === 501) {
+            throw new Error('当前连接的旧版 Host 暂不支持直接编辑 Bot 记忆，请升级 Host');
+          }
+          throw err2;
+        }
+      } else {
+        throw err;
+      }
+    }
+    const d = (r.data ?? {}) as Record<string, unknown>;
     return {
-      ok: d.ok ?? true,
+      ok: typeof d.ok === 'boolean' ? d.ok : true,
       content:
         typeof d.content === 'string'
           ? d.content
           : typeof d.memory === 'string'
             ? d.memory
             : body.content,
-      entries: Array.isArray(d.entries) ? d.entries : [],
-      updatedAtMs: d.updatedAtMs ?? Date.now(),
+      entries: Array.isArray(d.entries) ? (d.entries as BotMemoryEntry[]) : [],
+      updatedAtMs: typeof d.updatedAtMs === 'number' ? d.updatedAtMs : Date.now(),
     };
   }
 
@@ -3335,6 +3400,48 @@ export class RokBotApi {
     });
     return r.data;
   }
+}
+
+export function extractMemoryFromContextItems(
+  items: Array<{ category?: string; content?: string; text?: string }>,
+): string {
+  const sysText = items
+    .filter((it) => !it.category || it.category.toLowerCase() === 'system')
+    .map((it) => String(it.content ?? it.text ?? ''))
+    .filter((s) => s.trim().length > 0)
+    .join('\n\n');
+  if (!sysText) return '';
+
+  const found: string[] = [];
+  const seen = new Set<string>();
+  const add = (s: string) => {
+    const trimmed = s.trim();
+    if (trimmed && !seen.has(trimmed)) {
+      seen.add(trimmed);
+      found.push(trimmed);
+    }
+  };
+
+  const xmlRe = /<(memory|agent_memory|bot_memory|user_memory|long_term_memory)>([\s\S]*?)<\/\1>/gi;
+  let xmlMatch: RegExpExecArray | null;
+  while ((xmlMatch = xmlRe.exec(sysText)) !== null) {
+    add(xmlMatch[2] ?? '');
+  }
+  if (found.length > 0) return found.join('\n\n');
+
+  const headingRe = /^(#{1,3})\s*(?:(?:Memory|Long[- ]term Memory|Persistent Memory|Agent Memory|Bot Memory|User Memory)\b|记忆|长期记忆|持久记忆)[^\n]*$/gim;
+  let hMatch: RegExpExecArray | null;
+  while ((hMatch = headingRe.exec(sysText)) !== null) {
+    const level = (hMatch[1] ?? '##').length;
+    const start = hMatch.index;
+    const after = start + hMatch[0].length;
+    const rest = sysText.slice(after);
+    const nextRe = new RegExp(`^#{1,${level}}\\s+`, 'm');
+    const nextMatch = nextRe.exec(rest);
+    const end = nextMatch ? after + nextMatch.index : sysText.length;
+    add(sysText.slice(start, end));
+  }
+  return found.join('\n\n');
 }
 
 export function createDefaultTransport(): RokBotTransport {

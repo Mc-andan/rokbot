@@ -212,7 +212,47 @@ public class ComputerViewerActivity extends Activity {
     private boolean mHasHoldFrame = false;
 
     private volatile String mVncOrigin = null;
+    private volatile String mVncTicket = null;
+    private volatile String mVncSlot = "desktop";
+    private volatile String mCachedBridgeAsset = null;
     private final String mLoopbackSecret = generateLoopbackSecret();
+    private final Runnable mConnectWatchdogRunnable = this::runConnectWatchdog;
+
+    private void runConnectWatchdog() {
+        if (mDestroyed || mWebView == null) return;
+        if ("connected".equals(mVncPhase) || "reconnected".equals(mVncPhase) || !mBoxReady) return;
+        try {
+            mWebView.evaluateJavascript(
+                    "(function(){try{var c=document.documentElement&&document.documentElement.classList&&document.documentElement.classList.contains('noVNC_connected');var s=document.getElementById('noVNC_status');var e=s&&String(s.className||'').indexOf('noVNC_status_error')>=0;return JSON.stringify({c:!!c,e:!!e,t:s?String(s.textContent||'').trim():''});}catch(x){return '{}';}})()",
+                    value -> {
+                        if (mDestroyed || "connected".equals(mVncPhase) || "reconnected".equals(mVncPhase)) return;
+                        try {
+                            String raw = value;
+                            if (raw != null && raw.startsWith("\"") && raw.endsWith("\"")) {
+                                raw = new org.json.JSONTokener(raw).nextValue().toString();
+                            }
+                            JSONObject o = raw != null && !raw.isEmpty() ? new JSONObject(raw) : new JSONObject();
+                            if (o.optBoolean("c", false)) {
+                                mVncPhase = "connected";
+                                mStatusError = null;
+                                updateStageAndChrome();
+                                return;
+                            }
+                            String errMsg = o.optString("t", "").trim();
+                            mVncPhase = "error";
+                            mStatusError = !errMsg.isEmpty()
+                                    ? errMsg
+                                    : Localize.t(ComputerViewerActivity.this, "桌面连接超时，请重试", "Desktop connection timed out");
+                            updateStageAndChrome();
+                        } catch (Throwable ignored) {
+                            mVncPhase = "error";
+                            mStatusError = Localize.t(ComputerViewerActivity.this, "桌面连接超时，请重试", "Desktop connection timed out");
+                            updateStageAndChrome();
+                        }
+                    }
+            );
+        } catch (Throwable ignored) {}
+    }
 
     private final List<AgentOption> mSwitchableBots = new ArrayList<>();
 
@@ -369,6 +409,7 @@ public class ComputerViewerActivity extends Activity {
     protected void onDestroy() {
         mDestroyed = true;
         mMain.removeCallbacks(mPollRunnable);
+        mMain.removeCallbacks(mConnectWatchdogRunnable);
         stopLoopbackProxy();
         if (mWebView != null) {
             try {
@@ -537,10 +578,12 @@ public class ComputerViewerActivity extends Activity {
         mReconnectOverlay.addView(reconnectCard, reconCardLp);
         root.addView(mReconnectOverlay, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        // 2. Centered Animated BoxScreensaver / Booting Overlay
+        // 2. Centered Animated BoxScreensaver / Booting Overlay (opaque full-screen backdrop so raw noVNC never flashes)
         mCenterLoadingView = new LinearLayout(this);
         mCenterLoadingView.setOrientation(LinearLayout.VERTICAL);
         mCenterLoadingView.setGravity(Gravity.CENTER);
+        mCenterLoadingView.setBackgroundColor(COLOR_BG_ROOT);
+        mCenterLoadingView.setClickable(true);
         mCenterLoadingView.setVisibility(View.GONE);
         mScreensaverView = new BoxScreensaverView(this);
         LinearLayout.LayoutParams ssLp = new LinearLayout.LayoutParams(dp(96), dp(96));
@@ -550,10 +593,12 @@ public class ComputerViewerActivity extends Activity {
         mCenterLoadingLabel.setText(Localize.t(this, "正在唤醒云电脑…", "Waking cloud computer…"));
         mCenterLoadingLabel.setTextColor(COLOR_TEXT_SECONDARY);
         mCenterLoadingLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
-        mCenterLoadingView.addView(mCenterLoadingLabel);
-        FrameLayout.LayoutParams loadLp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        loadLp.gravity = Gravity.CENTER;
-        root.addView(mCenterLoadingView, loadLp);
+        mCenterLoadingLabel.setGravity(Gravity.CENTER);
+        mCenterLoadingLabel.setPadding(dp(24), 0, dp(24), 0);
+        mCenterLoadingView.addView(mCenterLoadingLabel, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        root.addView(mCenterLoadingView, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         mCenterErrorView = new LinearLayout(this);
         mCenterErrorView.setOrientation(LinearLayout.VERTICAL);
@@ -1068,6 +1113,10 @@ public class ComputerViewerActivity extends Activity {
         mAgentName = picked.name;
         if (mTitleLabel != null) mTitleLabel.setText(mAgentName);
         renderAvatarSlot(picked.look);
+        mMain.removeCallbacks(mConnectWatchdogRunnable);
+        mVncOrigin = null;
+        mVncTicket = null;
+        mVncSlot = "desktop";
         mBoxReady = false;
         mStatusError = null;
         mVncPhase = "connecting";
@@ -1214,9 +1263,19 @@ public class ComputerViewerActivity extends Activity {
         if (mCenterLoadingView != null) {
             boolean showLoading = !hasError && !isReconnecting && (!mBoxReady || !isConnected);
             mCenterLoadingView.setVisibility(showLoading ? View.VISIBLE : View.GONE);
+            if (showLoading && mCenterLoadingLabel != null) {
+                mCenterLoadingLabel.setText(
+                        !mBoxReady
+                                ? Localize.t(this, "正在唤醒云电脑…", "Waking cloud computer…")
+                                : Localize.t(this, "正在连接桌面…", "Connecting desktop…")
+                );
+            }
             if (mScreensaverView != null) {
                 mScreensaverView.setAnimating(showLoading);
             }
+        }
+        if (isConnected) {
+            mMain.removeCallbacks(mConnectWatchdogRunnable);
         }
 
         // Top bar right: [?] only in Watch/Error/Loading; [⋯] + [?] in Control mode
@@ -1909,10 +1968,22 @@ public class ComputerViewerActivity extends Activity {
         @JavascriptInterface
         public void onHaptic(String type) {
             if (mDestroyed || mWebView == null) return;
-            String kind = type != null ? type.trim().toLowerCase(Locale.US) : "tap";
+            String kind = "tap";
+            if (type != null) {
+                String trimmed = type.trim();
+                if (trimmed.startsWith("{")) {
+                    try {
+                        JSONObject o = new JSONObject(trimmed);
+                        kind = o.optString("kind", o.optString("haptic", "tap"));
+                    } catch (Throwable ignored) {}
+                } else if (!trimmed.isEmpty()) {
+                    kind = trimmed;
+                }
+            }
+            final String resolvedKind = kind.trim().toLowerCase(Locale.US);
             mMain.post(() -> {
                 if (mDestroyed || mWebView == null) return;
-                switch (kind) {
+                switch (resolvedKind) {
                     case "click":
                         RokBotHaptics.INSTANCE.lightClick(mWebView);
                         break;
@@ -1942,9 +2013,19 @@ public class ComputerViewerActivity extends Activity {
         @JavascriptInterface
         public void onClipboard(String text) {
             if (mDestroyed || text == null || text.isEmpty()) return;
+            String resolved = text;
+            String trimmed = text.trim();
+            if (trimmed.startsWith("{")) {
+                try {
+                    JSONObject o = new JSONObject(trimmed);
+                    resolved = o.optString("remoteClipboard", o.optString("text", ""));
+                } catch (Throwable ignored) {}
+            }
+            if (resolved == null || resolved.isEmpty()) return;
+            final String clipValue = resolved;
             mMain.post(() -> {
                 if (mDestroyed) return;
-                writePhoneClipboard(text, true);
+                writePhoneClipboard(clipValue, true);
             });
         }
 
@@ -1970,8 +2051,8 @@ public class ComputerViewerActivity extends Activity {
                 else if ("reconnected".equalsIgnoreCase(eventName)) phase = "reconnected";
 
                 boolean watchClick = "watchClick".equalsIgnoreCase(eventName) || obj.optBoolean("watchClick", false);
-                float tapX = (float) obj.optDouble("normX", obj.optDouble("x", 0.5));
-                float tapY = (float) obj.optDouble("normY", obj.optDouble("y", 0.5));
+                float tapX = (float) obj.optDouble("nx", obj.optDouble("normX", obj.optDouble("x", 0.5)));
+                float tapY = (float) obj.optDouble("ny", obj.optDouble("normY", obj.optDouble("y", 0.5)));
                 boolean hasHoldFrameFlag = obj.has("holdFrame") || "holdFrame".equalsIgnoreCase(eventName) || !obj.optString("holdFrameDataUrl", "").isEmpty();
                 boolean holdFrameActive = obj.optBoolean("holdFrame", "reconnecting".equals(phase));
                 String holdFrameDataUrl = obj.optString("holdFrameDataUrl", obj.optString("snapshot", ""));
@@ -2225,7 +2306,11 @@ public class ComputerViewerActivity extends Activity {
         }
     }
 
-    static String enforceVncQueryParams(String pathAndQuery, boolean interactive, String resizeMode) {
+    public static String enforceVncQueryParams(String pathAndQuery, boolean interactive, String resizeMode) {
+        return enforceVncQueryParams(pathAndQuery, interactive, resizeMode, null);
+    }
+
+    public static String enforceVncQueryParams(String pathAndQuery, boolean interactive, String resizeMode, String pointerMode) {
         if (pathAndQuery == null || pathAndQuery.isEmpty()) return "/";
         int qIdx = pathAndQuery.indexOf('?');
         String basePath = qIdx >= 0 ? pathAndQuery.substring(0, qIdx) : pathAndQuery;
@@ -2237,29 +2322,82 @@ public class ComputerViewerActivity extends Activity {
                 if (part.isEmpty()) continue;
                 int eq = part.indexOf('=');
                 String key = eq >= 0 ? part.substring(0, eq) : part;
-                if ("autoconnect".equals(key) || "resize".equals(key) || "view_only".equals(key) || "reconnect".equals(key)) {
+                if ("autoconnect".equals(key)
+                        || "resize".equals(key)
+                        || "view_only".equals(key)
+                        || "reconnect".equals(key)
+                        || "encrypt".equals(key)
+                        || "host".equals(key)
+                        || "port".equals(key)) {
                     continue;
                 }
-                if ("encrypt".equals(key) && eq >= 0) {
-                    String val = part.substring(eq + 1);
-                    if ("1".equals(val) || "true".equalsIgnoreCase(val)) {
-                        kept.add("encrypt=0");
-                        continue;
-                    }
+                if ("path".equals(key) && eq >= 0) {
+                    String rawVal = part.substring(eq + 1).replaceFirst("^(?:%2[Ff]|/)+", "");
+                    kept.add("path=" + rawVal);
+                    continue;
                 }
                 kept.add(part);
             }
         }
+        kept.add("encrypt=0");
         kept.add("autoconnect=true");
         kept.add("reconnect=true");
         kept.add("resize=" + ("off".equals(resizeMode) ? "off" : "scale"));
         kept.add("view_only=" + (interactive ? "false" : "true"));
+        if (pointerMode != null && !pointerMode.isEmpty() && !rawQuery.contains("pointer_mode=")) {
+            kept.add("pointer_mode=" + pointerMode);
+        }
         return basePath + "?" + String.join("&", kept);
     }
 
+    public static String normalizeVncDoubleSlashTarget(String target) {
+        if (target != null && target.matches("^//vnc/(?:desktop|fork)/websockify(?:\\?.*)?$")) {
+            return target.substring(1);
+        }
+        return target;
+    }
+
+    static String extractQueryParamFromRaw(String rawQuery, String key) {
+        if (rawQuery == null || rawQuery.isEmpty()) return null;
+        for (String part : rawQuery.split("&")) {
+            int eq = part.indexOf('=');
+            String k = eq >= 0 ? part.substring(0, eq) : part;
+            if (key.equals(k) && eq >= 0) {
+                try {
+                    return URLDecoder.decode(part.substring(eq + 1), "UTF-8");
+                } catch (Throwable ignored) {
+                    return part.substring(eq + 1);
+                }
+            }
+        }
+        return null;
+    }
+
+    public static boolean targetCarriesVncTicket(String target) {
+        if (target == null) return false;
+        int qIdx = target.indexOf('?');
+        if (qIdx < 0) return false;
+        String rawQuery = target.substring(qIdx + 1);
+        String direct = extractQueryParamFromRaw(rawQuery, "ticket");
+        if (direct != null && !direct.isEmpty()) return true;
+        String nestedPath = extractQueryParamFromRaw(rawQuery, "path");
+        if (nestedPath != null) {
+            int nq = nestedPath.indexOf('?');
+            if (nq >= 0) {
+                String nestedTicket = extractQueryParamFromRaw(nestedPath.substring(nq + 1), "ticket");
+                if (nestedTicket != null && !nestedTicket.isEmpty()) return true;
+            }
+        }
+        return false;
+    }
+
     private void retryConnection() {
+        mMain.removeCallbacks(mConnectWatchdogRunnable);
         mHasHoldFrame = false;
         if (mHoldFrameImage != null) mHoldFrameImage.setImageDrawable(null);
+        mVncOrigin = null;
+        mVncTicket = null;
+        mVncSlot = "desktop";
         mStatusError = null;
         mVncPhase = "connecting";
         mBoxReady = false;
@@ -2322,9 +2460,19 @@ public class ComputerViewerActivity extends Activity {
 
     private void applyBoxStatus(JSONObject st) {
         mMain.removeCallbacks(mPollRunnable);
+        mMain.removeCallbacks(mConnectWatchdogRunnable);
         String state = UiChrome.jsonStr(st, "state");
         if (state.isEmpty()) state = "unknown";
         String vncUrl = UiChrome.jsonStr(st, "vncUrl");
+        if (vncUrl.isEmpty() && st != null) {
+            org.json.JSONArray windows = st.optJSONArray("windows");
+            if (windows != null && windows.length() > 0) {
+                JSONObject firstWin = windows.optJSONObject(0);
+                if (firstWin != null) vncUrl = UiChrome.jsonStr(firstWin, "vncUrl");
+            }
+        }
+        JSONObject boxStateObj = st != null ? st.optJSONObject("boxState") : null;
+        String boxStateStr = boxStateObj != null ? UiChrome.jsonStr(boxStateObj, "state") : "";
         JSONObject handoffObj = st != null ? st.optJSONObject("handoff") : null;
         boolean hasHandoff = st != null && st.opt("handoff") != null && !JSONObject.NULL.equals(st.opt("handoff"));
         String statusHandoffReqId = handoffObj != null
@@ -2332,6 +2480,8 @@ public class ComputerViewerActivity extends Activity {
                 : "";
 
         final String finalState = state;
+        final String finalVncUrl = vncUrl;
+        final String finalBoxState = boxStateStr;
         mMain.post(() -> {
             if (mDestroyed) return;
             if (hasHandoff) {
@@ -2340,8 +2490,8 @@ public class ComputerViewerActivity extends Activity {
                     mHandoffRequestId = statusHandoffReqId;
                 }
             }
-            boolean isRunning = "running".equalsIgnoreCase(finalState);
-            boolean ready = isRunning && !vncUrl.isEmpty();
+            boolean isRunning = "running".equalsIgnoreCase(finalState) || "ready".equalsIgnoreCase(finalState);
+            boolean ready = isRunning && !finalVncUrl.isEmpty();
             mBoxReady = ready;
             if (ready && mBootRequested) {
                 mBootRequested = false;
@@ -2356,9 +2506,9 @@ public class ComputerViewerActivity extends Activity {
 
             if (ready && mProxyPort > 0) {
                 try {
-                    String normalizedVncUrl = vncUrl.startsWith("//")
-                            ? vncUrl.replaceFirst("^/+", "/")
-                            : vncUrl;
+                    String normalizedVncUrl = finalVncUrl.startsWith("//")
+                            ? finalVncUrl.replaceFirst("^/+", "/")
+                            : finalVncUrl;
                     URI u = URI.create(normalizedVncUrl);
                     String rawPath = u.getRawPath() != null ? u.getRawPath() : "/";
                     if (!isAllowedVncPath(rawPath, false)) {
@@ -2369,13 +2519,25 @@ public class ComputerViewerActivity extends Activity {
                         return;
                     }
                     mStartPollCount = 0;
+                    mVncSlot = rawPath.startsWith("/vnc/fork/") ? "fork" : "desktop";
                     mVncOrigin = (u.getScheme() != null && u.getAuthority() != null)
                             ? (u.getScheme() + "://" + u.getAuthority())
                             : null;
                     String query = u.getRawQuery();
+                    String parsedTicket = extractQueryParamFromRaw(query, "ticket");
+                    if (parsedTicket == null || parsedTicket.isEmpty()) {
+                        String nestedPath = extractQueryParamFromRaw(query, "path");
+                        if (nestedPath != null) {
+                            int nq = nestedPath.indexOf('?');
+                            if (nq >= 0) {
+                                parsedTicket = extractQueryParamFromRaw(nestedPath.substring(nq + 1), "ticket");
+                            }
+                        }
+                    }
+                    mVncTicket = (parsedTicket != null && !parsedTicket.isEmpty()) ? parsedTicket : null;
                     String pathAndQuery = rawPath
                             + (query != null && !query.isEmpty() ? "?" + query : "");
-                    pathAndQuery = enforceVncQueryParams(pathAndQuery, mInteractive, mResizeMode);
+                    pathAndQuery = enforceVncQueryParams(pathAndQuery, mInteractive, mResizeMode, mPointerMode);
                     String bootUrl = "http://127.0.0.1:" + mProxyPort + "/__gb_auth/"
                             + mLoopbackSecret + "?next=" + URLEncoder.encode(pathAndQuery, "UTF-8");
                     mSyncedOnConnect = false;
@@ -2383,6 +2545,7 @@ public class ComputerViewerActivity extends Activity {
                     mVncPhase = "connecting";
                     updateStageAndChrome();
                     mWebView.loadUrl(bootUrl);
+                    mMain.postDelayed(mConnectWatchdogRunnable, 15000L);
                 } catch (Throwable t) {
                     mBoxReady = false;
                     mVncPhase = "error";
@@ -2392,9 +2555,17 @@ public class ComputerViewerActivity extends Activity {
             } else if ("stopped".equalsIgnoreCase(finalState) && !mAutoBootAttempted && !mBootRequested) {
                 mAutoBootAttempted = true;
                 ensureDesktop();
-            } else if ("starting".equalsIgnoreCase(finalState)
+            } else if ("absent".equalsIgnoreCase(finalBoxState)) {
+                mBootRequested = false;
+                mVncPhase = "error";
+                mStatusError = Localize.t(this, "桌面不可用", "Desktop unavailable");
+                updateStageAndChrome();
+            } else if ((isRunning && finalVncUrl.isEmpty())
+                    || "starting".equalsIgnoreCase(finalState)
                     || "booting".equalsIgnoreCase(finalState)
-                    || "initializing".equalsIgnoreCase(finalState)) {
+                    || "initializing".equalsIgnoreCase(finalState)
+                    || "starting".equalsIgnoreCase(finalBoxState)
+                    || "booting".equalsIgnoreCase(finalBoxState)) {
                 mVncPhase = "connecting";
                 updateStageAndChrome();
                 if (mStartPollCount < 30) {
@@ -2511,7 +2682,10 @@ public class ComputerViewerActivity extends Activity {
                 return;
             }
             String method = reqParts[0].toUpperCase(Locale.US);
-            String target = reqParts[1];
+            String target = normalizeVncDoubleSlashTarget(reqParts[1]);
+            if (!target.equals(reqParts[1])) {
+                requestLine = reqParts[0] + " " + target + " " + reqParts[2];
+            }
             if (!"GET".equals(method) && !"HEAD".equals(method)) {
                 sendSimpleResponse(out, 405, "Method Not Allowed", null);
                 return;
@@ -2617,23 +2791,53 @@ public class ComputerViewerActivity extends Activity {
                 return;
             }
 
+            boolean isHtmlGet = !isUpgrade && "GET".equals(method)
+                    && rawPath.toLowerCase(Locale.US).endsWith(".html");
+            StringBuilder cleanedOtherHeaders = new StringBuilder();
+            for (String hLine : otherHeaders.toString().split("\r\n")) {
+                if (hLine.isEmpty()) continue;
+                if (isHtmlGet && hLine.toLowerCase(Locale.US).startsWith("accept-encoding:")) continue;
+                if (isHtmlGet && hLine.toLowerCase(Locale.US).startsWith("if-none-match:")) continue;
+                if (isHtmlGet && hLine.toLowerCase(Locale.US).startsWith("if-modified-since:")) continue;
+                cleanedOtherHeaders.append(hLine).append("\r\n");
+            }
+            if (isHtmlGet) {
+                cleanedOtherHeaders.append("Accept-Encoding: identity\r\n");
+            }
+
             URI targetUri = URI.create(server);
             boolean tls = "https".equalsIgnoreCase(targetUri.getScheme());
             int port = targetUri.getPort() != -1 ? targetUri.getPort() : (tls ? 443 : 80);
             String hostHeader = targetUri.getHost() + ((tls && port == 443) || (!tls && port == 80) ? "" : ":" + port);
-            String originHeader = (mVncOrigin != null && !mVncOrigin.isEmpty())
-                    ? mVncOrigin
-                    : (targetUri.getScheme() + "://" + hostHeader);
+            String liveOrigin = targetUri.getScheme() + "://" + hostHeader;
+            boolean useLiveOrigin = GatewayEndpointRouter.isLoopbackHost(targetUri.getHost())
+                    || mVncOrigin == null || mVncOrigin.isEmpty()
+                    || !mVncOrigin.equalsIgnoreCase(liveOrigin);
+            String originHeader = useLiveOrigin ? liveOrigin : mVncOrigin;
+
+            String slotCookiePrefix = "rokbot_vnc_" + (mVncSlot != null ? mVncSlot : "desktop") + "=";
+            boolean hasTicketInCookie = forwardedCookie.toString().contains(slotCookiePrefix);
+            boolean hasTicketInTarget = targetCarriesVncTicket(target);
+            if (!hasTicketInCookie && !hasTicketInTarget && mVncTicket != null && !mVncTicket.isEmpty()) {
+                if (forwardedCookie.length() > 0) forwardedCookie.append("; ");
+                forwardedCookie.append(slotCookiePrefix).append(mVncTicket);
+                hasTicketInCookie = true;
+            }
+            boolean hasTicketAuth = hasTicketInTarget || hasTicketInCookie;
 
             StringBuilder rebuilt = new StringBuilder();
             rebuilt.append(requestLine).append("\r\n");
-            rebuilt.append(otherHeaders);
+            rebuilt.append(cleanedOtherHeaders);
             if (forwardedCookie.length() > 0) {
                 rebuilt.append("Cookie: ").append(forwardedCookie).append("\r\n");
             }
             rebuilt.append("Host: ").append(hostHeader).append("\r\n");
             rebuilt.append("Origin: ").append(originHeader).append("\r\n");
-            rebuilt.append("Authorization: Bearer ").append(token).append("\r\n");
+            // Never send Authorization: Bearer when ticket/cookie auth is present: Legacy Host skips
+            // ticket validation when Authorization is set, wiping display token & botId.
+            if (!hasTicketAuth) {
+                rebuilt.append("Authorization: Bearer ").append(token).append("\r\n");
+            }
             if (!isUpgrade) {
                 rebuilt.append("Connection: close\r\n");
             } else {
@@ -2642,15 +2846,26 @@ public class ComputerViewerActivity extends Activity {
             rebuilt.append("\r\n");
 
             Socket upstream;
-            if (tls) {
-                SSLSocket ssl = (SSLSocket) SSLSocketFactory.getDefault().createSocket(targetUri.getHost(), port);
-                SSLParameters params = ssl.getSSLParameters();
-                params.setEndpointIdentificationAlgorithm("HTTPS");
-                ssl.setSSLParameters(params);
-                ssl.startHandshake();
-                upstream = ssl;
-            } else {
-                upstream = new Socket(targetUri.getHost(), port);
+            try {
+                Socket rawSock = new Socket();
+                rawSock.connect(new java.net.InetSocketAddress(targetUri.getHost(), port), 15000);
+                if (tls) {
+                    SSLSocket ssl = (SSLSocket) ((SSLSocketFactory) SSLSocketFactory.getDefault())
+                            .createSocket(rawSock, targetUri.getHost(), port, true);
+                    SSLParameters params = ssl.getSSLParameters();
+                    params.setEndpointIdentificationAlgorithm("HTTPS");
+                    ssl.setSSLParameters(params);
+                    ssl.startHandshake();
+                    upstream = ssl;
+                } else {
+                    upstream = rawSock;
+                }
+            } catch (Throwable connectErr) {
+                if (Storage.isTailcatEnabled(this)) {
+                    try { TailcatManager.get().onRequestFailure(this); } catch (Throwable ignored) {}
+                }
+                sendSimpleResponse(out, 502, "Bad Gateway", null);
+                return;
             }
             boolean sentResponseHeaders = false;
             try (upstream) {
@@ -2663,6 +2878,29 @@ public class ComputerViewerActivity extends Activity {
                 byte[] upHeaders = readHttpHeaderBlock(upIn, 65536);
                 if (upHeaders != null && upHeaders.length > 0) {
                     String upHeaderStr = new String(upHeaders, StandardCharsets.ISO_8859_1);
+                    if (isHtmlGet && upHeaderStr.startsWith("HTTP/1.") && upHeaderStr.contains(" 200")) {
+                        boolean isChunked = upHeaderStr.toLowerCase(Locale.US).contains("transfer-encoding: chunked");
+                        byte[] rawBody = isChunked ? readChunkedBody(upIn) : readAllBytes(upIn);
+                        String bodyStr = new String(rawBody, StandardCharsets.UTF_8);
+                        if (!bodyStr.contains("rokbot-vnc-embed-bridge")) {
+                            String bridge = loadVncBridgeAsset();
+                            if (bridge != null && !bridge.isEmpty()) {
+                                int headClose = bodyStr.toLowerCase(Locale.US).indexOf("</head>");
+                                if (headClose >= 0) {
+                                    bodyStr = bodyStr.substring(0, headClose) + "\n" + bridge + "\n" + bodyStr.substring(headClose);
+                                } else {
+                                    bodyStr = bridge + "\n" + bodyStr;
+                                }
+                            }
+                        }
+                        byte[] finalBytes = bodyStr.getBytes(StandardCharsets.UTF_8);
+                        String htmlHeaders = rewriteResponseHeadersForBody(upHeaderStr, finalBytes.length);
+                        out.write(htmlHeaders.getBytes(StandardCharsets.ISO_8859_1));
+                        out.write(finalBytes);
+                        out.flush();
+                        sentResponseHeaders = true;
+                        return;
+                    }
                     String rewrittenUp = rewriteResponseHeaders(upHeaderStr);
                     out.write(rewrittenUp.getBytes(StandardCharsets.ISO_8859_1));
                     out.flush();
@@ -2678,6 +2916,9 @@ public class ComputerViewerActivity extends Activity {
                     pipe(upIn, out);
                 }
             } catch (Throwable upstreamErr) {
+                if (Storage.isTailcatEnabled(this)) {
+                    try { TailcatManager.get().onRequestFailure(this); } catch (Throwable ignored) {}
+                }
                 if (!sentResponseHeaders) {
                     sendSimpleResponse(out, 502, "Bad Gateway", null);
                 }
@@ -2718,6 +2959,86 @@ public class ComputerViewerActivity extends Activity {
             }
             out.append(line).append("\r\n");
         }
+        out.append("\r\n");
+        return out.toString();
+    }
+
+    private String loadVncBridgeAsset() {
+        String cached = mCachedBridgeAsset;
+        if (cached != null) return cached;
+        try (InputStream is = getAssets().open("vnc_embed_bridge.html")) {
+            byte[] bytes = readAllBytes(is);
+            String s = new String(bytes, StandardCharsets.UTF_8);
+            mCachedBridgeAsset = s;
+            return s;
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+    private static byte[] readAllBytes(InputStream in) throws Exception {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] buf = new byte[8192];
+        int n;
+        while ((n = in.read(buf)) != -1) {
+            out.write(buf, 0, n);
+        }
+        return out.toByteArray();
+    }
+
+    private static byte[] readChunkedBody(InputStream in) throws Exception {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        while (true) {
+            StringBuilder lineBuf = new StringBuilder();
+            while (true) {
+                int c = in.read();
+                if (c == -1) return out.toByteArray();
+                if (c == '\n') break;
+                if (c != '\r') lineBuf.append((char) c);
+            }
+            String line = lineBuf.toString().trim();
+            int semi = line.indexOf(';');
+            if (semi >= 0) line = line.substring(0, semi).trim();
+            int size = Integer.parseInt(line, 16);
+            if (size == 0) break;
+            byte[] chunk = new byte[size];
+            int read = 0;
+            while (read < size) {
+                int r = in.read(chunk, read, size - read);
+                if (r == -1) break;
+                read += r;
+            }
+            out.write(chunk, 0, read);
+            int cr = in.read();
+            if (cr == '\r') in.read();
+        }
+        return out.toByteArray();
+    }
+
+    private static String rewriteResponseHeadersForBody(String rawHeaderBlock, int contentLength) {
+        String trimmed = rawHeaderBlock.endsWith("\r\n\r\n")
+                ? rawHeaderBlock.substring(0, rawHeaderBlock.length() - 4)
+                : rawHeaderBlock;
+        String[] respLines = trimmed.split("\r\n");
+        StringBuilder out = new StringBuilder();
+        for (int i = 0; i < respLines.length; i++) {
+            String line = respLines[i];
+            if (i > 0) {
+                String lower = line.toLowerCase(Locale.US);
+                if (lower.startsWith("content-length:")
+                        || lower.startsWith("transfer-encoding:")
+                        || lower.startsWith("content-encoding:")
+                        || lower.startsWith("etag:")) {
+                    continue;
+                }
+                if (lower.startsWith("set-cookie:")) {
+                    line = SECURE_ATTR_PATTERN.matcher(line).replaceAll("");
+                    line = DOMAIN_ATTR_PATTERN.matcher(line).replaceAll("");
+                }
+            }
+            out.append(line).append("\r\n");
+        }
+        out.append("Content-Length: ").append(contentLength).append("\r\n");
         out.append("\r\n");
         return out.toString();
     }

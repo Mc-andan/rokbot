@@ -62,6 +62,8 @@ import {
   resolveAvatarStyle,
 } from '@/components/common/LivingAvatar';
 import { Modal } from '@/components/common/Modal';
+import { MarkdownContent } from '@/components/chat/MarkdownContent';
+import { MarkdownDocumentEditor } from '@/components/common/MarkdownDocumentEditor';
 import { RokBotSwitch } from '@/components/common/RokBotSwitch';
 import { SegmentedTabs } from '@/components/common/SegmentedTabs';
 import { AvatarPhotoCropperModal } from './AvatarPhotoCropperModal';
@@ -239,6 +241,9 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
   const [editName, setEditName] = useState('');
   const [editTitle, setEditTitle] = useState('');
   const [editDesc, setEditDesc] = useState('');
+  const [instructionsOpen, setInstructionsOpen] = useState(false);
+  const [instructionsDraft, setInstructionsDraft] = useState('');
+  const [instructionsSaving, setInstructionsSaving] = useState(false);
   const [editVoiceId, setEditVoiceId] = useState('');
   const [editVoiceSpeed, setEditVoiceSpeed] = useState(1.0);
   const [voiceOptions, setVoiceOptions] = useState<BotVoiceOption[]>(FALLBACK_BOT_VOICES);
@@ -1117,6 +1122,45 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
               </section>
             )}
 
+            {/* Instructions Markdown Preview Card */}
+            {!agent.isGroup && (
+              <section className="space-y-1.5" data-testid="detail-instructions-section">
+                <div className="px-0.5 flex items-center justify-between gap-2">
+                  <span className="text-[12px] font-medium text-[var(--rok-text-muted)]">
+                    {bi('指令 / 人设', 'Instructions', lang)}
+                  </span>
+                  <button
+                    type="button"
+                    data-testid="detail-instructions-edit-btn"
+                    onClick={() => {
+                      setInstructionsDraft(agent.description ?? '');
+                      setInstructionsOpen(true);
+                    }}
+                    className="text-[11.5px] font-medium text-[var(--rok-text-secondary)] hover:text-[var(--rok-text-primary)] inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <Pencil className="w-3 h-3" />
+                    <span>{bi('编辑', 'Edit', lang)}</span>
+                  </button>
+                </div>
+                <div className="rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] p-3 text-[13px] max-h-[180px] overflow-y-auto">
+                  {agent.description?.trim() ? (
+                    <MarkdownContent content={agent.description} />
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setInstructionsDraft('');
+                        setInstructionsOpen(true);
+                      }}
+                      className="text-[12.5px] text-[var(--rok-text-muted)] hover:text-[var(--rok-text-primary)] cursor-pointer"
+                    >
+                      {bi('点击使用 Markdown 编写 Bot 人设与指令…', 'Tap to write Bot instructions in Markdown…', lang)}
+                    </button>
+                  )}
+                </div>
+              </section>
+            )}
+
             {/* 5. Sub-page Drill-Down List (includes 电脑 > and Webhook >) */}
             <section className="space-y-1.5">
               <div className="px-0.5 text-[12px] font-medium text-[var(--rok-text-muted)]">
@@ -1267,7 +1311,7 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
                   <div className="text-[12px] font-medium text-[var(--rok-text-secondary)]">
                     {bi('推理强度', 'Reasoning Effort', lang)}
                   </div>
-                  <div className="flex flex-wrap items-center gap-1 p-1 rounded-[12px] bg-[var(--rok-bg-surface-2)] w-full">
+                  <div className="flex flex-nowrap items-center gap-1 p-1 rounded-[12px] bg-[var(--rok-bg-surface-2)] w-full overflow-x-auto rok-no-scrollbar">
                     {(
                       activeProfile?.efforts && activeProfile.efforts.length > 0
                         ? (activeProfile.efforts.includes('default')
@@ -1946,6 +1990,47 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
         {normalizedTab === 'computer' && <ComputerSubTab agentId={agent.id} />}
       </div>
 
+      {/* Edit Instructions Markdown Modal */}
+      <Modal
+        open={instructionsOpen}
+        onClose={() => !instructionsSaving && setInstructionsOpen(false)}
+        title={bi('编辑指令 (Markdown)', 'Edit Instructions (Markdown)', lang)}
+        maxWidthClass="max-w-2xl"
+      >
+        <div className="p-4">
+          <MarkdownDocumentEditor
+            value={instructionsDraft}
+            onChange={setInstructionsDraft}
+            savedValue={agent.description ?? ''}
+            saving={instructionsSaving}
+            rows={12}
+            maxLength={8000}
+            defaultMode="edit"
+            minHeightClass="min-h-[260px]"
+            saveLabel={bi('保存指令', 'Save Instructions', lang)}
+            placeholder={bi('使用 Markdown 编写 Bot 的人设、工作规范与约束…', 'Write Bot instructions in Markdown…', lang)}
+            onSave={() => {
+              setInstructionsSaving(true);
+              void api
+                .updateAgent(agent.id, { description: instructionsDraft.trim() })
+                .then((res) => {
+                  const rawAgent = (res as { agent?: typeof agent } | null)?.agent;
+                  const nextAgent = rawAgent && typeof rawAgent === 'object' && 'id' in rawAgent
+                    ? rawAgent
+                    : { ...agent, description: instructionsDraft.trim() };
+                  upsertAgent(nextAgent);
+                  pushToast(bi('指令已保存', 'Instructions saved', lang), 'success');
+                  setInstructionsOpen(false);
+                })
+                .catch((err) => {
+                  pushToast(err instanceof Error ? err.message : bi('保存指令失败', 'Failed to save instructions', lang), 'danger');
+                })
+                .finally(() => setInstructionsSaving(false));
+            }}
+          />
+        </div>
+      </Modal>
+
       {/* Edit name / title / persona modal */}
       <Modal
         open={editOpen}
@@ -1981,13 +2066,16 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
           </div>
           <div>
             <label className="block text-xs font-semibold text-[var(--rok-text-secondary)] mb-1">
-              {bi('指令 / 人设', 'Persona / Instructions', lang)}
+              {bi('指令 / 人设 (Markdown)', 'Persona / Instructions (Markdown)', lang)}
             </label>
-            <textarea
-              rows={4}
+            <MarkdownDocumentEditor
               value={editDesc}
-              onChange={(e) => setEditDesc(e.target.value)}
-              className="w-full p-3 rounded-[12px] bg-[var(--rok-bg-surface-2)] text-[14px] outline-none"
+              onChange={setEditDesc}
+              rows={5}
+              maxLength={8000}
+              showSaveButton={false}
+              placeholder={bi('使用 Markdown 编写 Bot 的人设、目标与规则…', 'Write Bot persona & instructions in Markdown…', lang)}
+              minHeightClass="min-h-[120px]"
             />
           </div>
           {!agent.isGroup && (

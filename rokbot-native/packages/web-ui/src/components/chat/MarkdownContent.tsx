@@ -1,10 +1,24 @@
 import 'katex/dist/katex.min.css';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import ReactMarkdown, { defaultUrlTransform } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
 import rehypeKatex from 'rehype-katex';
-import { Check, ChevronDown, Copy, Eye, ListOrdered, Maximize2, Reply, Sparkles, WrapText } from 'lucide-react';
+import {
+  Check,
+  ChevronDown,
+  Copy,
+  ExternalLink,
+  Eye,
+  Link2,
+  ListOrdered,
+  Maximize2,
+  MessageSquare,
+  Reply,
+  Sparkles,
+  WrapText,
+} from 'lucide-react';
 import { parseRokBotInAppUri, type AgentSummary } from '@rokbot/protocol';
 import { bi } from '@/lib/i18n';
 import { dispatchRokBotOAuthCallbackUrl } from '@/lib/oauth-flow';
@@ -804,8 +818,216 @@ function mapAnchorToSettingsSection(anchor?: string): SettingsAnchor {
   return 'account';
 }
 
-export function routeInAppDeepLink(rawHref: string): boolean {
+export interface SkillLinkRef {
+  agentId?: string;
+  skillId: string;
+}
+
+export function parseSkillLinkHref(rawHref: string): SkillLinkRef | null {
   const trimmed = rawHref.trim();
+  const lower = trimmed.toLowerCase();
+  if (lower.startsWith('sand-workflow:')) {
+    const rest = (trimmed.slice('sand-workflow:'.length).split(/[?#]/)[0] ?? '').trim().replace(/^\/+|\/+$/g, '');
+    if (!rest) return null;
+    try {
+      const skillId = decodeURIComponent(rest).trim();
+      return skillId && !skillId.includes('..') ? { skillId } : null;
+    } catch {
+      return !rest.includes('..') ? { skillId: rest } : null;
+    }
+  }
+  if (lower.startsWith('sand-skill:')) {
+    const rest = (trimmed.slice('sand-skill:'.length).split(/[?#]/)[0] ?? '').trim().replace(/^\/+|\/+$/g, '');
+    if (!rest) return null;
+    const parts = rest.split('/').filter(Boolean);
+    const first = parts[0];
+    if (!first) return null;
+    if (parts.length >= 2) {
+      try {
+        const agentId = decodeURIComponent(first).trim();
+        const skillId = decodeURIComponent(parts.slice(1).join('/')).trim();
+        return agentId && skillId && !agentId.includes('..') && !skillId.includes('..')
+          ? { agentId, skillId }
+          : null;
+      } catch {
+        return { agentId: first, skillId: parts.slice(1).join('/') };
+      }
+    }
+    try {
+      const skillId = decodeURIComponent(first).trim();
+      return skillId && !skillId.includes('..') ? { skillId } : null;
+    } catch {
+      return !first.includes('..') ? { skillId: first } : null;
+    }
+  }
+  return null;
+}
+
+export function parseSandMessageHref(rawHref: string): string | null {
+  const trimmed = rawHref.trim();
+  if (!trimmed.toLowerCase().startsWith('sand-msg:')) return null;
+  const rest = (trimmed.slice('sand-msg:'.length).split(/[?#]/)[0] ?? '').trim();
+  if (!rest || rest.includes('/') || rest.includes('..')) return null;
+  try {
+    return decodeURIComponent(rest).trim() || null;
+  } catch {
+    return rest;
+  }
+}
+
+let pendingHighlightedSkillId: string | null = null;
+export function consumePendingHighlightedSkillId(): string | null {
+  const id = pendingHighlightedSkillId;
+  pendingHighlightedSkillId = null;
+  return id;
+}
+
+interface LinkContextMenuState {
+  x: number;
+  y: number;
+  href: string;
+  label: string;
+  kind: 'web' | 'skill' | 'bot' | 'message' | 'inapp';
+}
+
+function extractNodeText(node: React.ReactNode): string {
+  if (typeof node === 'string' || typeof node === 'number') return String(node);
+  if (Array.isArray(node)) return node.map(extractNodeText).join('');
+  if (React.isValidElement<{ children?: React.ReactNode }>(node)) {
+    return extractNodeText(node.props.children);
+  }
+  return '';
+}
+
+const MarkdownLinkContextMenu: React.FC<{
+  menu: LinkContextMenuState;
+  onClose: () => void;
+  onOpen: () => void;
+}> = ({ menu, onClose, onOpen }) => {
+  const lang = useSessionStore((s) => s.lang);
+  const pushToast = useUiStore((s) => s.pushToast);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
+
+  const width = 224;
+  const height = 168;
+  const left = typeof window !== 'undefined' ? Math.max(8, Math.min(menu.x, window.innerWidth - width - 8)) : menu.x;
+  const top = typeof window !== 'undefined' ? Math.max(8, Math.min(menu.y, window.innerHeight - height - 8)) : menu.y;
+
+  const copyValue = (text: string, okMsg: string) => {
+    void navigator.clipboard?.writeText(text).catch(() => {});
+    pushToast(okMsg, 'success');
+    onClose();
+  };
+
+  const openLabel =
+    menu.kind === 'skill'
+      ? bi('查看技能', 'View skill', lang)
+      : menu.kind === 'bot'
+        ? bi('打开对话', 'Open chat', lang)
+        : menu.kind === 'message'
+          ? bi('跳转到消息', 'Jump to message', lang)
+          : bi('打开链接', 'Open link', lang);
+
+  const copyRefLabel =
+    menu.kind === 'skill'
+      ? bi('复制技能引用', 'Copy skill reference', lang)
+      : bi('复制链接', 'Copy link', lang);
+
+  const copyRefValue = menu.kind === 'skill' ? `[${menu.label}](${menu.href})` : menu.href;
+
+  const node = (
+    <div
+      className="fixed inset-0 z-[120]"
+      onMouseDown={onClose}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        onClose();
+      }}
+    >
+      <div
+        data-testid="markdown-link-context-menu"
+        style={{ left, top, width }}
+        onMouseDown={(e) => e.stopPropagation()}
+        onContextMenu={(e) => e.preventDefault()}
+        className="fixed rounded-[14px] border border-[var(--rok-border)] bg-[var(--rok-bg-card)] shadow-[0_12px_32px_rgba(0,0,0,0.22)] p-1.5 text-[13px] text-[var(--rok-text-primary)] select-none"
+      >
+        <div className="px-2.5 py-1.5 border-b border-[var(--rok-border-subtle)] mb-1">
+          <div className="font-semibold truncate">{menu.label}</div>
+          <div className="text-[11px] text-[var(--rok-text-muted)] truncate">{menu.href}</div>
+        </div>
+        <button
+          type="button"
+          data-testid="markdown-link-menu-open"
+          onClick={() => {
+            onOpen();
+            onClose();
+          }}
+          className="w-full flex items-center gap-2 px-2.5 py-2 rounded-[9px] hover:bg-[var(--rok-bg-surface-2)] text-left cursor-pointer"
+        >
+          {menu.kind === 'skill' ? (
+            <Sparkles className="w-3.5 h-3.5 shrink-0 opacity-80" />
+          ) : menu.kind === 'bot' || menu.kind === 'message' ? (
+            <MessageSquare className="w-3.5 h-3.5 shrink-0 opacity-80" />
+          ) : (
+            <ExternalLink className="w-3.5 h-3.5 shrink-0 opacity-80" />
+          )}
+          <span>{openLabel}</span>
+        </button>
+        <button
+          type="button"
+          data-testid="markdown-link-menu-copy-ref"
+          onClick={() => copyValue(copyRefValue, bi('已复制', 'Copied', lang))}
+          className="w-full flex items-center gap-2 px-2.5 py-2 rounded-[9px] hover:bg-[var(--rok-bg-surface-2)] text-left cursor-pointer"
+        >
+          <Link2 className="w-3.5 h-3.5 shrink-0 opacity-80" />
+          <span>{copyRefLabel}</span>
+        </button>
+        <button
+          type="button"
+          data-testid="markdown-link-menu-copy-text"
+          onClick={() => copyValue(menu.label, bi('已复制文字', 'Text copied', lang))}
+          className="w-full flex items-center gap-2 px-2.5 py-2 rounded-[9px] hover:bg-[var(--rok-bg-surface-2)] text-left cursor-pointer"
+        >
+          <Copy className="w-3.5 h-3.5 shrink-0 opacity-80" />
+          <span>{bi('复制文字', 'Copy text', lang)}</span>
+        </button>
+      </div>
+    </div>
+  );
+
+  return typeof document !== 'undefined' ? createPortal(node, document.body) : node;
+};
+
+export function routeInAppDeepLink(rawHref: string, label?: string): boolean {
+  const trimmed = rawHref.trim();
+  const skillRef = parseSkillLinkHref(trimmed);
+  if (skillRef) {
+    pendingHighlightedSkillId = skillRef.skillId;
+    if (skillRef.agentId) {
+      useRosterStore.getState().selectAgent(skillRef.agentId);
+    }
+    useUiStore.getState().setRightPanelTab('skills');
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(
+        new CustomEvent('rokbot:open-skill', {
+          detail: { agentId: skillRef.agentId, skillId: skillRef.skillId, label: label ?? skillRef.skillId },
+        }),
+      );
+    }
+    return true;
+  }
+  const msgEntryId = parseSandMessageHref(trimmed);
+  if (msgEntryId) {
+    useUiStore.getState().setPendingJumpEntryId(msgEntryId);
+    return true;
+  }
   const canvasMatch =
     /^(?:canvas:\/\/|(?:grokbot|rokbot|rokbot-local|sand):\/\/(?:app\/v\d+\/)?canvas\/)([A-Za-z0-9][A-Za-z0-9_-]{2,63})/i.exec(
       trimmed,
@@ -1008,6 +1230,62 @@ export const MarkdownContent: React.FC<{
   );
   const hq = highlightQuery.trim();
 
+  const [linkMenu, setLinkMenu] = useState<LinkContextMenuState | null>(null);
+  const longPressTimerRef = useRef<number | null>(null);
+  const touchOriginRef = useRef<{ x: number; y: number } | null>(null);
+
+  const clearTouchLongPress = () => {
+    if (longPressTimerRef.current !== null) {
+      window.clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+    touchOriginRef.current = null;
+  };
+
+  useEffect(() => () => clearTouchLongPress(), []);
+
+  const buildLinkMenuHandlers = (
+    href: string,
+    label: string,
+    kind: LinkContextMenuState['kind'],
+  ) => ({
+    onContextMenu: (e: React.MouseEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      setLinkMenu({ x: e.clientX, y: e.clientY, href, label: label || href, kind });
+    },
+    onTouchStart: (e: React.TouchEvent) => {
+      const t = e.touches[0];
+      if (!t) return;
+      clearTouchLongPress();
+      touchOriginRef.current = { x: t.clientX, y: t.clientY };
+      longPressTimerRef.current = window.setTimeout(() => {
+        longPressTimerRef.current = null;
+        setLinkMenu({ x: t.clientX, y: t.clientY, href, label: label || href, kind });
+      }, 480);
+    },
+    onTouchMove: (e: React.TouchEvent) => {
+      const origin = touchOriginRef.current;
+      const t = e.touches[0];
+      if (!origin || !t) return;
+      if (Math.hypot(t.clientX - origin.x, t.clientY - origin.y) > 10) {
+        clearTouchLongPress();
+      }
+    },
+    onTouchEnd: clearTouchLongPress,
+    onTouchCancel: clearTouchLongPress,
+  });
+
+  const openLinkFromMenu = (menu: LinkContextMenuState) => {
+    if (menu.kind === 'web') {
+      window.open(menu.href, '_blank', 'noopener,noreferrer');
+      return;
+    }
+    if (!routeInAppDeepLink(menu.href, menu.label)) {
+      window.open(menu.href, '_blank', 'noopener,noreferrer');
+    }
+  };
+
   return (
     <div className="rok-prose">
       {thinkingBlocks.map((tb, idx) => (
@@ -1021,6 +1299,7 @@ export const MarkdownContent: React.FC<{
             const trimmed = url.trim();
             if (
               /^(?:grokbot|rokbot|rokbot-local|sand|canvas):\/\//i.test(trimmed) ||
+              /^(?:sand-workflow|sand-skill|sand-msg|mailto|tel):/i.test(trimmed) ||
               /^#?cnv-[A-Za-z0-9_-]{2,64}$/i.test(trimmed)
             ) {
               return trimmed;
@@ -1112,8 +1391,48 @@ export const MarkdownContent: React.FC<{
                   </span>
                 );
               }
+              const linkLabel = extractNodeText(children).trim() || trimmed;
+              const skillRef = parseSkillLinkHref(trimmed);
+              if (skillRef) {
+                return (
+                  <a
+                    href={trimmed}
+                    role="button"
+                    data-testid="markdown-skill-chip"
+                    data-type="skill-reference"
+                    data-skill-id={skillRef.skillId}
+                    onClick={(e) => {
+                      e.preventDefault();
+                      routeInAppDeepLink(trimmed, linkLabel);
+                    }}
+                    {...buildLinkMenuHandlers(trimmed, linkLabel, 'skill')}
+                    className="sand-skill-chip inline-flex items-center gap-1 px-1.5 py-[1px] mx-0.5 rounded-[6px] bg-[var(--rok-bg-surface-2)] hover:bg-[var(--rok-border-subtle)] text-[var(--rok-text-primary)] font-medium text-[0.92em] align-baseline no-underline cursor-pointer transition-colors"
+                  >
+                    <Sparkles className="w-3 h-3 shrink-0 opacity-75" />
+                    <span>{hq ? transformInlineNode(children, [], hq) : children}</span>
+                  </a>
+                );
+              }
+              const msgEntryId = parseSandMessageHref(trimmed);
+              if (msgEntryId) {
+                return (
+                  <a
+                    href={trimmed}
+                    data-testid="inapp-deep-link"
+                    onClick={(e) => {
+                      e.preventDefault();
+                      routeInAppDeepLink(trimmed, linkLabel);
+                    }}
+                    {...buildLinkMenuHandlers(trimmed, linkLabel, 'message')}
+                    className="active:opacity-60"
+                  >
+                    {hq ? transformInlineNode(children, [], hq) : children}
+                  </a>
+                );
+              }
               const isInApp =
                 /^(?:grokbot|rokbot|rokbot-local|sand|canvas):\/\//i.test(trimmed) ||
+                /^(?:mailto|tel):/i.test(trimmed) ||
                 /\/canvas\/app\/[A-Za-z0-9][A-Za-z0-9_-]{2,63}/i.test(trimmed) ||
                 /^#?cnv-[A-Za-z0-9_-]{2,64}$/i.test(trimmed);
               if (isInApp) {
@@ -1129,8 +1448,9 @@ export const MarkdownContent: React.FC<{
                       data-testid="inapp-deep-link"
                       onClick={(e) => {
                         e.preventDefault();
-                        routeInAppDeepLink(trimmed);
+                        routeInAppDeepLink(trimmed, linkLabel);
                       }}
+                      {...buildLinkMenuHandlers(trimmed, linkLabel, 'bot')}
                       className="inline-flex items-center gap-1 align-baseline font-medium no-underline hover:opacity-85 active:opacity-60"
                     >
                       <RokBotLivingAvatar
@@ -1147,14 +1467,16 @@ export const MarkdownContent: React.FC<{
                     </a>
                   );
                 }
+                const isMailtoTel = /^(?:mailto|tel):/i.test(trimmed);
                 return (
                   <a
                     href={trimmed}
                     data-testid="inapp-deep-link"
-                    onClick={(e) => {
+                    onClick={isMailtoTel ? undefined : (e) => {
                       e.preventDefault();
-                      routeInAppDeepLink(trimmed);
+                      routeInAppDeepLink(trimmed, linkLabel);
                     }}
+                    {...buildLinkMenuHandlers(trimmed, linkLabel, 'inapp')}
                     className="active:opacity-60"
                   >
                     {hq ? transformInlineNode(children, [], hq) : children}
@@ -1166,6 +1488,7 @@ export const MarkdownContent: React.FC<{
                   href={trimmed}
                   target="_blank"
                   rel="noopener noreferrer"
+                  {...buildLinkMenuHandlers(trimmed, linkLabel, 'web')}
                   className="active:opacity-60"
                 >
                   {hq ? transformInlineNode(children, [], hq) : children}
@@ -1176,6 +1499,13 @@ export const MarkdownContent: React.FC<{
         >
           {normalized}
         </ReactMarkdown>
+      )}
+      {linkMenu && (
+        <MarkdownLinkContextMenu
+          menu={linkMenu}
+          onClose={() => setLinkMenu(null)}
+          onOpen={() => openLinkFromMenu(linkMenu)}
+        />
       )}
     </div>
   );

@@ -976,14 +976,22 @@ data class BotMemoryResponse(
     val content: String = "",
     val profile: String = "",
     val items: List<BotMemoryEntry> = emptyList(),
-    val updatedAtMs: Long = 0L
+    val entries: List<BotMemoryEntry> = emptyList(),
+    val updatedAtMs: Long = 0L,
+    val readOnly: Boolean = false,
+    val source: String? = null
 ) {
+    val allEntries: List<BotMemoryEntry>
+        get() = if (entries.isNotEmpty()) entries else items
+
     val resolvedContent: String
         get() = when {
             content.isNotBlank() -> content
             profile.isNotBlank() -> profile
-            items.isNotEmpty() -> items.joinToString("\n\n") { item ->
-                val prefix = item.title?.takeIf { it.isNotBlank() }?.let { "## $it\n" } ?: ""
+            allEntries.isNotEmpty() -> allEntries.joinToString("\n\n") { item ->
+                val heading = item.title?.takeIf { it.isNotBlank() }
+                    ?: item.date?.takeIf { it.isNotBlank() }
+                val prefix = heading?.let { "## $it\n" } ?: ""
                 "$prefix${item.content}"
             }
             else -> ""
@@ -994,9 +1002,17 @@ data class BotMemoryResponse(
 data class BotMemoryEntry(
     val id: String = "",
     val title: String? = null,
+    val date: String? = null,
     val content: String = "",
     val kind: String? = null,
     val updatedAtMs: Long = 0L
+)
+
+data class BotDetailCacheEntry(
+    val boxStatus: ForeverBoxStatus? = null,
+    val contextInfo: ContextInspectionResponse? = null,
+    val automations: List<AutomationItem> = emptyList(),
+    val skills: List<SkillItem> = emptyList()
 )
 
 @Serializable

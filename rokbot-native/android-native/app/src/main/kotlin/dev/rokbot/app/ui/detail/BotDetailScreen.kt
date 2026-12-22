@@ -31,6 +31,7 @@ import androidx.compose.ui.unit.sp
 import dev.rokbot.app.NativeActivityLauncher
 import dev.rokbot.app.data.model.AgentSummary
 import dev.rokbot.app.data.model.AutomationItem
+import dev.rokbot.app.data.model.BotDetailCacheEntry
 import dev.rokbot.app.data.model.ContextInspectionResponse
 import dev.rokbot.app.data.model.ForeverBoxStatus
 import dev.rokbot.app.data.model.ModelGetResponse
@@ -112,11 +113,13 @@ fun BotDetailScreen(
     onOpenSearch: (String) -> Unit = {},
     onOpenAutomations: (String) -> Unit = {},
     onOpenVault: (String) -> Unit = {},
-    onOpenSkillDetail: (String, SkillItem) -> Unit = { _, _ -> }
+    onOpenSkillDetail: (String, SkillItem) -> Unit = { _, _ -> },
+    scrollRegistry: RouteScrollRegistry? = null
 ) {
     val homeState by repository.homeState.collectAsState()
     val colors = RokBotPalette
     val isZh = LocalIsChinese.current
+    val isBackSwipePreview = LocalIsBackSwipePreview.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val haptics = rememberRokBotHaptics()
@@ -137,12 +140,13 @@ fun BotDetailScreen(
         !resolveAvatarUrl(agent, gatewayUrl).isNullOrBlank()
     }
 
-    var boxStatus by remember { mutableStateOf<ForeverBoxStatus?>(null) }
-    var contextInfo by remember { mutableStateOf<ContextInspectionResponse?>(null) }
+    val cachedDetail = remember(agentId) { repository.getCachedBotDetail(agentId) }
+    var boxStatus by remember(agentId) { mutableStateOf(cachedDetail?.boxStatus) }
+    var contextInfo by remember(agentId) { mutableStateOf(cachedDetail?.contextInfo) }
     var modelSummaryError by remember { mutableStateOf<String?>(null) }
     var switchingModel by remember { mutableStateOf(false) }
-    var automations by remember { mutableStateOf<List<AutomationItem>>(emptyList()) }
-    var skills by remember { mutableStateOf<List<SkillItem>>(emptyList()) }
+    var automations by remember(agentId) { mutableStateOf(cachedDetail?.automations.orEmpty()) }
+    var skills by remember(agentId) { mutableStateOf(cachedDetail?.skills.orEmpty()) }
 
     var showMoreMenu by remember { mutableStateOf(false) }
     var showEditSheet by remember { mutableStateOf(false) }
@@ -174,19 +178,65 @@ fun BotDetailScreen(
         context.detailToast(if (detail != null) "$prefix: $detail" else prefix, long = true)
     }
 
-    LaunchedEffect(agentId) {
+    LaunchedEffect(agentId, isBackSwipePreview) {
+        if (isBackSwipePreview) return@LaunchedEffect
+        fun persistCache() {
+            repository.putCachedBotDetail(
+                agentId,
+                BotDetailCacheEntry(
+                    boxStatus = boxStatus,
+                    contextInfo = contextInfo,
+                    automations = automations,
+                    skills = skills
+                )
+            )
+        }
         if (!agent.isGroup) {
-            launch { boxStatus = runCatching { repository.api.getForeverBoxStatus(agentId) }.getOrNull() }
+            launch {
+                runCatching { repository.api.getForeverBoxStatus(agentId) }.getOrNull()?.let {
+                    boxStatus = it
+                    persistCache()
+                }
+            }
             launch { repository.refreshModelSummary() }
         }
-        launch { contextInfo = runCatching { repository.api.getContextInspection(agentId) }.getOrNull() }
-        launch { automations = runCatching { repository.api.getAgentAutomations(agentId) }.getOrDefault(emptyList()) }
-        launch { skills = runCatching { repository.api.listAgentSkills(agentId) }.getOrDefault(emptyList()) }
+        launch {
+            runCatching { repository.api.getContextInspection(agentId) }.getOrNull()?.let {
+                contextInfo = it
+                persistCache()
+            }
+        }
+        launch {
+            runCatching { repository.api.getAgentAutomations(agentId) }.getOrNull()?.let {
+                automations = it
+                persistCache()
+            }
+        }
+        launch {
+            runCatching { repository.api.listAgentSkills(agentId) }.getOrNull()?.let {
+                skills = it
+                persistCache()
+            }
+        }
         launch { repository.refreshPluginRuntime(agentId) }
     }
 
     val pageBg = if (colors.isDark) colors.bgPaper else colors.bgSidebar
-    val scrollState = rememberScrollState()
+    val scrollKey = "detail:$agentId"
+    val scrollState = rememberScrollState(initial = scrollRegistry?.getOffset(scrollKey) ?: 0)
+    LaunchedEffect(scrollState, scrollRegistry, scrollKey, isBackSwipePreview) {
+        if (!isBackSwipePreview && scrollRegistry != null) {
+            snapshotFlow { scrollState.value }
+                .collect { scrollRegistry.setOffset(scrollKey, it) }
+        }
+    }
+    DisposableEffect(scrollState, scrollRegistry, scrollKey, isBackSwipePreview) {
+        onDispose {
+            if (!isBackSwipePreview && scrollRegistry != null) {
+                scrollRegistry.setOffset(scrollKey, scrollState.value)
+            }
+        }
+    }
     val density = LocalDensity.current
     val revealStartPx = with(density) { 72.dp.toPx() }
     val revealEndPx = with(density) { 128.dp.toPx() }
@@ -549,7 +599,8 @@ fun BotDetailScreen(
             InsetGroup {
                 InsetNavRow(
                     title = tr("指令", "Instructions"),
-                    subtitle = agent.description.takeIf { it.isNotBlank() } ?: tr("点击设置 Bot 人设与指令", "Tap to set instructions"),
+                    subtitle = stripMarkdownForSubtitle(agent.description).takeIf { it.isNotBlank() }
+                        ?: tr("点击设置 Bot 人设与指令", "Tap to set instructions"),
                     leadingIcon = Icons.Rounded.Description,
                     onClick = { showInstructionsDialog = true }
                 )
@@ -823,18 +874,31 @@ fun BotDetailScreen(
     }
 
     if (showInstructionsDialog) {
-        EditInstructionsDialog(
-            initial = agent.description,
+        var savingInstructions by remember { mutableStateOf(false) }
+        BotMarkdownEditorSheet(
+            title = tr("指令", "Instructions"),
+            subtitle = agent.name.ifBlank { agent.id },
+            initialContent = agent.description,
+            maxChars = 8_000,
+            placeholder = tr("使用 Markdown 编写 Bot 的人设、目标与行为指令…", "Write Bot persona & instructions in Markdown…"),
+            saving = savingInstructions,
             onDismiss = { showInstructionsDialog = false },
             onSave = { desc ->
-                showInstructionsDialog = false
+                savingInstructions = true
                 scope.launch {
                     runCatching {
                         repository.api.updateAgent(agentId, description = desc)
                         repository.refreshHomeFromHost()
                     }
-                        .onSuccess { ok("指令已保存", "Instructions saved") }
-                        .onFailure { fail(it, "指令保存失败", "Couldn't save instructions") }
+                        .onSuccess {
+                            savingInstructions = false
+                            showInstructionsDialog = false
+                            ok("指令已保存", "Instructions saved")
+                        }
+                        .onFailure {
+                            savingInstructions = false
+                            fail(it, "指令保存失败", "Couldn't save instructions")
+                        }
                 }
             }
         )
@@ -1261,30 +1325,27 @@ private fun BotMemorySheet(
     onDismiss: () -> Unit,
     onSaved: (zh: String, en: String) -> Unit
 ) {
-    val colors = RokBotPalette
     val isZh = LocalIsChinese.current
     val context = LocalContext.current
     val haptics = rememberRokBotHaptics()
     val scope = rememberCoroutineScope()
 
-    var initialContent by remember(agentId) { mutableStateOf("") }
-    var draftContent by remember(agentId) { mutableStateOf("") }
+    var content by remember(agentId) { mutableStateOf("") }
+    var entries by remember(agentId) { mutableStateOf<List<dev.rokbot.app.data.model.BotMemoryEntry>>(emptyList()) }
+    var readOnly by remember(agentId) { mutableStateOf(false) }
     var loading by remember(agentId) { mutableStateOf(true) }
     var saving by remember(agentId) { mutableStateOf(false) }
     var loadError by remember(agentId) { mutableStateOf<String?>(null) }
     var reloadNonce by remember { mutableIntStateOf(0) }
-    var showDiscardConfirm by remember { mutableStateOf(false) }
-
-    val isDirty = !loading && draftContent != initialContent
 
     LaunchedEffect(agentId, reloadNonce) {
         loading = true
         loadError = null
         runCatching { repository.api.getAgentMemory(agentId) }
             .onSuccess { mem ->
-                val resolved = mem.resolvedContent
-                initialContent = resolved
-                draftContent = resolved
+                content = mem.resolvedContent
+                entries = mem.allEntries
+                readOnly = mem.readOnly
             }
             .onFailure { err ->
                 loadError = err.detailMessage(if (isZh) "无法加载 Bot 记忆" else "Couldn't load Bot memory")
@@ -1292,167 +1353,53 @@ private fun BotMemorySheet(
         loading = false
     }
 
-    fun requestClose() {
-        if (saving) return
-        if (isDirty) {
-            showDiscardConfirm = true
-        } else {
-            onDismiss()
+    BotMarkdownEditorSheet(
+        title = tr("记忆", "Memory"),
+        subtitle = agentName,
+        initialContent = content,
+        maxChars = 20_000,
+        placeholder = tr(
+            "暂无长期记忆，可使用 Markdown 记录 Bot 应记住的事实与偏好…",
+            "No long-term memory yet. Add facts or preferences in Markdown…"
+        ),
+        loading = loading,
+        saving = saving,
+        readOnly = readOnly,
+        readOnlyBanner = if (readOnly) {
+            tr(
+                "当前从旧版 Host 系统上下文提取记忆（只读）。升级 Host 后支持直接编辑保存。",
+                "Showing memory extracted from legacy Host context (read-only). Upgrade Host to edit."
+            )
+        } else null,
+        loadError = loadError,
+        memoryEntries = entries,
+        onReload = { reloadNonce++ },
+        onDismiss = onDismiss,
+        onSave = { nextContent ->
+            saving = true
+            scope.launch {
+                runCatching { repository.api.updateAgentMemory(agentId, nextContent) }
+                    .onSuccess {
+                        content = nextContent
+                        saving = false
+                        onSaved("记忆已保存", "Memory saved")
+                    }
+                    .onFailure { err ->
+                        saving = false
+                        haptics.reject()
+                        val detail = err.detailMessage("")
+                        context.detailToast(
+                            if (detail.isNotBlank()) {
+                                if (isZh) "记忆保存失败: $detail" else "Save failed: $detail"
+                            } else {
+                                if (isZh) "记忆保存失败" else "Couldn't save memory"
+                            },
+                            long = true
+                        )
+                    }
+            }
         }
-    }
-
-    ModalBottomSheet(
-        onDismissRequest = { requestClose() },
-        containerColor = colors.bgHeader,
-        shape = SquircleSheetShape()
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(max = 620.dp)
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = tr("记忆", "Memory"),
-                        color = colors.textPrimary,
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = agentName,
-                        color = colors.textSecondary,
-                        fontSize = 12.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                Button(
-                    enabled = !loading && !saving && isDirty,
-                    shape = RoundedCornerShape(RokBotRadius.pill),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = colors.accent,
-                        contentColor = colors.accentText
-                    ),
-                    onClick = {
-                        saving = true
-                        scope.launch {
-                            runCatching { repository.api.updateAgentMemory(agentId, draftContent.trim()) }
-                                .onSuccess {
-                                    initialContent = draftContent.trim()
-                                    draftContent = initialContent
-                                    saving = false
-                                    onSaved("记忆已保存", "Memory saved")
-                                }
-                                .onFailure { err ->
-                                    saving = false
-                                    haptics.reject()
-                                    val detail = err.detailMessage("")
-                                    context.detailToast(
-                                        if (detail.isNotBlank()) {
-                                            if (isZh) "记忆保存失败: $detail" else "Save failed: $detail"
-                                        } else {
-                                            if (isZh) "记忆保存失败" else "Couldn't save memory"
-                                        },
-                                        long = true
-                                    )
-                                }
-                        }
-                    }
-                ) {
-                    if (saving) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(15.dp),
-                            strokeWidth = 2.dp,
-                            color = colors.accentText
-                        )
-                        Spacer(Modifier.width(6.dp))
-                    }
-                    Text(tr("保存", "Save"), fontWeight = FontWeight.SemiBold)
-                }
-            }
-
-            if (loading) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 24.dp),
-                    horizontalArrangement = Arrangement.Center,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
-                    Spacer(Modifier.width(10.dp))
-                    Text(tr("正在读取记忆…", "Loading memory…"), color = colors.textSecondary, fontSize = 13.sp)
-                }
-            } else {
-                if (loadError != null) {
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = colors.danger.copy(alpha = if (colors.isDark) 0.16f else 0.08f),
-                        border = BorderStroke(RokBotSize.border, colors.danger.copy(alpha = 0.35f)),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(loadError.orEmpty(), color = colors.danger, fontSize = 12.5.sp, modifier = Modifier.weight(1f))
-                            TextButton(onClick = { reloadNonce++ }) {
-                                Text(tr("重试", "Retry"), color = colors.textPrimary)
-                            }
-                        }
-                    }
-                }
-                OutlinedTextField(
-                    value = draftContent,
-                    onValueChange = { draftContent = it.take(20_000) },
-                    placeholder = {
-                        Text(
-                            text = tr("暂无长期记忆，可在此输入 Bot 应记住的事实与偏好…", "No long-term memory yet. Add facts or preferences for this Bot…"),
-                            color = colors.textMuted
-                        )
-                    },
-                    minLines = 8,
-                    maxLines = 16,
-                    enabled = !saving,
-                    shape = SquircleShape(RokBotRadius.card),
-                    supportingText = {
-                        Text(
-                            text = "${draftContent.length}/20000",
-                            color = colors.textMuted,
-                            fontSize = 11.sp
-                        )
-                    },
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-            Spacer(Modifier.height(16.dp))
-        }
-    }
-
-    if (showDiscardConfirm) {
-        AlertDialog(
-            onDismissRequest = { showDiscardConfirm = false },
-            containerColor = colors.bgCard,
-            title = { Text(tr("放弃记忆修改？", "Discard memory edits?"), color = colors.textPrimary) },
-            text = { Text(tr("未保存的记忆更改将会丢失。", "Unsaved memory changes will be lost."), color = colors.textSecondary) },
-            confirmButton = {
-                TextButton(onClick = {
-                    showDiscardConfirm = false
-                    onDismiss()
-                }) { Text(tr("放弃", "Discard"), color = colors.danger) }
-            },
-            dismissButton = {
-                TextButton(onClick = { showDiscardConfirm = false }) { Text(tr("继续编辑", "Keep editing")) }
-            }
-        )
-    }
+    )
 }
 
 @Composable

@@ -13,6 +13,12 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -39,6 +45,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -107,7 +114,8 @@ enum class SettingsSubpageRoute(val route: String) {
     AUTO_REVIEW("auto_review"),
     CONNECTORS("connectors"),
     INPUT_SUGGESTIONS("input_suggestions"),
-    ACCOUNT_PROFILE("account_profile")
+    ACCOUNT_PROFILE("account_profile"),
+    MODELS("models")
 }
 
 internal fun friendlySoundLabel(soundKey: String, isZh: Boolean): String {
@@ -2321,6 +2329,10 @@ fun ModelSettingsSubpage(
     var heroTestStatus by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
     var scenariosExpanded by remember { mutableStateOf(false) }
     var activeScenarioPicker by remember { mutableStateOf<ScenarioMeta?>(null) }
+    var botModelsExpanded by remember { mutableStateOf(false) }
+    var activeBotModelPicker by remember { mutableStateOf<dev.rokbot.app.data.model.AgentSummary?>(null) }
+    var switchingBotModel by remember { mutableStateOf(false) }
+    var botModelSwitchError by remember { mutableStateOf<String?>(null) }
 
     fun reload() {
         scope.launch {
@@ -2480,12 +2492,30 @@ fun ModelSettingsSubpage(
         }
     }
 
+    val refreshSpin = rememberInfiniteTransition(label = "models_settings_refresh")
+    val refreshAngle by refreshSpin.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 850, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "models_settings_refresh_angle"
+    )
     SubpageScaffold(
         title = tr("模型", "Models"),
         onBack = onBack,
         trailingAction = {
-            IconButton(onClick = { haptics.tick(); reload() }) {
-                Icon(Icons.Rounded.Refresh, contentDescription = tr("刷新", "Refresh"), tint = colors.textSecondary)
+            IconButton(
+                onClick = { haptics.tick(); reload() },
+                enabled = !isLoading
+            ) {
+                Icon(
+                    Icons.Rounded.Refresh,
+                    contentDescription = tr("刷新", "Refresh"),
+                    tint = colors.textSecondary,
+                    modifier = Modifier.graphicsLayer { rotationZ = if (isLoading) refreshAngle else 0f }
+                )
             }
         }
     ) {
@@ -2495,10 +2525,6 @@ fun ModelSettingsSubpage(
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            if (isLoading) {
-                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-            }
-
             if (loadError != null) {
                 Surface(
                     shape = RoundedCornerShape(14.dp),
@@ -2988,6 +3014,133 @@ fun ModelSettingsSubpage(
                 }
             }
 
+            // 4. Collapsible Per-Bot Model Routing Management
+            val configurableBots = remember(state.agents) { state.agents.filter { !it.isGroup } }
+            if (configurableBots.isNotEmpty()) {
+                val botRoutesMap = effectiveSummary?.botRoutes.orEmpty()
+                val overrideCount = configurableBots.count { !botRoutesMap[it.id]?.profileId.isNullOrBlank() }
+                InsetGroup {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                haptics.tick()
+                                botModelsExpanded = !botModelsExpanded
+                            }
+                            .padding(horizontal = 14.dp, vertical = 13.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Rounded.SmartToy, contentDescription = null, tint = colors.textSecondary, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            text = tr("Bot 专属模型", "Per-Bot Models"),
+                            color = colors.textPrimary,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Surface(shape = RoundedCornerShape(RokBotRadius.pill), color = colors.bgSurface2) {
+                            Text(
+                                text = if (overrideCount > 0) {
+                                    if (isZh) "$overrideCount 个专属" else "$overrideCount custom"
+                                } else tr("全部跟随默认", "All default"),
+                                color = colors.textMuted,
+                                fontSize = 11.sp,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            )
+                        }
+                        Spacer(Modifier.width(6.dp))
+                        Icon(
+                            imageVector = if (botModelsExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                            contentDescription = null,
+                            tint = colors.textMuted,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    AnimatedVisibility(visible = botModelsExpanded) {
+                        val effectiveGw = remember(state.savedAccounts, state.profile) {
+                            Storage.getGatewayUrl(context)?.takeIf { it.isNotBlank() }
+                        }
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            configurableBots.forEach { bot ->
+                                InsetDivider()
+                                val route = botRoutesMap[bot.id]
+                                val isOverridden = !route?.profileId.isNullOrBlank()
+                                val prof = if (isOverridden) {
+                                    summaryProfiles.firstOrNull { it.id == route?.profileId }
+                                } else defaultProfile
+                                val effLabel = route?.effort?.takeIf { it.isNotBlank() && it != "default" }
+                                    ?.let { " · ${dev.rokbot.app.ui.chat.formatEffortLabel(it, isZh)}" }.orEmpty()
+                                val subLabel = if (isOverridden) {
+                                    tr("专属 · ${prof?.name?.ifBlank { prof.model } ?: route?.profileId.orEmpty()}$effLabel",
+                                        "Custom · ${prof?.name?.ifBlank { prof.model } ?: route?.profileId.orEmpty()}$effLabel")
+                                } else {
+                                    tr("跟随默认 (${prof?.name?.ifBlank { prof.model } ?: "—"})",
+                                        "Default (${prof?.name?.ifBlank { prof.model } ?: "—"})")
+                                }
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            haptics.tick()
+                                            botModelSwitchError = null
+                                            activeBotModelPicker = bot
+                                        }
+                                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    AgentAvatar(
+                                        agent = bot,
+                                        allAgents = state.agents,
+                                        gatewayUrl = effectiveGw,
+                                        size = 34.dp,
+                                        showRunningDot = false
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = bot.name.ifBlank { bot.id },
+                                            color = colors.textPrimary,
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = subLabel,
+                                            color = if (isOverridden) colors.textSecondary else colors.textMuted,
+                                            fontSize = 12.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    if (isOverridden) {
+                                        Surface(
+                                            shape = RoundedCornerShape(RokBotRadius.pill),
+                                            color = colors.accent.copy(alpha = if (colors.isDark) 0.16f else 0.08f)
+                                        ) {
+                                            Text(
+                                                text = tr("专属", "Custom"),
+                                                color = colors.textPrimary,
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    }
+                                    Icon(
+                                        imageVector = Icons.Rounded.ChevronRight,
+                                        contentDescription = null,
+                                        tint = colors.textMuted,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             Text(
                 text = tr(
                     "新增服务商、API Key 与免费预设模型请在 Host 管理后台（/admin/）中配置。",
@@ -3001,6 +3154,80 @@ fun ModelSettingsSubpage(
 
             Spacer(Modifier.height(24.dp))
         }
+    }
+
+    activeBotModelPicker?.let { bot ->
+        val botModelState = dev.rokbot.app.ui.chat.resolveEffectiveBotModelState(
+            agentId = bot.id,
+            isGroup = false,
+            summary = effectiveSummary,
+            isZh = isZh
+        )
+        dev.rokbot.app.ui.chat.QuickModelSwitcherSheet(
+            agentName = bot.name.ifBlank { bot.id },
+            summary = effectiveSummary,
+            state = botModelState,
+            isBusy = switchingBotModel,
+            errorMessage = botModelSwitchError,
+            onSelectProfile = { profileId, effort ->
+                if (switchingBotModel) return@QuickModelSwitcherSheet
+                switchingBotModel = true
+                botModelSwitchError = null
+                scope.launch {
+                    val res = repository.switchBotModelRoute(bot.id, profileId, effort)
+                    switchingBotModel = false
+                    res.onSuccess { resp ->
+                        val targetName = effectiveSummary?.profiles
+                            ?.firstOrNull { it.id == profileId }
+                            ?.let { it.name.ifBlank { it.model } }
+                        Toast.makeText(
+                            context,
+                            dev.rokbot.app.ui.chat.formatModelSwitchNotice(resp, targetName, isZh),
+                            Toast.LENGTH_SHORT
+                        ).show()
+                        summaryResp = repository.homeState.value.modelSummary
+                        activeBotModelPicker = null
+                    }.onFailure { err ->
+                        botModelSwitchError = err.message ?: if (isZh) "切换失败" else "Switch failed"
+                    }
+                }
+            },
+            onSelectEffort = { effort ->
+                val currentPid = botModelState.activeProfile?.id ?: return@QuickModelSwitcherSheet
+                if (switchingBotModel) return@QuickModelSwitcherSheet
+                switchingBotModel = true
+                botModelSwitchError = null
+                scope.launch {
+                    val res = repository.switchBotModelRoute(bot.id, currentPid, effort)
+                    switchingBotModel = false
+                    res.onSuccess { resp ->
+                        Toast.makeText(
+                            context,
+                            dev.rokbot.app.ui.chat.formatModelSwitchNotice(resp, botModelState.displayLabel, isZh),
+                            Toast.LENGTH_SHORT
+                        ).show()
+                        summaryResp = repository.homeState.value.modelSummary
+                    }.onFailure { err ->
+                        botModelSwitchError = err.message ?: if (isZh) "更新失败" else "Update failed"
+                    }
+                }
+            },
+            onRefresh = { reload() },
+            onDismiss = {
+                botModelSwitchError = null
+                activeBotModelPicker = null
+            },
+            canEditDefaultRoute = canEditDefault,
+            onRefreshOAuth = { prof ->
+                runCatching {
+                    repository.api.refreshModelOAuth(
+                        profileId = prof.id,
+                        providerId = prof.providerId.takeIf { it.isNotBlank() }
+                    )
+                    Unit
+                }.onSuccess { reload() }
+            }
+        )
     }
 
     activeScenarioPicker?.let { scenario ->

@@ -94,6 +94,7 @@ fun SettingsHomeScreen(
     onOpenDeviceTools: () -> Unit = {},
     onOpenManageDevices: () -> Unit = {},
     onOpenUpdates: (() -> Unit)? = null,
+    scrollRegistry: RouteScrollRegistry? = null,
     onSignedOut: () -> Unit
 ) {
     val state by repository.homeState.collectAsState()
@@ -104,7 +105,7 @@ fun SettingsHomeScreen(
     val haptics = rememberRokBotHaptics()
     val scope = rememberCoroutineScope()
 
-    var notifFreq by remember { mutableStateOf("every-reply") }
+    var notifFreq by remember { mutableStateOf(repository.getCachedNotifFrequency()) }
     var showNotifFreqSheet by remember { mutableStateOf(false) }
     var showRevokeConfirm by remember { mutableStateOf(false) }
     var revokeFailureMessage by remember { mutableStateOf<String?>(null) }
@@ -125,7 +126,6 @@ fun SettingsHomeScreen(
     var showAccountSwitcher by remember { mutableStateOf(false) }
     var showAddAccountLogin by remember { mutableStateOf(false) }
     var showPluginMarketplace by remember { mutableStateOf(false) }
-    var showModelSubpage by remember { mutableStateOf(false) }
     var showAboutSheet by remember { mutableStateOf(false) }
     var showOnboardingReplay by remember { mutableStateOf(false) }
 
@@ -169,9 +169,13 @@ fun SettingsHomeScreen(
         }
     }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(isBackSwipePreview) {
+        if (isBackSwipePreview) return@LaunchedEffect
         runCatching { repository.api.getNotificationSettings() }
-            .onSuccess { notifFreq = it.frequency }
+            .onSuccess {
+                notifFreq = it.frequency
+                repository.setCachedNotifFrequency(it.frequency)
+            }
     }
 
     val activeGatewayUrl = remember(gatewayUrl, state.savedAccounts, state.profile) {
@@ -186,6 +190,20 @@ fun SettingsHomeScreen(
     val isMember = accountRole.equals("member", ignoreCase = true)
 
     val pageBg = if (colors.isDark) colors.bgPaper else colors.bgSidebar
+    val scrollState = rememberScrollState(initial = scrollRegistry?.getOffset("settings") ?: 0)
+    LaunchedEffect(scrollState, scrollRegistry, isBackSwipePreview) {
+        if (!isBackSwipePreview && scrollRegistry != null) {
+            snapshotFlow { scrollState.value }
+                .collect { scrollRegistry.setOffset("settings", it) }
+        }
+    }
+    DisposableEffect(scrollState, scrollRegistry, isBackSwipePreview) {
+        onDispose {
+            if (!isBackSwipePreview && scrollRegistry != null) {
+                scrollRegistry.setOffset("settings", scrollState.value)
+            }
+        }
+    }
 
     Scaffold(containerColor = pageBg) { innerPadding ->
         Box(
@@ -196,7 +214,7 @@ fun SettingsHomeScreen(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .verticalScroll(rememberScrollState())
+                    .verticalScroll(scrollState)
                     .padding(horizontal = 16.dp)
             ) {
                 Spacer(Modifier.height(64.dp))
@@ -400,7 +418,7 @@ fun SettingsHomeScreen(
                     leadingIcon = Icons.Rounded.AutoAwesome,
                     trailingText = if (isMember) tr("只读", "Read-only") else null,
                     trailingIcon = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                    onClick = { showModelSubpage = true }
+                    onClick = { onOpenSubpage(SettingsSubpageRoute.MODELS) }
                 )
                 InsetDivider()
                 InsetNavRow(
@@ -945,24 +963,6 @@ fun SettingsHomeScreen(
                         showPluginMarketplace = false
                         onOpenComputers()
                     }
-                )
-            }
-        }
-    }
-
-    if (showModelSubpage) {
-        BackHandler(enabled = !isBackSwipePreview) { showModelSubpage = false }
-        RokBotBackSwipeContainer(
-            enabled = !isBackSwipePreview,
-            onBack = { showModelSubpage = false }
-        ) {
-            Surface(
-                modifier = Modifier.fillMaxSize(),
-                color = colors.bgPaper
-            ) {
-                ModelSettingsSubpage(
-                    repository = repository,
-                    onBack = { showModelSubpage = false }
                 )
             }
         }

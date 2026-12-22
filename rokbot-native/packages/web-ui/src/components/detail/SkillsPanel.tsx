@@ -14,6 +14,7 @@ import { useSessionStore } from '@/stores/session-store';
 import { useUiStore } from '@/stores/ui-store';
 import { api, TransportError } from '@/transport';
 import { buildLineDiffRows } from '@/components/stage/StageViewers';
+import { consumePendingHighlightedSkillId } from '@/components/chat/MarkdownContent';
 
 export const SkillsPanel: React.FC<{ agentId: string }> = ({ agentId }) => {
   const lang = useSessionStore((s) => s.lang);
@@ -30,6 +31,31 @@ export const SkillsPanel: React.FC<{ agentId: string }> = ({ agentId }) => {
   } | null>(null);
   const [conflictBanner, setConflictBanner] = useState<string | null>(null);
   const [busyReviewId, setBusyReviewId] = useState<string | null>(null);
+  const [highlightedSkillId, setHighlightedSkillId] = useState<string | null>(() =>
+    consumePendingHighlightedSkillId(),
+  );
+
+  useEffect(() => {
+    const onOpenSkill = (e: Event) => {
+      const detail = (e as CustomEvent<{ skillId?: string }>).detail;
+      if (detail?.skillId) {
+        setHighlightedSkillId(detail.skillId);
+      }
+    };
+    window.addEventListener('rokbot:open-skill', onOpenSkill);
+    return () => window.removeEventListener('rokbot:open-skill', onOpenSkill);
+  }, []);
+
+  useEffect(() => {
+    if (!highlightedSkillId || skills.length === 0) return;
+    const match = skills.find(
+      (sk) => sk.id === highlightedSkillId || sk.name.toLowerCase() === highlightedSkillId.toLowerCase(),
+    );
+    if (match) {
+      const el = document.querySelector(`[data-testid="skill-item-${match.id}"]`);
+      el?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+  }, [highlightedSkillId, skills]);
 
   const loadAll = useCallback(async () => {
     setLoading(true);
@@ -203,11 +229,19 @@ export const SkillsPanel: React.FC<{ agentId: string }> = ({ agentId }) => {
         </div>
       ) : (
         <div className="space-y-2">
-          {skills.map((sk) => (
+          {skills.map((sk) => {
+            const isHighlighted =
+              Boolean(highlightedSkillId) &&
+              (sk.id === highlightedSkillId || sk.name.toLowerCase() === highlightedSkillId!.toLowerCase());
+            return (
             <div
               key={sk.id}
               data-testid={`skill-item-${sk.id}`}
-              className="p-3 rounded-[14px] border border-[var(--rok-border-subtle)] bg-[var(--rok-bg-card)] flex items-center justify-between gap-2"
+              className={`p-3 rounded-[14px] border bg-[var(--rok-bg-card)] flex items-center justify-between gap-2 transition-shadow ${
+                isHighlighted
+                  ? 'border-[var(--rok-blue-accent)] ring-2 ring-[var(--rok-blue-accent)]/25'
+                  : 'border-[var(--rok-border-subtle)]'
+              }`}
             >
               <div className="min-w-0">
                 <div className="flex items-center gap-1.5">
@@ -232,7 +266,8 @@ export const SkillsPanel: React.FC<{ agentId: string }> = ({ agentId }) => {
                 <span>{bi('版本对比', 'Diff', lang)}</span>
               </button>
             </div>
-          ))}
+            );
+          })}
         </div>
       )}
 

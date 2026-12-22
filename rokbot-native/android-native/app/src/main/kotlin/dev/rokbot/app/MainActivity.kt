@@ -55,6 +55,7 @@ import dev.rokbot.app.ui.chat.isInAppDeepLinkUrl
 import dev.rokbot.app.ui.components.LocalAvatarStyle
 import dev.rokbot.app.ui.components.LocalBackSwipeCompleting
 import dev.rokbot.app.ui.components.LocalToastController
+import dev.rokbot.app.ui.components.RouteScrollRegistry
 import dev.rokbot.app.ui.components.RokBotBackSwipeContainer
 import dev.rokbot.app.ui.components.RokBotToastController
 import dev.rokbot.app.ui.components.RokBotToastTone
@@ -575,6 +576,11 @@ class MainActivity : ComponentActivity() {
                     navController.navigate("settings/sub/${SettingsSubpageRoute.INPUT_SUGGESTIONS.route}")
                     return
                 }
+                "model", "models" -> {
+                    navController.navigate("settings?anchor=$anchor")
+                    navController.navigate("settings/sub/${SettingsSubpageRoute.MODELS.route}")
+                    return
+                }
                 "account", "profile" -> {
                     navController.navigate("settings?anchor=$anchor")
                     navController.navigate("settings/sub/${SettingsSubpageRoute.ACCOUNT_PROFILE.route}")
@@ -651,7 +657,8 @@ private fun RokBotNavHost(
     onSignedOut: () -> Unit
 ) {
     var consumedInteractivePop by remember { mutableStateOf(false) }
-    val homeScrollPositionHolder = remember { HomeScrollPositionHolder() }
+    val routeScrollRegistry = remember { RouteScrollRegistry() }
+    val homeScrollPositionHolder = routeScrollRegistry.home
     LaunchedEffect(consumedInteractivePop) {
         if (consumedInteractivePop) {
             delay(160L)
@@ -795,7 +802,8 @@ private fun RokBotNavHost(
                         gatewayUrl = gatewayUrl,
                         onQuickOpenChat = { tappedId -> quickOpenChatFromCompletingBack(entry.id, tappedId) },
                         onQuickNavigateRoute = { route -> quickNavigateFromCompletingBack(entry.id, route) },
-                        homeScrollPositionHolder = homeScrollPositionHolder
+                        homeScrollPositionHolder = homeScrollPositionHolder,
+                        scrollRegistry = routeScrollRegistry
                     )
                 }
             ) {
@@ -812,6 +820,9 @@ private fun RokBotNavHost(
                             repository.primeChatFromMemoryCache(id)
                             navController.navigate(buildChatNavRoute(id))
                         }
+                    },
+                    onOpenSkillDetail = { targetAgentId, skillId ->
+                        navController.navigate("skill-detail/${Uri.encode(targetAgentId)}/${Uri.encode(skillId)}")
                     },
                     onOpenAgentExchange = { selfId, peerId, peerName ->
                         navController.navigate(
@@ -869,7 +880,8 @@ private fun RokBotNavHost(
                         gatewayUrl = gatewayUrl,
                         onQuickOpenChat = { tappedId -> quickOpenChatFromCompletingBack(entry.id, tappedId) },
                         onQuickNavigateRoute = { route -> quickNavigateFromCompletingBack(entry.id, route) },
-                        homeScrollPositionHolder = homeScrollPositionHolder
+                        homeScrollPositionHolder = homeScrollPositionHolder,
+                        scrollRegistry = routeScrollRegistry
                     )
                 }
             ) {
@@ -885,7 +897,8 @@ private fun RokBotNavHost(
                             repository.primeChatFromMemoryCache(targetPeerId)
                             navController.navigate(buildChatNavRoute(targetPeerId))
                         }
-                    }
+                    },
+                    scrollRegistry = routeScrollRegistry
                 )
             }
         }
@@ -924,7 +937,8 @@ private fun RokBotNavHost(
                         gatewayUrl = gatewayUrl,
                         onQuickOpenChat = { tappedId -> quickOpenChatFromCompletingBack(entry.id, tappedId) },
                         onQuickNavigateRoute = { route -> quickNavigateFromCompletingBack(entry.id, route) },
-                        homeScrollPositionHolder = homeScrollPositionHolder
+                        homeScrollPositionHolder = homeScrollPositionHolder,
+                        scrollRegistry = routeScrollRegistry
                     )
                 }
             ) {
@@ -964,7 +978,8 @@ private fun RokBotNavHost(
                     },
                     onDeleted = {
                         navController.popBackStack("home", inclusive = false)
-                    }
+                    },
+                    scrollRegistry = routeScrollRegistry
                 )
             }
         }
@@ -1003,7 +1018,8 @@ private fun RokBotNavHost(
                         gatewayUrl = gatewayUrl,
                         onQuickOpenChat = { tappedId -> quickOpenChatFromCompletingBack(entry.id, tappedId) },
                         onQuickNavigateRoute = { route -> quickNavigateFromCompletingBack(entry.id, route) },
-                        homeScrollPositionHolder = homeScrollPositionHolder
+                        homeScrollPositionHolder = homeScrollPositionHolder,
+                        scrollRegistry = routeScrollRegistry
                     )
                 }
             ) {
@@ -1047,6 +1063,7 @@ private fun RokBotNavHost(
                             launchSingleTop = true
                         }
                     },
+                    scrollRegistry = routeScrollRegistry,
                     onSignedOut = onSignedOut
                 )
             }
@@ -1076,7 +1093,7 @@ private fun RokBotNavHost(
                 onNonInteractiveBack = buttonOrSystemBack,
                 hapticsEnabled = hapticsEnabled,
                 underlyingContent = { _, _ ->
-                    UnderlyingRoutePreview(previousEntry, repository, gatewayUrl)
+                    UnderlyingRoutePreview(previousEntry, repository, gatewayUrl, scrollRegistry = routeScrollRegistry)
                 }
             ) {
                 ConnectorsScreen(
@@ -1114,7 +1131,7 @@ private fun RokBotNavHost(
                 onNonInteractiveBack = buttonOrSystemBack,
                 hapticsEnabled = hapticsEnabled,
                 underlyingContent = { _, _ ->
-                    UnderlyingRoutePreview(previousEntry, repository, gatewayUrl)
+                    UnderlyingRoutePreview(previousEntry, repository, gatewayUrl, scrollRegistry = routeScrollRegistry)
                 }
             ) {
                 AvatarStyleScreen(
@@ -1156,7 +1173,7 @@ private fun RokBotNavHost(
                 onNonInteractiveBack = buttonOrSystemBack,
                 hapticsEnabled = hapticsEnabled,
                 underlyingContent = { _, _ ->
-                    UnderlyingRoutePreview(previousEntry, repository, gatewayUrl)
+                    UnderlyingRoutePreview(previousEntry, repository, gatewayUrl, scrollRegistry = routeScrollRegistry)
                 }
             ) {
                 PairingScreen(
@@ -1196,7 +1213,7 @@ private fun RokBotNavHost(
                 onNonInteractiveBack = buttonOrSystemBack,
                 hapticsEnabled = hapticsEnabled,
                 underlyingContent = { _, _ ->
-                    UnderlyingRoutePreview(previousEntry, repository, gatewayUrl)
+                    UnderlyingRoutePreview(previousEntry, repository, gatewayUrl, scrollRegistry = routeScrollRegistry)
                 }
             ) {
                 when (route) {
@@ -1213,6 +1230,10 @@ private fun RokBotNavHost(
                         onBack = buttonOrSystemBack,
                         onOpenPairing = { navController.navigate("pairing?host=&username=&password=") },
                         onOpenManageDevices = { navController.navigate("manage-devices") }
+                    )
+                    SettingsSubpageRoute.MODELS.route -> ModelSettingsSubpage(
+                        repository = repository,
+                        onBack = buttonOrSystemBack
                     )
                 }
             }
@@ -1239,7 +1260,7 @@ private fun RokBotNavHost(
                 onBack = interactiveBack,
                 onNonInteractiveBack = buttonOrSystemBack,
                 hapticsEnabled = hapticsEnabled,
-                underlyingContent = { _, _ -> UnderlyingRoutePreview(previousEntry, repository, gatewayUrl) }
+                underlyingContent = { _, _ -> UnderlyingRoutePreview(previousEntry, repository, gatewayUrl, scrollRegistry = routeScrollRegistry) }
             ) {
                 UsageScreen(
                     repository = repository,
@@ -1266,7 +1287,7 @@ private fun RokBotNavHost(
                 onBack = interactiveBack,
                 onNonInteractiveBack = buttonOrSystemBack,
                 hapticsEnabled = hapticsEnabled,
-                underlyingContent = { _, _ -> UnderlyingRoutePreview(previousEntry, repository, gatewayUrl) }
+                underlyingContent = { _, _ -> UnderlyingRoutePreview(previousEntry, repository, gatewayUrl, scrollRegistry = routeScrollRegistry) }
             ) {
                 PushSettingsScreen(
                     repository = repository,
@@ -1300,7 +1321,7 @@ private fun RokBotNavHost(
                 onBack = interactiveBack,
                 onNonInteractiveBack = buttonOrSystemBack,
                 hapticsEnabled = hapticsEnabled,
-                underlyingContent = { _, _ -> UnderlyingRoutePreview(previousEntry, repository, gatewayUrl) }
+                underlyingContent = { _, _ -> UnderlyingRoutePreview(previousEntry, repository, gatewayUrl, scrollRegistry = routeScrollRegistry) }
             ) {
                 LibraryScreen(
                     agentId = agentId,
@@ -1331,7 +1352,7 @@ private fun RokBotNavHost(
                 onBack = interactiveBack,
                 onNonInteractiveBack = buttonOrSystemBack,
                 hapticsEnabled = hapticsEnabled,
-                underlyingContent = { _, _ -> UnderlyingRoutePreview(previousEntry, repository, gatewayUrl) }
+                underlyingContent = { _, _ -> UnderlyingRoutePreview(previousEntry, repository, gatewayUrl, scrollRegistry = routeScrollRegistry) }
             ) {
                 ComputersScreen(
                     repository = repository,
@@ -1390,7 +1411,9 @@ private fun RokBotNavHost(
             var loadedSkill by remember(agentId, skillId) { mutableStateOf<dev.rokbot.app.data.model.SkillItem?>(null) }
             LaunchedEffect(agentId, skillId) {
                 loadedSkill = runCatching {
-                    repository.api.listAgentSkills(agentId).find { it.id == skillId }
+                    repository.api.listAgentSkills(agentId).find {
+                        it.id == skillId || it.name.equals(skillId, ignoreCase = true)
+                    }
                 }.getOrNull() ?: dev.rokbot.app.data.model.SkillItem(id = skillId, agentId = agentId, name = skillId)
             }
             val skillObj = loadedSkill
@@ -1485,7 +1508,8 @@ private fun RokBotNavHost(
                         gatewayUrl = gatewayUrl,
                         onQuickOpenChat = { tappedId -> quickOpenChatFromCompletingBack(entry.id, tappedId) },
                         onQuickNavigateRoute = { route -> quickNavigateFromCompletingBack(entry.id, route) },
-                        homeScrollPositionHolder = homeScrollPositionHolder
+                        homeScrollPositionHolder = homeScrollPositionHolder,
+                        scrollRegistry = routeScrollRegistry
                     )
                 }
             ) {
@@ -1535,7 +1559,8 @@ private fun UnderlyingRoutePreview(
     gatewayUrl: String?,
     onQuickOpenChat: ((String) -> Unit)? = null,
     onQuickNavigateRoute: ((String) -> Unit)? = null,
-    homeScrollPositionHolder: HomeScrollPositionHolder? = null
+    homeScrollPositionHolder: HomeScrollPositionHolder? = null,
+    scrollRegistry: RouteScrollRegistry? = null
 ) {
     val isBackCompleting = LocalBackSwipeCompleting.current
     val routePattern = previousEntry?.destination?.route.orEmpty()
@@ -1561,7 +1586,8 @@ private fun UnderlyingRoutePreview(
                 onOpenChat = {},
                 onOpenAvatarStyle = {},
                 onOpenToolsPermissions = {},
-                onDeleted = {}
+                onDeleted = {},
+                scrollRegistry = scrollRegistry
             )
         }
         routePattern.startsWith("settings/sub/") -> {
@@ -1576,6 +1602,7 @@ private fun UnderlyingRoutePreview(
                 SettingsSubpageRoute.CONNECTORS.route -> ConnectorsSubpage(repository) {}
                 SettingsSubpageRoute.INPUT_SUGGESTIONS.route -> InputSuggestionsSubpage(repository) {}
                 SettingsSubpageRoute.ACCOUNT_PROFILE.route -> AccountProfileSubpage(repository = repository, onBack = {})
+                SettingsSubpageRoute.MODELS.route -> ModelSettingsSubpage(repository = repository, onBack = {})
             }
         }
         routePattern.startsWith("agent-exchange/") -> {
@@ -1588,7 +1615,8 @@ private fun UnderlyingRoutePreview(
                 peerName = peerName,
                 repository = repository,
                 gatewayUrl = gatewayUrl,
-                onBack = {}
+                onBack = {},
+                scrollRegistry = scrollRegistry
             )
         }
         routePattern.startsWith("usage") -> {
@@ -1617,6 +1645,7 @@ private fun UnderlyingRoutePreview(
                 onOpenConnectors = {},
                 onOpenAvatarStyle = {},
                 onOpenPairing = {},
+                scrollRegistry = scrollRegistry,
                 onSignedOut = {}
             )
         }

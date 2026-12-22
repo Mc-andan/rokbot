@@ -1404,10 +1404,12 @@ export const ModelsSettingsPanel: React.FC = () => {
   const modelSummary = useSessionStore((s) => s.modelSummary);
   const loadModelSummary = useSessionStore((s) => s.loadModelSummary);
   const switchDefaultModelRoute = useSessionStore((s) => s.switchDefaultModelRoute);
+  const switchBotModelRoute = useSessionStore((s) => s.switchBotModelRoute);
+  const agents = useRosterStore((s) => s.agents);
   const pushToast = useUiStore((s) => s.pushToast);
 
   const [config, setConfig] = useState<ModelRoutingConfig | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(() => !modelSummary);
   const [canConfigure, setCanConfigure] = useState(true);
   const [adminPw, setAdminPw] = useState('');
   const [savingDefault, setSavingDefault] = useState(false);
@@ -1418,6 +1420,8 @@ export const ModelsSettingsPanel: React.FC = () => {
   const [testResult, setTestResult] = useState<{ ok: boolean; text: string } | null>(null);
   const [modelSearch, setModelSearch] = useState('');
   const [scenariosOpen, setScenariosOpen] = useState(false);
+  const [botRoutesOpen, setBotRoutesOpen] = useState(false);
+  const [savingBotId, setSavingBotId] = useState<string | null>(null);
   const scenariosInitRef = React.useRef(false);
 
   const isAdmin = activeAccount?.user?.role === 'admin';
@@ -1872,25 +1876,25 @@ export const ModelsSettingsPanel: React.FC = () => {
             </div>
           </div>
 
-          {canEditDefault && (
-            <div className="flex items-center gap-1.5 shrink-0">
-              {defaultProfile?.authType === 'oauth' &&
-                (defaultProfile.oauthStatus === 'expired' || defaultProfile.oauthStatus === 'error') && (
-                  <button
-                    type="button"
-                    data-testid="models-oauth-refresh-default"
-                    disabled={refreshingOAuthId === defaultProfile.id}
-                    onClick={() => void handleRefreshOAuth(defaultProfile.id, defaultProfile.providerId)}
-                    className="h-8 px-3 rounded-full bg-[var(--rok-warning)]/18 hover:bg-[var(--rok-warning)]/28 text-[var(--rok-warning)] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-                  >
-                    <RefreshCw
-                      className={`w-3.5 h-3.5 ${
-                        refreshingOAuthId === defaultProfile.id ? 'animate-spin' : ''
-                      }`}
-                    />
-                    <span>{bi('刷新授权', 'Refresh', lang)}</span>
-                  </button>
-                )}
+          <div className="flex items-center gap-1.5 shrink-0">
+            {canEditDefault && defaultProfile?.authType === 'oauth' &&
+              (defaultProfile.oauthStatus === 'expired' || defaultProfile.oauthStatus === 'error') && (
+                <button
+                  type="button"
+                  data-testid="models-oauth-refresh-default"
+                  disabled={refreshingOAuthId === defaultProfile.id}
+                  onClick={() => void handleRefreshOAuth(defaultProfile.id, defaultProfile.providerId)}
+                  className="h-8 px-3 rounded-full bg-[var(--rok-warning)]/18 hover:bg-[var(--rok-warning)]/28 text-[var(--rok-warning)] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  <RefreshCw
+                    className={`w-3.5 h-3.5 ${
+                      refreshingOAuthId === defaultProfile.id ? 'animate-spin' : ''
+                    }`}
+                  />
+                  <span>{bi('刷新授权', 'Refresh', lang)}</span>
+                </button>
+              )}
+            {canEditDefault && (
               <button
                 type="button"
                 data-testid="models-test-default-btn"
@@ -1901,22 +1905,28 @@ export const ModelsSettingsPanel: React.FC = () => {
                 {testing ? <Loader2 className="w-3 h-3 animate-spin" /> : <Play className="w-3 h-3" />}
                 <span>{testing ? bi('测试中…', 'Testing…', lang) : bi('测试', 'Test', lang)}</span>
               </button>
-              <button
-                type="button"
-                title={bi('重载配置', 'Reload config', lang)}
-                aria-label={bi('重载配置', 'Reload config', lang)}
-                onClick={() =>
-                  void api.forceModelReload().then(() => {
+            )}
+            <button
+              type="button"
+              data-testid="models-refresh-btn"
+              title={bi('重载配置', 'Reload config', lang)}
+              aria-label={bi('重载配置', 'Reload config', lang)}
+              disabled={loading}
+              onClick={() => {
+                if (canEditDefault) {
+                  void api.forceModelReload().catch(() => undefined).then(() => {
                     load();
                     pushToast(bi('已触发模型重载', 'Reload triggered', lang), 'info');
-                  })
+                  });
+                } else {
+                  load();
                 }
-                className="w-8 h-8 rounded-full border border-[var(--rok-border-subtle)] bg-[var(--rok-bg-surface-2)] hover:bg-[var(--rok-bg-card)] flex items-center justify-center cursor-pointer transition"
-              >
-                <RefreshCw className="w-3.5 h-3.5 text-[var(--rok-text-secondary)]" />
-              </button>
-            </div>
-          )}
+              }}
+              className="w-8 h-8 rounded-full border border-[var(--rok-border-subtle)] bg-[var(--rok-bg-surface-2)] hover:bg-[var(--rok-bg-card)] flex items-center justify-center cursor-pointer disabled:opacity-60 transition"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 text-[var(--rok-text-secondary)] ${loading ? 'animate-spin' : ''}`} />
+            </button>
+          </div>
         </div>
 
         {/* Inline Reasoning Effort Pills */}
@@ -2288,7 +2298,135 @@ export const ModelsSettingsPanel: React.FC = () => {
         </div>
       )}
 
-      {/* 4. Host Admin Console note */}
+      {/* 4. Collapsible Per-Bot Model Routing Management */}
+      {(() => {
+        const configurableBots = agents.filter((a) => !a.isGroup);
+        if (configurableBots.length === 0) return null;
+        const botRoutesMap = modelSummary?.botRoutes ?? config?.botRoutes ?? {};
+        const botOverrideCount = configurableBots.filter((b) => Boolean(botRoutesMap[b.id]?.profileId)).length;
+        const handleSwitchBot = async (botId: string, nextProfileId: string | null) => {
+          if (savingBotId) return;
+          setSavingBotId(botId);
+          try {
+            const res = await switchBotModelRoute(botId, { profileId: nextProfileId });
+            if (config) {
+              const nextBotRoutes = { ...(config.botRoutes ?? {}) };
+              if (!nextProfileId) delete nextBotRoutes[botId];
+              else nextBotRoutes[botId] = { profileId: nextProfileId, effort: nextBotRoutes[botId]?.effort ?? 'default', fallbacks: [] };
+              setConfig({ ...config, botRoutes: nextBotRoutes });
+            }
+            pushToast(
+              res.applied === 'next_turn'
+                ? bi('已应用，下一轮对话生效', 'Applied for next turn', lang)
+                : bi('已更新 Bot 模型', 'Bot model updated', lang),
+              'success',
+            );
+          } catch (err) {
+            pushToast(err instanceof Error ? err.message : bi('切换失败', 'Switch failed', lang), 'danger');
+          } finally {
+            setSavingBotId(null);
+          }
+        };
+        return (
+          <div
+            data-testid="models-per-bot-section"
+            className="rounded-[16px] bg-[var(--rok-bg-paper)] border border-[var(--rok-border-subtle)] overflow-hidden"
+          >
+            <button
+              type="button"
+              data-testid="models-per-bot-toggle"
+              onClick={() => setBotRoutesOpen((o) => !o)}
+              className="w-full px-4 py-3 flex items-center justify-between gap-2 text-left cursor-pointer hover:bg-[var(--rok-bg-surface-2)]/50 transition"
+            >
+              <div className="flex items-center gap-2">
+                <span className="text-[13px] font-semibold text-[var(--rok-text-primary)]">
+                  {bi('Bot 专属模型', 'Per-Bot Models', lang)}
+                </span>
+                <span className="text-[11px] px-2 py-0.5 rounded-full bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-muted)]">
+                  {botOverrideCount > 0
+                    ? bi(`${botOverrideCount} 个专属`, `${botOverrideCount} custom`, lang)
+                    : bi('全部跟随默认', 'All default', lang)}
+                </span>
+              </div>
+              <ChevronDown
+                className={`w-4 h-4 text-[var(--rok-text-muted)] transition-transform duration-200 ${
+                  botRoutesOpen ? 'rotate-180' : ''
+                }`}
+              />
+            </button>
+            <div className="rok-accordion" data-open={botRoutesOpen ? 'true' : 'false'}>
+              <div className="rok-accordion-inner">
+                <div className="px-3 pb-3 pt-2 border-t border-[var(--rok-border-subtle)] space-y-2">
+                  {configurableBots.map((bot) => {
+                    const curPid = botRoutesMap[bot.id]?.profileId ?? '';
+                    const isCustom = Boolean(curPid);
+                    const ext = bot as { avatarStyle?: string; avatarShape?: string; avatarColor?: string };
+                    return (
+                      <div
+                        key={bot.id}
+                        className="px-2.5 py-2 rounded-[12px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] flex items-center gap-2.5"
+                      >
+                        <RokBotLivingAvatar
+                          id={bot.id}
+                          name={bot.name}
+                          avatarStyle={ext.avatarStyle}
+                          avatarShape={ext.avatarShape}
+                          avatarColor={ext.avatarColor}
+                          avatarUrl={bot.avatarUrl}
+                          avatarDataUrl={bot.avatarDataUrl}
+                          size={28}
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5">
+                            <span className="text-[12.5px] font-semibold text-[var(--rok-text-primary)] truncate">
+                              {bot.name || bot.id}
+                            </span>
+                            <span
+                              className={`text-[9.5px] px-1.5 py-0 rounded-full font-semibold shrink-0 ${
+                                isCustom
+                                  ? 'bg-[var(--rok-accent)]/12 text-[var(--rok-text-primary)]'
+                                  : 'bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-muted)]'
+                              }`}
+                            >
+                              {isCustom ? bi('专属', 'Custom', lang) : bi('默认', 'Default', lang)}
+                            </span>
+                          </div>
+                        </div>
+                        <select
+                          data-testid={`models-bot-route-select-${bot.id}`}
+                          disabled={savingBotId === bot.id}
+                          value={curPid}
+                          onChange={(e) => void handleSwitchBot(bot.id, e.target.value || null)}
+                          className="h-7 max-w-[165px] px-2 rounded-lg bg-[var(--rok-bg-surface-2)] text-[11.5px] text-[var(--rok-text-primary)] outline-none"
+                        >
+                          <option value="">{bi('跟随 Host 默认', 'Host default', lang)}</option>
+                          {summaryProfiles.map((p) => (
+                            <option key={p.id} value={p.id}>
+                              {p.name || p.model}
+                            </option>
+                          ))}
+                        </select>
+                        {isCustom && (
+                          <button
+                            type="button"
+                            disabled={savingBotId === bot.id}
+                            onClick={() => void handleSwitchBot(bot.id, null)}
+                            className="h-7 px-2 rounded-lg bg-[var(--rok-bg-surface-2)] hover:bg-[var(--rok-border)] text-[10.5px] font-medium text-[var(--rok-text-secondary)] shrink-0 cursor-pointer disabled:opacity-50"
+                          >
+                            {bi('重置', 'Reset', lang)}
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* 5. Host Admin Console note */}
       {hostAdminCard}
     </div>
   );

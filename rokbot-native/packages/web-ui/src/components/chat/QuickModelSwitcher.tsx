@@ -412,9 +412,9 @@ export const QuickModelSwitcher: React.FC<QuickModelSwitcherProps> = ({
           aria-label={bi('选择 Bot 模型', 'Select Bot model', lang)}
           className={`rok-pop-glass rok-pop-spring rok-popover-spring absolute ${
             popoverDirection === 'down' ? 'top-full mt-2' : 'bottom-full mb-2'
-          } left-0 w-[310px] max-w-[calc(100vw-32px)] rounded-[16px] p-2 z-40 shadow-[var(--rok-shadow-popover)] border border-[var(--rok-border-subtle)] space-y-2`}
+          } left-0 w-[310px] max-w-[calc(100vw-32px)] rounded-[16px] p-1.5 z-40 shadow-[var(--rok-shadow-popover)] border border-[var(--rok-border-subtle)] space-y-1.5`}
         >
-          {/* Search filter */}
+          {/* Compact Search filter */}
           {profiles.length > 0 && (
             <div className="relative">
               <Search className="w-3.5 h-3.5 text-[var(--rok-text-muted)] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -425,7 +425,7 @@ export const QuickModelSwitcher: React.FC<QuickModelSwitcherProps> = ({
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder={bi('搜索模型或服务商…', 'Search models or providers…', lang)}
-                className="w-full h-8 pl-8 pr-2.5 rounded-[10px] bg-[var(--rok-bg-surface-2)] text-[12.5px] outline-none placeholder:text-[var(--rok-text-muted)]"
+                className="w-full h-7 pl-8 pr-2.5 rounded-[9px] bg-[var(--rok-bg-surface-2)] text-[12px] outline-none placeholder:text-[var(--rok-text-muted)]"
               />
             </div>
           )}
@@ -459,7 +459,7 @@ export const QuickModelSwitcher: React.FC<QuickModelSwitcherProps> = ({
 
           {/* Profiles grouped by provider */}
           {groupedProfiles.length > 0 ? (
-            <div className="max-h-[220px] overflow-y-auto space-y-2 pr-0.5">
+            <div className="max-h-[280px] overflow-y-auto space-y-1.5 pr-0.5">
               {groupedProfiles.map((group) => (
                 <div key={group.providerId} className="space-y-0.5">
                   <div className="px-2 py-0.5 flex items-center justify-between text-[10.5px] font-semibold uppercase tracking-wider text-[var(--rok-text-muted)]">

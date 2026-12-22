@@ -1515,12 +1515,12 @@ class HostApiService(
         val raw = try {
             getRaw("/local/agents/${encodeSegment(agentId)}/memory")
         } catch (e: HostHttpException) {
-            if (e.statusCode == 404 || e.statusCode == 501) {
+            if (e.statusCode == 404 || e.statusCode == 405 || e.statusCode == 501) {
                 try {
                     getRaw("/local/memory?agentId=${encodeSegment(agentId)}")
                 } catch (e2: HostHttpException) {
-                    if (e2.statusCode == 404 || e2.statusCode == 501) {
-                        return BotMemoryResponse(agentId = agentId)
+                    if (e2.statusCode == 404 || e2.statusCode == 405 || e2.statusCode == 501) {
+                        return fallbackMemoryFromContext(agentId)
                     }
                     throw e2
                 }
@@ -1531,13 +1531,31 @@ class HostApiService(
         val elem = runCatching { json.parseToJsonElement(raw) }.getOrNull() ?: return BotMemoryResponse(agentId = agentId)
         val obj = (elem as? JsonObject) ?: return BotMemoryResponse(agentId = agentId, content = elem.str.orEmpty())
         val target = obj["memory"] as? JsonObject ?: obj
-        return runCatching { json.decodeFromJsonElement<BotMemoryResponse>(target) }
+        val decoded = runCatching { json.decodeFromJsonElement<BotMemoryResponse>(target) }
             .getOrElse {
                 BotMemoryResponse(
                     agentId = agentId,
                     content = target["content"]?.str ?: target["text"]?.str ?: target["profile"]?.str.orEmpty()
                 )
             }
+        return if (decoded.content.isBlank() && decoded.profile.isBlank() && decoded.allEntries.isNotEmpty()) {
+            decoded.copy(content = decoded.resolvedContent)
+        } else {
+            decoded
+        }
+    }
+
+    private suspend fun fallbackMemoryFromContext(agentId: String): BotMemoryResponse {
+        val ctx = runCatching {
+            getRaw("/local/context/${encodeSegment(agentId)}?includeItems=true&category=system")
+        }.getOrNull() ?: return BotMemoryResponse(agentId = agentId, readOnly = true, source = "context_fallback")
+        val extracted = extractMemoryFromContextJson(ctx)
+        return BotMemoryResponse(
+            agentId = agentId,
+            content = extracted,
+            readOnly = true,
+            source = "context_fallback"
+        )
     }
 
     suspend fun updateAgentMemory(agentId: String, content: String): BotMemoryResponse {
@@ -1548,8 +1566,18 @@ class HostApiService(
         val raw = try {
             requestRaw("PUT", "/local/agents/${encodeSegment(agentId)}/memory", body.toString(), 20L)
         } catch (e: HostHttpException) {
-            if (e.statusCode == 404 || e.statusCode == 501) {
-                requestRaw("PUT", "/local/memory", body.toString(), 20L)
+            if (e.statusCode == 404 || e.statusCode == 405 || e.statusCode == 501) {
+                try {
+                    requestRaw("PUT", "/local/memory", body.toString(), 20L)
+                } catch (e2: HostHttpException) {
+                    if (e2.statusCode == 404 || e2.statusCode == 405 || e2.statusCode == 501) {
+                        throw HostHttpException(
+                            e2.statusCode,
+                            "当前连接的旧版 Host 暂不支持直接编辑 Bot 记忆，请升级 Host"
+                        )
+                    }
+                    throw e2
+                }
             } else {
                 throw e
             }
@@ -3478,6 +3506,57 @@ class HostApiService(
         ): JsonObject = buildJsonObject {
             profileId?.trim()?.takeIf { it.isNotEmpty() }?.let { put("profileId", it) }
             providerId?.trim()?.takeIf { it.isNotEmpty() }?.let { put("providerId", it) }
+        }
+
+        private val MEMORY_XML_BLOCK_REGEX = Regex(
+            "<(memory|agent_memory|bot_memory|user_memory|long_term_memory)>([\\s\\S]*?)</\\1>",
+            RegexOption.IGNORE_CASE
+        )
+
+        private val MEMORY_HEADING_REGEX = Regex(
+            "^(#{1,3})\\s*(?:(?:Memory|Long[- ]term Memory|Persistent Memory|Agent Memory|Bot Memory|User Memory)\\b|记忆|长期记忆|持久记忆)[^\\n]*$",
+            setOf(RegexOption.IGNORE_CASE, RegexOption.MULTILINE)
+        )
+
+        fun extractMemoryFromSystemPrompt(systemText: String): String {
+            if (systemText.isBlank()) return ""
+            val sections = LinkedHashSet<String>()
+            for (m in MEMORY_XML_BLOCK_REGEX.findAll(systemText)) {
+                val inner = m.groupValues[2].trim()
+                if (inner.isNotBlank()) sections.add(inner)
+            }
+            if (sections.isNotEmpty()) {
+                return sections.joinToString("\n\n")
+            }
+            for (m in MEMORY_HEADING_REGEX.findAll(systemText)) {
+                val level = m.groupValues[1].length
+                val start = m.range.first
+                val afterHeading = (m.range.last + 1).coerceAtMost(systemText.length)
+                val rest = systemText.substring(afterHeading)
+                val nextHeading = Regex("^#{1,$level}\\s+", RegexOption.MULTILINE).find(rest)
+                val end = if (nextHeading != null) afterHeading + nextHeading.range.first else systemText.length
+                val chunk = systemText.substring(start, end).trim()
+                if (chunk.isNotBlank()) sections.add(chunk)
+            }
+            return sections.joinToString("\n\n")
+        }
+
+        fun extractMemoryFromContextJson(rawJson: String): String {
+            val root = runCatching {
+                HostEventDecoder.json.parseToJsonElement(rawJson) as? JsonObject
+            }.getOrNull() ?: return ""
+            val items = (root["items"] as? JsonArray)
+                ?: (root["context"] as? JsonObject)?.get("items") as? JsonArray
+                ?: return ""
+            val systemTexts = mutableListOf<String>()
+            for (el in items) {
+                val obj = el as? JsonObject ?: continue
+                val cat = obj["category"]?.str.orEmpty()
+                if (cat.isNotBlank() && !cat.equals("system", ignoreCase = true)) continue
+                val content = obj["content"]?.str ?: obj["text"]?.str.orEmpty()
+                if (content.isNotBlank()) systemTexts.add(content)
+            }
+            return extractMemoryFromSystemPrompt(systemTexts.joinToString("\n\n"))
         }
 
         fun decodeBotToolPermissionsResponse(

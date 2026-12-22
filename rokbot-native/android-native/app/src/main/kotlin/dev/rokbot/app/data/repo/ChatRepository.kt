@@ -194,6 +194,9 @@ class ChatRepository(
     private val agentTranscriptCache = ConcurrentHashMap<String, List<TranscriptEntry>>()
     private val agentNormalizedCache = ConcurrentHashMap<String, List<NormalizedChatItem>>()
     private val agentThreadCountsCache = ConcurrentHashMap<String, Map<String, Int>>()
+    private val agentExchangeCache = ConcurrentHashMap<String, List<AgentExchangeMessage>>()
+    private val botDetailCache = ConcurrentHashMap<String, BotDetailCacheEntry>()
+    @Volatile private var cachedNotificationFrequency: String = "every-reply"
     private val prewarmTimestamps = ConcurrentHashMap<String, Long>()
     private val explicitlyUnreadAgents = ConcurrentHashMap.newKeySet<String>()
     private val localReadWatermarks = ConcurrentHashMap<String, Long>()
@@ -402,6 +405,9 @@ class ChatRepository(
             PluginThemeTokenBridge.clear()
             agentTranscriptCache.clear()
             agentNormalizedCache.clear()
+            agentExchangeCache.clear()
+            botDetailCache.clear()
+            cachedNotificationFrequency = "every-reply"
             deferredOpenHomeReadSyncJob?.cancel()
             localReadWatermarks.clear()
             explicitlyUnreadAgents.clear()
@@ -476,6 +482,9 @@ class ChatRepository(
             PluginThemeTokenBridge.clear()
             agentTranscriptCache.clear()
             agentNormalizedCache.clear()
+            agentExchangeCache.clear()
+            botDetailCache.clear()
+            cachedNotificationFrequency = "every-reply"
             deferredOpenHomeReadSyncJob?.cancel()
             localReadWatermarks.clear()
             explicitlyUnreadAgents.clear()
@@ -1976,6 +1985,31 @@ class ChatRepository(
      * navigation/Frame 0 so entering or returning to a chat never flashes a loading spinner
      * or runs normalization/disk I/O on the Main thread.
      */
+    fun getCachedTranscriptEntries(agentId: String): List<TranscriptEntry> =
+        agentTranscriptCache[agentId].orEmpty()
+
+    fun getCachedAgentExchange(agentId: String, peerAgentId: String): List<AgentExchangeMessage> =
+        agentExchangeCache["$agentId::$peerAgentId"].orEmpty()
+
+    fun putCachedAgentExchange(agentId: String, peerAgentId: String, messages: List<AgentExchangeMessage>) {
+        if (agentId.isBlank() || peerAgentId.isBlank()) return
+        if (messages.isEmpty()) return
+        agentExchangeCache["$agentId::$peerAgentId"] = messages
+    }
+
+    fun getCachedBotDetail(agentId: String): BotDetailCacheEntry? = botDetailCache[agentId]
+
+    fun putCachedBotDetail(agentId: String, entry: BotDetailCacheEntry) {
+        if (agentId.isBlank()) return
+        botDetailCache[agentId] = entry
+    }
+
+    fun getCachedNotifFrequency(): String = cachedNotificationFrequency
+
+    fun setCachedNotifFrequency(freq: String) {
+        if (freq.isNotBlank()) cachedNotificationFrequency = freq
+    }
+
     fun primeChatFromMemoryCache(agentId: String) {
         if (agentId.isBlank()) return
         val current = _chatState.value

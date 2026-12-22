@@ -36,6 +36,10 @@ export function withVncQueryParams(
       if (val === undefined) continue;
       u.searchParams.set(key, String(val));
     }
+    const existingPath = u.searchParams.get('path');
+    if (existingPath && existingPath.startsWith('/')) {
+      u.searchParams.set('path', existingPath.replace(/^\/+/, ''));
+    }
     return isRelative ? `${u.pathname}${u.search}${u.hash}` : u.toString();
   } catch {
     const entries = Object.entries(params).filter(([, v]) => v !== undefined);
@@ -55,7 +59,8 @@ export function pickWindowVncUrl(
   box: ForeverBoxStatusResponse | null | undefined,
   windowIndex?: number,
 ): string | null {
-  if (!box || box.state !== 'running') return null;
+  const st = (box?.state ?? '').toLowerCase();
+  if (!box || (st !== 'running' && st !== 'ready')) return null;
   if (windowIndex !== undefined && Array.isArray(box.windows) && box.windows.length > 0) {
     const match = box.windows.find((w) => w.windowIndex === windowIndex);
     if (match?.vncUrl) return match.vncUrl;

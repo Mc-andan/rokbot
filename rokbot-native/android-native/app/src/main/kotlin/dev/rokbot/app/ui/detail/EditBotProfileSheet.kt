@@ -15,6 +15,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material.icons.rounded.UnfoldMore
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -134,6 +135,7 @@ fun EditBotProfileSheet(
     var showVoiceMenu by remember { mutableStateOf(false) }
     var showSpeedMenu by remember { mutableStateOf(false) }
     var showDiscardAlert by remember { mutableStateOf(false) }
+    var showInstructionsMdEditor by remember { mutableStateOf(false) }
 
     val voiceChanged = !agent.isGroup && (
         selectedVoiceId != initialVoiceId ||
@@ -494,7 +496,22 @@ fun EditBotProfileSheet(
 
                     // Role / Title & Instructions section
                     Spacer(Modifier.height(6.dp))
-                    SectionLabel(tr("简介与指令", "Title & Instructions"))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        SectionLabel(tr("简介与指令", "Title & Instructions"))
+                        TextButton(
+                            enabled = !saving,
+                            onClick = { showInstructionsMdEditor = true },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                        ) {
+                            Icon(Icons.Rounded.EditNote, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(tr("Markdown 编辑器", "Markdown editor"), fontSize = 12.sp)
+                        }
+                    }
                     InsetGroup {
                         TextField(
                             value = title,
@@ -529,9 +546,9 @@ fun EditBotProfileSheet(
                         InsetDivider()
                         TextField(
                             value = desc,
-                            onValueChange = { desc = it.take(1000) },
+                            onValueChange = { desc = it.take(8_000) },
                             placeholder = {
-                                Text(tr("人设与系统指令（可选）", "Persona & instructions (optional)"), color = colors.textMuted)
+                                Text(tr("人设与系统指令（支持 Markdown）", "Persona & instructions (Markdown supported)"), color = colors.textMuted)
                             },
                             minLines = 3,
                             maxLines = 8,
@@ -564,6 +581,21 @@ fun EditBotProfileSheet(
                 }
             }
         }
+    }
+
+    if (showInstructionsMdEditor) {
+        BotMarkdownEditorSheet(
+            title = tr("指令", "Instructions"),
+            subtitle = name.ifBlank { agent.name },
+            initialContent = desc,
+            maxChars = 8_000,
+            placeholder = tr("使用 Markdown 编写 Bot 的人设与指令…", "Write Bot persona & instructions in Markdown…"),
+            onDismiss = { showInstructionsMdEditor = false },
+            onSave = { next ->
+                desc = next.take(8_000)
+                showInstructionsMdEditor = false
+            }
+        )
     }
 
     if (showDiscardAlert) {

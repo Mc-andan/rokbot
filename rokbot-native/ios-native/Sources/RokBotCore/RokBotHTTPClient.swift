@@ -900,9 +900,57 @@ public actor RokBotHTTPClient {
                 let json = try await getJSON("/local/memory/\(urlEscaped(agentId))")
                 return BotMemoryDocument(json: json)
             } catch let inner as RokBotError where inner.statusCode == 404 || inner.statusCode == 405 || inner.statusCode == 501 {
-                return BotMemoryDocument(content: "", items: [], updatedAtMs: nil, readOnly: false)
+                if let ctxJson = try? await getJSON("/local/context/\(urlEscaped(agentId))?includeItems=true&category=system") {
+                    let items = ctxJson["items"]?.array ?? ctxJson["context"]?["items"]?.array ?? []
+                    let sysText = items
+                        .filter { ($0["category"]?.string ?? "system").lowercased() == "system" }
+                        .compactMap { $0["content"]?.string ?? $0["text"]?.string }
+                        .joined(separator: "\n\n")
+                    let extracted = Self.extractMemoryFromSystemPrompt(sysText)
+                    return BotMemoryDocument(content: extracted, items: [], updatedAtMs: nil, readOnly: true)
+                }
+                return BotMemoryDocument(content: "", items: [], updatedAtMs: nil, readOnly: true)
             }
         }
+    }
+
+    public static func extractMemoryFromSystemPrompt(_ systemText: String) -> String {
+        guard !systemText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return "" }
+        let nsText = systemText as NSString
+        var found: [String] = []
+        if let xmlRegex = try? NSRegularExpression(
+            pattern: "<(memory|agent_memory|bot_memory|user_memory|long_term_memory)>([\\s\\S]*?)</\\1>",
+            options: [.caseInsensitive]
+        ) {
+            let matches = xmlRegex.matches(in: systemText, range: NSRange(location: 0, length: nsText.length))
+            for m in matches where m.numberOfRanges > 2 {
+                let inner = nsText.substring(with: m.range(at: 2)).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !inner.isEmpty && !found.contains(inner) { found.append(inner) }
+            }
+            if !found.isEmpty { return found.joined(separator: "\n\n") }
+        }
+        if let hRegex = try? NSRegularExpression(
+            pattern: "^(#{1,3})\\s*(?:Memory|Long[- ]term Memory|Agent Memory|Bot Memory|User Memory|记忆|长期记忆|持久记忆)\\b[^\\n]*$",
+            options: [.caseInsensitive, .anchorsMatchLines]
+        ) {
+            let matches = hRegex.matches(in: systemText, range: NSRange(location: 0, length: nsText.length))
+            for m in matches where m.numberOfRanges > 1 {
+                let level = nsText.substring(with: m.range(at: 1)).count
+                let start = m.range.location
+                let after = start + m.range.length
+                let restRange = NSRange(location: after, length: nsText.length - after)
+                let end: Int
+                if let nextRe = try? NSRegularExpression(pattern: "^#{1,\(level)}\\s+", options: [.anchorsMatchLines]),
+                   let nextMatch = nextRe.firstMatch(in: systemText, range: restRange) {
+                    end = nextMatch.range.location
+                } else {
+                    end = nsText.length
+                }
+                let chunk = nsText.substring(with: NSRange(location: start, length: end - start)).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !chunk.isEmpty && !found.contains(chunk) { found.append(chunk) }
+            }
+        }
+        return found.joined(separator: "\n\n")
     }
 
     public func putBotMemory(agentId: String, content: String) async throws -> BotMemoryDocument {

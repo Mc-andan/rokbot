@@ -750,6 +750,8 @@ internal fun resolveScrollModeAfterJumpToUnread(): ChatScrollMode = ChatScrollMo
 internal sealed interface ChatLinkRoute {
     data class Bot(val agentId: String) : ChatLinkRoute
     data class Canvas(val canvasId: String) : ChatLinkRoute
+    data class Skill(val agentId: String?, val skillId: String) : ChatLinkRoute
+    data class MessageJump(val entryId: String) : ChatLinkRoute
     data class InAppOther(val url: String) : ChatLinkRoute
     data class ExternalWeb(val url: String) : ChatLinkRoute
 }
@@ -757,6 +759,10 @@ internal sealed interface ChatLinkRoute {
 internal fun classifyChatLinkRoute(url: String): ChatLinkRoute {
     val targetAgentId = extractAgentIdFromDeepLink(url)
     if (!targetAgentId.isNullOrBlank()) return ChatLinkRoute.Bot(targetAgentId)
+    val skillTarget = extractSkillLinkTarget(url)
+    if (skillTarget != null) return ChatLinkRoute.Skill(skillTarget.agentId, skillTarget.skillId)
+    val msgEntryId = extractSandMessageId(url)
+    if (!msgEntryId.isNullOrBlank()) return ChatLinkRoute.MessageJump(msgEntryId)
     val canvasId = extractCanvasIdFromLink(url)
     if (!canvasId.isNullOrBlank()) return ChatLinkRoute.Canvas(canvasId)
     if (isInAppDeepLinkUrl(url)) return ChatLinkRoute.InAppOther(url)
@@ -1024,6 +1030,7 @@ fun ChatScreen(
     onBack: () -> Unit,
     onOpenBotDetail: (String) -> Unit,
     onOpenBotChat: (String) -> Unit = onOpenBotDetail,
+    onOpenSkillDetail: (agentId: String, skillId: String) -> Unit = { _, _ -> },
     onOpenAgentExchange: ((agentId: String, peerAgentId: String, peerName: String) -> Unit)? = null,
     initialJumpEntryId: String? = null,
     initialJumpToken: String? = null,
@@ -2854,9 +2861,11 @@ fun ChatScreen(
     }
 
     val parentInAppLinkHandler = LocalInAppLinkHandler.current
+    val suppressBubbleLongPress = remember { mutableStateOf(false) }
     BotTintScope(agent = agent, enabled = homeState.botColorInChat) {
         CompositionLocalProvider(
             LocalChatFindHighlights provides findHighlights,
+            LocalSuppressBubbleLongPress provides suppressBubbleLongPress,
             LocalInAppLinkHandler provides { url ->
                 when (val route = classifyChatLinkRoute(url)) {
                     is ChatLinkRoute.Bot -> {
@@ -2868,6 +2877,16 @@ fun ChatScreen(
                     }
                     is ChatLinkRoute.Canvas -> {
                         NativeActivityLauncher.launchCanvas(context, route.canvasId, null)
+                        true
+                    }
+                    is ChatLinkRoute.Skill -> {
+                        RokBotHaptics.tick(hostView)
+                        onOpenSkillDetail(route.agentId ?: agentId, route.skillId)
+                        true
+                    }
+                    is ChatLinkRoute.MessageJump -> {
+                        RokBotHaptics.tick(hostView)
+                        scope.launch { jumpToEntry(route.entryId, pulseHighlight = true) }
                         true
                     }
                     is ChatLinkRoute.InAppOther -> {
@@ -3114,6 +3133,7 @@ fun ChatScreen(
 
                     // Transcript area (full-bleed immersive bottom behind transparent floating composer dock)
                     val tableDragLock = LocalTableHorizontalDragLock.current
+    val suppressBubbleLongPress = LocalSuppressBubbleLongPress.current
                     val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
                     var composerDockHeightPx by remember { mutableIntStateOf(0) }
                     var hasBottomActivityIndicator by remember(agentId) { mutableStateOf(false) }
@@ -6385,6 +6405,7 @@ private fun TranscriptEntryRowWrapper(
     val density = LocalDensity.current
     val viewConfiguration = LocalViewConfiguration.current
     val tableDragLock = LocalTableHorizontalDragLock.current
+    val suppressBubbleLongPress = LocalSuppressBubbleLongPress.current
     var localQuoteDragPx by remember { mutableFloatStateOf(0f) }
     val localQuoteSettleAnim = remember { Animatable(0f) }
     var localQuoteSettleJob by remember { mutableStateOf<Job?>(null) }
@@ -6647,7 +6668,7 @@ private fun TranscriptEntryRowWrapper(
                                             val swipeActiveBeforePress = swipeController != null &&
                                                 swipeController.activeMode != TranscriptSwipeMode.NONE
                                             val curAnchorBeforePress = latestListScrollAnchor()
-                                            if (movedOrCancelled || downConsumedByChild || ChatTranscriptLayoutRules.shouldCancelLongPress(
+                                            if (movedOrCancelled || downConsumedByChild || (suppressBubbleLongPress?.value == true) || ChatTranscriptLayoutRules.shouldCancelLongPress(
                                                     localDisplacementPx = hypot(lastLocalPos.x - downPos.x, lastLocalPos.y - downPos.y),
                                                     windowDisplacementPx = coordsHolder.row?.takeIf { it.isAttached }?.localToWindow(lastLocalPos)
                                                         ?.let { curW -> downWinPos?.let { (curW - it).getDistance() } ?: 0f } ?: 0f,
@@ -6655,7 +6676,7 @@ private fun TranscriptEntryRowWrapper(
                                                     isListScrolling = latestIsListScrolling(),
                                                     anchorBefore = downScrollAnchor,
                                                     anchorNow = curAnchorBeforePress,
-                                                    isPointerConsumed = downConsumedByChild,
+                                                    isPointerConsumed = downConsumedByChild || (suppressBubbleLongPress?.value == true),
                                                     isSwipeActive = swipeActiveBeforePress
                                                 )
                                             ) {
@@ -6667,7 +6688,7 @@ private fun TranscriptEntryRowWrapper(
                                             val swipeActiveBeforeFire = swipeController != null &&
                                                 swipeController.activeMode != TranscriptSwipeMode.NONE
                                             val curAnchorBeforeFire = latestListScrollAnchor()
-                                            if (movedOrCancelled || downConsumedByChild || ChatTranscriptLayoutRules.shouldCancelLongPress(
+                                            if (movedOrCancelled || downConsumedByChild || (suppressBubbleLongPress?.value == true) || ChatTranscriptLayoutRules.shouldCancelLongPress(
                                                     localDisplacementPx = hypot(lastLocalPos.x - downPos.x, lastLocalPos.y - downPos.y),
                                                     windowDisplacementPx = coordsHolder.row?.takeIf { it.isAttached }?.localToWindow(lastLocalPos)
                                                         ?.let { curW -> downWinPos?.let { (curW - it).getDistance() } ?: 0f } ?: 0f,
@@ -6675,7 +6696,7 @@ private fun TranscriptEntryRowWrapper(
                                                     isListScrolling = latestIsListScrolling(),
                                                     anchorBefore = downScrollAnchor,
                                                     anchorNow = curAnchorBeforeFire,
-                                                    isPointerConsumed = downConsumedByChild,
+                                                    isPointerConsumed = downConsumedByChild || (suppressBubbleLongPress?.value == true),
                                                     isSwipeActive = swipeActiveBeforeFire
                                                 )
                                             ) {
@@ -6772,7 +6793,7 @@ private fun TranscriptEntryRowWrapper(
                                                     isListScrolling = latestIsListScrolling(),
                                                     anchorBefore = downScrollAnchor,
                                                     anchorNow = latestListScrollAnchor(),
-                                                    isPointerConsumed = ch.isConsumed || (tableDragLock?.value == true),
+                                                    isPointerConsumed = ch.isConsumed || (tableDragLock?.value == true) || (suppressBubbleLongPress?.value == true),
                                                     isSwipeActive = swipeActive
                                                 )
                                             ) {

@@ -1489,14 +1489,14 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
                         }}
                         className={`rok-chip-in h-[26px] max-w-[280px] px-2.5 rounded-full border text-[12px] font-medium tracking-normal whitespace-nowrap inline-flex items-center gap-1.5 shrink-0 transition cursor-pointer ${
                           isPhrase
-                            ? 'bg-[var(--rok-bg-card)] border-[var(--rok-border)] text-[var(--rok-text-primary)] hover:bg-[var(--rok-bg-surface-2)]'
-                            : 'bg-[var(--rok-bg-surface-2)] border-transparent text-[var(--rok-text-primary)] hover:bg-[var(--rok-ripple)]'
+                            ? 'bg-[#EBF4FF] border-[#D6E8FF] text-[#1D6CE0] hover:bg-[#DCEBFF] dark:bg-[#1D6CE0]/18 dark:border-[#1D6CE0]/30 dark:text-[#7AB8FF] dark:hover:bg-[#1D6CE0]/26'
+                            : 'bg-[var(--rok-bg-card)] border-[var(--rok-border-subtle)] text-[var(--rok-text-primary)] hover:bg-[var(--rok-bg-surface-2)]'
                         }`}
                       >
                         {isPhrase ? (
                           <Zap
                             data-testid="suggestion-icon-bolt"
-                            className="w-3 h-3 shrink-0 text-[var(--rok-text-primary)]"
+                            className="w-3 h-3 shrink-0 text-current"
                           />
                         ) : (
                           <Sparkles

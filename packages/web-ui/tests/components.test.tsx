@@ -103,7 +103,10 @@ describe('UI components', () => {
     expect(screen.getByTestId('welcome-mascots-layer').className).toContain('z-10');
     expect(screen.queryByTestId('login-code-input')).not.toBeInTheDocument();
     expect(screen.queryByTestId('login-mode-code')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('login-mode-pairing-key')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('login-pairing-key-input')).not.toBeInTheDocument();
     expect(screen.queryByTestId('login-health-pill')).not.toBeInTheDocument();
+    expect((screen.getByTestId('login-tailcat-checkbox') as HTMLInputElement).checked).toBe(true);
 
     const userInput = screen.getByTestId('login-username-input') as HTMLInputElement;
     const passInput = screen.getByTestId('login-password-input') as HTMLInputElement;
@@ -119,6 +122,7 @@ describe('UI components', () => {
       gatewayUrl: window.location.origin,
       username: 'alice',
       password: 'secret123',
+      preferTailcat: true,
     });
 
     await userEvent.click(screen.getByTestId('login-theme-btn'));
@@ -484,7 +488,7 @@ describe('UI components', () => {
     render(<BotDetailPanel />);
 
     expect(screen.queryByTestId('detail-tab-detail')).not.toBeInTheDocument();
-    expect(screen.getByText('还没有简介，点编辑补充这个 Bot 的用途。')).toBeInTheDocument();
+    expect(screen.getByTestId('detail-nav-persona')).toBeInTheDocument();
     expect(screen.getByTestId('detail-nav-model')).toBeInTheDocument();
     expect(screen.getByTestId('detail-nav-usage')).toBeInTheDocument();
     expect(screen.getByTestId('detail-compact-context-btn')).toHaveTextContent('压缩');

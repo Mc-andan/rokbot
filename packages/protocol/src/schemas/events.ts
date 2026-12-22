@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { AgentSummarySchema, HostSettingsSchema } from './agent.js';
+import { AgentSummarySchema, HostSettingsSchema, parseTolerantAgentSummary } from './agent.js';
 import { NotificationItemSchema } from './common.js';
 import { TolerantTranscriptEntrySchema } from './transcript.js';
 
@@ -65,18 +65,21 @@ export const TranscriptSsePayloadSchema = z.discriminatedUnion('type', [
 ]);
 export type TranscriptSsePayload = z.infer<typeof TranscriptSsePayloadSchema>;
 
+const optNullableStr = () =>
+  z.preprocess((v) => (v === null ? undefined : v), z.string().optional());
+
 export const HostSseEnvelopeSchema = z.discriminatedUnion('channel', [
   z.object({
     channel: z.literal('agents'),
     payload: z.object({
       agents: z.array(AgentSummarySchema),
-      activeAgentId: z.string().optional(),
+      activeAgentId: optNullableStr(),
     }).passthrough(),
   }),
   z.object({
     channel: z.literal('agent-upserted'),
     payload: z.object({
-      activeAgentId: z.string().optional(),
+      activeAgentId: optNullableStr(),
       agent: AgentSummarySchema,
     }).passthrough(),
   }),
@@ -101,10 +104,13 @@ export const HostSseEnvelopeSchema = z.discriminatedUnion('channel', [
     channel: z.literal('model-config'),
     payload: z
       .object({
-        revision: z.string().optional(),
-        updatedAt: z.string().optional(),
-        changedAgentId: z.string().optional(),
-        scope: z.enum(['all', 'models', 'api', 'media']).optional(),
+        revision: optNullableStr(),
+        updatedAt: optNullableStr(),
+        changedAgentId: optNullableStr(),
+        scope: z.preprocess(
+          (v) => (v === null ? undefined : v),
+          z.enum(['all', 'models', 'api', 'media']).optional(),
+        ),
       })
       .passthrough(),
   }),
@@ -112,7 +118,7 @@ export const HostSseEnvelopeSchema = z.discriminatedUnion('channel', [
     channel: z.literal('box-disk-pressure'),
     payload: z
       .object({
-        level: z.string().optional(),
+        level: optNullableStr(),
         freeBytes: z.number().optional(),
         totalBytes: z.number().optional(),
       })
@@ -125,11 +131,11 @@ export const HostSseEnvelopeSchema = z.discriminatedUnion('channel', [
   }),
   z.object({
     channel: z.literal('automations'),
-    payload: z.object({ agentId: z.string().optional() }).passthrough(),
+    payload: z.object({ agentId: optNullableStr() }).passthrough(),
   }),
   z.object({
     channel: z.literal('workflows'),
-    payload: z.object({ agentId: z.string().optional() }).passthrough(),
+    payload: z.object({ agentId: optNullableStr() }).passthrough(),
   }),
   z.object({
     channel: z.literal('outline'),
@@ -149,14 +155,14 @@ export const HostSseEnvelopeSchema = z.discriminatedUnion('channel', [
   }),
   z.object({
     channel: z.literal('voice-call-nudge'),
-    payload: z.object({ agentId: z.string().optional() }).passthrough(),
+    payload: z.object({ agentId: optNullableStr() }).passthrough(),
   }),
   z.object({
     channel: z.literal('activity-inbox'),
     payload: z
       .object({
         action: z.enum(['created', 'updated', 'read-all']).optional(),
-        itemId: z.string().optional(),
+        itemId: optNullableStr(),
         agentId: z.string().nullable().optional(),
       })
       .passthrough(),
@@ -175,7 +181,7 @@ export const HostSseEnvelopeSchema = z.discriminatedUnion('channel', [
   }),
   z.object({
     channel: z.literal('teach-recording'),
-    payload: z.object({ agentId: z.string().optional(), state: z.string().optional() }).passthrough(),
+    payload: z.object({ agentId: optNullableStr(), state: optNullableStr() }).passthrough(),
   }),
   z.object({
     channel: z.literal('tray'),
@@ -183,15 +189,15 @@ export const HostSseEnvelopeSchema = z.discriminatedUnion('channel', [
   }),
   z.object({
     channel: z.literal('skills-review'),
-    payload: z.object({ agentId: z.string().optional(), reviewId: z.string().optional(), status: z.string().optional() }).passthrough(),
+    payload: z.object({ agentId: optNullableStr(), reviewId: optNullableStr(), status: optNullableStr() }).passthrough(),
   }),
   z.object({
     channel: z.literal('voice-transfer'),
     payload: z.object({
-      callId: z.string().optional(),
-      fromAgentId: z.string().optional(),
-      toAgentId: z.string().optional(),
-      handoffGreeting: z.string().optional(),
+      callId: optNullableStr(),
+      fromAgentId: optNullableStr(),
+      toAgentId: optNullableStr(),
+      handoffGreeting: optNullableStr(),
     }).passthrough(),
   }),
   z.object({
@@ -248,6 +254,90 @@ export const HostSseEnvelopeSchema = z.discriminatedUnion('channel', [
   }),
 ]);
 export type HostSseEnvelope = z.infer<typeof HostSseEnvelopeSchema>;
+
+export function parseHostSseEnvelope(
+  raw: unknown,
+  fallbackChannel?: string,
+): HostSseEnvelope | null {
+  let candidate: Record<string, unknown> | null = null;
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    const rec = raw as Record<string, unknown>;
+    if (typeof rec.channel === 'string' && rec.channel.trim()) {
+      candidate = rec;
+    }
+  }
+  if (!candidate && fallbackChannel && fallbackChannel !== 'message') {
+    candidate = { channel: fallbackChannel, payload: raw };
+  }
+  if (!candidate) return null;
+
+  const strict = HostSseEnvelopeSchema.safeParse(candidate);
+  if (strict.success) {
+    return strict.data;
+  }
+
+  const ch = typeof candidate.channel === 'string' ? candidate.channel : '';
+  const payload = candidate.payload;
+
+  if (ch === 'agents') {
+    const payloadRec = payload && typeof payload === 'object' && !Array.isArray(payload)
+      ? (payload as Record<string, unknown>)
+      : null;
+    const rawList = Array.isArray(payload)
+      ? payload
+      : Array.isArray(payloadRec?.agents)
+        ? payloadRec.agents
+        : null;
+    if (rawList) {
+      const agents = rawList
+        .map((item) => parseTolerantAgentSummary(item))
+        .filter((a): a is NonNullable<typeof a> => a !== null);
+      const activeAgentId =
+        typeof payloadRec?.activeAgentId === 'string' ? payloadRec.activeAgentId : undefined;
+      return {
+        channel: 'agents',
+        payload: {
+          agents,
+          ...(activeAgentId !== undefined ? { activeAgentId } : {}),
+        },
+      };
+    }
+  }
+
+  if (ch === 'agent-upserted') {
+    const payloadRec = payload && typeof payload === 'object' && !Array.isArray(payload)
+      ? (payload as Record<string, unknown>)
+      : null;
+    const rawAgent = payloadRec && 'agent' in payloadRec ? payloadRec.agent : payload;
+    const agent = parseTolerantAgentSummary(rawAgent);
+    if (agent) {
+      const activeAgentId =
+        typeof payloadRec?.activeAgentId === 'string' ? payloadRec.activeAgentId : undefined;
+      return {
+        channel: 'agent-upserted',
+        payload: {
+          agent,
+          ...(activeAgentId !== undefined ? { activeAgentId } : {}),
+        },
+      };
+    }
+  }
+
+  if (ch === 'agent-deleted') {
+    const payloadRec = payload && typeof payload === 'object' && !Array.isArray(payload)
+      ? (payload as Record<string, unknown>)
+      : null;
+    const rawId = payloadRec?.id ?? payloadRec?.agentId;
+    if (typeof rawId === 'string' && rawId.trim()) {
+      return {
+        channel: 'agent-deleted',
+        payload: { id: rawId },
+      };
+    }
+  }
+
+  return null;
+}
 
 export const NotificationSseEventSchema = NotificationItemSchema;
 export type NotificationSseEvent = z.infer<typeof NotificationSseEventSchema>;

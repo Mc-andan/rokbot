@@ -1014,9 +1014,15 @@ private fun LightboxVideoPageContent(
             item.source.takeIf { it.isNotBlank() }?.let { it to item.headers }
         )
     }
-    LaunchedEffect(item) {
-        if (resolvedPair == null && item.lazyResolver != null) {
-            resolvedPair = item.lazyResolver.invoke()
+    var fallbackTried by remember(item.source) { mutableStateOf(false) }
+    var needsFallbackResolve by remember(item.source) { mutableStateOf(false) }
+    LaunchedEffect(item, needsFallbackResolve) {
+        if ((resolvedPair == null || needsFallbackResolve) && item.lazyResolver != null) {
+            val resolved = item.lazyResolver.invoke()
+            needsFallbackResolve = false
+            if (resolved != null) {
+                resolvedPair = resolved
+            }
         }
     }
     val spec = resolvedPair
@@ -1051,6 +1057,13 @@ private fun LightboxVideoPageContent(
                         player.seekTo(0L)
                         player.pause()
                         positionMs = 0L
+                    }
+                }
+
+                override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                    if (!fallbackTried && item.lazyResolver != null) {
+                        fallbackTried = true
+                        needsFallbackResolve = true
                     }
                 }
 

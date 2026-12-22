@@ -1089,27 +1089,34 @@ export const ImageFanPile: React.FC<{
   useEffect(() => {
     let cancelled = false;
     images.forEach((img, idx) => {
+      if (img.url && /^(?:data:|blob:)/i.test(img.url)) {
+        setResolvedMap((prev) => (prev[idx] ? prev : { ...prev, [idx]: img.url! }));
+        return;
+      }
+      if (img.path) {
+        void api
+          .readAttachmentImage(img.path, agentId)
+          .then((res) => {
+            if (!cancelled && res?.dataUrl) {
+              setResolvedMap((prev) => ({ ...prev, [idx]: res.dataUrl }));
+            }
+          })
+          .catch(() => {
+            if (!cancelled && img.path) {
+              const fallback = img.url
+                ? api.transport.assetUrl(img.url)
+                : api.transport.assetUrl(
+                    `/local/attachments/stream?agentId=${encodeURIComponent(agentId)}&path=${encodeURIComponent(img.path)}`,
+                  );
+              setResolvedMap((prev) => ({ ...prev, [idx]: fallback }));
+            }
+          });
+        return;
+      }
       if (img.url) {
         const u = api.transport.assetUrl(img.url);
         setResolvedMap((prev) => (prev[idx] ? prev : { ...prev, [idx]: u }));
-        return;
       }
-      if (!img.path) return;
-      void api
-        .readAttachmentImage(img.path)
-        .then((res) => {
-          if (!cancelled && res?.dataUrl) {
-            setResolvedMap((prev) => ({ ...prev, [idx]: res.dataUrl }));
-          }
-        })
-        .catch(() => {
-          if (!cancelled && img.path) {
-            const fallback = api.transport.assetUrl(
-              `/local/attachments/stream?agentId=${encodeURIComponent(agentId)}&path=${encodeURIComponent(img.path)}`,
-            );
-            setResolvedMap((prev) => ({ ...prev, [idx]: fallback }));
-          }
-        });
     });
     return () => {
       cancelled = true;

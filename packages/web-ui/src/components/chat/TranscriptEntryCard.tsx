@@ -7,6 +7,7 @@ import {
   CheckCircle2,
   ChevronDown,
   Copy,
+  Download,
   ExternalLink,
   GitBranch,
   Globe,
@@ -41,6 +42,7 @@ import {
 } from '@rokbot/protocol';
 import { resolveAvatarColorHex } from '@/lib/avatar-shapes';
 import { bi, formatExactClock } from '@/lib/i18n';
+import { loadAttachmentBlobUrlViaChunks } from '@/lib/legacy-media-fallback';
 import { useTtsStore } from '@/lib/tts-player';
 import { useChatStore } from '@/stores/chat-store';
 import { useRosterStore } from '@/stores/roster-store';
@@ -72,9 +74,15 @@ import {
   resolveWidgetOptionValue,
 } from './InteractiveFormCard';
 import { MarkdownContent, splitMarkdownTableSegments } from './MarkdownContent';
+import {
+  extractEntryAttachments,
+  resolveLegacyAttachmentFallbackText,
+  type ExtractedAttachment,
+} from '@/lib/entry-attachments';
 import type { AgentExchangeTarget } from './AgentExchangeDrawer';
 import { renderTextWithBotChips } from './InlineBotChip';
 import { MessagePopover, ReactionPills, type MessagePopoverAction } from './MessagePopover';
+import { MediaContextMenu, type MediaContextMenuItem } from './MediaContextMenu';
 import { getReactionPills, pointAnchor, type Rect } from '@/lib/reactions';
 import { isVoiceCallReceiptEntry, VoiceCallReceiptCard } from './VoiceCallReceiptCard';
 
@@ -516,14 +524,12 @@ const LinkPreviewCard: React.FC<{ url: string; fullWidth?: boolean; fallbackToCo
             </div>
           )}
           <div className="flex items-center gap-1.5 text-[13px] text-[var(--rok-text-secondary)]">
-            {preview.faviconDataUrl ? (
+            {preview.faviconDataUrl && (
               <img
                 src={preview.faviconDataUrl}
                 alt=""
                 className="w-3.5 h-3.5 rounded-[3px] shrink-0 object-contain"
               />
-            ) : (
-              <Globe className="w-3.5 h-3.5 shrink-0 text-[var(--rok-text-muted)]" />
             )}
             <span className="truncate">{preview.siteName || preview.hostname}</span>
             <ExternalLink className="w-2.5 h-2.5 shrink-0 opacity-60" />
@@ -542,17 +548,15 @@ const LinkPreviewCard: React.FC<{ url: string; fullWidth?: boolean; fallbackToCo
       className="mt-2 block max-w-md rounded-[24px] rok-squircle border border-[var(--rok-border-subtle)] bg-[var(--rok-bg-card)] hover:bg-[var(--rok-bg-surface-2)]/60 active:opacity-60 transition overflow-hidden no-underline text-left shadow-[0_4px_22px_rgba(0,0,0,0.035)] dark:shadow-none"
     >
       <div className="flex items-center gap-2.5 p-3.5">
-        <div className="w-11 h-11 rounded-[8px] bg-[var(--rok-bg-surface-2)] flex items-center justify-center shrink-0 overflow-hidden">
-          {preview.faviconDataUrl ? (
+        {preview.faviconDataUrl && (
+          <div className="w-11 h-11 rounded-[8px] bg-[var(--rok-bg-surface-2)] flex items-center justify-center shrink-0 overflow-hidden">
             <img
               src={preview.faviconDataUrl}
               alt=""
               className="w-full h-full object-cover"
             />
-          ) : (
-            <Globe className="w-5 h-5 text-[var(--rok-text-muted)]" />
-          )}
-        </div>
+          </div>
+        )}
         <div className="flex-1 min-w-0 space-y-0.5">
           {preview.title && (
             <div className="text-[15px] leading-[19px] font-semibold text-[var(--rok-text-primary)] line-clamp-2">
@@ -658,12 +662,32 @@ const StreamingHeightBubble: React.FC<{
   className: string;
   style?: React.CSSProperties;
   'data-bot-color'?: string;
+  onContextMenu?: (e: React.MouseEvent<HTMLDivElement>) => void;
   children: React.ReactNode;
-}> = ({ className, style, 'data-bot-color': dataBotColor, children }) => (
-  <div data-bot-color={dataBotColor} style={style} className={`${className} select-text cursor-text`}>
+}> = ({ className, style, 'data-bot-color': dataBotColor, onContextMenu, children }) => (
+  <div
+    data-bot-color={dataBotColor}
+    style={style}
+    onContextMenu={onContextMenu}
+    className={`${className} select-text cursor-text`}
+  >
     {children}
   </div>
 );
+
+const RESOLVED_IMAGE_CACHE_MAX = 120;
+const resolvedImageCache = new Map<string, string>();
+
+function setCachedImage(key: string, dataUrl: string): void {
+  if (!key || !dataUrl) return;
+  if (resolvedImageCache.has(key)) {
+    resolvedImageCache.delete(key);
+  } else if (resolvedImageCache.size >= RESOLVED_IMAGE_CACHE_MAX) {
+    const oldestKey = resolvedImageCache.keys().next().value;
+    if (oldestKey !== undefined) resolvedImageCache.delete(oldestKey);
+  }
+  resolvedImageCache.set(key, dataUrl);
+}
 
 const AttachmentImage: React.FC<{
   agentId: string;
@@ -671,47 +695,176 @@ const AttachmentImage: React.FC<{
   src?: string;
   name: string;
   onClick: (resolvedSrc: string) => void;
-}> = ({ agentId, path, src, name, onClick }) => {
+  onContextMenu?: (e: React.MouseEvent, resolvedSrc: string) => void;
+}> = ({ agentId, path, src, name, onClick, onContextMenu }) => {
   const lang = useSessionStore((s) => s.lang);
-  const [dataUrl, setDataUrl] = useState<string>(src ?? '');
+  const cacheKey = path ? `${agentId}:${path}` : '';
+  const directDataOrBlob = src && /^(?:data:|blob:)/i.test(src) ? src : '';
+  const [dataUrl, setDataUrl] = useState<string>(
+    () => directDataOrBlob || (cacheKey ? (resolvedImageCache.get(cacheKey) ?? '') : '') || (!path && src ? api.transport.assetUrl(src) : ''),
+  );
   const [loaded, setLoaded] = useState(false);
   const [loadFailed, setLoadFailed] = useState(false);
   const [retryTick, setRetryTick] = useState(0);
+  const triedRpcRef = useRef(false);
+  const triedStreamRef = useRef(false);
+  const triedChunkRef = useRef(false);
 
   useEffect(() => {
-    if (dataUrl || !path) return;
+    if (directDataOrBlob) {
+      setDataUrl(directDataOrBlob);
+      setLoadFailed(false);
+      return;
+    }
+    if (!path) {
+      if (src) {
+        setDataUrl(api.transport.assetUrl(src));
+        setLoadFailed(false);
+      }
+      return;
+    }
+    const cached = resolvedImageCache.get(cacheKey);
+    if (cached && retryTick === 0) {
+      setDataUrl(cached);
+      setLoadFailed(false);
+      return;
+    }
     let cancelled = false;
+    triedRpcRef.current = true;
+    triedStreamRef.current = false;
+    triedChunkRef.current = false;
     setLoadFailed(false);
-    void api
-      .readAttachmentImage(path)
-      .then((res) => {
-        if (!cancelled && res?.dataUrl) setDataUrl(res.dataUrl);
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setDataUrl(
-            api.transport.assetUrl(
-              `/local/attachments/stream?agentId=${encodeURIComponent(agentId)}&path=${encodeURIComponent(path)}`,
-            ),
-          );
+    void (async () => {
+      const candidates: string[] = [path];
+      if (/^file:/i.test(path)) {
+        const stripped = path.replace(/^file:\/\//i, '').replace(/^file:/i, '');
+        if (stripped && stripped !== path) candidates.push(stripped);
+      } else if (path.startsWith('/')) {
+        candidates.push(`file://${path}`);
+      }
+
+      for (const candidate of candidates) {
+        try {
+          const res = await api.readAttachmentImage(candidate, agentId);
+          if (cancelled) return;
+          if (res?.dataUrl) {
+            setCachedImage(cacheKey, res.dataUrl);
+            setDataUrl(res.dataUrl);
+            return;
+          }
+        } catch {
+          // Try next path candidate / legacy fallback
         }
-      });
+      }
+
+      // Legacy Host fallback: POST /connect/attachment for file: URLs
+      const fileCandidate = /^file:/i.test(path) ? path : path.startsWith('/') ? `file://${path}` : '';
+      if (fileCandidate) {
+        try {
+          const connectRes = await api.transport.request<{ dataUrl?: string }>({
+            method: 'POST',
+            path: '/connect/attachment',
+            body: { url: fileCandidate },
+          });
+          if (cancelled) return;
+          const connectDataUrl = connectRes?.data?.dataUrl;
+          if (connectDataUrl) {
+            setCachedImage(cacheKey, connectDataUrl);
+            setDataUrl(connectDataUrl);
+            return;
+          }
+        } catch {
+          // Continue to stream/chunk fallback
+        }
+      }
+
+      if (cancelled) return;
+      triedStreamRef.current = true;
+      const fallback = src
+        ? api.transport.assetUrl(src)
+        : api.transport.assetUrl(
+            `/local/attachments/stream?agentId=${encodeURIComponent(agentId)}&path=${encodeURIComponent(path)}`,
+          );
+      if (fallback) {
+        setDataUrl(fallback);
+      } else {
+        setLoadFailed(true);
+      }
+    })();
     return () => {
       cancelled = true;
     };
-  }, [agentId, path, dataUrl, retryTick]);
+  }, [agentId, cacheKey, directDataOrBlob, path, retryTick, src]);
+
+  const handleImageError = () => {
+    if (!path) {
+      setLoadFailed(true);
+      return;
+    }
+    if (!triedRpcRef.current) {
+      triedRpcRef.current = true;
+      void api
+        .readAttachmentImage(path, agentId)
+        .then((res) => {
+          if (res?.dataUrl) {
+            setCachedImage(cacheKey, res.dataUrl);
+            setDataUrl(res.dataUrl);
+            setLoadFailed(false);
+            return;
+          }
+          setLoadFailed(true);
+        })
+        .catch(() => setLoadFailed(true));
+      return;
+    }
+    if (!triedStreamRef.current) {
+      triedStreamRef.current = true;
+      const streamFallback = src
+        ? api.transport.assetUrl(src)
+        : api.transport.assetUrl(
+            `/local/attachments/stream?agentId=${encodeURIComponent(agentId)}&path=${encodeURIComponent(path)}`,
+          );
+      if (streamFallback && streamFallback !== dataUrl) {
+        setDataUrl(streamFallback);
+        return;
+      }
+    }
+    if (!triedChunkRef.current) {
+      triedChunkRef.current = true;
+      void api
+        .readAttachmentChunk(agentId, path, 0, 8 * 1024 * 1024)
+        .then((chunk) => {
+          if (chunk?.bytesBase64 && chunk.totalSize <= 8 * 1024 * 1024) {
+            const mime = chunk.mime || 'image/png';
+            const assembled = `data:${mime};base64,${chunk.bytesBase64}`;
+            setCachedImage(cacheKey, assembled);
+            setDataUrl(assembled);
+            setLoadFailed(false);
+            return;
+          }
+          setLoadFailed(true);
+        })
+        .catch(() => setLoadFailed(true));
+      return;
+    }
+    setLoadFailed(true);
+  };
 
   if (loadFailed) {
     return (
       <div
         data-testid="attachment-image-error"
-        className="w-[220px] h-[120px] rounded-[16px] border border-[var(--rok-border)] bg-[var(--rok-bg-surface-2)] flex flex-col items-center justify-center gap-2 text-xs text-[var(--rok-text-muted)]"
+        className="w-[220px] h-[120px] rounded-[14px] border border-[var(--rok-border-subtle)] bg-[var(--rok-bg-surface-2)] flex flex-col items-center justify-center gap-2 text-xs text-[var(--rok-text-muted)]"
       >
-        <span className="truncate max-w-[180px]">{name}</span>
+        <span className="truncate max-w-[180px]">{bi('图片加载失败', 'Failed to load image', lang)}</span>
         <button
           type="button"
           data-testid="attachment-image-retry"
           onClick={() => {
+            if (cacheKey) resolvedImageCache.delete(cacheKey);
+            triedRpcRef.current = false;
+            triedStreamRef.current = false;
+            triedChunkRef.current = false;
             setDataUrl('');
             setLoadFailed(false);
             setLoaded(false);
@@ -728,9 +881,12 @@ const AttachmentImage: React.FC<{
 
   if (!dataUrl) {
     return (
-      <div className="w-[220px] h-[160px] rounded-[16px] rok-shimmer border border-[var(--rok-border)] flex items-center justify-center text-xs text-[var(--rok-text-muted)]">
-        {name}
-      </div>
+      <div
+        data-testid="attachment-image-loading"
+        aria-busy="true"
+        aria-label={bi('图片加载中', 'Loading image', lang)}
+        className="w-[220px] h-[160px] rounded-[14px] rok-shimmer border border-[var(--rok-border-subtle)]"
+      />
     );
   }
 
@@ -738,7 +894,16 @@ const AttachmentImage: React.FC<{
     <button
       type="button"
       onClick={() => onClick(dataUrl)}
-      className="group/img relative block rounded-[16px] overflow-hidden border border-[var(--rok-border)] shadow-xs cursor-zoom-in focus:outline-none bg-[var(--rok-bg-card)] max-w-[260px] max-h-[300px] sm:max-w-[380px] sm:max-h-[380px]"
+      onContextMenu={
+        onContextMenu
+          ? (e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              onContextMenu(e, dataUrl);
+            }
+          : undefined
+      }
+      className="group/img relative block rounded-[14px] overflow-hidden border border-[var(--rok-border-subtle)] shadow-xs cursor-zoom-in focus:outline-none bg-white dark:bg-[var(--rok-bg-card)] max-w-[300px] max-h-[340px] sm:max-w-[360px] sm:max-h-[380px]"
     >
       {!loaded && (
         <div
@@ -747,13 +912,13 @@ const AttachmentImage: React.FC<{
         />
       )}
       <img
-        key={retryTick}
+        key={`${retryTick}-${dataUrl.slice(0, 64)}`}
         src={dataUrl}
         alt={name}
         onLoad={() => setLoaded(true)}
-        onError={() => setLoadFailed(true)}
+        onError={handleImageError}
         style={{ aspectRatio: 'auto' }}
-        className={`max-w-[260px] max-h-[300px] sm:max-w-[380px] sm:max-h-[380px] min-w-[80px] min-h-[80px] object-cover block transition-transform duration-200 group-hover/img:scale-[1.02] ${
+        className={`max-w-[300px] max-h-[340px] sm:max-w-[360px] sm:max-h-[380px] min-w-[80px] min-h-[80px] object-contain block transition-transform duration-200 group-hover/img:scale-[1.01] ${
           loaded ? 'opacity-100' : 'opacity-0 absolute inset-0'
         }`}
       />
@@ -769,15 +934,6 @@ function buildAttachmentStreamUrl(agentId: string, att: { path?: string; url?: s
     );
   }
   return '';
-}
-
-function inferAttachmentKind(name: string, mime?: string, explicitKind?: string): string {
-  if (explicitKind && explicitKind !== 'file') return explicitKind;
-  const m = (mime ?? '').toLowerCase();
-  if (m.startsWith('image/') || /\.(png|jpe?g|webp|gif|svg|heic)$/i.test(name)) return 'image';
-  if (m.startsWith('audio/') || /\.(mp3|wav|ogg|m4a|aac|flac|opus|weba)$/i.test(name)) return 'audio';
-  if (m.startsWith('video/') || /\.(mp4|mov|webm|mkv|avi|m4v|ogv)$/i.test(name)) return 'video';
-  return 'file';
 }
 
 const RoutineSuggestionCard: React.FC<{
@@ -871,18 +1027,36 @@ const VideoPosterTile: React.FC<{
   posterUrl?: string;
   durationMs?: number;
   name: string;
+  agentId?: string;
+  path?: string;
   onOpen: () => void;
-}> = ({ src, posterUrl, durationMs, name, onOpen }) => {
+  onContextMenu?: (e: React.MouseEvent) => void;
+}> = ({ src, posterUrl, durationMs, name, agentId, path, onOpen, onContextMenu }) => {
   const [durationSec, setDurationSec] = useState<number | undefined>(
     durationMs && durationMs > 0 ? durationMs / 1000 : undefined,
   );
-  const videoSrc = !posterUrl && !src.includes('#') ? `${src}#t=0.1` : src;
+  const [fallbackSrc, setFallbackSrc] = useState<string | null>(null);
+  const [fallbackTried, setFallbackTried] = useState(false);
+  const effectiveSrc = fallbackSrc ?? src;
+  const videoSrc =
+    !posterUrl && !effectiveSrc.startsWith('blob:') && !effectiveSrc.includes('#')
+      ? `${effectiveSrc}#t=0.1`
+      : effectiveSrc;
 
   return (
     <button
       type="button"
       data-testid="video-attachment-card"
       onClick={onOpen}
+      onContextMenu={
+        onContextMenu
+          ? (e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              onContextMenu(e);
+            }
+          : undefined
+      }
       aria-label={name}
       className="group/vid relative rounded-[16px] overflow-hidden border border-[var(--rok-border)] bg-black/95 w-[240px] sm:w-[300px] h-[170px] sm:h-[200px] shadow-xs cursor-pointer block focus:outline-none"
     >
@@ -894,6 +1068,13 @@ const VideoPosterTile: React.FC<{
           muted
           playsInline
           src={videoSrc}
+          onError={() => {
+            if (fallbackTried || !agentId || !path) return;
+            setFallbackTried(true);
+            void loadAttachmentBlobUrlViaChunks(agentId, path).then((blobUrl) => {
+              if (blobUrl) setFallbackSrc(blobUrl);
+            });
+          }}
           onLoadedMetadata={(e) => {
             const d = e.currentTarget.duration;
             if (Number.isFinite(d) && d > 0) setDurationSec(d);
@@ -950,12 +1131,47 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
   const openLightbox = useUiStore((s) => s.openLightbox);
   const openComputerModal = useUiStore((s) => s.openComputerModal);
   const botColorInChatEnabled = useUiStore((s) => s.botColorInChatEnabled);
+  const activeContextEntryId = useUiStore((s) => s.activeContextEntryId);
+  const setActiveContextEntryId = useUiStore((s) => s.setActiveContextEntryId);
   const pushToast = useUiStore((s) => s.pushToast);
 
   const [thinkingOpen, setThinkingOpen] = useState(false);
   const [subagentOpen, setSubagentOpen] = useState(false);
   const [commPeerMenuOpen, setCommPeerMenuOpen] = useState(false);
   const [contextMenu, setContextMenu] = useState<{ anchor: Rect; align: 'start' | 'end'; reactionsOnly?: boolean } | null>(null);
+  const currentEntryId = item.kind === 'entry' ? (item.entry.id ?? null) : item.id;
+  const isContextActive = contextMenu !== null && Boolean(currentEntryId) && activeContextEntryId === currentEntryId;
+  const openContextMenu = (anchor: Rect, align: 'start' | 'end', reactionsOnly = false) => {
+    if (currentEntryId) setActiveContextEntryId(currentEntryId);
+    setContextMenu({ anchor, align, reactionsOnly });
+  };
+  const closeContextMenu = () => {
+    setContextMenu(null);
+    if (currentEntryId && useUiStore.getState().activeContextEntryId === currentEntryId) {
+      setActiveContextEntryId(null);
+    }
+  };
+  useEffect(() => {
+    if (contextMenu && currentEntryId && activeContextEntryId !== currentEntryId) {
+      setContextMenu(null);
+    }
+  }, [activeContextEntryId, contextMenu, currentEntryId]);
+  const userContextBgClass = isContextActive
+    ? 'brightness-90 dark:brightness-110 transition-all duration-150'
+    : 'transition-colors duration-150';
+  const assistantContextBgClass = isContextActive
+    ? '!bg-[#E3E4E8] dark:!bg-[#2B2C33] transition-colors duration-150'
+    : 'transition-colors duration-150';
+  const [mediaMenu, setMediaMenu] = useState<{
+    kind: 'image' | 'video';
+    x: number;
+    y: number;
+    name: string;
+    src: string;
+    path?: string;
+    url?: string;
+    onOpen: () => void;
+  } | null>(null);
   const [editing, setEditing] = useState(false);
   const [editDraft, setEditDraft] = useState('');
   const [editBusy, setEditBusy] = useState(false);
@@ -1495,59 +1711,17 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
     entry.kind === 'user-attachment' ||
     (entry.kind === 'message' && (entry as { role?: string }).role === 'user');
 
-  // Extract text content and attachments
+  // Extract text content and attachments (supports legacy Host direct send-message images/files)
   let textContent = '';
   let isStreaming = false;
   const isVoiceMemo = Boolean(
     (entry as { voice_memo?: boolean; voiceMemo?: boolean }).voice_memo ??
       (entry as { voiceMemo?: boolean }).voiceMemo,
   );
-  const attachments: Array<{
-    kind: string;
-    path?: string;
-    url?: string;
-    name: string;
-    mimeType?: string;
-    sizeBytes?: number;
-    transcript?: string;
-    durationMs?: number;
-    peaks?: number[];
-    posterUrl?: string;
-    html?: string;
-  }> = [];
-
-  const readPeaks = (raw: unknown): number[] | undefined =>
-    Array.isArray(raw) ? raw.filter((n): n is number => typeof n === 'number' && Number.isFinite(n)) : undefined;
+  const attachments: ExtractedAttachment[] = extractEntryAttachments(entry);
 
   if (entry.kind === 'user-attachment') {
-    const ua = entry as {
-      file_path: string;
-      file_name: string;
-      mimeType?: string;
-      mime_type?: string;
-      type?: string;
-      url?: string;
-      sizeBytes?: number;
-      transcript?: string;
-      durationMs?: number;
-      peaks?: number[];
-      posterUrl?: string;
-      thumbnailUrl?: string;
-    };
-    const mime = ua.mimeType ?? ua.mime_type ?? '';
-    const kind = inferAttachmentKind(ua.file_name, mime);
-    attachments.push({
-      kind,
-      path: ua.file_path,
-      url: buildAttachmentStreamUrl(agentId, { path: ua.file_path, url: ua.url }),
-      name: ua.file_name,
-      mimeType: mime,
-      sizeBytes: typeof ua.sizeBytes === 'number' ? ua.sizeBytes : undefined,
-      transcript: typeof ua.transcript === 'string' ? ua.transcript : undefined,
-      durationMs: typeof ua.durationMs === 'number' && Number.isFinite(ua.durationMs) ? ua.durationMs : undefined,
-      peaks: readPeaks(ua.peaks),
-      posterUrl: ua.posterUrl ?? ua.thumbnailUrl,
-    });
+    // Text stays empty for standalone user-attachment tiles
   } else if (entry.kind === 'send-message') {
     const sm = entry as {
       streaming?: boolean;
@@ -1558,7 +1732,6 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
         text?: string;
         caption?: string;
         richText?: unknown;
-        attachments?: Array<Record<string, unknown>>;
       };
     };
     isStreaming = Boolean(sm.streaming);
@@ -1566,82 +1739,19 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
       sm.message?.content ??
       sm.message?.text ??
       sm.message?.caption ??
-      extractProseMirrorText(sm.message?.richText ?? sm.richText);
-    if (Array.isArray(sm.message?.attachments)) {
-      for (const att of sm.message.attachments) {
-        const path = typeof att.path === 'string' ? att.path : undefined;
-        const url = typeof att.url === 'string' ? att.url : undefined;
-        const name =
-          (typeof att.fileName === 'string' ? att.fileName : undefined) ??
-          (typeof att.name === 'string' ? att.name : 'file');
-        const mime = typeof att.mimeType === 'string' ? att.mimeType : '';
-        const k = inferAttachmentKind(name, mime, typeof att.kind === 'string' ? att.kind : undefined);
-        attachments.push({
-          kind: k,
-          path,
-          url: buildAttachmentStreamUrl(agentId, { path, url }) || undefined,
-          name,
-          mimeType: mime,
-          sizeBytes: typeof att.sizeBytes === 'number' ? att.sizeBytes : undefined,
-          transcript: typeof att.transcript === 'string' ? att.transcript : undefined,
-          durationMs:
-            typeof att.durationMs === 'number' && Number.isFinite(att.durationMs)
-              ? att.durationMs
-              : undefined,
-          peaks: readPeaks(att.peaks),
-          posterUrl:
-            typeof att.posterUrl === 'string'
-              ? att.posterUrl
-              : typeof att.thumbnailUrl === 'string'
-                ? att.thumbnailUrl
-                : undefined,
-          html: typeof att.html === 'string' ? att.html : undefined,
-        });
-      }
+      extractProseMirrorText(sm.message?.richText ?? sm.richText) ??
+      '';
+    if (!textContent.trim()) {
+      textContent = resolveLegacyAttachmentFallbackText(entry, attachments);
     }
   } else {
     const msg = entry as {
       content?: string;
       richText?: unknown;
       isStreaming?: boolean;
-      attachments?: Array<Record<string, unknown>>;
-      images?: Array<Record<string, unknown>>;
     };
     isStreaming = Boolean(msg.isStreaming);
     textContent = msg.content || extractProseMirrorText(msg.richText);
-    for (const arr of [msg.attachments, msg.images]) {
-      if (!Array.isArray(arr)) continue;
-      for (const att of arr) {
-        const path = typeof att.path === 'string' ? att.path : undefined;
-        const url = typeof att.url === 'string' ? att.url : undefined;
-        const name =
-          (typeof att.fileName === 'string' ? att.fileName : undefined) ??
-          (typeof att.name === 'string' ? att.name : 'attachment');
-        const mime = typeof att.mimeType === 'string' ? att.mimeType : '';
-        const k = inferAttachmentKind(name, mime, typeof att.kind === 'string' ? att.kind : undefined);
-        attachments.push({
-          kind: k,
-          path,
-          url: buildAttachmentStreamUrl(agentId, { path, url }) || undefined,
-          name,
-          mimeType: mime,
-          sizeBytes: typeof att.sizeBytes === 'number' ? att.sizeBytes : undefined,
-          transcript: typeof att.transcript === 'string' ? att.transcript : undefined,
-          durationMs:
-            typeof att.durationMs === 'number' && Number.isFinite(att.durationMs)
-              ? att.durationMs
-              : undefined,
-          peaks: readPeaks(att.peaks),
-          posterUrl:
-            typeof att.posterUrl === 'string'
-              ? att.posterUrl
-              : typeof att.thumbnailUrl === 'string'
-                ? att.thumbnailUrl
-                : undefined,
-          html: typeof att.html === 'string' ? att.html : undefined,
-        });
-      }
-    }
   }
 
   const replyToId = (entry as { replyTo?: string }).replyTo;
@@ -1875,11 +1985,11 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
   const openMenuFromButton = (e: React.MouseEvent<HTMLElement>, reactionsOnly = false) => {
     e.stopPropagation();
     const r = e.currentTarget.getBoundingClientRect();
-    setContextMenu({
-      anchor: { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height },
-      align: isUser ? 'end' : 'start',
+    openContextMenu(
+      { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height },
+      isUser ? 'end' : 'start',
       reactionsOnly,
-    });
+    );
   };
 
   const reactionPills = getReactionPills(entry, activeUserId);
@@ -2123,7 +2233,7 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
     longPressTimerRef.current = setTimeout(() => {
       longPressTimerRef.current = null;
       swipeStartRef.current = null;
-      setContextMenu({ anchor: pointAnchor(cx, cy), align: isUser ? 'end' : 'start' });
+      openContextMenu(pointAnchor(cx, cy), isUser ? 'end' : 'start');
     }, 320);
   };
 
@@ -2223,7 +2333,7 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
               key={`${img.path ?? img.url ?? img.name}-${i}`}
               agentId={agentId}
               path={img.path}
-              src={img.url ? api.transport.assetUrl(img.url) : undefined}
+              src={img.url}
               name={img.name}
               onClick={(resolvedSrc) => {
                 const idx = allImages.findIndex(
@@ -2236,6 +2346,27 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
                       )
                     : [{ id: String(i), src: resolvedSrc, name: img.name, path: img.path, agentId }];
                 openLightbox(items, Math.max(0, idx));
+              }}
+              onContextMenu={(e, resolvedSrc) => {
+                const idx = allImages.findIndex(
+                  (x) => (img.path && x.path === img.path) || x.name === img.name,
+                );
+                const items =
+                  allImages.length > 0
+                    ? allImages.map((x, j) =>
+                        j === idx && resolvedSrc ? { ...x, src: resolvedSrc, agentId } : { ...x, agentId },
+                      )
+                    : [{ id: String(i), src: resolvedSrc, name: img.name, path: img.path, agentId }];
+                setMediaMenu({
+                  kind: 'image',
+                  x: e.clientX,
+                  y: e.clientY,
+                  name: img.name,
+                  src: resolvedSrc,
+                  path: img.path,
+                  url: img.url,
+                  onOpen: () => openLightbox(items, Math.max(0, idx)),
+                });
               }}
             />
           ))
@@ -2301,6 +2432,8 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
               posterUrl={att.posterUrl}
               durationMs={att.durationMs}
               name={att.name}
+              agentId={agentId}
+              path={att.path}
               onOpen={() =>
                 openLightbox(
                   [
@@ -2317,6 +2450,32 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
                   0,
                 )
               }
+              onContextMenu={(e) => {
+                setMediaMenu({
+                  kind: 'video',
+                  x: e.clientX,
+                  y: e.clientY,
+                  name: att.name,
+                  src: streamUrl,
+                  path: att.path,
+                  url: att.url,
+                  onOpen: () =>
+                    openLightbox(
+                      [
+                        {
+                          id: `vid-${entry.id ?? 'v'}-${idx}`,
+                          kind: 'video',
+                          src: streamUrl,
+                          name: att.name,
+                          path: att.path,
+                          posterUrl: att.posterUrl,
+                          agentId,
+                        },
+                      ],
+                      0,
+                    ),
+                });
+              }}
             />
           );
         }
@@ -2361,11 +2520,6 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
         if (deletable && entry.id) {
           toggleSelectEntry(entry.id);
         }
-      }}
-      onContextMenu={(e) => {
-        if (multiSelectMode) return;
-        e.preventDefault();
-        setContextMenu({ anchor: pointAnchor(e.clientX, e.clientY), align: 'start' });
       }}
       onPointerDown={handleRowPointerDown}
       onPointerMove={handleRowPointerMove}
@@ -2514,7 +2668,7 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
 
         <div
           className={`flex flex-col min-w-0 ${
-            isUser ? 'items-end gap-1.5 max-w-[78%]' : 'items-start max-w-[90%]'
+            isUser ? 'items-end gap-1.5 max-w-[min(78%,600px)]' : 'items-start max-w-[min(86%,680px)]'
           }`}
         >
           {showGroupSpeakerName && senderLabel && (
@@ -2558,7 +2712,14 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
             <>
               {hasUserTextBubble && !loneLinkMsg && (
                 <div
-                  className={`rok-go-bubble max-w-full min-w-0 ${bubbleCornersClass} px-3.5 py-2 bg-[var(--rok-user-bubble)] text-[var(--rok-user-bubble-text)]`}
+                  data-context-selected={isContextActive ? 'true' : undefined}
+                  onContextMenu={(e) => {
+                    if (multiSelectMode) return;
+                    e.preventDefault();
+                    e.stopPropagation();
+                    openContextMenu(pointAnchor(e.clientX, e.clientY), 'end');
+                  }}
+                  className={`rok-go-bubble max-w-full min-w-0 ${bubbleCornersClass} px-3.5 py-2 bg-[var(--rok-user-bubble)] text-[var(--rok-user-bubble-text)] ${userContextBgClass}`}
                 >
                   {editing ? (
                     <div data-testid={`edit-message-form-${entry.id}`} className="space-y-2 min-w-[240px]">
@@ -2690,16 +2851,14 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
                     ) : (
                       <div
                         key={`md-${segIdx}`}
-                        data-bot-color={effectiveBotColorInChat ? botColorHex : undefined}
-                        style={
-                          effectiveBotColorInChat && botColorHex
-                            ? ({
-                                '--rok-bot-accent': botColorHex,
-                                backgroundColor: `color-mix(in srgb, ${botColorHex} 11%, var(--sand-transcript-bubble-agent-fill, var(--rok-assistant-bubble)))`,
-                              } as React.CSSProperties)
-                            : undefined
-                        }
-                        className={`rok-go-bubble max-w-full min-w-0 ${bubbleCornersClass} ${effectiveBotColorInChat && botColorHex ? 'rok-bot-tint border' : ''} px-3.5 py-2 bg-[var(--sand-transcript-bubble-agent-fill,var(--rok-assistant-bubble))] text-[var(--rok-assistant-bubble-text)] select-text cursor-text`}
+                        data-context-selected={isContextActive ? 'true' : undefined}
+                        onContextMenu={(e) => {
+                          if (multiSelectMode) return;
+                          e.preventDefault();
+                          e.stopPropagation();
+                          openContextMenu(pointAnchor(e.clientX, e.clientY), 'start');
+                        }}
+                        className={`rok-go-bubble max-w-full min-w-0 ${bubbleCornersClass} px-3.5 py-2.5 bg-[var(--sand-transcript-bubble-agent-fill,var(--rok-assistant-bubble))] text-[var(--rok-assistant-bubble-text)] select-text cursor-text ${assistantContextBgClass}`}
                       >
                         <MarkdownContent
                           content={seg.content}
@@ -2720,16 +2879,13 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
                 textContent && (
                   <StreamingHeightBubble
                     streaming={isStreaming}
-                    data-bot-color={effectiveBotColorInChat ? botColorHex : undefined}
-                    style={
-                      effectiveBotColorInChat && botColorHex
-                        ? ({
-                            '--rok-bot-accent': botColorHex,
-                            backgroundColor: `color-mix(in srgb, ${botColorHex} 11%, var(--sand-transcript-bubble-agent-fill, var(--rok-assistant-bubble)))`,
-                          } as React.CSSProperties)
-                        : undefined
-                    }
-                    className={`rok-go-bubble max-w-full min-w-0 ${bubbleCornersClass} ${effectiveBotColorInChat && botColorHex ? 'rok-bot-tint border' : ''} px-3.5 py-2 bg-[var(--sand-transcript-bubble-agent-fill,var(--rok-assistant-bubble))] text-[var(--rok-assistant-bubble-text)]`}
+                    onContextMenu={(e) => {
+                      if (multiSelectMode) return;
+                      e.preventDefault();
+                      e.stopPropagation();
+                      openContextMenu(pointAnchor(e.clientX, e.clientY), 'start');
+                    }}
+                    className={`rok-go-bubble max-w-full min-w-0 ${bubbleCornersClass} px-3.5 py-2.5 bg-[var(--sand-transcript-bubble-agent-fill,var(--rok-assistant-bubble))] text-[var(--rok-assistant-bubble-text)] ${assistantContextBgClass}`}
                   >
                     <MarkdownContent
                       content={textContent}
@@ -2810,7 +2966,7 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
       </div>
 
       {/* Anchored action popover */}
-      {contextMenu && (
+      {isContextActive && contextMenu && (
         <MessagePopover
           anchor={contextMenu.anchor}
           align={contextMenu.align}
@@ -2818,7 +2974,7 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
           actions={menuActions}
           reactionsOnly={Boolean(contextMenu.reactionsOnly)}
           onReact={canReact ? handleReact : () => undefined}
-          onClose={() => setContextMenu(null)}
+          onClose={closeContextMenu}
           moreLabel={bi('更多表情', 'More reactions', lang)}
         />
       )}
@@ -2977,6 +3133,90 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
           </div>
         </div>
       )}
+      <MediaContextMenu
+        open={mediaMenu !== null}
+        x={mediaMenu?.x ?? 0}
+        y={mediaMenu?.y ?? 0}
+        onClose={() => setMediaMenu(null)}
+        testId="chat-media-context-menu"
+        items={
+          (mediaMenu
+            ? [
+                {
+                  id: 'open',
+                  label:
+                    mediaMenu.kind === 'video'
+                      ? bi('播放视频', 'Play video', lang)
+                      : bi('查看大图', 'View image', lang),
+                  icon: mediaMenu.kind === 'video' ? <Play className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />,
+                  onSelect: mediaMenu.onOpen,
+                },
+                ...(mediaMenu.kind === 'image'
+                  ? [
+                      {
+                        id: 'copy',
+                        label: bi('复制图片', 'Copy image', lang),
+                        icon: <Copy className="w-3.5 h-3.5" />,
+                        onSelect: () => {
+                          void (async () => {
+                            try {
+                              const resp = await fetch(mediaMenu.src, { credentials: 'include' });
+                              const blob = await resp.blob();
+                              if (typeof ClipboardItem !== 'undefined' && navigator.clipboard?.write) {
+                                await navigator.clipboard.write([
+                                  new ClipboardItem({ [blob.type || 'image/png']: blob }),
+                                ]);
+                                pushToast(bi('已复制图片', 'Image copied', lang), 'success');
+                              }
+                            } catch {
+                              pushToast(bi('复制图片失败', 'Copy image failed', lang), 'warning');
+                            }
+                          })();
+                        },
+                      },
+                    ]
+                  : []),
+                {
+                  id: 'save',
+                  label:
+                    mediaMenu.kind === 'video'
+                      ? bi('保存视频', 'Save video', lang)
+                      : bi('保存图片', 'Save image', lang),
+                  icon: <Download className="w-3.5 h-3.5" />,
+                  onSelect: () => {
+                    void handleDownloadFile({
+                      name: mediaMenu.name,
+                      path: mediaMenu.path,
+                      url: mediaMenu.url || mediaMenu.src,
+                    });
+                  },
+                },
+                { id: 'sep-msg', separator: true },
+                ...(entry.id
+                  ? [
+                      {
+                        id: 'reply',
+                        label: bi('引用此消息', 'Quote message', lang),
+                        icon: <Reply className="w-3.5 h-3.5" />,
+                        onSelect: () =>
+                          setQuote(agentId, {
+                            entryId: entry.id!,
+                            excerpt: textContent.slice(0, 140) || mediaMenu.name,
+                            authorName: senderLabel,
+                          }),
+                      },
+                      {
+                        id: 'select',
+                        label: bi('多选 / 转发', 'Select / Forward', lang),
+                        icon: <SquareCheck className="w-3.5 h-3.5" />,
+                        onSelect: () => enterMultiSelect(entry.id!),
+                      },
+                    ]
+                  : []),
+              ]
+            : []) as MediaContextMenuItem[]
+        }
+      />
     </div>
   );
 };

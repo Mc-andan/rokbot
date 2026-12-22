@@ -4,5 +4,6 @@ web-dist/
 assets/
 release/
 build/generated/
+build/tailcat-win/
 *.tsbuildinfo
 .smoke-profile/

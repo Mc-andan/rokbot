@@ -2405,14 +2405,15 @@ private suspend fun loadVideoPosterThumbnail(
     }
 
     var rawBitmap: Bitmap? = when {
-        path.startsWith("content://", true) || path.startsWith("file://", true) -> {
+        path.startsWith("content://", true) || isExistingLocalFileUri(path) -> {
             extractFromRetriever { it.setDataSource(context, Uri.parse(path)) }
         }
         File(path).exists() && File(path).canRead() -> {
             extractFromRetriever { it.setDataSource(path) }
         }
         else -> {
-            val spec = runCatching { repository.api.attachmentStreamSpec(agentId, path) }.getOrNull()
+            val strippedPath = stripFileSchemePath(path)
+            val spec = runCatching { repository.api.attachmentStreamSpec(agentId, strippedPath) }.getOrNull()
             var bmp = if (spec != null) {
                 extractFromRetriever { it.setDataSource(spec.url, spec.headers) }
             } else {
@@ -2420,15 +2421,12 @@ private suspend fun loadVideoPosterThumbnail(
             }
             if (bmp == null) {
                 // Fallback for local/stream endpoints where MediaMetadataRetriever HTTP range seek fails
+                // or Legacy Host lacks /local/attachments/stream (stream via readAttachmentChunk RPC).
                 val safeName = ref.resolvedName.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "video.mp4" }
                 val mediaCache = File(context.cacheDir, "video_src_${cacheKey.hashCode()}_$safeName")
                 val hasFile = (mediaCache.exists() && mediaCache.length() > 0L) ||
                     (spec != null && runCatching { repository.api.downloadStreamToFile(spec, mediaCache) }.getOrDefault(false)) ||
-                    runCatching {
-                        val (bytes, _) = repository.api.readAttachmentBytes(agentId, path)
-                        mediaCache.writeBytes(bytes)
-                        true
-                    }.getOrDefault(false)
+                    (repository.api.downloadAttachmentChunksToFile(agentId, path, mediaCache) != null)
                 if (hasFile && mediaCache.exists() && mediaCache.length() > 0L) {
                     bmp = extractFromRetriever { it.setDataSource(mediaCache.absolutePath) }
                 }
@@ -2463,7 +2461,8 @@ internal suspend fun resolvePlaybackSpec(
     context: Context,
     ref: AttachmentRef,
     agentId: String,
-    repository: ChatRepository
+    repository: ChatRepository,
+    forceChunkDownload: Boolean = false
 ): Pair<Uri, Map<String, String>>? {
     val p = ref.resolvedPath?.takeIf { it.isNotBlank() } ?: return null
     if (p.startsWith("content://", true) || isExistingLocalFileUri(p)) {
@@ -2474,16 +2473,22 @@ internal suspend fun resolvePlaybackSpec(
     if (localFile.exists() && localFile.isFile && localFile.canRead()) {
         return Uri.fromFile(localFile) to emptyMap()
     }
-    val spec = repository.api.attachmentStreamSpec(agentId, localPath)
-    if (spec != null) {
-        return Uri.parse(spec.url) to spec.headers
+    val safeName = ref.resolvedName.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "media.mp4" }
+    val cachedFile = File(context.cacheDir, "media_${localPath.hashCode()}_$safeName")
+    if (cachedFile.exists() && cachedFile.length() > 0L) {
+        return Uri.fromFile(cachedFile) to emptyMap()
     }
-    return runCatching<Pair<Uri, Map<String, String>>> {
-        val (bytes, _) = repository.api.readAttachmentBytes(agentId, localPath)
-        val f = File(context.cacheDir, "media_${localPath.hashCode()}_${ref.resolvedName.replace(Regex("[^A-Za-z0-9._-]"), "_")}")
-        FileOutputStream(f).use { it.write(bytes) }
-        Pair(Uri.fromFile(f), emptyMap())
-    }.getOrNull()
+    if (!forceChunkDownload) {
+        val spec = repository.api.attachmentStreamSpec(agentId, localPath)
+        if (spec != null) {
+            return Uri.parse(spec.url) to spec.headers
+        }
+    }
+    val mime = repository.api.downloadAttachmentChunksToFile(agentId, p, cachedFile)
+    if (mime != null && cachedFile.exists() && cachedFile.length() > 0L) {
+        return Uri.fromFile(cachedFile) to emptyMap()
+    }
+    return null
 }
 
 private suspend fun exportAttachmentToMediaStoreOrShare(
@@ -2501,16 +2506,34 @@ private suspend fun exportAttachmentToMediaStoreOrShare(
     val downloaded = withContext(Dispatchers.IO) {
         if (tempFile.exists() && tempFile.length() > 0L) {
             true
+        } else if (p.startsWith("content://", true)) {
+            runCatching {
+                context.contentResolver.openInputStream(Uri.parse(p))?.use { input ->
+                    FileOutputStream(tempFile).use { out -> input.copyTo(out) }
+                }
+                tempFile.exists() && tempFile.length() > 0L
+            }.getOrDefault(false)
         } else {
-            val spec = repository.api.attachmentStreamSpec(agentId, p, download = true)
-            if (spec != null && repository.api.downloadStreamToFile(spec, tempFile)) {
-                true
-            } else {
+            val localFile = resolveLocalDeviceFile(p)
+            if (localFile != null) {
                 runCatching {
-                    val (bytes, _) = repository.api.readAttachmentBytes(agentId, p)
-                    tempFile.writeBytes(bytes)
-                    true
+                    localFile.copyTo(tempFile, overwrite = true)
+                    tempFile.exists() && tempFile.length() > 0L
                 }.getOrDefault(false)
+            } else {
+                val strippedPath = stripFileSchemePath(p)
+                val spec = repository.api.attachmentStreamSpec(agentId, strippedPath, download = true)
+                if (spec != null && repository.api.downloadStreamToFile(spec, tempFile)) {
+                    true
+                } else if (repository.api.downloadAttachmentChunksToFile(agentId, p, tempFile) != null) {
+                    true
+                } else {
+                    runCatching {
+                        val (bytes, _) = repository.api.readAttachmentBytes(agentId, p)
+                        tempFile.writeBytes(bytes)
+                        true
+                    }.getOrDefault(false)
+                }
             }
         }
     }
@@ -2581,12 +2604,13 @@ private fun StreamingVideoAttachmentCard(
                 try {
                     val p = ref.resolvedPath!!
                     when {
-                        p.startsWith("content://", true) || p.startsWith("file://", true) ->
+                        p.startsWith("content://", true) || isExistingLocalFileUri(p) ->
                             r.setDataSource(context, Uri.parse(p))
                         File(p).exists() && File(p).canRead() ->
                             r.setDataSource(p)
                         else -> {
-                            val spec = runCatching { repository.api.attachmentStreamSpec(agentId, p) }.getOrNull()
+                            val strippedPath = stripFileSchemePath(p)
+                            val spec = runCatching { repository.api.attachmentStreamSpec(agentId, strippedPath) }.getOrNull()
                             if (spec != null) r.setDataSource(spec.url, spec.headers)
                         }
                     }
@@ -2639,7 +2663,7 @@ private fun StreamingVideoAttachmentCard(
                                 isVideo = true,
                                 durationMs = durationMs.takeIf { it > 0L },
                                 lazyResolver = {
-                                    resolvePlaybackSpec(context, ref, agentId, repository)?.let { (uri, hdrs) ->
+                                    resolvePlaybackSpec(context, ref, agentId, repository, forceChunkDownload = true)?.let { (uri, hdrs) ->
                                         uri.toString() to hdrs
                                     }
                                 }

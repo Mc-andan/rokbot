@@ -31,7 +31,39 @@ export interface ContextMenuBuilderOptions {
   includeSettings?: boolean;
   includeSpotlight?: boolean;
   linkURL?: string;
+  language?: 'zh' | 'en';
 }
+
+const MENU_LABELS = {
+  en: {
+    undo: 'Undo',
+    redo: 'Redo',
+    cut: 'Cut',
+    copy: 'Copy',
+    paste: 'Paste',
+    selectAll: 'Select All',
+    copyLink: 'Copy Link Address',
+    openPopout: 'Open Chat Popout',
+    toggleSpotlight: 'Toggle Spotlight',
+    openSettings: 'Settings…',
+    reload: 'Reload',
+    inspect: 'Inspect Element',
+  },
+  zh: {
+    undo: '撤销',
+    redo: '重做',
+    cut: '剪切',
+    copy: '复制',
+    paste: '粘贴',
+    selectAll: '全选',
+    copyLink: '复制链接地址',
+    openPopout: '独立窗口打开对话',
+    toggleSpotlight: '快捷唤起',
+    openSettings: '设置…',
+    reload: '重新加载',
+    inspect: '检查元素',
+  },
+} as const;
 
 export interface ContextMenuDescriptorItem {
   id?: string;
@@ -47,6 +79,7 @@ export function buildContextMenuDescriptors(
   const items: ContextMenuDescriptorItem[] = [];
   const hasSelection = typeof opts.selectionText === 'string' && opts.selectionText.trim().length > 0;
   const flags = opts.editFlags ?? {};
+  const labels = MENU_LABELS[opts.language === 'zh' ? 'zh' : 'en'];
 
   if (opts.isEditable) {
     if (opts.misspelledWord && Array.isArray(opts.dictionarySuggestions) && opts.dictionarySuggestions.length > 0) {
@@ -56,43 +89,43 @@ export function buildContextMenuDescriptors(
       items.push({ type: 'separator' });
     }
     items.push(
-      { id: 'undo', label: 'Undo', role: 'undo', enabled: flags.canUndo ?? true },
-      { id: 'redo', label: 'Redo', role: 'redo', enabled: flags.canRedo ?? true },
+      { id: 'undo', label: labels.undo, role: 'undo', enabled: flags.canUndo ?? true },
+      { id: 'redo', label: labels.redo, role: 'redo', enabled: flags.canRedo ?? true },
       { type: 'separator' },
-      { id: 'cut', label: 'Cut', role: 'cut', enabled: flags.canCut ?? hasSelection },
-      { id: 'copy', label: 'Copy', role: 'copy', enabled: flags.canCopy ?? hasSelection },
-      { id: 'paste', label: 'Paste', role: 'paste', enabled: flags.canPaste ?? true },
-      { id: 'selectAll', label: 'Select All', role: 'selectAll', enabled: flags.canSelectAll ?? true },
+      { id: 'cut', label: labels.cut, role: 'cut', enabled: flags.canCut ?? hasSelection },
+      { id: 'copy', label: labels.copy, role: 'copy', enabled: flags.canCopy ?? hasSelection },
+      { id: 'paste', label: labels.paste, role: 'paste', enabled: flags.canPaste ?? true },
+      { id: 'selectAll', label: labels.selectAll, role: 'selectAll', enabled: flags.canSelectAll ?? true },
     );
   } else if (hasSelection) {
     items.push(
-      { id: 'copy', label: 'Copy', role: 'copy', enabled: flags.canCopy ?? true },
-      { id: 'selectAll', label: 'Select All', role: 'selectAll', enabled: flags.canSelectAll ?? true },
+      { id: 'copy', label: labels.copy, role: 'copy', enabled: flags.canCopy ?? true },
+      { id: 'selectAll', label: labels.selectAll, role: 'selectAll', enabled: flags.canSelectAll ?? true },
     );
   }
 
   const validLinkUrl = validateCopyableLinkUrl(opts.linkURL);
   if (validLinkUrl) {
-    items.push({ id: 'copy-link', label: 'Copy Link Address', type: 'normal', enabled: true });
+    items.push({ id: 'copy-link', label: labels.copyLink, type: 'normal', enabled: true });
   }
 
   const extraActions: ContextMenuDescriptorItem[] = [];
   if (opts.includePopout && opts.agentId) {
-    extraActions.push({ id: 'open-popout', label: 'Open Chat Popout', type: 'normal', enabled: true });
+    extraActions.push({ id: 'open-popout', label: labels.openPopout, type: 'normal', enabled: true });
   }
   if (!opts.isEditable) {
     if (opts.includeSpotlight === true) {
-      extraActions.push({ id: 'toggle-spotlight', label: 'Toggle Spotlight', type: 'normal', enabled: true });
+      extraActions.push({ id: 'toggle-spotlight', label: labels.toggleSpotlight, type: 'normal', enabled: true });
     }
     if (opts.includeSettings === true) {
-      extraActions.push({ id: 'open-settings', label: 'Settings…', type: 'normal', enabled: true });
+      extraActions.push({ id: 'open-settings', label: labels.openSettings, type: 'normal', enabled: true });
     }
     if (opts.includeReload === true) {
-      extraActions.push({ id: 'reload', label: 'Reload', type: 'normal', enabled: true });
+      extraActions.push({ id: 'reload', label: labels.reload, type: 'normal', enabled: true });
     }
   }
   if (opts.includeInspect !== false) {
-    extraActions.push({ id: 'inspect', label: 'Inspect Element', type: 'normal', enabled: true });
+    extraActions.push({ id: 'inspect', label: labels.inspect, type: 'normal', enabled: true });
   }
 
   if (extraActions.length > 0) {
@@ -112,6 +145,8 @@ export interface ContextMenuCallbacks {
   onOpenSettings?: () => void;
   onToggleSpotlight?: () => void;
   allowInspect?: boolean;
+  suppressOnBlank?: boolean;
+  getLanguage?: () => 'zh' | 'en';
 }
 
 export function attachWebContentsContextMenu(
@@ -125,8 +160,13 @@ export function attachWebContentsContextMenu(
       return;
     }
 
+    const hasSelection = typeof params.selectionText === 'string' && params.selectionText.trim().length > 0;
     const agentId = callbacks.getActiveAgentId?.(contents) ?? null;
     const validatedLink = validateCopyableLinkUrl(params.linkURL);
+    if (callbacks.suppressOnBlank === true && !params.isEditable && !hasSelection && !validatedLink) {
+      return;
+    }
+    const language = callbacks.getLanguage?.() ?? 'en';
     const descriptors = buildContextMenuDescriptors({
       isEditable: params.isEditable,
       selectionText: params.selectionText,
@@ -137,11 +177,12 @@ export function attachWebContentsContextMenu(
       dictionarySuggestions: params.dictionarySuggestions,
       agentId,
       linkURL: params.linkURL,
-      includePopout: Boolean(agentId),
-      includeInspect: callbacks.allowInspect ?? true,
-      includeReload: Boolean(callbacks.onReload),
-      includeSettings: Boolean(callbacks.onOpenSettings),
-      includeSpotlight: Boolean(callbacks.onToggleSpotlight),
+      language,
+      includePopout: callbacks.suppressOnBlank === true ? false : Boolean(agentId),
+      includeInspect: callbacks.suppressOnBlank === true ? callbacks.allowInspect === true : (callbacks.allowInspect ?? true),
+      includeReload: callbacks.suppressOnBlank === true ? false : Boolean(callbacks.onReload),
+      includeSettings: callbacks.suppressOnBlank === true ? false : Boolean(callbacks.onOpenSettings),
+      includeSpotlight: callbacks.suppressOnBlank === true ? false : Boolean(callbacks.onToggleSpotlight),
     });
 
     if (descriptors.length === 0) return;

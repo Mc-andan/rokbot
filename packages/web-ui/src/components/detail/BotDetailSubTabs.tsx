@@ -43,6 +43,13 @@ import { useRosterStore } from '@/stores/roster-store';
 import { useSessionStore } from '@/stores/session-store';
 import { useUiStore } from '@/stores/ui-store';
 import {
+  detailCacheKeys,
+  fetchWithSwr,
+  getBotDetailCacheValue,
+  setBotDetailCache,
+  type LibraryCachePayload,
+} from '@/lib/bot-detail-cache';
+import {
   api,
   TransportError,
   type AutomationWebhookCredentialResponse,
@@ -111,7 +118,9 @@ export const RoutinesSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
   const activeAccount = useSessionStore((s) => s.activeAccount);
   const pushToast = useUiStore((s) => s.pushToast);
 
-  const [routines, setRoutines] = useState<RoutineItem[]>([]);
+  const [routines, setRoutines] = useState<RoutineItem[]>(
+    () => getBotDetailCacheValue<RoutineItem[]>(detailCacheKeys.routines(agentId)) ?? [],
+  );
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [formMode, setFormMode] = useState<'closed' | 'create' | 'edit'>('closed');
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -158,12 +167,28 @@ export const RoutinesSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
   const toggleQueueRef = useRef<Map<string, Promise<void>>>(new Map());
   const latestEnabledIntentRef = useRef<Map<string, boolean>>(new Map());
 
-  const load = useCallback(() => {
-    void api
-      .getAgentAutomations(agentId)
-      .then((list) => setRoutines(Array.isArray(list) ? list : []))
-      .catch(() => setRoutines([]));
-  }, [agentId]);
+  const load = useCallback(
+    (force = false) => {
+      const key = detailCacheKeys.routines(agentId);
+      const cached = getBotDetailCacheValue<RoutineItem[]>(key);
+      if (cached !== undefined) {
+        setRoutines(cached);
+      }
+      void fetchWithSwr(
+        key,
+        () =>
+          api
+            .getAgentAutomations(agentId)
+            .then((list) => (Array.isArray(list) ? list : [])),
+        { force },
+      )
+        .then((list) => setRoutines(list))
+        .catch(() => {
+          if (cached === undefined) setRoutines([]);
+        });
+    },
+    [agentId],
+  );
 
   useEffect(() => {
     setSelectedId(null);
@@ -1299,15 +1324,21 @@ export const LibrarySubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
   const pushToast = useUiStore((s) => s.pushToast);
   const openLightbox = useUiStore((s) => s.openLightbox);
   const openStageItem = useUiStore((s) => s.openStageItem);
-  const [files, setFiles] = useState<LibraryFile[]>([]);
-  const [totalBytes, setTotalBytes] = useState(0);
-  const [canEdit, setCanEdit] = useState(true);
   const [kindTab, setKindTab] = useState<'all' | 'file' | 'doc' | 'canvas' | 'link' | 'page'>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [sortMode, setSortMode] = useState<'newest' | 'name' | 'size'>('newest');
-  const [unifiedItems, setUnifiedItems] = useState<LibraryUnifiedItem[]>([]);
-  const [links, setLinks] = useState<LibraryLink[]>([]);
-  const [pages, setPages] = useState<LibraryPage[]>([]);
+  const libCacheKey = detailCacheKeys.library(agentId, kindTab, sortMode);
+  const initialLib = getBotDetailCacheValue<
+    LibraryCachePayload<LibraryFile, LibraryUnifiedItem, LibraryLink, LibraryPage>
+  >(libCacheKey);
+  const [files, setFiles] = useState<LibraryFile[]>(() => initialLib?.files ?? []);
+  const [totalBytes, setTotalBytes] = useState(() => initialLib?.totalBytes ?? 0);
+  const [canEdit, setCanEdit] = useState(() => initialLib?.canEdit ?? true);
+  const [unifiedItems, setUnifiedItems] = useState<LibraryUnifiedItem[]>(
+    () => initialLib?.unifiedItems ?? [],
+  );
+  const [links, setLinks] = useState<LibraryLink[]>(() => initialLib?.links ?? []);
+  const [pages, setPages] = useState<LibraryPage[]>(() => initialLib?.pages ?? []);
   const [newLinkUrl, setNewLinkUrl] = useState('');
   const [newLinkTitle, setNewLinkTitle] = useState('');
   const [showNewLinkForm, setShowNewLinkForm] = useState(false);
@@ -1319,14 +1350,56 @@ export const LibrarySubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
   const [openingName, setOpeningName] = useState<string | null>(null);
 
   const load = useCallback(() => {
+    const key = detailCacheKeys.library(agentId, kindTab, sortMode);
+    const cacheable = searchQuery.trim() === '';
+    const cached = cacheable
+      ? getBotDetailCacheValue<
+          LibraryCachePayload<LibraryFile, LibraryUnifiedItem, LibraryLink, LibraryPage>
+        >(key)
+      : undefined;
+    if (cached) {
+      setFiles(cached.files);
+      setTotalBytes(cached.totalBytes);
+      setCanEdit(cached.canEdit);
+      setUnifiedItems(cached.unifiedItems);
+      setLinks(cached.links);
+      setPages(cached.pages);
+    }
+
+    const patchCache = (
+      partial: Partial<
+        LibraryCachePayload<LibraryFile, LibraryUnifiedItem, LibraryLink, LibraryPage>
+      >,
+    ) => {
+      if (!cacheable) return;
+      const cur =
+        getBotDetailCacheValue<
+          LibraryCachePayload<LibraryFile, LibraryUnifiedItem, LibraryLink, LibraryPage>
+        >(key) ?? {
+          files: [],
+          totalBytes: 0,
+          canEdit: true,
+          unifiedItems: [],
+          links: [],
+          pages: [],
+        };
+      setBotDetailCache(key, { ...cur, ...partial });
+    };
+
     void api
       .listLibraryFiles(agentId)
       .then((res) => {
-        setFiles(res.files ?? []);
-        setTotalBytes(res.totalBytes ?? 0);
-        setCanEdit(res.canEdit ?? true);
+        const nextFiles = res.files ?? [];
+        const nextBytes = res.totalBytes ?? 0;
+        const nextEdit = res.canEdit ?? true;
+        setFiles(nextFiles);
+        setTotalBytes(nextBytes);
+        setCanEdit(nextEdit);
+        patchCache({ files: nextFiles, totalBytes: nextBytes, canEdit: nextEdit });
       })
-      .catch(() => setFiles([]));
+      .catch(() => {
+        if (!cached) setFiles([]);
+      });
 
     if (typeof api.listUnifiedLibrary === 'function') {
       void api
@@ -1336,20 +1409,38 @@ export const LibrarySubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
           ...(searchQuery.trim() ? { q: searchQuery.trim() } : {}),
           sort: sortMode,
         })
-        .then((res) => setUnifiedItems(Array.isArray(res?.items) ? res.items : []))
-        .catch(() => setUnifiedItems([]));
+        .then((res) => {
+          const items = Array.isArray(res?.items) ? res.items : [];
+          setUnifiedItems(items);
+          patchCache({ unifiedItems: items });
+        })
+        .catch(() => {
+          if (!cached) setUnifiedItems([]);
+        });
     }
     if ((kindTab === 'all' || kindTab === 'link') && typeof api.listLibraryLinks === 'function') {
       void api
         .listLibraryLinks({ agentId })
-        .then((res) => setLinks(Array.isArray(res?.links) ? res.links : []))
-        .catch(() => setLinks([]));
+        .then((res) => {
+          const nextLinks = Array.isArray(res?.links) ? res.links : [];
+          setLinks(nextLinks);
+          patchCache({ links: nextLinks });
+        })
+        .catch(() => {
+          if (!cached) setLinks([]);
+        });
     }
     if ((kindTab === 'all' || kindTab === 'page') && typeof api.listLibraryPages === 'function') {
       void api
         .listLibraryPages({ agentId })
-        .then((res) => setPages(Array.isArray(res?.pages) ? res.pages : []))
-        .catch(() => setPages([]));
+        .then((res) => {
+          const nextPages = Array.isArray(res?.pages) ? res.pages : [];
+          setPages(nextPages);
+          patchCache({ pages: nextPages });
+        })
+        .catch(() => {
+          if (!cached) setPages([]);
+        });
     }
   }, [agentId, kindTab, searchQuery, sortMode]);
 
@@ -1956,7 +2047,13 @@ export const ContextSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
           placeholder={
             memoryLoading
               ? bi('读取记忆中…', 'Loading memory…', lang)
-              : bi('暂无记忆内容，可使用 Markdown 编辑并保存…', 'No memory recorded yet. Edit in Markdown and save…', lang)
+              : memoryReadOnly
+                ? bi(
+                    '当前连接的旧版 Host 未开放独立记忆接口，且近期上下文中未检测到记忆段落；升级 Host 后可直接读写 Bot 持久记忆。',
+                    'Connected legacy Host does not expose the memory API yet and no memory block was found in the active context snapshot. Upgrade Host to view and edit persistent memory.',
+                    lang,
+                  )
+                : bi('暂无记忆内容，可使用 Markdown 编辑并保存…', 'No memory recorded yet. Edit in Markdown and save…', lang)
           }
         />
       </div>
@@ -2300,31 +2397,51 @@ export const BotToolsSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
   const openConnectors = useUiStore((s) => s.openConnectors);
   const pushToast = useUiStore((s) => s.pushToast);
 
-  const [botPerms, setBotPerms] = useState<BotToolPermissions | null>(null);
-  const [connectors, setConnectors] = useState<InstalledConnector[]>([]);
+  const [botPerms, setBotPerms] = useState<BotToolPermissions | null>(
+    () => getBotDetailCacheValue<BotToolPermissions>(detailCacheKeys.toolPerms(agentId)) ?? null,
+  );
+  const [connectors, setConnectors] = useState<InstalledConnector[]>(
+    () => getBotDetailCacheValue<InstalledConnector[]>(detailCacheKeys.connectors()) ?? [],
+  );
   const [expandedConnectors, setExpandedConnectors] = useState<Record<string, boolean>>({
     'cua-driver': true,
   });
 
   useEffect(() => {
-    void api
-      .getBotToolPermissions(agentId)
+    const permsKey = detailCacheKeys.toolPerms(agentId);
+    const cachedPerms = getBotDetailCacheValue<BotToolPermissions>(permsKey);
+    if (cachedPerms) setBotPerms(cachedPerms);
+    void fetchWithSwr(permsKey, () => api.getBotToolPermissions(agentId))
       .then(setBotPerms)
-      .catch(() =>
-        setBotPerms({ agentId, defaultLevel: 'ask', tools: {}, connectors: {} }),
-      );
-    void api.listConnectors().then(setConnectors).catch(() => setConnectors([]));
+      .catch(() => {
+        if (!cachedPerms) {
+          setBotPerms({ agentId, defaultLevel: 'ask', tools: {}, connectors: {} });
+        }
+      });
+
+    const connKey = detailCacheKeys.connectors();
+    const cachedConns = getBotDetailCacheValue<InstalledConnector[]>(connKey);
+    if (cachedConns) setConnectors(cachedConns);
+    void fetchWithSwr(connKey, () => api.listConnectors())
+      .then(setConnectors)
+      .catch(() => {
+        if (!cachedConns) setConnectors([]);
+      });
   }, [agentId]);
 
   const persistPerms = async (next: BotToolPermissions) => {
     setBotPerms(next);
+    setBotDetailCache(detailCacheKeys.toolPerms(agentId), next);
     try {
       const saved = await api.updateBotToolPermissions(agentId, {
         defaultLevel: next.defaultLevel,
         connectors: next.connectors,
         tools: next.tools,
       });
-      if (saved) setBotPerms(saved);
+      if (saved) {
+        setBotPerms(saved);
+        setBotDetailCache(detailCacheKeys.toolPerms(agentId), saved);
+      }
     } catch (err) {
       pushToast(err instanceof Error ? err.message : bi('权限保存失败', 'Failed to save permissions', lang), 'danger');
     }

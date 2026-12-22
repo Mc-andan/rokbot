@@ -198,7 +198,7 @@ describe('Round 27 Desktop & Web UX Parity', () => {
     // Usage view switches range per-bot
     await userEvent.click(screen.getByTestId('detail-nav-usage'));
     expect(screen.getByTestId('detail-usage-subview')).toBeInTheDocument();
-    expect(screen.getByText('12,000')).toBeInTheDocument();
+    expect(screen.getByTitle('12,000')).toHaveTextContent('12K');
     await userEvent.click(screen.getByTestId('detail-usage-range-30d'));
     await waitFor(() => {
       expect(usageSpy).toHaveBeenCalledWith(expect.objectContaining({ agent: 'bot-r27', range: '30d' }));

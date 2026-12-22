@@ -1,6 +1,6 @@
 import React from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { strToU8, zipSync } from 'fflate';
 import type { AgentSummary } from '@rokbot/protocol';
@@ -285,7 +285,9 @@ describe('Wave 3 Deep Parity & Redlines', () => {
     render(<OnboardingTour />);
     expect(screen.queryByText(/免费 \/ 本地模型一键接入/)).not.toBeInTheDocument();
 
-    // Advance to step 2 (Host Admin step)
+    // Advance through Theme/Style (step 2) and Grok Bot Migration (step 3) to Ready / Host Admin (step 4)
+    await userEvent.click(screen.getByTestId('onboarding-next-btn'));
+    await userEvent.click(screen.getByTestId('onboarding-next-btn'));
     await userEvent.click(screen.getByTestId('onboarding-next-btn'));
     const bodyText = document.body.textContent ?? '';
     expect(bodyText).toContain('/admin/');
@@ -386,11 +388,16 @@ describe('Wave 3 Deep Parity & Redlines', () => {
     // Main bot notched star badge visible
     expect(screen.getByTestId('sidebar-main-badge-bot-main')).toBeInTheDocument();
 
-    // Collapse to 88px rail
-    await userEvent.click(screen.getByTestId('sidebar-rail-toggle-btn'));
+    // Expanded sidebar has NO top-left collapse button (drag handle auto-collapses instead)
+    expect(screen.queryByTestId('sidebar-rail-toggle-btn')).not.toBeInTheDocument();
+
+    // Collapse to 88px rail (via store / drag-narrow / Cmd+B) and verify collapsed rail expand button works
+    act(() => {
+      useUiStore.getState().setSidebarCollapsed(true);
+    });
     expect(screen.getByTestId('sidebar-collapsed-rail')).toBeInTheDocument();
 
-    // Expand back
+    // Expand back from rail button
     await userEvent.click(screen.getByTestId('sidebar-rail-toggle-btn'));
     expect(screen.getByTestId('sidebar')).toBeInTheDocument();
 

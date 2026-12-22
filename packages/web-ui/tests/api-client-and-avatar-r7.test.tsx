@@ -1,5 +1,5 @@
 import React from 'react';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AgentSummary } from '@rokbot/protocol';
 import {
@@ -15,8 +15,12 @@ import {
 import { RokBotLivingAvatar, resolveAvatarStyle } from '@/components/common/LivingAvatar';
 import {
   RokBotApi,
+  extractMemoryFromContextItems,
   normalizeSuggestionUpdatedAt,
 } from '@/transport/api-client';
+import { api } from '@/transport';
+import { useUiStore } from '@/stores/ui-store';
+import { MarkdownContent } from '@/components/chat/MarkdownContent';
 import type { RokBotTransport } from '@/transport/transport';
 
 afterEach(() => {
@@ -223,9 +227,9 @@ describe('RokBotApi R7 endpoints and suggestion updatedAt normalization', () => 
 });
 
 describe('LivingAvatar & avatar-shapes R7 parity', () => {
-  it('maps official style alias to orb and supports all 20 picker shapes + 12 canonical colors', () => {
-    expect(resolveAvatarStyle('official')).toBe('orb');
-    expect(resolveAvatarStyle('OFFICIAL')).toBe('orb');
+  it('keeps official style distinct from orb and supports all 20 picker shapes + 12 canonical colors', () => {
+    expect(resolveAvatarStyle('official')).toBe('official');
+    expect(resolveAvatarStyle('OFFICIAL')).toBe('official');
     expect(resolveAvatarStyle('chassis')).toBe('chassis');
 
     const expected20: OrganicAvatarShapeId[] = [
@@ -302,5 +306,74 @@ describe('LivingAvatar & avatar-shapes R7 parity', () => {
     // If custom image fails to load, gracefully falls back to 2x2 group mosaic
     fireEvent.error(img);
     expect(screen.getByTestId('group-avatar-grp-custom')).toBeInTheDocument();
+  });
+
+  it('renders official style WITHOUT orbital star dot and deduplicates identical toasts', () => {
+    const { container } = render(
+      <RokBotLivingAvatar
+        id="bot-official"
+        name="Official Bot"
+        avatarStyle="official"
+        size={48}
+      />,
+    );
+    expect(container.querySelector('.rok-orb-satellite')).toBeNull();
+
+    useUiStore.setState({ toasts: [] });
+    useUiStore.getState().pushToast('Bot 图标风格已更新', 'success');
+    useUiStore.getState().pushToast('Bot 图标风格已更新', 'success');
+    expect(useUiStore.getState().toasts).toHaveLength(1);
+    useUiStore.setState({ toasts: [] });
+  });
+
+  it('extracts memory from broadened XML tags, markdown headings, and tagged items', () => {
+    expect(
+      extractMemoryFromContextItems([
+        { category: 'system', content: '<user_memory source="disk">Prefers TypeScript</user_memory>' },
+      ]),
+    ).toContain('Prefers TypeScript');
+    expect(
+      extractMemoryFromContextItems([
+        { category: 'developer', content: '## Shared User Memory\nLives in Shanghai\n\n## Tools\nRead' },
+      ]),
+    ).toContain('Lives in Shanghai');
+    expect(
+      extractMemoryFromContextItems([
+        { category: 'system', content: '## 用户画像\n喜欢简洁回复' },
+      ]),
+    ).toContain('喜欢简洁回复');
+  });
+
+  it('shows hover preview card for links without default Globe icon and renders real favicon when present', async () => {
+    const previewSpy = vi.spyOn(api, 'getLinkPreview').mockResolvedValue({
+      ok: true,
+      cached: false,
+      preview: {
+        url: 'https://example-docs.dev/guide',
+        canonicalUrl: 'https://example-docs.dev/guide',
+        title: 'Example Docs Guide',
+        description: 'Clear documentation for developers',
+        siteName: 'Example Docs',
+        hostname: 'example-docs.dev',
+        imageDataUrl: null,
+        faviconDataUrl: 'data:image/png;base64,iVBORw0KGgo=',
+        fetchedAt: Date.now(),
+      },
+    });
+    try {
+      render(<MarkdownContent content="[Docs](https://example-docs.dev/guide)" />);
+      await waitFor(() => {
+        expect(screen.getByTestId('link-inline-favicon')).toBeInTheDocument();
+      });
+      const link = screen.getByRole('link', { name: /Docs/i });
+      fireEvent.mouseEnter(link);
+      await waitFor(() => {
+        expect(screen.getByTestId('link-hover-preview-card')).toBeInTheDocument();
+      });
+      expect(screen.getByText('Example Docs Guide')).toBeInTheDocument();
+      expect(screen.getByTestId('link-hover-favicon')).toBeInTheDocument();
+    } finally {
+      previewSpy.mockRestore();
+    }
   });
 });

@@ -129,7 +129,147 @@ export const CONTEXT_CATEGORY_COLORS: Record<string, ContextCategoryStyle> = {
     zh: '附件',
     en: 'Attachments',
   },
+  other: {
+    stroke: '#64748B',
+    fill: 'rgba(100, 116, 139, 0.14)',
+    solid: '#64748B',
+    zh: '其他',
+    en: 'Other',
+  },
 };
+
+const CONTEXT_EXCLUDED_KEYS = new Set([
+  'remaining',
+  'remainingtokens',
+  'remainingwindow',
+  'remainingcontext',
+  'free',
+  'freetokens',
+  'freewindow',
+  'freecontext',
+  'available',
+  'availabletokens',
+  'availablecontext',
+  'unused',
+  'unusedtokens',
+  'unusedcontext',
+  'left',
+  'spare',
+  'total',
+  'totaltokens',
+  'limit',
+  'max',
+  'maxtokens',
+  'maxcontexttokens',
+  'window',
+  'contextwindow',
+  'contextwindowtokens',
+  'used',
+  'usedtokens',
+  'capacity',
+]);
+
+function canonicalContextCategoryKey(rawKey: string): string | null {
+  const trimmed = rawKey.trim();
+  if (!trimmed) return null;
+  const compact = trimmed.toLowerCase().replace(/[\s_-]+/g, '');
+  if (CONTEXT_EXCLUDED_KEYS.has(compact)) return null;
+  if (
+    trimmed === '剩余' ||
+    trimmed === '可用' ||
+    trimmed === '上限' ||
+    trimmed === '空闲' ||
+    trimmed === '未用' ||
+    trimmed === '总计' ||
+    trimmed === '窗口上限'
+  ) return null;
+
+  if (
+    compact === 'toolresults' ||
+    compact === 'toolresult' ||
+    compact === 'tooloutput' ||
+    compact === 'tooloutputs' ||
+    trimmed === '工具结果'
+  ) {
+    return 'toolResults';
+  }
+  if (
+    compact === 'tools' ||
+    compact === 'tool' ||
+    compact === 'tooldefs' ||
+    compact === 'tooldefinitions' ||
+    compact === 'toolschemas' ||
+    trimmed === '工具'
+  ) {
+    return 'tools';
+  }
+  if (
+    compact === 'system' ||
+    compact === 'systemprompt' ||
+    compact === 'systemmessages' ||
+    trimmed === '系统提示词'
+  ) {
+    return 'system';
+  }
+  if (
+    compact === 'instructions' ||
+    compact === 'instruction' ||
+    compact === 'persona' ||
+    trimmed === '指令与人设'
+  ) {
+    return 'instructions';
+  }
+  if (compact === 'memory' || compact === 'memories' || trimmed === '持久记忆') {
+    return 'memory';
+  }
+  if (
+    compact === 'conversation' ||
+    compact === 'messages' ||
+    compact === 'history' ||
+    compact === 'chat' ||
+    compact === 'dialog' ||
+    trimmed === '会话内容'
+  ) {
+    return 'conversation';
+  }
+  if (compact === 'user' || compact === 'usermessages' || trimmed === '用户消息') {
+    return 'user';
+  }
+  if (compact === 'assistant' || compact === 'assistantmessages' || trimmed === '助手回复') {
+    return 'assistant';
+  }
+  if (compact === 'reasoning' || compact === 'thinking' || trimmed === '推理过程') {
+    return 'reasoning';
+  }
+  if (compact === 'attachments' || compact === 'attachment' || trimmed === '附件') {
+    return 'attachments';
+  }
+  if (compact === 'other' || trimmed === '其他') {
+    return 'other';
+  }
+  return trimmed;
+}
+
+/**
+ * Strips non-category meta keys (e.g. `remainingTokens`, `total`), merges duplicate
+ * semantic categories (e.g. `tool_results` + `toolResults` + `工具结果`), and sorts
+ * positive token counts descending.
+ */
+export function normalizeContextBreakdown(
+  raw: Record<string, number> | Array<[string, number]> | null | undefined,
+): Array<[string, number]> {
+  if (!raw) return [];
+  const entries: Array<[string, number]> = Array.isArray(raw) ? raw : Object.entries(raw);
+  const merged = new Map<string, number>();
+  for (const [k, v] of entries) {
+    const val = Number(v);
+    if (!Number.isFinite(val) || val <= 0) continue;
+    const canonical = canonicalContextCategoryKey(String(k));
+    if (!canonical) continue;
+    merged.set(canonical, (merged.get(canonical) ?? 0) + val);
+  }
+  return Array.from(merged.entries()).sort((a, b) => b[1] - a[1]);
+}
 
 const CONTEXT_FALLBACK_ORDER: ContextCategoryStyle[] = [
   CONTEXT_CATEGORY_COLORS.system!,
@@ -178,6 +318,23 @@ export function formatCompactCount(n: number, lang: 'zh' | 'en'): string {
   if (abs >= 1_000_000_000) return `${(n / 1_000_000_000).toFixed(2).replace(/\.?0+$/, '')}B`;
   if (abs >= 1_000_000) return `${(n / 1_000_000).toFixed(abs >= 100_000_000 ? 0 : 1).replace(/\.0$/, '')}M`;
   return `${(n / 1_000).toFixed(abs >= 100_000 ? 0 : 1).replace(/\.0$/, '')}K`;
+}
+
+/** Compact K/M abbreviation for context window token readouts (e.g. 500548 -> 501K, 1048576 -> 1M, 9100 -> 9.1K). */
+export function formatTokenShort(n: number): string {
+  if (!Number.isFinite(n) || n <= 0) return '0';
+  const abs = Math.abs(n);
+  if (abs < 1000) return String(Math.round(n));
+  if (abs >= 1_000_000) {
+    const mib = abs / 1_048_576;
+    if (mib >= 1 && Math.abs(mib - Math.round(mib)) < 0.005) {
+      return `${Math.round(n / 1_048_576)}M`;
+    }
+    const val = n / 1_000_000;
+    return val >= 10 ? `${Math.round(val)}M` : `${val.toFixed(1).replace(/\.0$/, '')}M`;
+  }
+  const val = n / 1_000;
+  return val >= 100 ? `${Math.round(val)}K` : `${val.toFixed(1).replace(/\.0$/, '')}K`;
 }
 
 export function formatLatencyMs(ms?: number | null): string {

@@ -20,9 +20,11 @@ export const IPC = {
   APP_SET_HW_ACCEL: 'rokbot:app:set-hw-accel',
   APP_GET_OPEN_AT_LOGIN: 'rokbot:app:get-open-at-login',
   APP_SET_OPEN_AT_LOGIN: 'rokbot:app:set-open-at-login',
+  APP_SET_LANGUAGE: 'rokbot:app:set-language',
   APP_RELAUNCH: 'rokbot:app:relaunch',
   APP_OPEN_HOST_ADMIN: 'rokbot:app:open-host-admin',
   APP_OPEN_EXTERNAL: 'rokbot:app:open-external',
+  APP_FETCH_LINK_PREVIEW: 'rokbot:app:fetch-link-preview',
 
   ACCOUNTS_LIST: 'rokbot:accounts:list',
   ACCOUNTS_ACTIVE: 'rokbot:accounts:active',
@@ -55,6 +57,8 @@ export const IPC = {
   NOTIFY_GET_PERMISSION: 'rokbot:notify:get-permission',
   NOTIFY_REQUEST_PERMISSION: 'rokbot:notify:request-permission',
   NOTIFY_OPEN_SETTINGS: 'rokbot:notify:open-settings',
+  NOTIFY_PICK_CUSTOM_SOUND: 'rokbot:notify:pick-custom-sound',
+  NOTIFY_CLEAR_CUSTOM_SOUND: 'rokbot:notify:clear-custom-sound',
   NOTIFY_SOUND_RENDERER_PLAY: 'rokbot:notify:renderer-play-sound',
 
   WINDOW_MINIMIZE: 'rokbot:window:minimize',

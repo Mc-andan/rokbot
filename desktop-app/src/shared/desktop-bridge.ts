@@ -31,7 +31,8 @@ export type SoundName =
   | 'ping-2-tick'
   | 'ping-3-double-tick'
   | 'ping-4-chime-a'
-  | 'ping-5-chime-b';
+  | 'ping-5-chime-b'
+  | 'custom';
 
 export interface DesktopAccount {
   /** Stable local id, e.g. sha256(canonicalGatewayUrl + (userId || username || deviceId))[:16]. */
@@ -154,8 +155,22 @@ export type DesktopMenuCommand =
   | 'shortcuts'
   | 'toggle-right-panel';
 
-export type DesktopUpdateTrack = 'stable' | 'beta';
-export type DesktopUpdateStatus = 'idle' | 'checking' | 'available' | 'downloading' | 'downloaded' | 'error';
+export type DesktopUpdateTrack = 'update' | 'stable' | 'beta';
+export type DesktopUpdateStatus =
+  | 'idle'
+  | 'checking'
+  | 'available'
+  | 'downloading'
+  | 'verifying'
+  | 'installing'
+  | 'downloaded'
+  | 'error';
+export type DesktopUpdateKind =
+  | 'asar-delta'
+  | 'asar-full'
+  | 'zip-delta'
+  | 'zip-full'
+  | 'installer';
 
 export interface DesktopUpdatePreferences {
   track: DesktopUpdateTrack;
@@ -171,6 +186,12 @@ export interface DesktopUpdateInfo {
   track?: DesktopUpdateTrack;
   status?: DesktopUpdateStatus;
   error?: string;
+  progressPercent?: number;
+  downloadedBytes?: number;
+  totalBytes?: number;
+  usedDelta?: boolean;
+  updateKind?: DesktopUpdateKind;
+  stagedPath?: string;
 }
 
 export interface DesktopNotificationPreferences {
@@ -178,6 +199,9 @@ export interface DesktopNotificationPreferences {
   playSound: boolean;
   sound: SoundName;
   frequency: 'every-reply' | 'task-complete';
+  showBadge?: boolean;
+  customSoundPath?: string | null;
+  customSoundName?: string | null;
 }
 
 export type LocalToolPermissionMode = 'ask' | 'always' | 'never';
@@ -248,6 +272,7 @@ export interface DesktopRuntimePreferences {
   hardwareAccelerationEnabled: boolean;
   tailcatEnabled?: boolean;
   openAtLogin?: boolean;
+  language?: 'zh' | 'en';
   restartRequired?: boolean;
 }
 
@@ -293,6 +318,8 @@ export interface NetworkDiagnosticsReport {
       maxMs: number;
       jitterMs: number;
       route: 'direct' | 'tailcat';
+      downloadMbps?: number | null;
+      uploadMbps?: number | null;
     };
   };
 }
@@ -396,9 +423,11 @@ export interface RokBotDesktopBridge {
     setHardwareAccelerationEnabled?(enabled: boolean): Promise<DesktopRuntimePreferences>;
     getOpenAtLogin?(): Promise<boolean>;
     setOpenAtLogin?(enabled: boolean): Promise<boolean>;
+    setLanguage?(lang: 'zh' | 'en'): Promise<'zh' | 'en'>;
     relaunchDesktop?(): Promise<void>;
     openHostAdmin?(): Promise<boolean>;
     openExternal(url: string): Promise<void>;
+    fetchLinkPreview?(url: string): Promise<{ ok: boolean; preview: Record<string, unknown> | null }>;
   };
 
   updater?: DesktopUpdaterBridge;
@@ -441,7 +470,7 @@ export interface RokBotDesktopBridge {
   };
 
   notify: {
-    show(n: { title: string; body?: string; agentId?: string; messageId?: string; sound?: SoundName | null; silent?: boolean }): Promise<void>;
+    show(n: { title: string; body?: string; agentId?: string; messageId?: string; sound?: SoundName | null; silent?: boolean; force?: boolean }): Promise<void>;
     playSound(name: SoundName): Promise<void>;
     setBadge(count: number): Promise<void>;
     getPreferences?(): Promise<DesktopNotificationPreferences>;
@@ -450,6 +479,8 @@ export interface RokBotDesktopBridge {
     getPermission?(): Promise<'granted' | 'denied' | 'default'>;
     requestPermission?(): Promise<'granted' | 'denied' | 'default'>;
     openSettings?(): Promise<boolean>;
+    pickCustomSound?(): Promise<DesktopNotificationPreferences | null>;
+    clearCustomSound?(): Promise<DesktopNotificationPreferences>;
   };
 
   window: {

@@ -15,6 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import { bi } from '@/lib/i18n';
+import { getDesktopBridge } from '@/transport';
 import { useSessionStore } from '@/stores/session-store';
 import { useUiStore, type SettingsAnchor } from '@/stores/ui-store';
 import {
@@ -207,14 +208,18 @@ export const SettingsModal: React.FC = () => {
 
   if (!open) return null;
 
+  const isDesktop = Boolean(getDesktopBridge());
   const currentItem = resolveNavItem(active);
   const activeTitle = bi(currentItem.zh, currentItem.en, lang);
-  const activeSubtitle = bi(currentItem.subZh, currentItem.subEn, lang);
+  const activeSubtitle =
+    currentItem.id === 'appearance' && isDesktop
+      ? bi('控制消息提醒频率、系统通知与提示音效', 'Control alert cadence, OS notifications & sound effects', lang)
+      : bi(currentItem.subZh, currentItem.subEn, lang);
 
   return (
     <div
       data-testid="settings-modal"
-      className="rok-modal-backdrop fixed inset-0 z-50 bg-black/40 backdrop-blur-[2px] flex items-end sm:items-center justify-center sm:p-4"
+      className="rok-modal-backdrop rok-titlebar-no-drag fixed inset-0 z-50 bg-black/32 flex items-end sm:items-center justify-center sm:p-4"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) closeSettings();
       }}

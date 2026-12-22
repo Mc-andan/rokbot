@@ -25,6 +25,7 @@ import {
 } from 'lucide-react';
 import type { ForeverBoxStatusResponse } from '@rokbot/protocol';
 import { bi } from '@/lib/i18n';
+import { isMacDesktopFrameless, isWindowsDesktopOverlay } from '@/transport/desktop-bridge';
 import { useRosterStore } from '@/stores/roster-store';
 import { useSessionStore } from '@/stores/session-store';
 import { useUiStore } from '@/stores/ui-store';
@@ -226,9 +227,8 @@ export const CloudComputerModal: React.FC = () => {
   const watchHintTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const focusProbeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const isMacDesktop =
-    typeof window !== 'undefined' &&
-    (window as { rokbotDesktop?: { platform?: string } }).rokbotDesktop?.platform === 'darwin';
+  const isMacDesktop = isMacDesktopFrameless();
+  const isWinDesktopOverlay = isWindowsDesktopOverlay();
 
   const postVncCmd = useCallback((payload: Record<string, unknown>) => {
     try {
@@ -426,6 +426,7 @@ export const CloudComputerModal: React.FC = () => {
       resize: 'scale',
       autoconnect: 'true',
       reconnect: 'true',
+      encrypt: resolvedBaseUrl.startsWith('https:') ? '1' : '0',
       view_only: initialViewOnlyRef.current ? 'true' : 'false',
       pointer_mode: initialPointerModeRef.current,
       ...(initialViewOnlyRef.current ? {} : { sandInteractive: '1' }),
@@ -885,7 +886,7 @@ export const CloudComputerModal: React.FC = () => {
       aria-modal="true"
       aria-label={bi(`${agent?.name ?? 'Bot'} 的云电脑`, `${agent?.name ?? 'Bot'}'s Cloud Computer`, lang)}
       data-testid="cloud-computer-modal"
-      className="fixed inset-0 z-40 flex flex-col bg-[#141414] text-[#fcfcfc] select-none"
+      className="rok-titlebar-no-drag fixed inset-0 z-40 flex flex-col bg-[#141414] text-[#fcfcfc] select-none"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) {
           handleMinimize();
@@ -895,7 +896,7 @@ export const CloudComputerModal: React.FC = () => {
       {/* Minimal 44px Top Bar: empty draggable spacer + right Exit Fullscreen icon only */}
       <div
         data-testid="computer-top-bar"
-        className={`h-11 shrink-0 flex items-center pr-2 ${isMacDesktop ? 'pl-[88px]' : 'pl-2'}`}
+        className={`h-11 shrink-0 flex items-center ${isWinDesktopOverlay ? 'pr-[148px]' : 'pr-2'} ${isMacDesktop ? 'pl-[88px]' : 'pl-2'}`}
       >
         <div
           className="flex-1 h-full"
@@ -1028,7 +1029,8 @@ export const CloudComputerModal: React.FC = () => {
                       dlg?.focus({ preventScroll: true });
                     }
                   }}
-                  className="w-full h-full border-0"
+                  scrolling="no"
+                  className="w-full h-full border-0 overflow-hidden"
                   allow="clipboard-read; clipboard-write"
                 />
                 {!interactive && !showHoldFrameOverlay && (
@@ -1633,7 +1635,7 @@ export const CloudComputerModal: React.FC = () => {
           role="dialog"
           aria-label={bi('云电脑快捷键与手势说明', 'Cloud Computer Shortcuts & Gestures', lang)}
           onClick={() => setHelpOpen(false)}
-          className="rok-modal-backdrop fixed inset-0 z-50 bg-black/55 backdrop-blur-xs flex items-center justify-center p-4"
+          className="rok-modal-backdrop rok-titlebar-no-drag fixed inset-0 z-50 bg-black/55 backdrop-blur-xs flex items-center justify-center p-4"
         >
           <div
             onClick={(e) => e.stopPropagation()}

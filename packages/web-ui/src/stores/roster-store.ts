@@ -262,23 +262,51 @@ interface RosterState {
 }
 
 let snapshotTimer: ReturnType<typeof setTimeout> | null = null;
+let lastPendingAgents: AgentSummary[] | null = null;
+let unloadFlushRegistered = false;
+
+function writeHomeSnapshotImmediate(agents: AgentSummary[]): void {
+  const session = useSessionStore.getState();
+  session.cache?.writeHomeSnapshot({
+    agents,
+    hostSettings: {
+      pinnedAgentIds: session.hostSettings.pinnedAgentIds ?? [],
+      sidebarSections: session.hostSettings.sidebarSections ?? [],
+    },
+    profile: {
+      displayName: session.profile.displayName,
+      avatarDataUrl: session.profile.avatarDataUrl ?? null,
+    },
+  });
+}
+
+export function flushHomeSnapshotNow(): void {
+  if (snapshotTimer) {
+    clearTimeout(snapshotTimer);
+    snapshotTimer = null;
+  }
+  const agents = lastPendingAgents ?? useRosterStore.getState().agents;
+  lastPendingAgents = null;
+  if (agents.length > 0) {
+    writeHomeSnapshotImmediate(agents);
+  }
+}
 
 function scheduleSnapshotWrite(agents: AgentSummary[]): void {
+  lastPendingAgents = agents;
+  if (!unloadFlushRegistered && typeof window !== 'undefined') {
+    unloadFlushRegistered = true;
+    const onExit = () => flushHomeSnapshotNow();
+    window.addEventListener('beforeunload', onExit);
+    window.addEventListener('pagehide', onExit);
+  }
   if (snapshotTimer) clearTimeout(snapshotTimer);
   snapshotTimer = setTimeout(() => {
-    const session = useSessionStore.getState();
-    session.cache?.writeHomeSnapshot({
-      agents,
-      hostSettings: {
-        pinnedAgentIds: session.hostSettings.pinnedAgentIds ?? [],
-        sidebarSections: session.hostSettings.sidebarSections ?? [],
-      },
-      profile: {
-        displayName: session.profile.displayName,
-        avatarUrl: session.profile.avatarDataUrl ?? null,
-      },
-    });
-  }, 1000);
+    snapshotTimer = null;
+    const toWrite = lastPendingAgents ?? agents;
+    lastPendingAgents = null;
+    writeHomeSnapshotImmediate(toWrite);
+  }, 500);
 }
 
 export function isAgentActivelyViewed(
@@ -351,9 +379,20 @@ export const useRosterStore = create<RosterState>((set, get) => ({
     const snapRes = cache.readHomeSnapshot();
     const agents = snapRes?.snapshot.agents ?? [];
     const readCount = agents.filter((a) => classifyAgentGroup(a) === 'read').length;
+    const rememberedId = cache.readLastSelectedAgentId();
+    const curSelected = get().selectedAgentId;
+    const nextSelected =
+      (curSelected && agents.some((a) => a.id === curSelected))
+        ? curSelected
+        : (rememberedId && agents.some((a) => a.id === rememberedId))
+          ? rememberedId
+          : agents.find((a) => a.isActive)?.id ??
+            agents.find((a) => !a.isHiddenFromSidebar)?.id ??
+            agents[0]?.id ??
+            null;
     set({
       agents,
-      selectedAgentId: null,
+      selectedAgentId: nextSelected,
       snapshotStale: snapRes?.isStale7d ?? false,
       collapsedSections: cache.readSections(readCount),
       draftPreviews: cache.listDraftPreviews(),
@@ -362,7 +401,9 @@ export const useRosterStore = create<RosterState>((set, get) => ({
   },
 
   loadAgents: async () => {
-    set({ loading: true });
+    if (get().agents.length === 0) {
+      set({ loading: true });
+    }
     try {
       const agents = await api.listAgents();
       const cache = useSessionStore.getState().cache;
@@ -372,10 +413,19 @@ export const useRosterStore = create<RosterState>((set, get) => ({
         : get().collapsedSections;
 
       set((s) => {
+        const rememberedId = cache?.readLastSelectedAgentId() ?? null;
         const nextSelected =
           s.selectedAgentId && agents.some((a) => a.id === s.selectedAgentId)
             ? s.selectedAgentId
-            : agents.find((a) => a.isActive)?.id ?? agents[0]?.id ?? null;
+            : rememberedId && agents.some((a) => a.id === rememberedId)
+              ? rememberedId
+              : agents.find((a) => a.isActive)?.id ??
+                agents.find((a) => !a.isHiddenFromSidebar)?.id ??
+                agents[0]?.id ??
+                null;
+        if (nextSelected && cache) {
+          cache.writeLastSelectedAgentId(nextSelected);
+        }
         const sanitized = agents.map((a) =>
           sanitizeViewedAgent(a, isAgentActivelyViewed(a.id, { selectedAgentId: nextSelected, manualUnreadAgentIds: s.manualUnreadAgentIds })),
         );
@@ -390,17 +440,28 @@ export const useRosterStore = create<RosterState>((set, get) => ({
           selectedAgentId: nextSelected,
         };
       });
+      flushHomeSnapshotNow();
     } catch {
       set({ loading: false, offline: true });
     }
   },
 
   replaceAgents: (agents) => {
+    const cache = useSessionStore.getState().cache;
     set((s) => {
+      const rememberedId = cache?.readLastSelectedAgentId() ?? null;
       const nextSelected =
         s.selectedAgentId && agents.some((a) => a.id === s.selectedAgentId)
           ? s.selectedAgentId
-          : agents[0]?.id ?? null;
+          : rememberedId && agents.some((a) => a.id === rememberedId)
+            ? rememberedId
+            : agents.find((a) => a.isActive)?.id ??
+              agents.find((a) => !a.isHiddenFromSidebar)?.id ??
+              agents[0]?.id ??
+              null;
+      if (nextSelected && nextSelected !== s.selectedAgentId && cache) {
+        cache.writeLastSelectedAgentId(nextSelected);
+      }
       const sanitized = agents.map((a) =>
         sanitizeViewedAgent(a, isAgentActivelyViewed(a.id, { selectedAgentId: nextSelected, manualUnreadAgentIds: s.manualUnreadAgentIds })),
       );
@@ -445,6 +506,13 @@ export const useRosterStore = create<RosterState>((set, get) => ({
   },
 
   selectAgent: (id) => {
+    const targetBefore = id ? get().agents.find((a) => a.id === id) : undefined;
+    const targetWasUnread = Boolean(
+      targetBefore &&
+        (targetBefore.hasUnread ||
+          (targetBefore.unreadCount ?? 0) > 0 ||
+          get().manualUnreadAgentIds[id!]),
+    );
     set((s) => {
       const nextManual = id && s.manualUnreadAgentIds[id]
         ? Object.fromEntries(Object.entries(s.manualUnreadAgentIds).filter(([k]) => k !== id))
@@ -459,10 +527,13 @@ export const useRosterStore = create<RosterState>((set, get) => ({
       };
     });
     notifyDesktopViewingAgent(id);
+    useSessionStore.getState().cache?.writeLastSelectedAgentId(id);
     if (id) {
-      useSessionStore.getState().clearAgentNotifications(id);
+      useSessionStore.getState().clearAgentNotifications(id, targetBefore?.name);
       useUiStore.getState().setMobileView('chat');
-      void api.markAgentRead?.(id)?.catch?.(() => undefined);
+      if (targetWasUnread) {
+        void api.markAgentRead?.(id)?.catch?.(() => undefined);
+      }
     } else {
       useUiStore.getState().setMobileView('list');
     }

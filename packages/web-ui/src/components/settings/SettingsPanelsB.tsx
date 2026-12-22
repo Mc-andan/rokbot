@@ -6,9 +6,9 @@ import {
   ChevronRight,
   ChevronUp,
   Cpu,
+  DatabaseBackup,
   Download,
   HardDrive,
-  Laptop,
   Loader2,
   Pencil,
   Plug,
@@ -16,6 +16,7 @@ import {
   RefreshCw,
   Sparkles,
   Trash2,
+  Upload,
   Wifi,
   X,
   Zap,
@@ -27,6 +28,7 @@ import type {
 } from '@rokbot/protocol';
 import { bi } from '@/lib/i18n';
 import { useSessionStore } from '@/stores/session-store';
+import { useRosterStore } from '@/stores/roster-store';
 import { useUiStore } from '@/stores/ui-store';
 import { api, type ComputerNodeInfo } from '@/transport';
 import {
@@ -44,6 +46,7 @@ import { Modal } from '@/components/common/Modal';
 import { RokBotSwitch } from '@/components/common/RokBotSwitch';
 import { PluginMarketplacePanel } from '@/components/plugins/PluginMarketplacePanel';
 import { VaultSecretsPanel } from './VaultSecretsPanel';
+import { ChangelogList } from './ChangelogModal';
 
 export const AutoReviewSettingsPanel: React.FC = () => {
   const lang = useSessionStore((s) => s.lang);
@@ -1277,35 +1280,498 @@ export const ComputersSettingsPanel: React.FC = () => {
 
 export const MigrateSettingsPanel: React.FC = () => {
   const lang = useSessionStore((s) => s.lang);
-  const [info, setInfo] = useState<Record<string, unknown> | null>(null);
-  const [tokenRes, setTokenRes] = useState<Record<string, unknown> | null>(null);
+  const loadAgents = useRosterStore((s) => s.loadAgents);
+  const pushToast = useUiStore((s) => s.pushToast);
+
+  type MigratePackageSummary = {
+    id: string;
+    source?: string;
+    label?: string;
+    createdAt?: number;
+    status?: string;
+    counts?: Record<string, number>;
+    warnings?: string[];
+  };
+  type MigrateTokenSummary = {
+    id: string;
+    label?: string;
+    expiresAt?: number | string;
+    inboxUrl?: string;
+    url?: string;
+    prompt?: string;
+    token?: string;
+  };
+  type MigratePreviewBot = {
+    key?: string;
+    id?: string;
+    name?: string;
+    counts?: Record<string, number>;
+  };
+
+  const [packages, setPackages] = useState<MigratePackageSummary[]>([]);
+  const [tokens, setTokens] = useState<MigrateTokenSummary[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [uploading, setUploading] = useState(false);
+  const [creatingToken, setCreatingToken] = useState(false);
+  const [latestToken, setLatestToken] = useState<MigrateTokenSummary | null>(null);
+  const [previewPkgId, setPreviewPkgId] = useState<string | null>(null);
+  const [previewData, setPreviewData] = useState<{
+    bots?: MigratePreviewBot[];
+    counts?: Record<string, number>;
+    warnings?: string[];
+  } | null>(null);
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [importing, setImporting] = useState(false);
+  const [conflictPolicy, setConflictPolicy] = useState<'skip' | 'overwrite' | 'copy'>('skip');
+  const [importOpts, setImportOpts] = useState({
+    memory: true,
+    skills: true,
+    routines: true,
+    chat: true,
+    avatar: true,
+    userMemory: true,
+  });
+
+  const refreshMigrate = async () => {
+    setLoading(true);
+    try {
+      const data = await api.getMigrateInfo();
+      const pkgs = Array.isArray((data as { packages?: unknown[] })?.packages)
+        ? ((data as { packages: MigratePackageSummary[] }).packages ?? [])
+        : [];
+      const toks = Array.isArray((data as { tokens?: unknown[] })?.tokens)
+        ? ((data as { tokens: MigrateTokenSummary[] }).tokens ?? [])
+        : [];
+      setPackages(pkgs);
+      setTokens(toks);
+    } catch {
+      setPackages([]);
+      setTokens([]);
+    } finally {
+      setLoading(false);
+    }
+  };
 
   useEffect(() => {
-    void api.getMigrateInfo().then(setInfo).catch(() => setInfo(null));
+    void refreshMigrate();
   }, []);
+
+  const copyText = (text: string, label: string) => {
+    void navigator.clipboard
+      ?.writeText(text)
+      .then(() => pushToast(bi(`已复制${label}`, `Copied ${label}`, lang), 'success'))
+      .catch(() => pushToast(bi('复制失败', 'Copy failed', lang), 'danger'));
+  };
+
+  const handleOpenPreview = async (pkgId: string) => {
+    if (previewPkgId === pkgId) {
+      setPreviewPkgId(null);
+      setPreviewData(null);
+      return;
+    }
+    setPreviewPkgId(pkgId);
+    setPreviewLoading(true);
+    try {
+      const data = await api.previewMigratePackage(pkgId);
+      setPreviewData(data as { bots?: MigratePreviewBot[]; counts?: Record<string, number>; warnings?: string[] });
+    } catch (err) {
+      setPreviewData(null);
+      pushToast(err instanceof Error ? err.message : bi('读取迁移包失败', 'Failed to preview package', lang), 'danger');
+    } finally {
+      setPreviewLoading(false);
+    }
+  };
+
+  const handleConfirmImport = async (pkgId: string) => {
+    setImporting(true);
+    try {
+      const botsMap: Record<string, unknown> = {};
+      for (const b of previewData?.bots ?? []) {
+        const key = b.key || b.id;
+        if (key) {
+          botsMap[key] = {
+            include: true,
+            conflict: conflictPolicy,
+            memory: importOpts.memory,
+            skills: importOpts.skills,
+            routines: importOpts.routines,
+            chat: importOpts.chat,
+            avatar: importOpts.avatar,
+          };
+        }
+      }
+      await api.importMigratePackage(pkgId, {
+        conflict: conflictPolicy,
+        userMemory: importOpts.userMemory,
+        skills: [],
+        bots: botsMap,
+      });
+      pushToast(bi('导入完成，Bot 列表已刷新', 'Import complete — Bots refreshed', lang), 'success');
+      setPreviewPkgId(null);
+      setPreviewData(null);
+      void refreshMigrate();
+      void loadAgents();
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : bi('导入失败', 'Import failed', lang), 'danger');
+    } finally {
+      setImporting(false);
+    }
+  };
+
+  const handleUpload = async (file: File) => {
+    setUploading(true);
+    try {
+      await api.uploadMigratePackage(file);
+      pushToast(bi('迁移包已上传，请预览后导入', 'Package uploaded — review and import', lang), 'success');
+      await refreshMigrate();
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : bi('上传失败', 'Upload failed', lang), 'danger');
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const handleCreateToken = async () => {
+    setCreatingToken(true);
+    try {
+      const created = (await api.createMigrateToken({ label: 'Grok Bot 迁移' })) as MigrateTokenSummary;
+      setLatestToken(created);
+      pushToast(bi('迁移口令已生成', 'Migration token created', lang), 'success');
+      void refreshMigrate();
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : bi('创建口令失败', 'Failed to create token', lang), 'danger');
+    } finally {
+      setCreatingToken(false);
+    }
+  };
+
+  const handleRevokeToken = async (id: string) => {
+    try {
+      await api.deleteMigrateToken(id);
+      if (latestToken?.id === id) setLatestToken(null);
+      pushToast(bi('已吊销迁移口令', 'Token revoked', lang), 'success');
+      void refreshMigrate();
+    } catch {
+      pushToast(bi('吊销失败', 'Revoke failed', lang), 'danger');
+    }
+  };
+
+  const countChips = (counts?: Record<string, number>) => {
+    if (!counts) return [];
+    const pairs: Array<[string, number | undefined]> = [
+      [bi('个 Bot', 'Bots', lang), counts.bots],
+      [bi('条消息', 'messages', lang), counts.chatMessages],
+      [bi('个例程', 'routines', lang), counts.detectedRoutines ?? counts.routines],
+      [bi('个群组', 'groups', lang), counts.groups],
+      [bi('个头像', 'avatars', lang), counts.avatars],
+      [bi('条记忆', 'memories', lang), counts.memory],
+      [bi('个技能', 'skills', lang), counts.skills],
+    ];
+    return pairs.filter(([, v]) => typeof v === 'number' && v > 0) as Array<[string, number]>;
+  };
 
   return (
     <div data-testid="settings-panel-migrate" className="space-y-4">
+      {/* Section 1: Import from Grok Bot */}
       <div className="p-4 rounded-[18px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] space-y-3">
-        <div className="text-sm font-semibold">{bi('备份与跨机迁移', 'Backup & Migration', lang)}</div>
-        <p className="text-xs text-[var(--rok-text-muted)]">
-          {bi(
-            '生成一次性迁移口令，或导出工作区配置快照（不含密钥和会话凭据）。',
-            'Generate a one-time migration token or inspect exportable workspace snapshots (credentials excluded).',
-            lang,
-          )}
-        </p>
-        <button
-          type="button"
-          onClick={() => void api.createMigrateToken().then(setTokenRes).catch(() => undefined)}
-          className="h-8 px-4 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-xs font-semibold cursor-pointer"
-        >
-          {bi('创建迁移口令', 'Create migration token', lang)}
-        </button>
-        {(tokenRes || info) && (
-          <pre className="p-2.5 rounded-xl bg-[var(--rok-bg-surface-2)] text-xs font-mono overflow-x-auto">
-            {JSON.stringify(tokenRes ?? info, null, 2)}
-          </pre>
+        <div className="flex items-start justify-between gap-3">
+          <div>
+            <div className="text-[14px] font-semibold flex items-center gap-1.5">
+              <DatabaseBackup className="w-4 h-4" />
+              <span>{bi('从 Grok Bot 导入', 'Import from Grok Bot', lang)}</span>
+            </div>
+            <p className="text-[12px] text-[var(--rok-text-muted)] mt-1">
+              {bi(
+                '直接导入本机检测到的 Grok Bot 数据目录，或上传导出的迁移包 (.zip / .json)。',
+                'Import detected local Grok Bot data or upload an exported package (.zip / .json).',
+                lang,
+              )}
+            </p>
+          </div>
+          <label className="h-8 px-3.5 rounded-full border border-[var(--rok-border)] bg-[var(--rok-bg-surface-2)] hover:opacity-85 text-[12px] font-medium inline-flex items-center gap-1.5 cursor-pointer shrink-0 transition">
+            <Upload className="w-3.5 h-3.5" />
+            <span>{uploading ? bi('上传中…', 'Uploading…', lang) : bi('上传迁移包', 'Upload', lang)}</span>
+            <input
+              type="file"
+              accept=".zip,.json,application/zip,application/json"
+              className="hidden"
+              disabled={uploading}
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                e.target.value = '';
+                if (f) void handleUpload(f);
+              }}
+            />
+          </label>
+        </div>
+
+        {loading ? (
+          <div className="py-5 text-center text-xs text-[var(--rok-text-muted)] inline-flex items-center justify-center gap-2 w-full">
+            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            <span>{bi('正在扫描可用迁移包…', 'Scanning packages…', lang)}</span>
+          </div>
+        ) : packages.length === 0 ? (
+          <div className="p-3.5 rounded-[12px] bg-[var(--rok-bg-surface-2)]/55 text-[12px] text-[var(--rok-text-muted)]">
+            {bi(
+              '暂未检测到待导入的 Grok Bot 迁移包。你可以点击右上角「上传迁移包」，或使用下方一次性口令从 Grok Bot 推送数据。',
+              'No Grok Bot packages detected yet. Upload an export file or generate a one-time token below.',
+              lang,
+            )}
+          </div>
+        ) : (
+          <div className="space-y-2.5">
+            {packages.map((pkg) => {
+              const isImported = pkg.status === 'imported';
+              const isOpen = previewPkgId === pkg.id;
+              const chips = countChips(pkg.counts);
+              return (
+                <div
+                  key={pkg.id}
+                  data-testid={`migrate-pkg-${pkg.id}`}
+                  className="p-3.5 rounded-[14px] bg-[var(--rok-bg-paper)] border border-[var(--rok-border-subtle)] space-y-2.5"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
+                        <span className="text-[13.5px] font-semibold truncate">
+                          {pkg.label || bi('Grok Bot 迁移包', 'Grok Bot Package', lang)}
+                        </span>
+                        <span
+                          className={`px-2 py-0.5 rounded-full text-[10.5px] font-semibold ${
+                            isImported
+                              ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
+                              : 'bg-amber-500/12 text-amber-700 dark:text-amber-300'
+                          }`}
+                        >
+                          {isImported ? bi('已导入', 'Imported', lang) : bi('待导入', 'Pending', lang)}
+                        </span>
+                      </div>
+                      {pkg.createdAt && (
+                        <div className="text-[11px] text-[var(--rok-text-muted)] mt-0.5">
+                          {new Date(pkg.createdAt).toLocaleString()}
+                        </div>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {!isImported && (
+                        <button
+                          type="button"
+                          onClick={() => void handleOpenPreview(pkg.id)}
+                          className="h-8 px-3.5 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-[12px] font-semibold cursor-pointer"
+                        >
+                          {isOpen ? bi('收起', 'Hide', lang) : bi('预览并导入', 'Review & Import', lang)}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void api
+                            .discardMigratePackage(pkg.id)
+                            .then(() => {
+                              pushToast(bi('已移除迁移包', 'Package removed', lang), 'success');
+                              void refreshMigrate();
+                            })
+                            .catch(() => pushToast(bi('移除失败', 'Failed to remove', lang), 'danger'))
+                        }
+                        className="h-8 px-2.5 rounded-full border border-[var(--rok-border)] text-[12px] text-[var(--rok-text-muted)] hover:text-[var(--rok-danger)] cursor-pointer"
+                        title={bi('移除', 'Remove', lang)}
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+
+                  {chips.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {chips.map(([unit, num]) => (
+                        <span
+                          key={unit}
+                          className="px-2 py-0.5 rounded-full bg-[var(--rok-bg-surface-2)] text-[11.5px] font-medium text-[var(--rok-text-secondary)] tabular-nums"
+                        >
+                          {num} {unit}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+
+                  {isOpen && (
+                    <div className="pt-2.5 border-t border-[var(--rok-border-subtle)] space-y-3">
+                      {previewLoading ? (
+                        <div className="text-xs text-[var(--rok-text-muted)] flex items-center gap-1.5">
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          <span>{bi('正在解析内容…', 'Loading preview…', lang)}</span>
+                        </div>
+                      ) : (
+                        <>
+                          <div className="flex flex-wrap items-center gap-2 text-[12px]">
+                            <span className="text-[var(--rok-text-secondary)] font-medium">
+                              {bi('同名冲突处理：', 'On conflict:', lang)}
+                            </span>
+                            {(
+                              [
+                                { id: 'skip', zh: '跳过同名', en: 'Skip' },
+                                { id: 'overwrite', zh: '覆盖更新', en: 'Overwrite' },
+                                { id: 'copy', zh: '保留副本', en: 'Keep both' },
+                              ] as const
+                            ).map((opt) => (
+                              <button
+                                key={opt.id}
+                                type="button"
+                                onClick={() => setConflictPolicy(opt.id)}
+                                className={`h-7 px-3 rounded-full text-[11.5px] font-medium border cursor-pointer transition ${
+                                  conflictPolicy === opt.id
+                                    ? 'bg-[var(--rok-accent)] text-[var(--rok-accent-text)] border-transparent'
+                                    : 'bg-[var(--rok-bg-card)] border-[var(--rok-border)] text-[var(--rok-text-secondary)]'
+                                }`}
+                              >
+                                {bi(opt.zh, opt.en, lang)}
+                              </button>
+                            ))}
+                          </div>
+                          <div className="flex flex-wrap gap-x-4 gap-y-2 text-[12px]">
+                            {(
+                              [
+                                ['chat', '聊天记录', 'Chats'],
+                                ['memory', 'Bot 记忆', 'Memory'],
+                                ['userMemory', '共享记忆', 'Shared Memory'],
+                                ['routines', '例行任务', 'Routines'],
+                                ['skills', '技能', 'Skills'],
+                                ['avatar', '头像', 'Avatars'],
+                              ] as const
+                            ).map(([k, zh, en]) => (
+                              <label key={k} className="inline-flex items-center gap-1.5 cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={importOpts[k]}
+                                  onChange={(e) =>
+                                    setImportOpts((prev) => ({ ...prev, [k]: e.target.checked }))
+                                  }
+                                />
+                                <span>{bi(zh, en, lang)}</span>
+                              </label>
+                            ))}
+                          </div>
+                          <div className="flex justify-end">
+                            <button
+                              type="button"
+                              disabled={importing}
+                              onClick={() => void handleConfirmImport(pkg.id)}
+                              className="h-8.5 px-4 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-[12.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                            >
+                              {importing && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                              <span>{importing ? bi('导入中…', 'Importing…', lang) : bi('确认导入到 RokBot', 'Confirm Import', lang)}</span>
+                            </button>
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* Section 2: One-time migration token */}
+      <div className="p-4 rounded-[18px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] space-y-3">
+        <div className="flex items-center justify-between gap-3">
+          <div>
+            <div className="text-[14px] font-semibold">
+              {bi('跨机迁移口令', 'One-Time Migration Token', lang)}
+            </div>
+            <p className="text-[12px] text-[var(--rok-text-muted)] mt-0.5">
+              {bi(
+                '生成一次性上传口令，发送给其他设备上的 Grok Bot 即可自动推送迁移包。',
+                'Generate a one-time token for Grok Bot on another machine to push a migration package here.',
+                lang,
+              )}
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={creatingToken}
+            onClick={() => void handleCreateToken()}
+            className="h-8 px-4 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-xs font-semibold cursor-pointer shrink-0 disabled:opacity-50"
+          >
+            {creatingToken ? bi('生成中…', 'Creating…', lang) : bi('创建迁移口令', 'Create token', lang)}
+          </button>
+        </div>
+
+        {latestToken && (
+          <div className="p-3.5 rounded-[14px] bg-[var(--rok-bg-paper)] border border-[var(--rok-border-subtle)] space-y-2.5 text-[12px]">
+            <div className="flex items-center justify-between">
+              <span className="font-semibold text-[var(--rok-text-primary)]">
+                {bi('最新迁移口令已就绪', 'New migration token ready', lang)}
+              </span>
+              {latestToken.id && (
+                <button
+                  type="button"
+                  onClick={() => void handleRevokeToken(latestToken.id)}
+                  className="text-[var(--rok-danger)] text-[11.5px] font-medium cursor-pointer"
+                >
+                  {bi('吊销', 'Revoke', lang)}
+                </button>
+              )}
+            </div>
+            {(latestToken.inboxUrl || latestToken.url) && (
+              <div className="flex items-center justify-between gap-2 p-2 rounded-[10px] bg-[var(--rok-bg-surface-2)]">
+                <span className="font-mono text-[11.5px] truncate">{latestToken.inboxUrl || latestToken.url}</span>
+                <button
+                  type="button"
+                  onClick={() => copyText(latestToken.inboxUrl || latestToken.url || '', bi('上传地址', 'upload URL', lang))}
+                  className="h-6 px-2.5 rounded-full bg-[var(--rok-bg-card)] border border-[var(--rok-border)] text-[11px] font-medium cursor-pointer shrink-0"
+                >
+                  {bi('复制', 'Copy', lang)}
+                </button>
+              </div>
+            )}
+            {latestToken.prompt && (
+              <div className="space-y-1">
+                <div className="flex items-center justify-between text-[11.5px] text-[var(--rok-text-muted)]">
+                  <span>{bi('发送给 Grok Bot 的导出指令', 'Prompt for Grok Bot', lang)}</span>
+                  <button
+                    type="button"
+                    onClick={() => copyText(latestToken.prompt || '', bi('导出指令', 'prompt', lang))}
+                    className="text-[var(--rok-text-primary)] font-medium cursor-pointer"
+                  >
+                    {bi('复制指令', 'Copy prompt', lang)}
+                  </button>
+                </div>
+                <div className="p-2.5 rounded-[10px] bg-[var(--rok-bg-surface-2)] text-[11.5px] leading-relaxed max-h-28 overflow-y-auto whitespace-pre-wrap">
+                  {latestToken.prompt}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {tokens.length > 0 && (
+          <div className="space-y-1.5 pt-1">
+            {tokens.map((tok) => (
+              <div
+                key={tok.id}
+                className="px-3 py-2 rounded-[10px] bg-[var(--rok-bg-paper)] border border-[var(--rok-border-subtle)] flex items-center justify-between gap-2 text-[12px]"
+              >
+                <div className="min-w-0 truncate">
+                  <span className="font-medium">{tok.label || tok.id}</span>
+                  {tok.expiresAt && (
+                    <span className="ml-2 text-[11px] text-[var(--rok-text-muted)]">
+                      {bi('有效期至 ', 'Expires ', lang)}
+                      {new Date(tok.expiresAt).toLocaleString()}
+                    </span>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void handleRevokeToken(tok.id)}
+                  className="text-[11.5px] text-[var(--rok-danger)] hover:underline cursor-pointer shrink-0"
+                >
+                  {bi('吊销', 'Revoke', lang)}
+                </button>
+              </div>
+            ))}
+          </div>
         )}
       </div>
     </div>
@@ -1321,7 +1787,13 @@ export const DiagnosticsSettingsPanel: React.FC = () => {
   const pushToast = useUiStore((s) => s.pushToast);
 
   const [rttMs, setRttMs] = useState<number | null>(null);
-  const [hostStatus, setHostStatus] = useState<Record<string, unknown> | null>(null);
+  const [speedResult, setSpeedResult] = useState<{
+    rttMs: number;
+    downloadMbps: number | null;
+    uploadMbps: number | null;
+  } | null>(null);
+  const [speedRunning, setSpeedRunning] = useState(false);
+  const [hostVersion, setHostVersion] = useState<string | null>(null);
   const [diagReport, setDiagReport] = useState<NetworkDiagnosticsReport | null>(null);
   const [diagRunning, setDiagRunning] = useState(false);
   const [tailcatStatus, setTailcatStatus] = useState<DesktopTailcatStatus | null>(null);
@@ -1329,7 +1801,19 @@ export const DiagnosticsSettingsPanel: React.FC = () => {
   const bridge = getDesktopBridge();
 
   useEffect(() => {
-    void api.getHostStatus().then(setHostStatus).catch(() => undefined);
+    void api
+      .getHostStatus()
+      .then((st) => {
+        const stRec = st as Record<string, unknown> | null | undefined;
+        const ver =
+          typeof st?.hostVersion === 'string'
+            ? st.hostVersion
+            : typeof stRec?.version === 'string'
+              ? stRec.version
+              : null;
+        setHostVersion(ver);
+      })
+      .catch(() => undefined);
     if (bridge?.tailcat?.status) {
       void bridge.tailcat.status().then(setTailcatStatus).catch(() => undefined);
     }
@@ -1355,11 +1839,20 @@ export const DiagnosticsSettingsPanel: React.FC = () => {
   };
 
   const runPing = async () => {
+    if (speedRunning) return;
+    setSpeedRunning(true);
     try {
-      const r = await api.speedtestPing();
+      const r = await api.speedtestBandwidth();
       setRttMs(r.rttMs);
+      setSpeedResult({
+        rttMs: r.rttMs,
+        downloadMbps: r.downloadMbps,
+        uploadMbps: r.uploadMbps,
+      });
     } catch {
       pushToast(bi('测速失败', 'Speedtest failed', lang), 'danger');
+    } finally {
+      setSpeedRunning(false);
     }
   };
 
@@ -1426,6 +1919,12 @@ export const DiagnosticsSettingsPanel: React.FC = () => {
             {api.transport.lastEventId ?? '—'}
           </span>
         </div>
+        {hostVersion && (
+          <div className="flex items-center justify-between">
+            <span className="text-[var(--rok-text-secondary)]">{bi('Host 版本', 'Host Version', lang)}</span>
+            <span className="font-mono text-xs">{hostVersion}</span>
+          </div>
+        )}
         {boxDiskPressure && (
           <div className="flex items-center justify-between text-[var(--rok-warning)]">
             <span>{bi('Box 磁盘告警', 'Box Disk Pressure', lang)}</span>
@@ -1465,11 +1964,19 @@ export const DiagnosticsSettingsPanel: React.FC = () => {
       <div className="flex flex-wrap gap-2">
         <button
           type="button"
+          data-testid="diagnostics-speedtest-btn"
+          disabled={speedRunning}
           onClick={() => void runPing()}
-          className="h-9 px-4 rounded-full bg-[var(--rok-bg-card)] border border-[var(--rok-border)] text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+          className="h-9 px-4 rounded-full bg-[var(--rok-bg-card)] border border-[var(--rok-border)] text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
         >
-          <RefreshCw className="w-3.5 h-3.5" />
-          <span>{rttMs !== null ? `Ping: ${rttMs} ms` : bi('延迟测速', 'Ping test', lang)}</span>
+          <RefreshCw className={`w-3.5 h-3.5 ${speedRunning ? 'animate-spin' : ''}`} />
+          <span>
+            {speedRunning
+              ? bi('测速中…', 'Testing…', lang)
+              : rttMs !== null
+                ? bi(`重新测速 (${rttMs} ms)`, `Retest (${rttMs} ms)`, lang)
+                : bi('延迟与网速测试', 'Speedtest', lang)}
+          </span>
         </button>
 
         <button
@@ -1494,6 +2001,30 @@ export const DiagnosticsSettingsPanel: React.FC = () => {
           {bi('清除本地缓存', 'Clear local cache', lang)}
         </button>
       </div>
+
+      {speedResult && (
+        <div
+          data-testid="diagnostics-speedtest-result"
+          className="p-3.5 rounded-[16px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] grid grid-cols-3 gap-2.5 text-center"
+        >
+          <div className="p-2.5 rounded-[12px] bg-[var(--rok-bg-surface-2)]/65">
+            <div className="text-[11px] text-[var(--rok-text-muted)]">{bi('延迟', 'Ping', lang)}</div>
+            <div className="text-[15px] font-mono font-semibold tabular-nums mt-0.5">{speedResult.rttMs} ms</div>
+          </div>
+          <div className="p-2.5 rounded-[12px] bg-[var(--rok-bg-surface-2)]/65">
+            <div className="text-[11px] text-[var(--rok-text-muted)]">{bi('下载速度', 'Download', lang)}</div>
+            <div className="text-[15px] font-mono font-semibold tabular-nums mt-0.5">
+              {speedResult.downloadMbps !== null ? `${speedResult.downloadMbps} Mbps` : '—'}
+            </div>
+          </div>
+          <div className="p-2.5 rounded-[12px] bg-[var(--rok-bg-surface-2)]/65">
+            <div className="text-[11px] text-[var(--rok-text-muted)]">{bi('上传速度', 'Upload', lang)}</div>
+            <div className="text-[15px] font-mono font-semibold tabular-nums mt-0.5">
+              {speedResult.uploadMbps !== null ? `${speedResult.uploadMbps} Mbps` : '—'}
+            </div>
+          </div>
+        </div>
+      )}
 
       {diagReport && (
         <div
@@ -1524,12 +2055,6 @@ export const DiagnosticsSettingsPanel: React.FC = () => {
           ))}
         </div>
       )}
-
-      {hostStatus && (
-        <pre className="p-3 rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] text-xs font-mono overflow-x-auto">
-          {JSON.stringify(hostStatus, null, 2)}
-        </pre>
-      )}
     </div>
   );
 };
@@ -1550,7 +2075,7 @@ export const UpdatesAboutSettingsPanel: React.FC = () => {
     () => bridge?.bootSnapshot?.updateState ?? null,
   );
   const [updatePrefs, setUpdatePrefs] = useState<DesktopUpdatePreferences>(() => ({
-    track: bridge?.bootSnapshot?.preferences?.update?.track ?? 'stable',
+    track: bridge?.bootSnapshot?.preferences?.update?.track ?? 'update',
     autoUpdateWhenIdle: bridge?.bootSnapshot?.preferences?.update?.autoUpdateWhenIdle ?? true,
   }));
   const [updateInfo, setUpdateInfo] = useState<string | null>(null);
@@ -1698,9 +2223,16 @@ export const UpdatesAboutSettingsPanel: React.FC = () => {
 
   const downloadUpdate = async () => {
     if (!bridge) return;
-    const res = bridge.updater
-      ? await bridge.updater.download()
-      : await bridge.app.downloadUpdate?.();
+    if (bridge.updater?.download) {
+      const res = await bridge.updater.download();
+      if (res) setUpdateState(res);
+      return;
+    }
+    if (bridge.updater?.install) {
+      await bridge.updater.install();
+      return;
+    }
+    const res = await bridge.app.downloadUpdate?.();
     if (res) setUpdateState(res);
   };
 
@@ -1713,86 +2245,184 @@ export const UpdatesAboutSettingsPanel: React.FC = () => {
     }
   };
 
+  const hasNewerDesktopUpdate = Boolean(
+    bridge &&
+      updateState?.available &&
+      Boolean(updateState.latestVersion) &&
+      updateState.latestVersion !== (desktopVersion ?? updateState.currentVersion),
+  );
+  const isUpdateBusy =
+    updateState?.status === 'downloading' ||
+    updateState?.status === 'verifying' ||
+    updateState?.status === 'installing';
+  const statusPillText = hasNewerDesktopUpdate
+    ? bi(`有新版本 v${updateState?.latestVersion}`, `Update v${updateState?.latestVersion}`, lang)
+    : updateState?.status === 'installing'
+      ? bi('正在安装并重启…', 'Installing…', lang)
+      : updateState?.status === 'verifying'
+        ? bi('校验中…', 'Verifying…', lang)
+        : updateState?.status === 'downloaded'
+          ? bi('已就绪待安装', 'Ready to install', lang)
+          : updateState?.status === 'downloading'
+            ? bi('下载中…', 'Downloading…', lang)
+            : updateState?.status === 'checking'
+              ? bi('检查中…', 'Checking…', lang)
+              : bi('已是最新', 'Up to date', lang);
+  const updateModeLabel =
+    updateState?.updateKind === 'asar-delta' || updateState?.updateKind === 'zip-delta' || updateState?.usedDelta
+      ? bi('增量更新', 'Delta Update', lang)
+      : updateState?.updateKind === 'asar-full'
+        ? bi('轻量包更新', 'Lite Bundle', lang)
+        : bi('完整更新', 'Full Update', lang);
+  const formatMiB = (bytes?: number) => {
+    if (!bytes || !Number.isFinite(bytes)) return '0 MB';
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  };
+
   return (
     <div data-testid="settings-panel-about" className="space-y-4">
-      <div className="p-6 rounded-[18px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] flex flex-col items-center text-center">
-        <RokBotLivingLogo state="idle" size={64} className="mb-3" />
-        <div className="text-[18px] font-bold">RokBot</div>
-        <div className="text-xs text-[var(--rok-text-muted)] mt-1">
-          Web UI 0.1.2 {desktopVersion ? `· Desktop ${desktopVersion}` : ''}{' '}
-          {hostVersion ? `· Host ${hostVersion}` : ''}
-        </div>
-        <p className="text-xs text-[var(--rok-text-secondary)] mt-3 max-w-sm">
-          {bi(
-            '私有部署多端原生工作区 · Apache-2.0 开源协议',
-            'Self-hosted multi-platform workspace · Apache-2.0 License',
-            lang,
-          )}
-        </p>
+      <div className="p-5 rounded-[16px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] space-y-4">
+        {/* Clean monochrome header — no side logo, no dark hero banner */}
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+          <div className="min-w-0 space-y-1">
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="text-[16px] font-semibold text-[var(--rok-text-primary)] tracking-tight">
+                RokBot
+              </span>
+              <span className="h-5 px-2 rounded-full border border-[var(--rok-border)] bg-[var(--rok-bg-surface-2)] text-[11px] font-medium text-[var(--rok-text-secondary)] inline-flex items-center">
+                {statusPillText}
+              </span>
+            </div>
+            <div className="text-[12px] text-[var(--rok-text-muted)] font-mono tabular-nums">
+              Web UI 0.1.6{desktopVersion ? ` · Desktop ${desktopVersion}` : ''}
+              {hostVersion ? ` · Host ${hostVersion}` : ''}
+            </div>
+            <div className="text-[11.5px] text-[var(--rok-text-muted)]">
+              {bi(
+                '私有部署多端原生工作区 · PolyForm Noncommercial 1.0.0',
+                'Self-hosted multi-platform workspace · PolyForm Noncommercial 1.0.0',
+                lang,
+              )}
+            </div>
+          </div>
 
-        <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
-          <button
-            type="button"
-            data-testid="settings-check-updates-btn"
-            onClick={() => void checkUpdates()}
-            className="h-9 px-5 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
-          >
-            <Download className="w-3.5 h-3.5" />
-            <span>{bi('检查更新', 'Check for updates', lang)}</span>
-          </button>
-
-          {bridge && updateState?.available && updateState.status !== 'downloaded' && (
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
             <button
               type="button"
-              data-testid="settings-download-update-btn"
-              onClick={() => void downloadUpdate()}
-              className="h-9 px-4 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-xs font-semibold cursor-pointer"
+              data-testid="settings-check-updates-btn"
+              onClick={() => void checkUpdates()}
+              className="h-8 px-4 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer hover:opacity-90 transition"
             >
-              {bi('下载更新', 'Download Update', lang)}
+              <Download className="w-3.5 h-3.5" />
+              <span>{bi('检查更新', 'Check for updates', lang)}</span>
             </button>
-          )}
 
-          {bridge && updateState?.status === 'downloaded' && (
-            <button
-              type="button"
-              data-testid="settings-install-update-btn"
-              onClick={() => void installUpdate()}
-              className="h-9 px-4 rounded-full bg-emerald-600 text-white text-xs font-semibold cursor-pointer"
-            >
-              {bi('重启并安装', 'Restart & Install', lang)}
-            </button>
-          )}
+            {hasNewerDesktopUpdate && updateState?.status !== 'downloaded' && (
+              <button
+                type="button"
+                data-testid="settings-download-update-btn"
+                disabled={isUpdateBusy}
+                onClick={() => void downloadUpdate()}
+                className="h-8 px-3.5 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer hover:opacity-90 disabled:opacity-60 disabled:cursor-not-allowed transition"
+              >
+                {isUpdateBusy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                <span>
+                  {updateState?.status === 'error'
+                    ? bi('重试更新', 'Retry Update', lang)
+                    : isUpdateBusy
+                      ? bi('更新中…', 'Updating…', lang)
+                      : bi('立即更新', 'Update Now', lang)}
+                </span>
+              </button>
+            )}
 
-          <button
-            type="button"
-            data-testid="settings-replay-onboarding-btn"
-            onClick={() => {
-              closeSettings();
-              setOnboardingOpen(true);
-            }}
-            className="h-9 px-4 rounded-full border border-[var(--rok-border)] bg-[var(--rok-bg-card)] hover:bg-[var(--rok-bg-surface-2)] text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
-          >
-            <Sparkles className="w-3.5 h-3.5 text-[var(--rok-text-primary)]" />
-            <span>{bi('重新查看新手引导', 'Replay Onboarding Tour', lang)}</span>
-          </button>
-
-          <button
-            type="button"
-            data-testid="updates-open-host-admin-btn"
-            onClick={() => void openHostAdminUrl(activeAccount?.gatewayUrl)}
-            className="h-9 px-4 rounded-full border border-[var(--rok-border)] bg-[var(--rok-bg-card)] hover:bg-[var(--rok-bg-surface-2)] text-xs font-semibold cursor-pointer"
-          >
-            {bi('Host Admin (/admin/)', 'Host Admin (/admin/)', lang)}
-          </button>
+            {bridge && updateState?.status === 'downloaded' && (
+              <button
+                type="button"
+                data-testid="settings-install-update-btn"
+                onClick={() => void installUpdate()}
+                className="h-8 px-3.5 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-xs font-medium cursor-pointer hover:opacity-90 transition"
+              >
+                {bi('重启并安装', 'Restart & Install', lang)}
+              </button>
+            )}
+          </div>
         </div>
+
+        {isUpdateBusy && (
+          <div
+            data-testid="settings-update-progress"
+            className="p-3 rounded-[12px] bg-[var(--rok-bg-surface-2)] border border-[var(--rok-border-subtle)] space-y-2 text-xs"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--rok-text-primary)] shrink-0" />
+                <span className="font-medium text-[var(--rok-text-primary)] truncate">
+                  {updateState?.status === 'installing'
+                    ? bi('更新完成，正在自动重启…', 'Applying update and restarting…', lang)
+                    : updateState?.status === 'verifying'
+                      ? bi('正在校验更新包完整性…', 'Verifying update integrity…', lang)
+                      : bi(
+                          `正在应用内下载${updateState?.usedDelta ? '增量' : ''}更新…`,
+                          `Downloading ${updateState?.usedDelta ? 'delta ' : ''}update in app…`,
+                          lang,
+                        )}
+                </span>
+              </div>
+              <span className="px-1.5 py-0.5 rounded bg-[var(--rok-bg-card)] border border-[var(--rok-border)] text-[10.5px] font-medium text-[var(--rok-text-secondary)] shrink-0">
+                {updateModeLabel}
+              </span>
+            </div>
+            <div className="h-1.5 w-full rounded-full bg-[var(--rok-bg-card)] overflow-hidden">
+              <div
+                className="h-full rounded-full bg-[var(--rok-accent)] transition-[width] duration-200"
+                style={{ width: `${Math.max(4, Math.min(100, updateState?.progressPercent ?? 0))}%` }}
+              />
+            </div>
+            <div className="flex items-center justify-between text-[11px] text-[var(--rok-text-muted)] tabular-nums">
+              <span>{`${Math.round(updateState?.progressPercent ?? 0)}%`}</span>
+              <span>
+                {updateState?.downloadedBytes
+                  ? `${formatMiB(updateState.downloadedBytes)}${
+                      updateState.totalBytes ? ` / ${formatMiB(updateState.totalBytes)}` : ''
+                    }`
+                  : ''}
+              </span>
+            </div>
+          </div>
+        )}
+
+        {updateState?.status === 'error' && updateState.error && (
+          <div className="text-xs text-[var(--rok-danger)] flex flex-wrap items-center justify-between gap-2">
+            <span>{updateState.error}</span>
+            {updateState.downloadUrl && (
+              <a
+                href={updateState.downloadUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="underline underline-offset-2 text-[var(--rok-text-secondary)] hover:text-[var(--rok-text-primary)]"
+              >
+                {bi('手动下载安装包', 'Download manually', lang)}
+              </a>
+            )}
+          </div>
+        )}
+
+        {updateInfo && (
+          <div className="text-xs text-[var(--rok-text-secondary)] flex items-center gap-1.5">
+            <CheckCircle2 className="w-3.5 h-3.5 text-[var(--rok-text-secondary)] shrink-0" />
+            <span>{updateInfo}</span>
+          </div>
+        )}
 
         {bridge && (
           <div
             data-testid="settings-updater-prefs"
-            className="mt-4 w-full max-w-sm pt-3 border-t border-[var(--rok-border-subtle)] space-y-2.5 text-left text-xs"
+            className="pt-3 border-t border-[var(--rok-border-subtle)] space-y-2.5 text-xs"
           >
             <div className="flex items-center justify-between gap-2">
-              <span className="font-medium">{bi('更新频道', 'Release Channel', lang)}</span>
+              <span className="font-medium text-[var(--rok-text-primary)]">{bi('更新频道', 'Release Channel', lang)}</span>
               <select
                 data-testid="settings-updater-channel-select"
                 value={updatePrefs.track}
@@ -1801,14 +2431,15 @@ export const UpdatesAboutSettingsPanel: React.FC = () => {
                   setUpdatePrefs((p) => ({ ...p, track }));
                   void (bridge.updater?.setChannel(track) ?? bridge.app.setUpdatePreferences?.({ track }));
                 }}
-                className="h-7 px-2.5 rounded-lg bg-[var(--rok-bg-surface-2)] outline-none"
+                className="h-7 px-2.5 rounded-lg border border-[var(--rok-border-subtle)] bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-primary)] outline-none"
               >
+                <option value="update">Update</option>
                 <option value="stable">Stable</option>
                 <option value="beta">Beta</option>
               </select>
             </div>
             <div className="flex items-center justify-between gap-2">
-              <span className="font-medium">{bi('空闲时自动更新', 'Auto-check & update when idle', lang)}</span>
+              <span className="font-medium text-[var(--rok-text-primary)]">{bi('空闲时自动更新', 'Auto-check & update when idle', lang)}</span>
               <RokBotSwitch
                 testId="settings-updater-autocheck-switch"
                 checked={updatePrefs.autoUpdateWhenIdle}
@@ -1821,14 +2452,47 @@ export const UpdatesAboutSettingsPanel: React.FC = () => {
           </div>
         )}
 
-        {updateInfo && (
-          <div className="mt-3 text-xs text-[var(--rok-text-secondary)] flex items-center gap-1">
-            <CheckCircle2 className="w-3.5 h-3.5 text-[var(--rok-success)]" />
-            <span>{updateInfo}</span>
-          </div>
-        )}
+        <div className="pt-3 border-t border-[var(--rok-border-subtle)] flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            data-testid="settings-replay-onboarding-btn"
+            onClick={() => {
+              closeSettings();
+              setOnboardingOpen(true);
+            }}
+            className="h-7 px-3 rounded-full border border-[var(--rok-border)] bg-transparent hover:bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-secondary)] hover:text-[var(--rok-text-primary)] text-[11.5px] font-medium inline-flex items-center gap-1.5 cursor-pointer transition"
+          >
+            <Sparkles className="w-3 h-3" />
+            <span>{bi('重新查看新手引导', 'Replay Onboarding Tour', lang)}</span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="updates-open-host-admin-btn"
+            onClick={() => void openHostAdminUrl(activeAccount?.gatewayUrl)}
+            className="h-7 px-3 rounded-full border border-[var(--rok-border)] bg-transparent hover:bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-secondary)] hover:text-[var(--rok-text-primary)] text-[11.5px] font-medium cursor-pointer transition"
+          >
+            {bi('Host Admin (/admin/)', 'Host Admin (/admin/)', lang)}
+          </button>
+        </div>
       </div>
 
+      <div
+        data-testid="settings-changelog-card"
+        className="p-5 rounded-[16px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] space-y-3"
+      >
+        <div className="text-[14px] font-semibold text-[var(--rok-text-primary)]">
+          {bi('更新日志', 'Changelog', lang)}
+        </div>
+        <ChangelogList
+          maxInitial={2}
+          compact
+          latestRemoteVersion={hasNewerDesktopUpdate ? updateState?.latestVersion : null}
+          latestRemoteNotes={hasNewerDesktopUpdate ? updateState?.notes : null}
+        />
+      </div>
+
+      {!hostCfgLoading && hostCfg && (
       <div
         data-testid="host-updates-config-card"
         className="p-5 rounded-[18px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] space-y-4 text-xs"
@@ -1846,7 +2510,7 @@ export const UpdatesAboutSettingsPanel: React.FC = () => {
               )}
             </p>
           </div>
-          {hostCfg && canEditHostCfg && (
+          {canEditHostCfg && (
             <RokBotSwitch
               testId="host-updates-enabled-switch"
               checked={hostCfg.enabled}
@@ -1855,21 +2519,6 @@ export const UpdatesAboutSettingsPanel: React.FC = () => {
           )}
         </div>
 
-        {hostCfgLoading ? (
-          <div className="flex items-center gap-2 text-[var(--rok-text-muted)] py-2">
-            <Loader2 className="w-3.5 h-3.5 animate-spin" />
-            <span>{bi('正在读取更新配置…', 'Loading update backend config…', lang)}</span>
-          </div>
-        ) : !hostCfg ? (
-          <div className="text-[var(--rok-text-muted)]">
-            {bi(
-              '当前 Host 暂不支持动态更新配置（客户端将自动回退至 Cloudflare 默认源）。',
-              'Connected Host does not support dynamic update config yet (clients fall back to Cloudflare feed).',
-              lang,
-            )}
-          </div>
-        ) : (
-          <>
             {/* Live platform status cards */}
             {hostStatus && (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
@@ -2069,20 +2718,8 @@ export const UpdatesAboutSettingsPanel: React.FC = () => {
                 )}
               </div>
             )}
-          </>
-        )}
       </div>
-
-      <div className="p-4 rounded-[18px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] flex items-center gap-2.5 text-xs text-[var(--rok-text-muted)]">
-        <Laptop className="w-4 h-4 shrink-0" />
-        <span>
-          {bi(
-            '同一套代码同时支持浏览器与 Electron 桌面端，支持明暗主题与离线草稿缓存。',
-            'Unified cleanroom UI for both Browser and Electron Desktop with offline draft & snapshot caching.',
-            lang,
-          )}
-        </span>
-      </div>
+      )}
     </div>
   );
 };

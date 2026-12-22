@@ -362,134 +362,7 @@ export const HiddenCallButton: React.FC<{ className?: string }> = ({ className =
 /**
  * Post-call feedback sheet allowing quick thumbs rating and optional comment submission.
  */
-export const VoiceCallFeedbackSheet: React.FC = () => {
-  const feedback = useUiStore((s) => s.voiceCallFeedback);
-  const setVoiceCallFeedback = useUiStore((s) => s.setVoiceCallFeedback);
-  const pushToast = useUiStore((s) => s.pushToast);
-  const lang = useSessionStore((s) => s.lang);
-
-  const [rating, setRating] = useState<'good' | 'bad' | null>(null);
-  const [comment, setComment] = useState('');
-  const [submitting, setSubmitting] = useState(false);
-
-  useEffect(() => {
-    setRating(null);
-    setComment('');
-    setSubmitting(false);
-  }, [feedback?.callId]);
-
-  if (!feedback) return null;
-
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!rating || submitting) return;
-    setSubmitting(true);
-    try {
-      await api
-        .submitVoiceFeedback({
-          agentId: feedback.agentId,
-          callId: feedback.callId,
-          rating,
-          comment: comment.trim() || undefined,
-        })
-        .catch(() => undefined);
-      pushToast(bi('感谢你的通话反馈', 'Thanks for your call feedback', lang), 'success');
-      setVoiceCallFeedback(null);
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  return (
-    <div
-      data-testid="voice-call-feedback-sheet"
-      className="pointer-events-none fixed bottom-20 right-4 sm:right-6 z-40 flex justify-end"
-    >
-      <form
-        onSubmit={(e) => void handleSubmit(e)}
-        className="pointer-events-auto rok-pop-glass rok-spring-sheet w-[312px] rounded-[20px] p-4 shadow-[0_18px_48px_rgba(0,0,0,0.2)] border border-[var(--rok-border)] text-[var(--rok-text-primary)] space-y-3"
-      >
-        <div className="flex items-start justify-between gap-2">
-          <div className="min-w-0">
-            <div className="text-[13.5px] font-semibold truncate">
-              {bi('本次语音通话体验如何？', 'How was this voice call?', lang)}
-            </div>
-            <div className="text-[11.5px] text-[var(--rok-text-muted)] truncate">
-              {feedback.agentName} · {formatCallDuration(feedback.durationSec)}
-            </div>
-          </div>
-          <button
-            type="button"
-            data-testid="voice-feedback-skip-btn"
-            onClick={() => setVoiceCallFeedback(null)}
-            aria-label={bi('关闭', 'Close', lang)}
-            className="w-7 h-7 rounded-full hover:bg-[var(--rok-bg-surface-2)] flex items-center justify-center text-[var(--rok-text-muted)] cursor-pointer shrink-0"
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
-        </div>
-
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            data-testid="voice-feedback-good-btn"
-            aria-pressed={rating === 'good'}
-            onClick={() => setRating('good')}
-            className={`flex-1 h-9 rounded-full border text-[12.5px] font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer transition ${
-              rating === 'good'
-                ? 'border-[#10B981] bg-[#10B981]/15 text-[#10B981]'
-                : 'border-[var(--rok-border)] bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-secondary)] hover:text-[var(--rok-text-primary)]'
-            }`}
-          >
-            <ThumbsUp className="w-3.5 h-3.5" />
-            <span>{bi('不错', 'Good', lang)}</span>
-          </button>
-          <button
-            type="button"
-            data-testid="voice-feedback-bad-btn"
-            aria-pressed={rating === 'bad'}
-            onClick={() => setRating('bad')}
-            className={`flex-1 h-9 rounded-full border text-[12.5px] font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer transition ${
-              rating === 'bad'
-                ? 'border-[var(--rok-danger)] bg-[var(--rok-danger)]/15 text-[var(--rok-danger)]'
-                : 'border-[var(--rok-border)] bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-secondary)] hover:text-[var(--rok-text-primary)]'
-            }`}
-          >
-            <ThumbsDown className="w-3.5 h-3.5" />
-            <span>{bi('有待改进', 'Needs work', lang)}</span>
-          </button>
-        </div>
-
-        <textarea
-          rows={2}
-          data-testid="voice-feedback-comment-input"
-          value={comment}
-          onChange={(e) => setComment(e.target.value)}
-          placeholder={bi('可选：补充声音、延迟或识别反馈…', 'Optional: comment on audio quality or latency…', lang)}
-          className="w-full px-3 py-2 rounded-[12px] bg-[var(--rok-bg-surface-2)] border border-[var(--rok-border-subtle)] text-[12.5px] outline-none resize-none focus:border-[var(--rok-blue-accent)]"
-        />
-
-        <div className="flex items-center justify-end gap-2">
-          <button
-            type="button"
-            onClick={() => setVoiceCallFeedback(null)}
-            className="h-8 px-3 rounded-full text-[12px] text-[var(--rok-text-muted)] hover:text-[var(--rok-text-primary)] cursor-pointer"
-          >
-            {bi('跳过', 'Skip', lang)}
-          </button>
-          <button
-            type="submit"
-            data-testid="voice-feedback-submit-btn"
-            disabled={!rating || submitting}
-            className="h-8 px-4 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-[12px] font-semibold disabled:opacity-40 cursor-pointer transition"
-          >
-            {bi('提交反馈', 'Submit', lang)}
-          </button>
-        </div>
-      </form>
-    </div>
-  );
-};
+export const VoiceCallFeedbackSheet: React.FC = () => null;
 
 export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenByNav = false }) => {
   const agentId = useUiStore((s) => s.voiceCallAgentId);
@@ -1462,12 +1335,7 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
           timestampMs: l.timestampMs ?? endedAtMs,
         })),
       });
-      setVoiceCallFeedback({
-        agentId: agent.id,
-        agentName: agent.name,
-        callId,
-        durationSec: elapsedSec,
-      });
+      // Post-call feedback sheet intentionally disabled per user preference.
     }
 
     try {
@@ -2054,13 +1922,14 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
   return (
     <div
       data-testid="voice-call-overlay"
-      className="pointer-events-none absolute top-[12px] left-0 right-0 z-30 flex justify-center px-3 sm:px-5"
+      className="pointer-events-none absolute top-[52px] left-0 right-0 z-[60] flex justify-center px-3 sm:px-5"
     >
       <div
         data-testid="voice-call-popup-modal"
         role="dialog"
         aria-label={bi(`${agent.name} 语音通话`, `Voice call with ${agent.name}`, lang)}
-        className="pointer-events-auto rok-spring-sheet rok-pop-glass w-full max-w-[368px] rounded-[30px] shadow-[0_22px_60px_rgba(0,0,0,0.22),0_4px_14px_rgba(0,0,0,0.08)] text-[var(--rok-text-primary)] overflow-hidden"
+        style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
+        className="rok-no-drag pointer-events-auto rok-spring-sheet rok-pop-glass w-full max-w-[368px] rounded-[30px] shadow-[0_22px_60px_rgba(0,0,0,0.22),0_4px_14px_rgba(0,0,0,0.08)] text-[var(--rok-text-primary)] overflow-hidden"
       >
         <div data-testid="voice-call-card">
           {/* Phone Modal Top Bar: [⌄ 收起] ... [● MM:SS · Status] */}
@@ -2070,7 +1939,8 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
               data-testid="voice-call-minimize-btn"
               onClick={() => setMinimized(true)}
               aria-label={bi('收起为悬浮条', 'Minimize to floating island', lang)}
-              className="h-8 pl-2.5 pr-3 rounded-full bg-[var(--rok-bg-surface-2)]/90 border border-[var(--rok-border-subtle)] text-[12px] font-medium text-[var(--rok-text-secondary)] hover:text-[var(--rok-text-primary)] inline-flex items-center gap-1 transition cursor-pointer"
+              style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
+              className="rok-no-drag h-9 pl-3 pr-3.5 rounded-full bg-[var(--rok-bg-surface-2)]/95 border border-[var(--rok-border-subtle)] text-[12.5px] font-medium text-[var(--rok-text-secondary)] hover:text-[var(--rok-text-primary)] inline-flex items-center gap-1 transition cursor-pointer shrink-0"
             >
               <ChevronDown className="w-3.5 h-3.5" />
               <span>{bi('收起', 'Minimize', lang)}</span>

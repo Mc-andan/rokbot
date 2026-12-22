@@ -187,6 +187,26 @@ export class CredentialStore {
     return this.activeId;
   }
 
+  getActiveAccountSync(): DesktopAccount | null {
+    if (!this.activeId) return null;
+    const found = this.records.find((r) => r.id === this.activeId) ?? null;
+    return found ? this.toPublic(found) : null;
+  }
+
+  getActiveCredentialsSync(): { account: DesktopAccount; token: string } | null {
+    if (!this.activeId) return null;
+    const rec = this.records.find((r) => r.id === this.activeId);
+    if (!rec) return null;
+    try {
+      return {
+        account: this.toPublic(rec),
+        token: this.decryptToken(rec),
+      };
+    } catch {
+      return null;
+    }
+  }
+
   async getCredentials(accountId?: string): Promise<{ account: DesktopAccount; token: string } | null> {
     await this.load();
     const targetId = accountId ?? this.activeId;

@@ -164,9 +164,10 @@ export const AccountSettingsPanel: React.FC = () => {
   const setListArrangement = useRosterStore((s) => s.setListArrangement);
   const selectedAgentId = useRosterStore((s) => s.selectedAgentId);
   const agents = useRosterStore((s) => s.agents);
-  const upsertAgent = useRosterStore((s) => s.upsertAgent);
   const closeSettings = useUiStore((s) => s.closeSettings);
   const setAccountSwitcherOpen = useUiStore((s) => s.setAccountSwitcherOpen);
+  const defaultBotAvatarStyle = useUiStore((s) => s.defaultBotAvatarStyle);
+  const setDefaultBotAvatarStyle = useUiStore((s) => s.setDefaultBotAvatarStyle);
   const pushToast = useUiStore((s) => s.pushToast);
 
   const [displayName, setDisplayName] = useState(profile.displayName ?? '');
@@ -175,13 +176,6 @@ export const AccountSettingsPanel: React.FC = () => {
   const [avatarBusy, setAvatarBusy] = useState(false);
 
   const selectedAgent = agents.find((a) => a.id === selectedAgentId) ?? null;
-  const [selectedStyleChoice, setSelectedStyleChoice] = useState<string>(() => {
-    try {
-      return localStorage.getItem('rokbot.defaultAvatarStyle') || 'orb';
-    } catch {
-      return 'orb';
-    }
-  });
 
   const [pwModalOpen, setPwModalOpen] = useState(false);
   const [curPw, setCurPw] = useState('');
@@ -381,37 +375,28 @@ export const AccountSettingsPanel: React.FC = () => {
     })),
     {
       key: 'official',
-      styleId: 'orb',
+      styleId: 'official',
       nameZh: '官方原版',
       nameEn: 'Official',
-      subZh: '保留官方动态流体球',
-      subEn: 'Official living fluid orb',
+      subZh: '经典柔和纯色有机形态（无轨道星点）',
+      subEn: 'Classic studio-matte organic silhouette',
       accent: '#1084FE',
     },
   ];
 
-  const handleSelectBotStyle = async (choiceKey: string, styleId: BotAvatarStyleId) => {
-    setSelectedStyleChoice(choiceKey);
-    try {
-      localStorage.setItem('rokbot.defaultAvatarStyle', choiceKey);
-    } catch {
-      // ignore
-    }
+  const handleSelectBotStyle = (_choiceKey: string, styleId: BotAvatarStyleId) => {
+    if (styleId === defaultBotAvatarStyle) return;
+    setDefaultBotAvatarStyle(styleId);
+    useRosterStore.setState((s) => ({
+      agents: s.agents.map((a) => (a.isGroup ? a : ({ ...a, avatarStyle: styleId } as typeof a))),
+    }));
     if (selectedAgent && !selectedAgent.isGroup) {
-      upsertAgent({ ...selectedAgent, avatarStyle: styleId } as typeof selectedAgent);
-      try {
-        const updated = await api.setAgentAvatarStyle(selectedAgent.id, styleId);
-        upsertAgent({ ...updated, avatarStyle: styleId } as typeof selectedAgent);
-      } catch {
-        // keep optimistic preview
-      }
+      void api.setAgentAvatarStyle(selectedAgent.id, styleId).catch(() => undefined);
     }
     pushToast(bi('Bot 图标风格已更新', 'Bot icon style updated', lang), 'success');
   };
 
-  const activeStyleKey = selectedAgent && !selectedAgent.isGroup
-    ? resolveAvatarStyle((selectedAgent as { avatarStyle?: string }).avatarStyle)
-    : selectedStyleChoice;
+  const activeStyleKey = defaultBotAvatarStyle;
 
   return (
     <div data-testid="settings-panel-account" className="space-y-5">
@@ -500,6 +485,49 @@ export const AccountSettingsPanel: React.FC = () => {
         </div>
       </section>
 
+      {/* 1.5 桌面启动 (Prominent Open at Login card for Desktop clients) */}
+      {bridge && (
+        <section className="space-y-2" data-testid="settings-desktop-startup-section">
+          <div className="text-[12px] font-medium text-[var(--rok-text-muted)]">
+            {bi('桌面启动', 'Desktop Startup', lang)}
+          </div>
+          <div className="p-4 rounded-[16px] bg-[var(--rok-bg-paper)] border border-[var(--rok-border-subtle)] flex items-center justify-between gap-4">
+            <div className="min-w-0">
+              <div className="text-[13.5px] font-semibold text-[var(--rok-text-primary)]">
+                {bi('开机自动启动', 'Launch at Login', lang)}
+              </div>
+              <div className="text-[12px] text-[var(--rok-text-muted)] mt-0.5">
+                {bi(
+                  '系统登录后自动启动 RokBot，并在后台保持连接与消息提醒',
+                  'Launch RokBot automatically when you sign in to stay connected in the background',
+                  lang,
+                )}
+              </div>
+            </div>
+            <RokBotSwitch
+              testId="settings-open-at-login-switch"
+              checked={Boolean(runtimePrefs.openAtLogin)}
+              onChange={(checked) => {
+                setRuntimePrefs((p) => ({ ...p, openAtLogin: checked }));
+                void bridge.app.setOpenAtLogin?.(checked).then((res) => {
+                  const finalVal = typeof res === 'boolean' ? res : checked;
+                  setRuntimePrefs((p) => ({ ...p, openAtLogin: finalVal }));
+                  pushToast(
+                    finalVal
+                      ? bi('已开启开机自启', 'Launch at login enabled', lang)
+                      : bi('已关闭开机自启', 'Launch at login disabled', lang),
+                    'success',
+                  );
+                }).catch(() => {
+                  setRuntimePrefs((p) => ({ ...p, openAtLogin: !checked }));
+                  pushToast(bi('设置开机自启失败', 'Failed to update launch at login', lang), 'danger');
+                });
+              }}
+            />
+          </div>
+        </section>
+      )}
+
       {/* 2. Bot 动态图标 (6-style chooser grid matching orig-rokbot-desktop-settings.png) */}
       <section className="space-y-2">
         <div className="text-[12px] font-medium text-[var(--rok-text-muted)]">
@@ -521,9 +549,7 @@ export const AccountSettingsPanel: React.FC = () => {
 
           <div data-testid="general-bot-style-grid" className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
             {styleCards.map((st) => {
-              const selected =
-                activeStyleKey === st.key ||
-                (st.key === 'orb' && selectedStyleChoice === 'official' && !selectedAgent);
+              const selected = activeStyleKey === st.key;
               return (
                 <button
                   key={st.key}
@@ -892,21 +918,6 @@ export const AccountSettingsPanel: React.FC = () => {
                   onChange={(checked) => {
                     void bridge.app.setSpellCheckEnabled?.(checked).then((next) => {
                       if (next) setRuntimePrefs((p) => ({ ...p, ...next }));
-                    });
-                  }}
-                />
-              </div>
-
-              <div className="pt-2.5 border-t border-[var(--rok-border-subtle)] flex items-center justify-between gap-3">
-                <div className="text-[13.5px] font-medium">
-                  {bi('开机自启动', 'Open at Login', lang)}
-                </div>
-                <RokBotSwitch
-                  testId="settings-open-at-login-switch"
-                  checked={Boolean(runtimePrefs.openAtLogin)}
-                  onChange={(checked) => {
-                    void bridge.app.setOpenAtLogin?.(checked).then((res) => {
-                      setRuntimePrefs((p) => ({ ...p, openAtLogin: Boolean(res) }));
                     });
                   }}
                 />
@@ -3134,17 +3145,23 @@ export const AppearanceSettingsPanel: React.FC = () => {
   const setSoundId = useSessionStore((s) => s.setSoundId);
   const setPlayNotificationSound = useSessionStore((s) => s.setPlayNotificationSound);
   const setHapticsEnabled = useSessionStore((s) => s.setHapticsEnabled);
-  const updateHostSettings = useSessionStore((s) => s.updateHostSettings);
+  const setNotificationsEnabled = useSessionStore((s) => s.setNotificationsEnabled);
   const pushToast = useUiStore((s) => s.pushToast);
   const closeSettings = useUiStore((s) => s.closeSettings);
   const setNotificationsOpen = useUiStore((s) => s.setNotificationsOpen);
 
   const [frequency, setFrequency] = useState<'every-reply' | 'task-complete'>('every-reply');
+  const [showBadge, setShowBadge] = useState<boolean>(true);
+  const [customSoundName, setCustomSoundName] = useState<string | null>(() =>
+    useSessionStore.getState().cache?.readCustomSound()?.name ?? null,
+  );
+  const customSoundInputRef = useRef<HTMLInputElement | null>(null);
   const [browserNotifPerm, setBrowserNotifPerm] = useState<string>(() =>
     typeof Notification !== 'undefined' ? Notification.permission : 'unsupported',
   );
 
   const bridge = getDesktopBridge();
+  const isDesktop = Boolean(bridge);
   const [desktopNotifPerm, setDesktopNotifPerm] = useState<'granted' | 'denied' | 'default' | null>(null);
 
   useEffect(() => {
@@ -3158,9 +3175,73 @@ export const AppearanceSettingsPanel: React.FC = () => {
       }).catch(() => undefined);
       void bridge.notify.getPreferences?.().then((prefs) => {
         if (prefs?.frequency) setFrequency(prefs.frequency);
+        if (typeof prefs?.showBadge === 'boolean') setShowBadge(prefs.showBadge);
+        if (prefs?.sound) setSoundId(prefs.sound);
+        setCustomSoundName(prefs?.customSoundName ?? null);
+        if (typeof prefs?.enabled === 'boolean') {
+          const cur = useSessionStore.getState().hostSettings;
+          useSessionStore.getState().setHostSettingsLocal({
+            ...cur,
+            notifications: { ...cur.notifications, isEnabled: prefs.enabled },
+          });
+        }
       }).catch(() => undefined);
     }
-  }, [bridge]);
+  }, [bridge, setSoundId]);
+
+  const handlePickCustomSound = async () => {
+    if (bridge?.notify?.pickCustomSound) {
+      try {
+        const next = await bridge.notify.pickCustomSound();
+        if (!next) return;
+        setSoundId(next.sound);
+        setCustomSoundName(next.customSoundName ?? null);
+        void playNotificationSound('custom');
+        pushToast(bi('已设置自定义提示音', 'Custom notification sound set', lang), 'success');
+      } catch (err) {
+        pushToast(err instanceof Error ? err.message : bi('音频加载失败', 'Failed to set sound', lang), 'danger');
+      }
+      return;
+    }
+    customSoundInputRef.current?.click();
+  };
+
+  const handleBrowserCustomSoundFile = (file: File | undefined) => {
+    if (!file) return;
+    if (file.size > 3 * 1024 * 1024) {
+      pushToast(bi('网页版自定义提示音请控制在 3MB 以内', 'Browser custom sound must be 3 MB or smaller', lang), 'warning');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const dataUrl = typeof reader.result === 'string' ? reader.result : '';
+      if (!dataUrl.startsWith('data:')) return;
+      useSessionStore.getState().cache?.writeCustomSound({ name: file.name, dataUrl });
+      setCustomSoundName(file.name);
+      setSoundId('custom');
+      void playNotificationSound('custom', dataUrl);
+      pushToast(bi('已设置自定义提示音', 'Custom notification sound set', lang), 'success');
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleClearCustomSound = async () => {
+    if (bridge?.notify?.clearCustomSound) {
+      try {
+        const next = await bridge.notify.clearCustomSound();
+        setCustomSoundName(null);
+        setSoundId(next.sound);
+        pushToast(bi('已清除自定义提示音', 'Custom sound cleared', lang), 'success');
+      } catch {
+        // ignore
+      }
+      return;
+    }
+    useSessionStore.getState().cache?.writeCustomSound(null);
+    setCustomSoundName(null);
+    if (soundId === 'custom') setSoundId('ping-1-open-blip');
+    pushToast(bi('已清除自定义提示音', 'Custom sound cleared', lang), 'success');
+  };
 
   return (
     <div data-testid="settings-panel-appearance" className="space-y-5">
@@ -3179,10 +3260,9 @@ export const AppearanceSettingsPanel: React.FC = () => {
             </div>
             <RokBotSwitch
               testId="settings-notifications-enabled-switch"
-              checked={hostSettings.notifications?.isEnabled ?? false}
+              checked={hostSettings.notifications?.isEnabled ?? true}
               onChange={(checked) => {
-                void updateHostSettings({ notifications: { isEnabled: checked } });
-                void bridge?.notify?.setPreferences?.({ enabled: checked });
+                void setNotificationsEnabled(checked);
               }}
             />
           </div>
@@ -3223,18 +3303,39 @@ export const AppearanceSettingsPanel: React.FC = () => {
             </select>
           </div>
 
-          <div className="pt-3 border-t border-[var(--rok-border-subtle)] flex items-center justify-between">
-            <span className="text-[13.5px] font-medium">{bi('触感反馈', 'Haptics', lang)}</span>
+          <div className="pt-3 border-t border-[var(--rok-border-subtle)] flex items-center justify-between gap-3">
+            <div>
+              <div className="text-[13.5px] font-medium">
+                {bi('任务栏 / 图标未读角标', 'Taskbar & Dock unread badge', lang)}
+              </div>
+              <div className="text-[12px] text-[var(--rok-text-muted)]">
+                {bi('在应用图标右上角实时显示未读消息数', 'Show live unread count on the app icon', lang)}
+              </div>
+            </div>
             <RokBotSwitch
-              checked={hapticsEnabled}
+              testId="settings-notify-badge-switch"
+              checked={showBadge}
               onChange={(checked) => {
-                setHapticsEnabled(checked);
-                if (checked) triggerHaptic();
+                setShowBadge(checked);
+                void bridge?.notify?.setPreferences?.({ showBadge: checked });
               }}
             />
           </div>
 
-          {browserNotifPerm !== 'unsupported' && (
+          {!isDesktop && (
+            <div className="pt-3 border-t border-[var(--rok-border-subtle)] flex items-center justify-between">
+              <span className="text-[13.5px] font-medium">{bi('触感反馈', 'Haptics', lang)}</span>
+              <RokBotSwitch
+                checked={hapticsEnabled}
+                onChange={(checked) => {
+                  setHapticsEnabled(checked);
+                  if (checked) triggerHaptic();
+                }}
+              />
+            </div>
+          )}
+
+          {!isDesktop && browserNotifPerm !== 'unsupported' && (
             <div className="flex items-center justify-between pt-3 border-t border-[var(--rok-border-subtle)] text-xs">
               <span className="text-[var(--rok-text-secondary)]">
                 {bi('浏览器通知权限', 'Browser notification permission', lang)}:{' '}
@@ -3273,12 +3374,48 @@ export const AppearanceSettingsPanel: React.FC = () => {
 
             <button
               type="button"
-              onClick={() =>
-                void api
-                  .testPush()
-                  .then(() => pushToast(bi('已发送测试通知', 'Test notification sent', lang), 'success'))
-                  .catch(() => pushToast(bi('推送测试失败', 'Push test failed', lang), 'danger'))
-              }
+              data-testid="settings-send-test-push-btn"
+              onClick={() => {
+                void (async () => {
+                  if (bridge?.notify?.show) {
+                    try {
+                      await bridge.notify.show({
+                        title: bi('RokBot 测试通知', 'RokBot Test Notification', lang),
+                        body: bi('桌面通知与提示音运行正常', 'Desktop notifications and sound are working', lang),
+                        messageId: `test-${Date.now()}`,
+                        sound: soundId,
+                        force: true,
+                      });
+                    } catch {
+                      // ignore desktop bridge error and still attempt host push
+                    }
+                    void api.testPush().catch(() => api.sendTestNotification().catch(() => undefined));
+                    pushToast(bi('已发送测试通知', 'Test notification sent', lang), 'success');
+                    return;
+                  }
+                  try {
+                    await api.testPush();
+                    pushToast(bi('已发送测试通知', 'Test notification sent', lang), 'success');
+                  } catch {
+                    try {
+                      await api.sendTestNotification();
+                      pushToast(bi('已发送测试通知', 'Test notification sent', lang), 'success');
+                    } catch {
+                      try {
+                        if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+                          new Notification(bi('RokBot 测试通知', 'RokBot Test Notification', lang), {
+                            body: bi('通知与提示音运行正常', 'Notifications and sound are working', lang),
+                          });
+                        }
+                        void playNotificationSound(soundId);
+                        pushToast(bi('已发送测试通知', 'Test notification sent', lang), 'success');
+                      } catch {
+                        pushToast(bi('推送测试失败', 'Push test failed', lang), 'danger');
+                      }
+                    }
+                  }
+                })();
+              }}
               className="h-8 px-4 rounded-full border border-[var(--rok-border)] bg-[var(--rok-bg-card)] hover:bg-[var(--rok-bg-surface-2)] text-xs font-semibold cursor-pointer"
             >
               <ShieldAlert className="w-3.5 h-3.5 inline mr-1" />
@@ -3343,6 +3480,7 @@ export const AppearanceSettingsPanel: React.FC = () => {
                 type="button"
                 onClick={() => {
                   setSoundId(s.id);
+                  void bridge?.notify?.setPreferences?.({ sound: s.id });
                   void playNotificationSound(s.id);
                 }}
                 className="flex-1 text-left text-sm flex items-center gap-2 cursor-pointer"
@@ -3367,6 +3505,88 @@ export const AppearanceSettingsPanel: React.FC = () => {
               </button>
             </div>
           ))}
+
+          {/* Custom notification sound */}
+          <div className="pt-2 mt-1 border-t border-[var(--rok-border-subtle)]">
+            <input
+              ref={customSoundInputRef}
+              type="file"
+              accept="audio/*"
+              className="hidden"
+              onChange={(e) => {
+                handleBrowserCustomSoundFile(e.target.files?.[0]);
+                e.target.value = '';
+              }}
+            />
+            <div
+              data-testid="sound-custom-row"
+              className={`px-3 py-2 rounded-[12px] flex items-center justify-between gap-2 flex-wrap ${
+                soundId === 'custom'
+                  ? 'bg-[var(--rok-bg-surface-2)] font-semibold'
+                  : 'hover:bg-[var(--rok-bg-surface-2)]/50'
+              }`}
+            >
+              <button
+                type="button"
+                disabled={!customSoundName}
+                onClick={() => {
+                  if (!customSoundName) return;
+                  setSoundId('custom');
+                  void bridge?.notify?.setPreferences?.({ sound: 'custom' });
+                  void playNotificationSound('custom');
+                }}
+                className={`flex-1 min-w-0 text-left text-sm flex items-center gap-2 ${
+                  customSoundName ? 'cursor-pointer' : 'cursor-default opacity-80'
+                }`}
+              >
+                <span
+                  className={`w-4 h-4 rounded-full border flex items-center justify-center shrink-0 ${
+                    soundId === 'custom'
+                      ? 'border-[var(--rok-accent)] bg-[var(--rok-accent)] text-[var(--rok-accent-text)]'
+                      : 'border-[var(--rok-border)]'
+                  }`}
+                >
+                  {soundId === 'custom' && <Check className="w-2.5 h-2.5" />}
+                </span>
+                <span className="truncate">
+                  {customSoundName
+                    ? `${bi('自定义', 'Custom', lang)}: ${customSoundName}`
+                    : bi('自定义提示音（WAV / MP3 / M4A / OGG）', 'Custom Sound (WAV / MP3 / M4A / OGG)', lang)}
+                </span>
+              </button>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  data-testid="sound-custom-pick-btn"
+                  onClick={() => void handlePickCustomSound()}
+                  className="h-7 px-2.5 rounded-full bg-[var(--rok-bg-card)] border border-[var(--rok-border)] text-xs font-medium cursor-pointer"
+                >
+                  {customSoundName ? bi('更换', 'Change', lang) : bi('选择音频', 'Choose', lang)}
+                </button>
+                {customSoundName && (
+                  <>
+                    <button
+                      type="button"
+                      data-testid="sound-custom-preview-btn"
+                      onClick={() => void playNotificationSound('custom')}
+                      className="h-7 px-2.5 rounded-full bg-[var(--rok-bg-card)] border border-[var(--rok-border)] text-xs flex items-center gap-1 cursor-pointer"
+                    >
+                      <Play className="w-3 h-3" />
+                      <span>{bi('试听', 'Preview', lang)}</span>
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="sound-custom-clear-btn"
+                      onClick={() => void handleClearCustomSound()}
+                      className="h-7 px-2.5 rounded-full border border-[var(--rok-border)] text-xs text-[var(--rok-text-muted)] hover:text-[var(--rok-text-primary)] cursor-pointer"
+                    >
+                      {bi('清除', 'Clear', lang)}
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
+          </div>
         </div>
       </section>
     </div>

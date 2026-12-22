@@ -41,21 +41,30 @@ if [ -n "$FOUND_ZIP" ] && [ -f "$FOUND_ZIP" ]; then
 fi
 
 if [ "$NSIS_OK" = "1" ]; then
-  FOUND_EXE="$(ls -t "$DESKTOP_DIR/release"/RokBot\ Setup\ "${VERSION}".exe "$DESKTOP_DIR/release"/*Setup*"${VERSION}"*.exe 2>/dev/null | head -n 1 || true)"
+  OUT_EXE="$DIST_DIR/RokBot-win-x64-v${VERSION}-setup.exe"
+  FOUND_EXE="$(ls -t "$DESKTOP_DIR/release"/RokBot-win-x64-v"${VERSION}"-setup.exe "$DESKTOP_DIR/release"/RokBot\ Setup\ "${VERSION}".exe "$DESKTOP_DIR/release"/*setup*.exe "$DESKTOP_DIR/release"/*Setup*.exe 2>/dev/null | head -n 1 || true)"
   if [ -n "$FOUND_EXE" ] && [ -f "$FOUND_EXE" ]; then
-    OUT_EXE="$DIST_DIR/RokBot-win-x64-v${VERSION}-setup.exe"
     cp -f "$FOUND_EXE" "$OUT_EXE"
     echo "WIN_EXE=$OUT_EXE"
     shasum -a 256 "$OUT_EXE"
   fi
 fi
 
-# Verify no macOS Mach-O tailcat leaked into the Windows zip
+# Verify Windows ZIP ships rokbot-tailcat.exe and no macOS Mach-O rokbot-tailcat
 if [ -f "$OUT_ZIP" ]; then
-  if unzip -l "$OUT_ZIP" | grep -q "rokbot-tailcat"; then
+  ZIP_LIST="$(unzip -l "$OUT_ZIP")"
+  if grep -qE "rokbot-tailcat([^.]|$)" <<< "$ZIP_LIST"; then
     echo "ERROR: macOS rokbot-tailcat binary leaked into Windows ZIP!" >&2
     exit 1
   fi
-  echo "Verified: Windows ZIP contains no macOS rokbot-tailcat binary."
+  if [ -f "$DESKTOP_DIR/build/tailcat-win/rokbot-tailcat.exe" ]; then
+    if ! grep -q "rokbot-tailcat.exe" <<< "$ZIP_LIST"; then
+      echo "ERROR: Windows ZIP is missing rokbot-tailcat.exe!" >&2
+      exit 1
+    fi
+    echo "Verified: Windows ZIP includes rokbot-tailcat.exe and no macOS binary."
+  else
+    echo "Verified: Windows ZIP contains no macOS rokbot-tailcat binary."
+  fi
   ls -lh "$OUT_ZIP"
 fi

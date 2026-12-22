@@ -10,6 +10,7 @@ import {
 import type { AgentDraft, DraftAttachment } from '@/storage/local-cache';
 import { api, normaliseWidgetResponseValue, TransportError } from '@/transport';
 import { applyReactionToggle } from '@/lib/reactions';
+import { extractEntryAttachments } from '@/lib/entry-attachments';
 import { useOutboxStore } from './outbox-store';
 import { useRosterStore } from './roster-store';
 import { useSessionStore } from './session-store';
@@ -147,6 +148,44 @@ function mergeTranscriptEntries(
   return merged;
 }
 
+export function areTranscriptEntriesEquivalent(
+  a: readonly TolerantTranscriptEntry[] | undefined,
+  b: readonly TolerantTranscriptEntry[],
+): boolean {
+  if (!a) return false;
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    const x = a[i] as Record<string, unknown>;
+    const y = b[i] as Record<string, unknown>;
+    if (x === y) continue;
+    if (x.id !== y.id || x.kind !== y.kind || x.seq !== y.seq || x.timestampMs !== y.timestampMs) {
+      return false;
+    }
+    if (x.status !== y.status || x.isStreaming !== y.isStreaming || x.streaming !== y.streaming) {
+      return false;
+    }
+    const xContent = typeof x.content === 'string' ? x.content : typeof x.text === 'string' ? x.text : '';
+    const yContent = typeof y.content === 'string' ? y.content : typeof y.text === 'string' ? y.text : '';
+    if (xContent.length !== yContent.length || xContent !== yContent) {
+      return false;
+    }
+    const xMsg = x.message as { content?: unknown; text?: unknown } | undefined;
+    const yMsg = y.message as { content?: unknown; text?: unknown } | undefined;
+    const xMsgStr =
+      typeof xMsg?.content === 'string' ? xMsg.content : typeof xMsg?.text === 'string' ? xMsg.text : '';
+    const yMsgStr =
+      typeof yMsg?.content === 'string' ? yMsg.content : typeof yMsg?.text === 'string' ? yMsg.text : '';
+    if (xMsgStr.length !== yMsgStr.length || xMsgStr !== yMsgStr) {
+      return false;
+    }
+    const xRxn = Array.isArray(x.reactions) ? x.reactions.length : x.reactions && typeof x.reactions === 'object' ? Object.keys(x.reactions as object).length : 0;
+    const yRxn = Array.isArray(y.reactions) ? y.reactions.length : y.reactions && typeof y.reactions === 'object' ? Object.keys(y.reactions as object).length : 0;
+    if (xRxn !== yRxn) return false;
+  }
+  return true;
+}
+
 /**
  * Streaming `updated` frames may not repeat reaction fields; keep the locally known
  * ones so persisted reaction pills never flicker away mid-stream.
@@ -272,6 +311,239 @@ const streamFlushPacer = new StreamFlushPacer({
 let draftTimers: Record<string, ReturnType<typeof setTimeout>> = {};
 let remoteDraftTimers: Record<string, ReturnType<typeof setTimeout>> = {};
 
+function extractTextFromRawContent(val: unknown): string {
+  if (typeof val === 'string') return val;
+  if (Array.isArray(val)) {
+    const parts: string[] = [];
+    for (const part of val) {
+      if (typeof part === 'string') {
+        parts.push(part);
+      } else if (part && typeof part === 'object') {
+        const rec = part as { type?: unknown; text?: unknown; content?: unknown };
+        if (typeof rec.text === 'string') parts.push(rec.text);
+        else if (typeof rec.content === 'string') parts.push(rec.content);
+      }
+    }
+    return parts.join(' ');
+  }
+  return '';
+}
+
+function isInterBotEntry(entry: TolerantTranscriptEntry): boolean {
+  const rawComm = entry as { fromAgent?: unknown; toAgent?: unknown };
+  const refKind = (v: unknown): string => {
+    if (!v) return '';
+    if (typeof v === 'string') return v.toLowerCase() === 'user' ? 'user' : 'agent';
+    if (typeof v === 'object' && v !== null) {
+      const rec = v as { kind?: unknown; id?: unknown; agentId?: unknown };
+      if (typeof rec.kind === 'string') return rec.kind.toLowerCase();
+      const id = typeof rec.id === 'string' ? rec.id : typeof rec.agentId === 'string' ? rec.agentId : '';
+      return id.toLowerCase() === 'user' ? 'user' : 'agent';
+    }
+    return '';
+  };
+  const fromKind = refKind(rawComm.fromAgent);
+  const toKind = refKind(rawComm.toAgent);
+  return Boolean(
+    (rawComm.fromAgent && (fromKind === 'agent' || fromKind === 'cloud-agent')) ||
+      (rawComm.toAgent && (toKind === 'agent' || toKind === 'cloud-agent')),
+  );
+}
+
+const PREVIEW_SKIP_KINDS = new Set([
+  'reasoning',
+  'tool-call',
+  'tool-result',
+  'turn-started',
+  'turn-ended',
+  'request-id',
+  'status',
+  'memory-extraction',
+  'introduction-pending',
+  'runner-event',
+  'context-compaction',
+]);
+
+export function extractTranscriptEntryPreview(
+  entry: TolerantTranscriptEntry,
+): { text: string; lastEntry: AgentSummary['lastEntry']; isUser: boolean; authorId: string | null } | null {
+  if (!entry || typeof entry !== 'object') return null;
+  if ((entry as { branched?: boolean }).branched === true) return null;
+  if (PREVIEW_SKIP_KINDS.has(entry.kind)) return null;
+  if (isInterBotEntry(entry)) return null;
+
+  const rec = entry as {
+    role?: string;
+    channel?: string;
+    voiceCallId?: string;
+    content?: unknown;
+    text?: unknown;
+    prompt?: unknown;
+    summary?: unknown;
+    title?: unknown;
+    author?: { id?: string; kind?: string };
+    authorId?: string;
+    senderId?: string;
+    message?: {
+      channel?: string;
+      type?: string;
+      content?: unknown;
+      text?: unknown;
+      caption?: unknown;
+    };
+  };
+
+  if (entry.kind === 'message') {
+    if (rec.role === 'system') return null;
+    if (rec.channel === 'voice' || Boolean(rec.voiceCallId)) return null;
+    if (rec.channel && OFFCHAT_CHANNEL_PREFIXES.some((p) => rec.channel!.startsWith(p))) return null;
+  } else if (entry.kind === 'send-message') {
+    if (rec.message?.type !== 'voice-call-receipt') {
+      const ch = rec.message?.channel;
+      if (ch === 'voice' || Boolean(rec.voiceCallId)) return null;
+      if (ch && OFFCHAT_CHANNEL_PREFIXES.some((p) => ch.startsWith(p))) return null;
+    }
+  }
+
+  const k = entry.kind as string;
+  if (
+    k !== 'message' &&
+    k !== 'send-message' &&
+    k !== 'agent-message' &&
+    k !== 'user-attachment' &&
+    k !== 'voice-call-receipt' &&
+    k !== 'approval' &&
+    k !== 'form' &&
+    k !== 'render-card'
+  ) {
+    return null;
+  }
+
+  const isUser = entry.kind === 'user-attachment' || (entry.kind === 'message' && rec.role === 'user');
+  const authorId = isUser
+    ? 'user'
+    : (rec.author?.id ?? rec.authorId ?? rec.senderId ?? null);
+
+  const rawText =
+    extractTextFromRawContent(rec.content) ||
+    extractTextFromRawContent(rec.text) ||
+    extractTextFromRawContent(rec.message?.content) ||
+    extractTextFromRawContent(rec.message?.text) ||
+    extractTextFromRawContent(rec.message?.caption) ||
+    extractTextFromRawContent(rec.prompt) ||
+    extractTextFromRawContent(rec.summary) ||
+    extractTextFromRawContent(rec.title);
+
+  const normalized = rawText.replace(/\s+/g, ' ').trim();
+  if (normalized) {
+    const text = normalized.length > 160 ? `${normalized.slice(0, 159)}…` : normalized;
+    return { text, lastEntry: { kind: 'text', text }, isUser, authorId };
+  }
+
+  const attachments = extractEntryAttachments(entry);
+  if (attachments.length > 0) {
+    const countMap = new Map<string, number>();
+    for (const att of attachments) {
+      const kind = att.kind || 'file';
+      countMap.set(kind, (countMap.get(kind) ?? 0) + 1);
+    }
+    const kinds = Array.from(countMap.entries()).map(([kind, count]) => ({ kind, count }));
+    return {
+      text: '',
+      lastEntry: { kind: 'attachment', count: attachments.length, kinds },
+      isUser,
+      authorId,
+    };
+  }
+
+  return null;
+}
+
+export function syncRosterFromTranscriptEntry(
+  agentId: string,
+  entry: TolerantTranscriptEntry,
+  opts?: { isViewed?: boolean; eventType?: 'appended' | 'updated' | 'snapshot' },
+): void {
+  const roster = useRosterStore.getState();
+  const cur = roster.agents.find((a) => a.id === agentId);
+  if (!cur) return;
+
+  const eventType = opts?.eventType ?? 'appended';
+  const patch: Partial<AgentSummary> = {};
+
+  if (entry.kind === 'turn-started' || entry.kind === 'reasoning') {
+    if (eventType !== 'snapshot') {
+      patch.isRunning = true;
+    }
+  } else if (entry.kind === 'tool-call') {
+    const status = String((entry as { status?: unknown }).status ?? '').toLowerCase();
+    const isFinished =
+      status === 'done' ||
+      status === 'completed' ||
+      status === 'error' ||
+      status === 'failed' ||
+      status === 'cancelled';
+    if (!isFinished && eventType !== 'snapshot') {
+      patch.isRunning = true;
+    }
+  } else if (entry.kind === 'turn-ended') {
+    if (eventType !== 'snapshot') {
+      patch.isRunning = false;
+      patch.isComposingMessage = false;
+    }
+  }
+
+  const preview = extractTranscriptEntryPreview(entry);
+  if (preview) {
+    const entryTs =
+      typeof entry.timestampMs === 'number' && Number.isFinite(entry.timestampMs) && entry.timestampMs > 0
+        ? entry.timestampMs
+        : Date.now();
+    const curLastAt = cur.lastMessageAt ?? 0;
+    const isNewerOrUpdated =
+      eventType === 'appended' || eventType === 'updated'
+        ? !(curLastAt > entryTs + 1000 && entry.id !== cur.lastMessageId)
+        : entryTs >= curLastAt || (Boolean(entry.id) && entry.id !== cur.lastMessageId && entryTs >= curLastAt - 5000);
+
+    if (isNewerOrUpdated) {
+      patch.lastEntry = preview.lastEntry;
+      patch.lastMessagePreview = preview.text || null;
+      patch.lastMessageId = entry.id ?? cur.lastMessageId ?? null;
+      patch.lastMessageAt = Math.max(curLastAt, entryTs);
+      patch.lastActivityAt = Math.max(cur.lastActivityAt ?? 0, entryTs);
+      patch.lastMessageAuthorId = preview.isUser ? 'user' : (preview.authorId ?? agentId);
+      patch.lastMessagePreviewSource = preview.isUser ? 'user' : 'assistant';
+
+      if (opts?.isViewed) {
+        patch.hasUnread = false;
+        patch.unreadCount = 0;
+        patch.lastViewedAt = Math.max(Date.now(), cur.lastViewedAt ?? 0, patch.lastMessageAt);
+      } else if (eventType === 'appended' && !preview.isUser && entry.id !== cur.lastMessageId) {
+        patch.hasUnread = true;
+        patch.unreadCount = Math.max(1, (cur.unreadCount ?? 0) + 1);
+      }
+    }
+  }
+
+  if (Object.keys(patch).length > 0) {
+    roster.upsertAgent({ ...cur, ...patch });
+  }
+}
+
+export function syncRosterFromEntriesTail(
+  agentId: string,
+  entries: readonly TolerantTranscriptEntry[],
+  isViewed: boolean,
+): void {
+  for (let i = entries.length - 1; i >= 0; i -= 1) {
+    const e = entries[i]!;
+    if (extractTranscriptEntryPreview(e)) {
+      syncRosterFromTranscriptEntry(agentId, e, { isViewed, eventType: 'snapshot' });
+      return;
+    }
+  }
+}
+
 function flushDeltaBuffer(): void {
   if (deltaBuffer.length === 0) return;
   const batch = deltaBuffer;
@@ -296,13 +568,32 @@ function flushDeltaBuffer(): void {
         }
 
         const idx = norm.id ? current.findIndex((e) => e.id === norm.id) : -1;
+        let nextList: TolerantTranscriptEntry[];
         if (idx >= 0) {
           const copy = [...current];
           copy[idx] = carryReactions(current[idx]!, norm);
-          nextByAgent[item.agentId] = copy;
+          nextList = copy;
         } else {
-          nextByAgent[item.agentId] = mergeTranscriptEntries(current, [norm], 'upsert');
+          nextList = mergeTranscriptEntries(current, [norm], 'upsert');
         }
+        const normRec = norm as { role?: string; isStreaming?: boolean; streaming?: boolean };
+        const shouldClearReasoningStream =
+          norm.kind === 'turn-ended' ||
+          ((norm.kind === 'message' || norm.kind === 'send-message' || norm.kind === 'agent-message') &&
+            normRec.role !== 'user' &&
+            normRec.isStreaming !== true &&
+            normRec.streaming !== true);
+        if (shouldClearReasoningStream) {
+          nextList = nextList.map((e) => {
+            if (e.kind !== 'reasoning') return e;
+            const r = e as { isStreaming?: boolean; streaming?: boolean };
+            if (r.isStreaming === true || r.streaming === true) {
+              return { ...e, isStreaming: false, streaming: false } as TolerantTranscriptEntry;
+            }
+            return e;
+          });
+        }
+        nextByAgent[item.agentId] = nextList;
       } else if (item.kind === 'reasoning') {
         const idx = current.findIndex((e) => e.id === item.entryId);
         if (idx >= 0) {
@@ -347,6 +638,8 @@ function flushDeltaBuffer(): void {
   });
 }
 
+const openChatSeqByAgent = new Map<string, number>();
+
 interface ChatState {
   entriesByAgent: Record<string, TolerantTranscriptEntry[]>;
   nextBeforeSeqByAgent: Record<string, number | null>;
@@ -360,6 +653,7 @@ interface ChatState {
   multiSelectMode: boolean;
   selectedEntryIds: string[];
 
+  hydrateFromCache: (preferredAgentId?: string | null) => void;
   openChat: (agentId: string) => Promise<void>;
   refreshTail: (agentId: string) => Promise<void>;
   loadOlder: (agentId: string) => Promise<void>;
@@ -489,17 +783,66 @@ export const useChatStore = create<ChatState>((set, get) => ({
   multiSelectMode: false,
   selectedEntryIds: [],
 
+  hydrateFromCache: (preferredAgentId) => {
+    const cache = useSessionStore.getState().cache;
+    if (!cache) return;
+    const recentTails = cache.readRecentTranscriptTails(10);
+    if (preferredAgentId && !(preferredAgentId in recentTails)) {
+      const preferred = cache.readTranscriptTail(preferredAgentId);
+      if (preferred) {
+        recentTails[preferredAgentId] = preferred;
+      }
+    }
+    const tailIds = Object.keys(recentTails);
+    const preferredDraft = preferredAgentId ? cache.readDraft(preferredAgentId) : null;
+    if (tailIds.length === 0 && !preferredDraft) return;
+    set((s) => {
+      let entriesChanged = false;
+      const nextEntries = { ...s.entriesByAgent };
+      const nextLoading = { ...s.loadingInitialByAgent };
+      for (const id of tailIds) {
+        if (!s.entriesByAgent[id] || s.entriesByAgent[id]!.length === 0) {
+          nextEntries[id] = normaliseTranscript(recentTails[id]!);
+          nextLoading[id] = false;
+          entriesChanged = true;
+        }
+      }
+      const nextDrafts =
+        preferredAgentId && preferredDraft && !s.draftByAgent[preferredAgentId]
+          ? { ...s.draftByAgent, [preferredAgentId]: preferredDraft }
+          : s.draftByAgent;
+      if (!entriesChanged && nextDrafts === s.draftByAgent) return s;
+      return {
+        ...(entriesChanged
+          ? { entriesByAgent: nextEntries, loadingInitialByAgent: nextLoading }
+          : {}),
+        ...(nextDrafts !== s.draftByAgent ? { draftByAgent: nextDrafts } : {}),
+      };
+    });
+  },
+
   openChat: async (agentId) => {
+    const reqSeq = (openChatSeqByAgent.get(agentId) ?? 0) + 1;
+    openChatSeqByAgent.set(agentId, reqSeq);
+
     const cache = useSessionStore.getState().cache;
     const cachedTail = cache?.readTranscriptTail(agentId);
     const cachedDraft = cache?.readDraft(agentId);
     const agent = useRosterStore.getState().agents.find((a) => a.id === agentId);
     const prevViewedAt = agent?.lastViewedAt ?? 0;
+    const existingEntries = get().entriesByAgent[agentId];
+    const hasWarmEntries = Boolean(
+      (existingEntries && existingEntries.length > 0) ||
+        (cachedTail && cachedTail.length > 0),
+    );
+    const agentIsUnread = Boolean(agent?.hasUnread || (agent?.unreadCount ?? 0) > 0);
 
     set((s) => ({
       multiSelectMode: false,
       selectedEntryIds: [],
-      loadingInitialByAgent: { ...s.loadingInitialByAgent, [agentId]: true },
+      loadingInitialByAgent: hasWarmEntries
+        ? { ...s.loadingInitialByAgent, [agentId]: false }
+        : { ...s.loadingInitialByAgent, [agentId]: true },
       entriesByAgent:
         cachedTail && !s.entriesByAgent[agentId]
           ? { ...s.entriesByAgent, [agentId]: normaliseTranscript(cachedTail) }
@@ -511,11 +854,11 @@ export const useChatStore = create<ChatState>((set, get) => ({
     }));
 
     try {
-      const res = await api.openAgentWindowed({ id: agentId });
+      const res = await api.openAgentWindowed({ id: agentId, limit: 80 });
+      if (openChatSeqByAgent.get(agentId) !== reqSeq) return;
       const entries = normaliseTranscript(res.entries);
 
       // Compute NEW divider placement (UX_SPEC §4.2): only when Bot is genuinely unread
-      const agentIsUnread = Boolean(agent?.hasUnread || (agent?.unreadCount ?? 0) > 0);
       let dividerId: string | null = null;
       if (agentIsUnread && prevViewedAt > 0) {
         const firstNewBot = entries.find((e) => {
@@ -529,47 +872,65 @@ export const useChatStore = create<ChatState>((set, get) => ({
       }
 
       cache?.writeTranscriptTail(agentId, entries);
-      set((s) => ({
-        entriesByAgent: { ...s.entriesByAgent, [agentId]: entries },
-        nextBeforeSeqByAgent: { ...s.nextBeforeSeqByAgent, [agentId]: res.nextBeforeSeq ?? null },
-        loadingInitialByAgent: { ...s.loadingInitialByAgent, [agentId]: false },
-        unreadDividerEntryIdByAgent: { ...s.unreadDividerEntryIdByAgent, [agentId]: dividerId },
-      }));
+      set((s) => {
+        const prevEntries = s.entriesByAgent[agentId];
+        const unchanged = areTranscriptEntriesEquivalent(prevEntries, entries);
+        return {
+          entriesByAgent: unchanged ? s.entriesByAgent : { ...s.entriesByAgent, [agentId]: entries },
+          nextBeforeSeqByAgent:
+            s.nextBeforeSeqByAgent[agentId] === (res.nextBeforeSeq ?? null)
+              ? s.nextBeforeSeqByAgent
+              : { ...s.nextBeforeSeqByAgent, [agentId]: res.nextBeforeSeq ?? null },
+          loadingInitialByAgent:
+            s.loadingInitialByAgent[agentId] === false
+              ? s.loadingInitialByAgent
+              : { ...s.loadingInitialByAgent, [agentId]: false },
+          unreadDividerEntryIdByAgent:
+            s.unreadDividerEntryIdByAgent[agentId] === dividerId
+              ? s.unreadDividerEntryIdByAgent
+              : { ...s.unreadDividerEntryIdByAgent, [agentId]: dividerId },
+        };
+      });
 
-      // Hydrate empty local draft from Host cross-device draft store (best-effort)
+      // Defer best-effort cross-device draft fetch so transcript paint finishes first
       const localNow = get().draftByAgent[agentId]?.text?.trim() ?? '';
       if (!cachedDraft?.text?.trim() && !localNow && typeof api.getAgentDraft === 'function') {
-        void api
-          .getAgentDraft(agentId)
-          .then((remote) => {
-            const remoteText = typeof remote?.text === 'string' ? remote.text : '';
-            const currentLocal = get().draftByAgent[agentId]?.text?.trim() ?? '';
-            if (remoteText.trim() && !currentLocal) {
-              const hydrated: AgentDraft = {
-                text: remoteText,
-                attachments: get().draftByAgent[agentId]?.attachments ?? [],
-                ...(remote.replyTo
-                  ? { quote: { entryId: remote.replyTo, excerpt: '' } }
-                  : get().draftByAgent[agentId]?.quote
-                    ? { quote: get().draftByAgent[agentId]!.quote }
-                    : {}),
-                updatedAt: remote.updatedAtMs ?? Date.now(),
-              };
-              set((s) => ({
-                draftByAgent: { ...s.draftByAgent, [agentId]: hydrated },
-              }));
-              useSessionStore.getState().cache?.writeDraft(agentId, hydrated);
-              useRosterStore.getState().refreshDraftPreviews();
-            }
-          })
-          .catch(() => undefined);
+        setTimeout(() => {
+          if (useRosterStore.getState().selectedAgentId !== agentId) return;
+          void api
+            .getAgentDraft(agentId)
+            .then((remote) => {
+              const remoteText = typeof remote?.text === 'string' ? remote.text : '';
+              const currentLocal = get().draftByAgent[agentId]?.text?.trim() ?? '';
+              if (remoteText.trim() && !currentLocal) {
+                const hydrated: AgentDraft = {
+                  text: remoteText,
+                  attachments: get().draftByAgent[agentId]?.attachments ?? [],
+                  ...(remote.replyTo
+                    ? { quote: { entryId: remote.replyTo, excerpt: '' } }
+                    : get().draftByAgent[agentId]?.quote
+                      ? { quote: get().draftByAgent[agentId]!.quote }
+                      : {}),
+                  updatedAt: remote.updatedAtMs ?? Date.now(),
+                };
+                set((s) => ({
+                  draftByAgent: { ...s.draftByAgent, [agentId]: hydrated },
+                }));
+                useSessionStore.getState().cache?.writeDraft(agentId, hydrated);
+                useRosterStore.getState().refreshDraftPreviews();
+              }
+            })
+            .catch(() => undefined);
+        }, 120);
       }
 
-      // Navigation signals per API_CONTRACT §2.3
+      // Navigation signals per API_CONTRACT §2.3 — only fire read/viewed POSTs when genuinely unread
       useRosterStore.getState().setAgentManualUnread?.(agentId, false);
-      void api.markAgentRead(agentId).catch(() => undefined);
-      void api.markAgentViewed(agentId).catch(() => undefined);
-      if (agent) {
+      if (agentIsUnread) {
+        void api.markAgentRead(agentId).catch(() => undefined);
+        void api.markAgentViewed(agentId).catch(() => undefined);
+      }
+      if (agent && agentIsUnread) {
         useRosterStore.getState().upsertAgent({
           ...agent,
           hasUnread: false,
@@ -577,22 +938,35 @@ export const useChatStore = create<ChatState>((set, get) => ({
           lastViewedAt: Math.max(Date.now(), agent.lastViewedAt ?? 0, agent.lastMessageAt ?? 0),
         });
       }
+      syncRosterFromEntriesTail(agentId, entries, true);
     } catch {
-      set((s) => ({
-        loadingInitialByAgent: { ...s.loadingInitialByAgent, [agentId]: false },
-      }));
+      if (openChatSeqByAgent.get(agentId) === reqSeq) {
+        set((s) => ({
+          loadingInitialByAgent: { ...s.loadingInitialByAgent, [agentId]: false },
+        }));
+      }
     }
   },
 
   refreshTail: async (agentId) => {
     try {
-      const res = await api.getAgentTranscriptWindow({ id: agentId });
+      const res = await api.getAgentTranscriptWindow({ id: agentId, limit: 80 });
       const entries = normaliseTranscript(res.entries);
       useSessionStore.getState().cache?.writeTranscriptTail(agentId, entries);
-      set((s) => ({
-        entriesByAgent: { ...s.entriesByAgent, [agentId]: entries },
-        nextBeforeSeqByAgent: { ...s.nextBeforeSeqByAgent, [agentId]: res.nextBeforeSeq ?? null },
-      }));
+      set((s) => {
+        const unchanged = areTranscriptEntriesEquivalent(s.entriesByAgent[agentId], entries);
+        const nextBefore = res.nextBeforeSeq ?? null;
+        if (unchanged && s.nextBeforeSeqByAgent[agentId] === nextBefore) return s;
+        return {
+          entriesByAgent: unchanged ? s.entriesByAgent : { ...s.entriesByAgent, [agentId]: entries },
+          nextBeforeSeqByAgent:
+            s.nextBeforeSeqByAgent[agentId] === nextBefore
+              ? s.nextBeforeSeqByAgent
+              : { ...s.nextBeforeSeqByAgent, [agentId]: nextBefore },
+        };
+      });
+      const isSelected = useRosterStore.getState().selectedAgentId === agentId;
+      syncRosterFromEntriesTail(agentId, entries, isSelected);
     } catch {
       // ignore offline
     }
@@ -607,7 +981,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
     }));
 
     try {
-      const res = await api.getAgentTranscriptWindow({ id: agentId, beforeSeq });
+      const res = await api.getAgentTranscriptWindow({ id: agentId, beforeSeq, limit: 80 });
       set((s) => {
         const existing = s.entriesByAgent[agentId] ?? [];
         const merged = mergeTranscriptEntries(existing, res.entries, 'prepend');
@@ -642,6 +1016,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
         },
       };
     });
+    const isSelected = useRosterStore.getState().selectedAgentId === agentId;
+    syncRosterFromEntriesTail(agentId, entries, isSelected);
   },
 
   applyTranscriptRemoved: (agentId, entryIds) => {
@@ -824,6 +1200,34 @@ export const useChatStore = create<ChatState>((set, get) => ({
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('rokbot:user-sent', { detail: { agentId, clientNonce } }));
     }
+    if (activeAgent) {
+      const now = optMsg.timestampMs;
+      const singleLinePrompt = prompt.replace(/\s+/g, ' ').trim();
+      const truncatedPrompt =
+        singleLinePrompt.length > 160 ? `${singleLinePrompt.slice(0, 159)}…` : singleLinePrompt;
+      const lastEntry: AgentSummary['lastEntry'] = truncatedPrompt
+        ? { kind: 'text', text: truncatedPrompt }
+        : attachmentNames.length > 0
+          ? {
+              kind: 'attachment',
+              count: attachmentNames.length,
+              kinds: [{ kind: 'file', count: attachmentNames.length }],
+            }
+          : activeAgent.lastEntry ?? null;
+      useRosterStore.getState().upsertAgent({
+        ...activeAgent,
+        lastEntry,
+        lastMessagePreview: truncatedPrompt || null,
+        lastMessageAt: now,
+        lastActivityAt: now,
+        lastMessageAuthorId: 'user',
+        lastMessagePreviewSource: 'user',
+        isRunning: true,
+        hasUnread: false,
+        unreadCount: 0,
+        lastViewedAt: Math.max(now, activeAgent.lastViewedAt ?? 0),
+      });
+    }
     if (remoteDraftTimers[agentId]) {
       clearTimeout(remoteDraftTimers[agentId]);
       delete remoteDraftTimers[agentId];
@@ -866,6 +1270,12 @@ export const useChatStore = create<ChatState>((set, get) => ({
           ),
         },
       }));
+      if (!isAgentRunning) {
+        const curAgent = useRosterStore.getState().agents.find((a) => a.id === agentId);
+        if (curAgent && curAgent.isRunning) {
+          useRosterStore.getState().upsertAgent({ ...curAgent, isRunning: false });
+        }
+      }
 
       useOutboxStore.getState().enqueue({
         agentId,

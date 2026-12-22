@@ -57,7 +57,7 @@ export interface RokBotColorPalette {
   semanticPurple: string;
 }
 
-export type BotAvatarStyleId = 'orb' | 'chassis' | 'antenna' | 'visor' | 'pixel';
+export type BotAvatarStyleId = 'orb' | 'chassis' | 'antenna' | 'visor' | 'pixel' | 'official';
 
 export interface BotAvatarStyle {
   id: BotAvatarStyleId;

@@ -65,15 +65,26 @@ export function normalizeTailcatLink(value: string): string {
   return url.href;
 }
 
+function resolveUnpackedBinaryPath(candidate: string): string {
+  return candidate.replace(/([\\/])app\.asar([\\/]|$)/i, '$1app.asar.unpacked$2');
+}
+
 function isExecutableFile(candidate: string): boolean {
+  // OS spawn() cannot execute a binary located inside an Electron .asar archive.
+  if (/[\\/]app\.asar[\\/]/i.test(candidate)) return false;
   try {
     const st = fsSync.statSync(candidate);
     if (!st.isFile() || st.size === 0) return false;
-    fsSync.accessSync(candidate, fsSync.constants.X_OK);
+    const mode = process.platform === 'win32' ? fsSync.constants.R_OK : fsSync.constants.X_OK;
+    fsSync.accessSync(candidate, mode);
     return true;
   } catch {
     return false;
   }
+}
+
+export function getTailcatBinaryName(platform: NodeJS.Platform = process.platform): string {
+  return platform === 'win32' ? 'rokbot-tailcat.exe' : 'rokbot-tailcat';
 }
 
 /**
@@ -126,7 +137,7 @@ export class TailcatManager {
   private locateBinary(): string | undefined {
     // If an explicit binary path was provided, honor it strictly so missing explicit paths report unavailable.
     if (this.explicitBinaryPath) {
-      const resolved = path.resolve(this.explicitBinaryPath);
+      const resolved = path.resolve(resolveUnpackedBinaryPath(this.explicitBinaryPath));
       return isExecutableFile(resolved) ? resolved : undefined;
     }
     const candidates: string[] = [];
@@ -136,21 +147,24 @@ export class TailcatManager {
     if (process.env.ROKBOT_TAILCAT_BINARY?.trim()) {
       candidates.push(process.env.ROKBOT_TAILCAT_BINARY.trim());
     }
-    for (const c of this.extraCandidatePaths) {
-      if (c && c.trim()) candidates.push(c.trim());
-    }
+    const binName = getTailcatBinaryName();
     if (typeof process.resourcesPath === 'string' && process.resourcesPath) {
       candidates.push(
-        path.join(process.resourcesPath, 'app.asar.unpacked', 'assets', 'bin', 'rokbot-tailcat'),
-        path.join(process.resourcesPath, 'rokbot-tailcat'),
+        path.join(process.resourcesPath, 'app.asar.unpacked', 'assets', 'bin', binName),
+        path.join(process.resourcesPath, binName),
       );
     }
+    for (const c of this.extraCandidatePaths) {
+      if (c && c.trim()) candidates.push(resolveUnpackedBinaryPath(c.trim()));
+    }
     candidates.push(
-      path.resolve(process.cwd(), 'assets', 'bin', 'rokbot-tailcat'),
-      '/Applications/RokBot.app/Contents/Resources/rokbot-tailcat',
+      path.resolve(process.cwd(), 'assets', 'bin', binName),
     );
+    if (process.platform === 'darwin') {
+      candidates.push('/Applications/RokBot.app/Contents/Resources/rokbot-tailcat');
+    }
     for (const candidate of candidates) {
-      const resolved = path.resolve(candidate);
+      const resolved = path.resolve(resolveUnpackedBinaryPath(candidate));
       if (isExecutableFile(resolved)) {
         return resolved;
       }
@@ -494,7 +508,11 @@ export class TailcatManager {
       });
 
       try {
-        child.kill('SIGTERM');
+        if (process.platform === 'win32') {
+          child.kill();
+        } else {
+          child.kill('SIGTERM');
+        }
       } catch {
         clearTimeout(killTimer);
         resolve();

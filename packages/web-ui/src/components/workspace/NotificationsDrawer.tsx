@@ -11,7 +11,8 @@ import {
   Trash2,
 } from 'lucide-react';
 import { bi, formatListTime, stripMarkdownForPreview } from '@/lib/i18n';
-import { api, type ActivityInboxItem } from '@/transport';
+import { api, getDesktopBridge, type ActivityInboxItem } from '@/transport';
+import { playNotificationSound } from '@/lib/sounds';
 import { useRosterStore } from '@/stores/roster-store';
 import { useSessionStore } from '@/stores/session-store';
 import { useUiStore } from '@/stores/ui-store';
@@ -50,7 +51,7 @@ export const NotificationsDrawer: React.FC = () => {
   const unreadCount = useSessionStore((s) => s.unreadNotificationCount);
   const activityInbox = useSessionStore((s) => s.activityInbox);
   const activityUnreadCount = useSessionStore((s) => s.activityInboxUnreadCount);
-  const enabled = useSessionStore((s) => s.hostSettings.notifications?.isEnabled ?? false);
+  const enabled = useSessionStore((s) => s.hostSettings.notifications?.isEnabled ?? true);
   const clearUnread = useSessionStore((s) => s.clearUnreadNotifications);
   const markRead = useSessionStore((s) => s.markNotificationRead);
   const clearAll = useSessionStore((s) => s.clearNotifications);
@@ -68,6 +69,21 @@ export const NotificationsDrawer: React.FC = () => {
   useEffect(() => {
     if (!open) return;
     void loadActivityInbox().catch(() => undefined);
+    const bridge = getDesktopBridge();
+    if (bridge?.notify?.getPreferences) {
+      void bridge.notify
+        .getPreferences()
+        .then((prefs) => {
+          if (typeof prefs?.enabled === 'boolean') {
+            const cur = useSessionStore.getState().hostSettings;
+            useSessionStore.getState().setHostSettingsLocal({
+              ...cur,
+              notifications: { ...cur.notifications, isEnabled: prefs.enabled },
+            });
+          }
+        })
+        .catch(() => undefined);
+    }
   }, [open, loadActivityInbox]);
 
   const unread = new Set(unreadIds);
@@ -200,12 +216,56 @@ export const NotificationsDrawer: React.FC = () => {
             <button
               type="button"
               data-testid="notifications-send-test"
-              onClick={() =>
-                void api
-                  .sendTestNotification(selectedAgentId ?? undefined)
-                  .then(() => pushToast(bi('测试通知已发送', 'Test notification sent', lang), 'success'))
-                  .catch((e) => fail(e, 'Test failed'))
-              }
+              onClick={() => {
+                void (async () => {
+                  const bridge = getDesktopBridge();
+                  const soundId = useSessionStore.getState().soundId;
+                  let delivered = false;
+                  try {
+                    await api.sendTestNotification(selectedAgentId ?? undefined);
+                    delivered = true;
+                  } catch {
+                    try {
+                      await api.testPush(selectedAgentId ?? undefined);
+                      delivered = true;
+                    } catch {
+                      // Legacy host may return 404 for /notifications/test and /local/device/push/test
+                    }
+                  }
+                  if (bridge?.notify?.show) {
+                    try {
+                      await bridge.notify.show({
+                        title: bi('RokBot 测试通知', 'RokBot Test Notification', lang),
+                        body: bi('通知与提示音工作正常，点击可回到应用', 'Notifications and sound are working properly', lang),
+                        agentId: selectedAgentId ?? undefined,
+                        messageId: `test-${Date.now()}`,
+                        sound: soundId,
+                        force: true,
+                      });
+                      delivered = true;
+                    } catch {
+                      // ignore desktop bridge error
+                    }
+                  } else if (!delivered) {
+                    try {
+                      if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+                        new Notification(bi('RokBot 测试通知', 'RokBot Test Notification', lang), {
+                          body: bi('通知与提示音工作正常', 'Notifications and sound are working properly', lang),
+                        });
+                      }
+                      void playNotificationSound(soundId);
+                      delivered = true;
+                    } catch {
+                      // ignore
+                    }
+                  }
+                  if (delivered) {
+                    pushToast(bi('测试通知已发送', 'Test notification sent', lang), 'success');
+                  } else {
+                    fail(new Error(bi('发送测试通知失败', 'Test failed', lang)), 'Test failed');
+                  }
+                })();
+              }}
               className={`${btnCls} ml-auto`}
             >
               <Send className="w-3.5 h-3.5" />

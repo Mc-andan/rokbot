@@ -1,5 +1,6 @@
 import type { SoundName } from '@/transport/desktop-bridge';
 import { getDesktopBridge } from '@/transport/desktop-bridge';
+import { useSessionStore } from '@/stores/session-store';
 import ping1Url from '@/assets/sounds/ping-1-open-blip.wav';
 import ping2Url from '@/assets/sounds/ping-2-tick.wav';
 import ping3Url from '@/assets/sounds/ping-3-double-tick.wav';
@@ -7,7 +8,7 @@ import ping4Url from '@/assets/sounds/ping-4-chime-a.wav';
 import ping5Url from '@/assets/sounds/ping-5-chime-b.wav';
 
 export interface SoundOption {
-  id: SoundName;
+  id: Exclude<SoundName, 'custom'>;
   labelZh: string;
   labelEn: string;
   url: string;
@@ -22,7 +23,10 @@ export const SOUND_OPTIONS: readonly SoundOption[] = [
   { id: 'ping-5-chime-b', labelZh: '铃音 B', labelEn: 'Chime B', url: ping5Url, durationMs: 400 },
 ];
 
-export async function playNotificationSound(soundId: SoundName): Promise<void> {
+export async function playNotificationSound(
+  soundId: SoundName,
+  customDataUrl?: string | null,
+): Promise<void> {
   const bridge = getDesktopBridge();
   if (bridge) {
     try {
@@ -32,11 +36,20 @@ export async function playNotificationSound(soundId: SoundName): Promise<void> {
       // Fall through to HTMLAudioElement
     }
   }
-  const match = SOUND_OPTIONS.find((s) => s.id === soundId);
-  if (!match || typeof Audio === 'undefined') return;
+  if (typeof Audio === 'undefined') return;
+  let targetUrl: string | null = null;
+  if (soundId === 'custom') {
+    targetUrl =
+      customDataUrl ??
+      useSessionStore.getState().cache?.readCustomSound()?.dataUrl ??
+      null;
+  } else {
+    targetUrl = SOUND_OPTIONS.find((s) => s.id === soundId)?.url ?? null;
+  }
+  if (!targetUrl) return;
   try {
-    const audio = new Audio(match.url);
-    audio.volume = 0.7;
+    const audio = new Audio(targetUrl);
+    audio.volume = 0.75;
     await audio.play();
   } catch {
     // Autoplay blocked or unsupported in test jsdom

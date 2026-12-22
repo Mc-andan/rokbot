@@ -11,6 +11,7 @@ import {
   Laptop,
   Lock,
   Moon,
+  ShieldCheck,
   Sun,
   Trash2,
   User,
@@ -25,10 +26,16 @@ import { getDesktopBridge, isMacDesktopFrameless } from '@/transport/desktop-bri
 import { RokBotLivingAvatar } from '@/components/common/LivingAvatar';
 import { RokBotLivingLogo } from '@/components/common/LivingLogo';
 
+export function looksLikeTailcatAddress(value: string): boolean {
+  const input = (value || '').trim();
+  return /^tailcat:\/\/connect\//i.test(input) || /^tc[A-Za-z0-9_-]{30,16384}$/.test(input);
+}
+
 export interface ConnectLinkParams {
   url: string;
   username?: string;
   password?: string;
+  tailcat?: string;
   auto?: boolean;
   tab?: string;
   theme?: 'light' | 'dark';
@@ -50,18 +57,22 @@ export function parseConnectDeepLink(rawUri: string): ConnectLinkParams | null {
   if (!((host === 'connect' && (path === '' || path === '/')) || (host === '' && path === '/connect'))) {
     return null;
   }
-  const targetUrl = parsed.searchParams.get('url')?.trim();
+  const targetUrl = parsed.searchParams.get('url')?.trim() || parsed.searchParams.get('tailcat')?.trim();
   if (!targetUrl) return null;
-  try {
-    const u = new URL(targetUrl);
-    if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
-  } catch {
-    return null;
+  if (!looksLikeTailcatAddress(targetUrl)) {
+    try {
+      const u = new URL(targetUrl);
+      if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
+    } catch {
+      return null;
+    }
   }
   const themeRaw = parsed.searchParams.get('theme')?.trim().toLowerCase();
   const autoRaw = parsed.searchParams.get('auto')?.trim().toLowerCase();
+  const tailcatParam = parsed.searchParams.get('tailcat')?.trim();
   return {
     url: targetUrl,
+    ...(tailcatParam ? { tailcat: tailcatParam } : {}),
     ...(parsed.searchParams.get('username')?.trim()
       ? { username: parsed.searchParams.get('username')!.trim() }
       : {}),
@@ -119,11 +130,10 @@ export const LoginPage: React.FC = () => {
   const [stage, setStage] = useState<'welcome' | 'login'>(() =>
     authenticated || pendingConnectLink || hasAutoOrDeepLinkInUrl() ? 'login' : 'welcome',
   );
-  const [authMode, setAuthMode] = useState<'password' | 'pairingKey'>('password');
   const [hostUrl, setHostUrl] = useState(defaultHostUrl);
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
-  const [pairingKey, setPairingKey] = useState('');
+  const [preferTailcat, setPreferTailcat] = useState(true);
   const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [succeeded, setSucceeded] = useState(false);
@@ -133,17 +143,21 @@ export const LoginPage: React.FC = () => {
   const autoLoggedInRef = useRef(false);
 
   const runPasswordLogin = useCallback(
-    async (targetUrl: string, user: string, pass: string) => {
+    async (targetUrl: string, user: string, pass: string, useTailcat?: boolean) => {
       if (!pass) {
         setError(bi('请输入密码', 'Please enter password', lang));
         return;
       }
+      const isTailcatUrl = looksLikeTailcatAddress(targetUrl);
+      const effectiveTailcat = isTailcatUrl ? true : (useTailcat ?? preferTailcat);
       setSubmitting(true);
       setError(null);
       try {
         await pair({
           gatewayUrl: targetUrl,
           password: pass,
+          preferTailcat: effectiveTailcat,
+          ...(isTailcatUrl ? { tailcatLink: targetUrl } : {}),
           ...(user.trim() ? { username: user.trim() } : {}),
         });
         setSucceeded(true);
@@ -154,32 +168,7 @@ export const LoginPage: React.FC = () => {
         setSubmitting(false);
       }
     },
-    [lang, pair, refreshHostContext],
-  );
-
-  const runPairingKeyLogin = useCallback(
-    async (targetUrl: string, key: string) => {
-      const normalized = key.trim();
-      if (!normalized) {
-        setError(bi('请输入配对码', 'Please enter pairing key', lang));
-        return;
-      }
-      setSubmitting(true);
-      setError(null);
-      try {
-        await pair({
-          gatewayUrl: targetUrl,
-          pairingKey: normalized,
-        });
-        setSucceeded(true);
-        await Promise.all([refreshHostContext(), useRosterStore.getState().loadAgents()]);
-      } catch (err) {
-        setError(err instanceof Error ? err.message : bi('配对失败', 'Pairing failed', lang));
-      } finally {
-        setSubmitting(false);
-      }
-    },
-    [lang, pair, refreshHostContext],
+    [lang, pair, preferTailcat, refreshHostContext],
   );
 
   // Apply pending desktop deep-link stored by App.tsx on cold start
@@ -266,12 +255,18 @@ export const LoginPage: React.FC = () => {
       const parsed = parseConnectDeepLink(trimmed);
       if (parsed) {
         setHostUrl(parsed.url);
+        if (parsed.tailcat || looksLikeTailcatAddress(parsed.url)) {
+          setPreferTailcat(true);
+        }
         if (parsed.username) setUsername(parsed.username);
         if (parsed.password) setPassword(parsed.password);
         if (parsed.theme) setAppearance(parsed.theme);
         pushToast(bi('已识别连接链接', 'Connection link applied', lang), 'success');
       } else {
         setHostUrl(trimmed);
+        if (looksLikeTailcatAddress(trimmed)) {
+          setPreferTailcat(true);
+        }
       }
     } catch {
       pushToast(bi('无法读取剪贴板', 'Clipboard unavailable', lang), 'warning');
@@ -283,14 +278,11 @@ export const LoginPage: React.FC = () => {
     setError(null);
     const trimmedHost = hostUrl.trim();
     if (!trimmedHost) {
-      setError(bi('请输入 Host 地址', 'Please enter Host address', lang));
+      setError(bi('请输入 Host 地址或 Tailcat 链接', 'Please enter Host address or Tailcat link', lang));
       return;
     }
-    if (authMode === 'pairingKey') {
-      await runPairingKeyLogin(trimmedHost, pairingKey);
-    } else {
-      await runPasswordLogin(trimmedHost, username, password);
-    }
+    const isTailcatUrl = looksLikeTailcatAddress(trimmedHost);
+    await runPasswordLogin(trimmedHost, username, password, isTailcatUrl ? true : preferTailcat);
   };
 
   const handleSwitchSaved = async (accountId: string) => {
@@ -676,9 +668,18 @@ export const LoginPage: React.FC = () => {
             <div className="flex items-center justify-between mb-1.5">
               <label
                 htmlFor="rok-host-input"
-                className="text-[12.5px] font-semibold text-[var(--rok-text-secondary)]"
+                className="text-[12.5px] font-semibold text-[var(--rok-text-secondary)] flex items-center gap-1.5"
               >
-                {bi('Host 地址', 'Host address', lang)}
+                <span>{bi('Host 地址', 'Host address', lang)}</span>
+                {looksLikeTailcatAddress(hostUrl) && (
+                  <span
+                    data-testid="login-tailcat-badge"
+                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-sky-500/12 text-sky-600 dark:text-sky-400 text-[10.5px] font-semibold"
+                  >
+                    <ShieldCheck className="w-3 h-3" />
+                    Tailcat
+                  </span>
+                )}
               </label>
             </div>
 
@@ -689,8 +690,14 @@ export const LoginPage: React.FC = () => {
                 type="text"
                 inputMode="url"
                 value={hostUrl}
-                onChange={(e) => setHostUrl(e.target.value)}
-                placeholder="http://127.0.0.1:18990 or tailcat://..."
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setHostUrl(val);
+                  if (looksLikeTailcatAddress(val)) {
+                    setPreferTailcat(true);
+                  }
+                }}
+                placeholder={bi('https://host.example.com 或 tailcat://connect/...', 'https://host.example.com or tailcat://connect/...', lang)}
                 className="flex-1 h-10 px-3.5 rounded-[12px] bg-[var(--rok-bg-surface-2)] border border-[var(--rok-border-subtle)] text-[14px] outline-none focus:ring-2 focus:ring-[var(--rok-accent)]"
               />
               <button
@@ -705,41 +712,6 @@ export const LoginPage: React.FC = () => {
             </div>
           </div>
 
-          {/* Auth mode toggle: Password vs Pairing Key */}
-          <div className="flex p-1 rounded-[12px] bg-[var(--rok-bg-surface-2)] border border-[var(--rok-border-subtle)]">
-            <button
-              type="button"
-              data-testid="login-mode-password"
-              onClick={() => {
-                setAuthMode('password');
-                setError(null);
-              }}
-              className={`flex-1 h-8 rounded-[9px] text-[12.5px] font-semibold transition cursor-pointer ${
-                authMode === 'password'
-                  ? 'bg-[var(--rok-bg-surface)] text-[var(--rok-text-primary)] shadow-sm'
-                  : 'text-[var(--rok-text-muted)] hover:text-[var(--rok-text-primary)]'
-              }`}
-            >
-              {bi('账号密码', 'Password', lang)}
-            </button>
-            <button
-              type="button"
-              data-testid="login-mode-pairing-key"
-              onClick={() => {
-                setAuthMode('pairingKey');
-                setError(null);
-              }}
-              className={`flex-1 h-8 rounded-[9px] text-[12.5px] font-semibold transition cursor-pointer ${
-                authMode === 'pairingKey'
-                  ? 'bg-[var(--rok-bg-surface)] text-[var(--rok-text-primary)] shadow-sm'
-                  : 'text-[var(--rok-text-muted)] hover:text-[var(--rok-text-primary)]'
-              }`}
-            >
-              {bi('配对码', 'Pairing key', lang)}
-            </button>
-          </div>
-
-          {authMode === 'password' ? (
           <div className="space-y-3">
             <div>
               <label
@@ -793,30 +765,38 @@ export const LoginPage: React.FC = () => {
                 </button>
               </div>
             </div>
-          </div>
-          ) : (
-            <div>
-              <label
-                htmlFor="rok-pairing-key-input"
-                className="block text-[12.5px] font-semibold text-[var(--rok-text-secondary)] mb-1"
-              >
-                {bi('配对码', 'Pairing key', lang)}
-              </label>
-              <div className="relative flex items-center">
-                <Lock className="w-4 h-4 text-[var(--rok-text-muted)] absolute left-3.5 pointer-events-none" />
-                <input
-                  id="rok-pairing-key-input"
-                  data-testid="login-pairing-key-input"
-                  type="text"
-                  autoComplete="one-time-code"
-                  value={pairingKey}
-                  onChange={(e) => setPairingKey(e.target.value)}
-                  placeholder={bi('输入 6 位配对码或完整密钥', 'Enter 6-digit pairing key', lang)}
-                  className="w-full h-11 pl-10 pr-3.5 rounded-[12px] bg-[var(--rok-bg-surface-2)] border border-[var(--rok-border-subtle)] text-[14.5px] font-mono outline-none focus:ring-2 focus:ring-[var(--rok-accent)]"
-                />
+
+            <label
+              data-testid="login-tailcat-option"
+              className="flex items-start gap-2.5 px-3 py-2.5 rounded-[12px] bg-[var(--rok-bg-surface-2)]/70 border border-[var(--rok-border-subtle)] cursor-pointer select-none hover:bg-[var(--rok-bg-surface-2)] transition"
+            >
+              <input
+                type="checkbox"
+                data-testid="login-tailcat-checkbox"
+                checked={looksLikeTailcatAddress(hostUrl) || preferTailcat}
+                disabled={looksLikeTailcatAddress(hostUrl)}
+                onChange={(e) => setPreferTailcat(e.target.checked)}
+                className="mt-0.5 w-4 h-4 rounded accent-[var(--rok-accent)] cursor-pointer shrink-0"
+              />
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-1.5 text-[13px] font-semibold text-[var(--rok-text-primary)]">
+                  <span>{bi('尝试 Tailcat 连接', 'Try Tailcat connection', lang)}</span>
+                  {Boolean(getDesktopBridge()) && (
+                    <span className="text-[10.5px] font-medium px-1.5 py-0 rounded-full bg-emerald-500/12 text-emerald-600 dark:text-emerald-400">
+                      {bi('内置隧道', 'Built-in', lang)}
+                    </span>
+                  )}
+                </div>
+                <p className="text-[11.5px] text-[var(--rok-text-muted)] mt-0.5 leading-snug m-0">
+                  {bi(
+                    '支持 tailcat:// 链接或常规 Host 地址，优先加密直连，不可用时自动回退',
+                    'Supports tailcat:// links or standard Host URLs; prefers encrypted direct tunnel with auto-fallback',
+                    lang,
+                  )}
+                </p>
               </div>
-            </div>
-          )}
+            </label>
+          </div>
 
           {error && (
             <div

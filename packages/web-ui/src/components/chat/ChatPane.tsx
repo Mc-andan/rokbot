@@ -30,6 +30,7 @@ import {
 } from 'lucide-react';
 import type { ToolCallTranscriptEntry, ToolResultTranscriptEntry } from '@rokbot/protocol';
 import { bi } from '@/lib/i18n';
+import { extractEntryAttachments } from '@/lib/entry-attachments';
 import { applyChatFindHighlights, clearChatFindHighlights } from '@/lib/css-highlight';
 import { useTtsStore } from '@/lib/tts-player';
 import { generateNonce, useChatStore } from '@/stores/chat-store';
@@ -451,31 +452,14 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
   const chatImages = useMemo(() => {
     const imgs: LightboxImageItem[] = [];
     for (const e of entries) {
-      if (e.kind === 'user-attachment') {
-        const ua = e as { id: string; file_path: string; file_name: string; mimeType?: string };
-        if (ua.mimeType?.startsWith('image/') || /\.(png|jpe?g|webp|gif)$/i.test(ua.file_name)) {
+      for (const [attIdx, att] of extractEntryAttachments(e).entries()) {
+        if (att.kind === 'image') {
           imgs.push({
-            id: ua.id,
-            name: ua.file_name,
-            path: ua.file_path,
-            src: '',
+            id: `${e.id ?? 'img'}-${attIdx}-${att.name}`,
+            name: att.name,
+            path: att.path,
+            src: att.url ? api.transport.assetUrl(att.url) : '',
           });
-        }
-      } else if (e.kind === 'send-message') {
-        const sm = e as { id: string; message?: { attachments?: Array<Record<string, unknown>> } };
-        for (let attIdx = 0; attIdx < (sm.message?.attachments ?? []).length; attIdx++) {
-          const att = (sm.message?.attachments ?? [])[attIdx]!;
-          const p = typeof att.path === 'string' ? att.path : undefined;
-          const u = typeof att.url === 'string' ? att.url : undefined;
-          const name = (typeof att.fileName === 'string' ? att.fileName : undefined) ?? 'image.png';
-          if (att.kind === 'image') {
-            imgs.push({
-              id: `${sm.id}-${attIdx}-${name}`,
-              name,
-              path: p,
-              src: u ? api.transport.assetUrl(u) : '',
-            });
-          }
         }
       }
     }
@@ -608,9 +592,9 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
         </div>
       ) : (
         <header
-          className={`group/header absolute top-0 inset-x-0 h-[52px] pl-3.5 grid grid-cols-[1fr_auto_1fr] items-center gap-2 pointer-events-none z-[28] ${
+          className={`group/header absolute top-0 inset-x-0 h-[48px] pl-3.5 grid grid-cols-[1fr_auto_1fr] items-center gap-2 pointer-events-none z-[28] ${
             !isCompact && getDesktopBridge() ? 'rok-titlebar-drag' : ''
-          } ${isWindowsDesktopOverlay() && !rightPanelOpen ? 'pr-[140px]' : 'pr-3.5'}`}
+          } ${isWindowsDesktopOverlay() && !rightPanelOpen ? 'pr-[148px]' : 'pr-3.5'}`}
         >
           <div className="flex items-center gap-2 min-w-0">
             {isCompact && (
@@ -824,37 +808,24 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
               aria-pressed={findOpen}
               aria-label={bi('搜索对话', 'Search', lang)}
               title={bi('搜索对话 (⌘F)', 'Search in chat (⌘F)', lang)}
-              className={`w-8 h-8 rounded-full hidden sm:inline-flex items-center justify-center hover:text-[var(--rok-text-primary)] hover:bg-black/5 dark:hover:bg-white/10 transition cursor-pointer ${
+              className={`rok-titlebar-no-drag w-7 h-7 rounded-full hidden sm:inline-flex items-center justify-center hover:text-[var(--rok-text-primary)] hover:bg-black/5 dark:hover:bg-white/10 transition cursor-pointer ${
                 findOpen
                   ? 'bg-black/5 dark:bg-white/10 text-[var(--rok-text-primary)]'
-                  : 'text-[var(--rok-text-muted)]'
+                  : 'text-[#9A9AA0] opacity-75 hover:opacity-100'
               }`}
             >
-              <Search className="w-4 h-4" />
+              <Search className="w-3.5 h-3.5" />
             </button>
-
-            {!agent.isGroup && (
-              <button
-                type="button"
-                data-testid="chat-open-computer-btn"
-                onClick={() => openComputerModal(agent.id, { initialInteractive: false })}
-                title={bi('独立云电脑', 'Cloud Computer', lang)}
-                aria-label={bi('独立云电脑', 'Cloud Computer', lang)}
-                className="w-8 h-8 rounded-full hidden sm:inline-flex items-center justify-center text-[var(--rok-text-muted)] hover:text-[var(--rok-text-primary)] hover:bg-black/5 dark:hover:bg-white/10 transition cursor-pointer"
-              >
-                <Monitor className="w-4 h-4" />
-              </button>
-            )}
 
             <button
               type="button"
               data-testid="chat-more-btn"
               onClick={() => setMenuOpen((o) => !o)}
               aria-label={bi('更多操作', 'More', lang)}
-              className={`w-8 h-8 rounded-full inline-flex items-center justify-center hover:text-[var(--rok-text-primary)] hover:bg-black/5 dark:hover:bg-white/10 transition cursor-pointer ${
+              className={`rok-titlebar-no-drag w-7 h-7 rounded-full inline-flex items-center justify-center hover:text-[var(--rok-text-primary)] hover:bg-black/5 dark:hover:bg-white/10 transition cursor-pointer ${
                 menuOpen
                   ? 'bg-black/5 dark:bg-white/10 text-[var(--rok-text-primary)]'
-                  : 'text-[var(--rok-text-muted)]'
+                  : 'text-[#9A9AA0] opacity-75 hover:opacity-100'
               }`}
             >
               <MoreHorizontal className="w-4 h-4" />
@@ -874,13 +845,13 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
                 aria-label={bi('语音通话', 'Voice call', lang)}
                 title={bi('语音通话', 'Voice call', lang)}
                 aria-pressed={hasActiveVoiceCall}
-                className={`w-8 h-8 rounded-full inline-flex items-center justify-center transition cursor-pointer shrink-0 ${
+                className={`rok-titlebar-no-drag w-7 h-7 rounded-full inline-flex items-center justify-center transition cursor-pointer shrink-0 ${
                   hasActiveVoiceCall
                     ? 'bg-[var(--rok-success)]/15 text-[var(--rok-success)] ring-1 ring-[var(--rok-success)]/35'
-                    : 'text-[var(--rok-text-secondary)] hover:text-[var(--rok-text-primary)] hover:bg-black/5 dark:hover:bg-white/10'
+                    : 'text-[#9A9AA0] opacity-75 hover:opacity-100 hover:text-[var(--rok-text-primary)] hover:bg-black/5 dark:hover:bg-white/10'
                 }`}
               >
-                <Phone className="w-4 h-4" />
+                <Phone className="w-3.5 h-3.5" />
               </button>
             )}
 
@@ -891,13 +862,13 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
                 onClick={toggleRightPanel}
                 aria-label={bi('切换详情抽屉', 'Toggle detail drawer', lang)}
                 title={bi('Bot 详情', 'Bot details', lang)}
-                className={`w-8 h-8 rounded-full inline-flex items-center justify-center hover:text-[var(--rok-text-primary)] hover:bg-black/5 dark:hover:bg-white/10 transition cursor-pointer ${
+                className={`rok-titlebar-no-drag w-7 h-7 rounded-full inline-flex items-center justify-center hover:text-[var(--rok-text-primary)] hover:bg-black/5 dark:hover:bg-white/10 transition cursor-pointer ${
                   rightPanelOpen
                     ? 'text-[var(--rok-text-primary)]'
-                    : 'text-[var(--rok-text-muted)]'
+                    : 'text-[#9A9AA0] opacity-75 hover:opacity-100'
                 }`}
               >
-                {rightPanelOpen ? <PanelRightClose className="w-4 h-4" /> : <PanelRight className="w-4 h-4" />}
+                {rightPanelOpen ? <PanelRightClose className="w-3.5 h-3.5" /> : <PanelRight className="w-3.5 h-3.5" />}
               </button>
             )}
 
@@ -906,7 +877,6 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
                 data-testid="chat-more-menu"
                 className="rok-pop-glass rok-pop-spring rok-popover-spring absolute right-0 top-10 w-48 rounded-[16px] shadow-[var(--rok-shadow-popover)] py-1.5 z-40 text-[13.5px]"
                 style={{ '--rok-pop-origin': '100% 0%' } as React.CSSProperties}
-                onMouseLeave={() => setMenuOpen(false)}
               >
                 <button
                   type="button"

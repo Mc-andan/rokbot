@@ -194,6 +194,7 @@ describe('R7 Desktop Native Parity — NotificationDecider, Native Sounds & Wind
       playSound: false,
       sound: 'ping-4-chime-a',
       frequency: 'task-complete',
+      showBadge: true,
     });
 
     const soundsDir = path.join(dir, 'sounds');

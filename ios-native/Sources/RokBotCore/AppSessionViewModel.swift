@@ -418,8 +418,19 @@ public final class AppSessionViewModel {
         return SavedAccount.makeId(hostUrl: currentUrl, username: currentUser) == account.id
     }
 
-    public func login(hostURLString: String, username: String, password: String) async throws {
+    public func login(hostURLString: String, username: String, password: String, preferTailcat: Bool = true) async throws {
         var trimmed = hostURLString.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isTailcatEntry = trimmed.lowercased().hasPrefix("tailcat://connect/")
+            || (trimmed.hasPrefix("tc") && trimmed.count > 30)
+        if isTailcatEntry {
+            throw RokBotError.invalidURL(
+                L10n.t(
+                    "当前 iOS 版本暂未内置 Tailcat 运行时，请填写 HTTP/HTTPS Host 地址。",
+                    "This iOS build does not bundle the Tailcat runtime yet. Please enter an HTTP(S) Host URL."
+                )
+            )
+        }
+        UserDefaults.standard.set(preferTailcat, forKey: "rokbot.preferTailcat")
         if !trimmed.contains("://") {
             trimmed = "http://\(trimmed)"
         }
@@ -1123,7 +1134,8 @@ public final class AppSessionViewModel {
             onOptimisticVoiceReceiptCreated?(targetAgentId, receipt)
         }
 
-        if showFeedbackIfTurns, hadTurns, let targetAgentId {
+        // Post-call feedback sheet intentionally disabled per user preference.
+        if false, showFeedbackIfTurns, hadTurns, let targetAgentId = targetAgentId {
             voiceCallFeedbackAgentId = targetAgentId
             voiceCallFeedbackReceipt = receipt
         }

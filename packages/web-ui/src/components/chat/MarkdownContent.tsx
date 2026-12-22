@@ -1,16 +1,18 @@
 import 'katex/dist/katex.min.css';
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import ReactMarkdown, { defaultUrlTransform } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
 import rehypeKatex from 'rehype-katex';
 import {
+  ArrowUpRight,
   Check,
   ChevronDown,
   Copy,
   ExternalLink,
   Eye,
+  Globe,
   Link2,
   ListOrdered,
   Maximize2,
@@ -1213,6 +1215,322 @@ const MarkdownTableCard: React.FC<{ children: React.ReactNode }> = ({ children }
   );
 };
 
+type LinkPreviewData = {
+  url?: string;
+  canonicalUrl?: string;
+  title?: string;
+  description?: string;
+  siteName?: string;
+  hostname?: string;
+  imageUrl?: string;
+  imageDataUrl?: string;
+  faviconDataUrl?: string;
+};
+
+const hoverLinkPreviewCache = new Map<string, LinkPreviewData | null>();
+const hoverLinkPreviewInflight = new Map<string, Promise<LinkPreviewData | null>>();
+let hoverActiveFetches = 0;
+const hoverFetchQueue: Array<() => void> = [];
+const MAX_HOVER_CONCURRENCY = 4;
+
+function runWithHoverLimit<T>(fn: () => Promise<T>): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const start = () => {
+      hoverActiveFetches += 1;
+      fn()
+        .then(resolve, reject)
+        .finally(() => {
+          hoverActiveFetches -= 1;
+          const next = hoverFetchQueue.shift();
+          if (next) next();
+        });
+    };
+    if (hoverActiveFetches < MAX_HOVER_CONCURRENCY) {
+      start();
+    } else {
+      hoverFetchQueue.push(start);
+    }
+  });
+}
+
+function canPreviewHoverUrl(rawUrl: string): boolean {
+  try {
+    const u = new URL(rawUrl);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
+    const h = u.hostname.toLowerCase();
+    if (!h || h === 'localhost' || h === '127.0.0.1' || h === '::1') return false;
+    if (h.startsWith('10.') || h.startsWith('192.168.') || h.startsWith('169.254.')) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function formatCompactWebLinkLabel(href: string, rawLabel: string): string {
+  const cleanLabel = rawLabel.trim();
+  const isRawUrlLabel =
+    !cleanLabel ||
+    cleanLabel === href ||
+    /^https?:\/\//i.test(cleanLabel);
+  if (!isRawUrlLabel) return cleanLabel;
+  try {
+    const u = new URL(href);
+    const host = u.hostname.replace(/^www\./i, '');
+    const path = u.pathname === '/' ? '' : u.pathname.replace(/\/+$/, '');
+    const compact = `${host}${path}`;
+    return compact.length > 52 ? `${compact.slice(0, 49)}…` : compact;
+  } catch {
+    return cleanLabel.replace(/^https?:\/\//i, '').replace(/[?#].*$/, '');
+  }
+}
+
+function unwrapLinkPreviewPayload(res: unknown): LinkPreviewData | null {
+  if (!res || typeof res !== 'object') return null;
+  const envelope = res as { ok?: boolean; preview?: LinkPreviewData | null };
+  const candidate =
+    'preview' in envelope && envelope.preview && typeof envelope.preview === 'object'
+      ? envelope.preview
+      : (res as LinkPreviewData);
+  if (!candidate || typeof candidate !== 'object') return null;
+  const hasAnyField = Boolean(
+    candidate.title ||
+      candidate.description ||
+      candidate.imageDataUrl ||
+      candidate.imageUrl ||
+      candidate.faviconDataUrl,
+  );
+  return hasAnyField ? candidate : null;
+}
+
+function fetchHoverLinkPreview(url: string): Promise<LinkPreviewData | null> {
+  if (hoverLinkPreviewCache.has(url)) {
+    return Promise.resolve(hoverLinkPreviewCache.get(url) ?? null);
+  }
+  const existing = hoverLinkPreviewInflight.get(url);
+  if (existing) return existing;
+  const p = runWithHoverLimit(() =>
+    api
+      .getLinkPreview(url)
+      .then((res) => {
+        const useful = unwrapLinkPreviewPayload(res);
+        hoverLinkPreviewCache.set(url, useful);
+        return useful;
+      })
+      .catch(() => {
+        hoverLinkPreviewCache.set(url, null);
+        return null;
+      })
+      .finally(() => {
+        hoverLinkPreviewInflight.delete(url);
+      }),
+  );
+  hoverLinkPreviewInflight.set(url, p);
+  return p;
+}
+
+const WebLinkWithHoverCard: React.FC<{
+  href: string;
+  rawLabel: string;
+  children: React.ReactNode;
+  isHttpUrl: boolean;
+  menuHandlers: ReturnType<() => Record<string, unknown>>;
+}> = ({ href, rawLabel, children, isHttpUrl, menuHandlers }) => {
+  const anchorRef = useRef<HTMLAnchorElement>(null);
+  const cardRef = useRef<HTMLAnchorElement>(null);
+  const openTimerRef = useRef<number | null>(null);
+  const closeTimerRef = useRef<number | null>(null);
+  const [open, setOpen] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [faviconBroken, setFaviconBroken] = useState(false);
+  const [preview, setPreview] = useState<LinkPreviewData | null>(() => hoverLinkPreviewCache.get(href) ?? null);
+  const [coords, setCoords] = useState<{ left: number; top: number; above: boolean }>({
+    left: 0,
+    top: 0,
+    above: false,
+  });
+
+  const isRawUrlLabel =
+    !rawLabel.trim() ||
+    rawLabel.trim() === href ||
+    /^https?:\/\//i.test(rawLabel.trim());
+  const compactLabel = isHttpUrl ? formatCompactWebLinkLabel(href, rawLabel) : '';
+  const heroImage = preview?.imageDataUrl || preview?.imageUrl || '';
+  const siteIcon = !faviconBroken && preview?.faviconDataUrl ? preview.faviconDataUrl : '';
+
+  const clearTimers = () => {
+    if (openTimerRef.current !== null) {
+      window.clearTimeout(openTimerRef.current);
+      openTimerRef.current = null;
+    }
+    if (closeTimerRef.current !== null) {
+      window.clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
+    }
+  };
+
+  useEffect(() => () => clearTimers(), []);
+
+  // Lazily prefetch metadata & real site favicon for inline rendering and instant hover card
+  useEffect(() => {
+    setFaviconBroken(false);
+    if (!isHttpUrl || !canPreviewHoverUrl(href)) return;
+    if (hoverLinkPreviewCache.has(href)) {
+      setPreview(hoverLinkPreviewCache.get(href) ?? null);
+      return;
+    }
+    let cancelled = false;
+    void fetchHoverLinkPreview(href).then((res) => {
+      if (!cancelled && res) setPreview(res);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [href, isHttpUrl]);
+
+  const recalcPosition = useCallback(() => {
+    const rect = anchorRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    const cardW = 304;
+    const measuredH = cardRef.current?.offsetHeight || (heroImage ? 268 : preview ? 128 : 96);
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const above = vh - rect.bottom < measuredH + 16 && rect.top > measuredH + 16;
+    const left = Math.max(12, Math.min(vw - cardW - 12, rect.left));
+    const top = above ? Math.max(12, rect.top - measuredH - 8) : Math.min(vh - measuredH - 12, rect.bottom + 8);
+    setCoords({ left, top, above });
+  }, [heroImage, preview]);
+
+  useEffect(() => {
+    if (open) recalcPosition();
+  }, [open, preview, loading, recalcPosition]);
+
+  const positionAndOpen = () => {
+    if (!isHttpUrl || !canPreviewHoverUrl(href)) return;
+    if (typeof window !== 'undefined' && window.matchMedia?.('(hover: none)')?.matches) return;
+    recalcPosition();
+    setOpen(true);
+    if (!hoverLinkPreviewCache.has(href)) {
+      setLoading(true);
+      void fetchHoverLinkPreview(href)
+        .then((res) => {
+          if (res) setPreview(res);
+        })
+        .finally(() => {
+          setLoading(false);
+        });
+    }
+  };
+
+  const handleEnter = () => {
+    clearTimers();
+    openTimerRef.current = window.setTimeout(positionAndOpen, 140);
+  };
+
+  const handleLeave = () => {
+    clearTimers();
+    closeTimerRef.current = window.setTimeout(() => setOpen(false), 180);
+  };
+
+  const displayHost = (() => {
+    try {
+      return new URL(href).hostname.replace(/^www\./i, '');
+    } catch {
+      return compactLabel || href;
+    }
+  })();
+
+  return (
+    <>
+      <a
+        ref={anchorRef}
+        href={href}
+        target="_blank"
+        rel="noopener noreferrer"
+        onMouseEnter={handleEnter}
+        onMouseLeave={handleLeave}
+        {...menuHandlers}
+        className="active:opacity-60 underline decoration-current/35 hover:decoration-current underline-offset-[3px] transition-colors"
+      >
+        {isHttpUrl && siteIcon && (
+          <img
+            src={siteIcon}
+            alt=""
+            onError={() => setFaviconBroken(true)}
+            data-testid="link-inline-favicon"
+            className="w-3.5 h-3.5 inline-block mr-1 -mt-[2px] rounded-[3px] shrink-0 align-middle object-contain"
+          />
+        )}
+        {isHttpUrl && isRawUrlLabel ? compactLabel : children}
+      </a>
+      {open &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <a
+            ref={cardRef}
+            href={preview?.canonicalUrl || href}
+            target="_blank"
+            rel="noopener noreferrer"
+            data-testid="link-hover-preview-card"
+            onMouseEnter={() => {
+              if (closeTimerRef.current !== null) {
+                window.clearTimeout(closeTimerRef.current);
+                closeTimerRef.current = null;
+              }
+            }}
+            onMouseLeave={handleLeave}
+            style={{ left: coords.left, top: coords.top, width: 304 }}
+            className="fixed z-[80] block rounded-[16px] bg-[#FFFFFF] dark:bg-[#1E1E22] border border-[var(--rok-border)] shadow-[0_14px_38px_rgba(0,0,0,0.18)] overflow-hidden no-underline text-left transition-opacity"
+          >
+            {heroImage && (
+              <div className="w-full aspect-[16/9] bg-[var(--rok-bg-surface-2)] overflow-hidden">
+                <img
+                  src={heroImage}
+                  alt={preview?.title || ''}
+                  className="w-full h-full object-cover"
+                />
+              </div>
+            )}
+            <div className="p-3 space-y-1.5">
+              {loading && !preview ? (
+                <div className="space-y-1.5 py-0.5">
+                  <div className="h-3.5 w-4/5 rounded rok-shimmer" />
+                  <div className="h-3 w-3/5 rounded rok-shimmer" />
+                </div>
+              ) : (
+                <>
+                  <div className="text-[13.5px] leading-[18px] font-semibold text-[var(--rok-text-primary)] line-clamp-2">
+                    {preview?.title || displayHost}
+                  </div>
+                  {preview?.description && (
+                    <div className="text-[12px] leading-[17px] text-[var(--rok-text-secondary)] line-clamp-3">
+                      {preview.description}
+                    </div>
+                  )}
+                </>
+              )}
+              <div className="pt-0.5 flex items-center justify-between gap-2 text-[11.5px] text-[var(--rok-text-muted)]">
+                <span className="inline-flex items-center gap-1.5 min-w-0 truncate">
+                  {siteIcon && (
+                    <img
+                      src={siteIcon}
+                      alt=""
+                      onError={() => setFaviconBroken(true)}
+                      data-testid="link-hover-favicon"
+                      className="w-3.5 h-3.5 rounded-[3px] shrink-0 object-contain"
+                    />
+                  )}
+                  <span className="truncate">{formatCompactWebLinkLabel(href, href)}</span>
+                </span>
+                <ArrowUpRight className="w-3.5 h-3.5 shrink-0 opacity-75" />
+              </div>
+            </div>
+          </a>,
+          document.body,
+        )}
+    </>
+  );
+};
+
 export const MarkdownContent: React.FC<{
   content: string;
   streaming?: boolean;
@@ -1406,7 +1724,7 @@ export const MarkdownContent: React.FC<{
                       routeInAppDeepLink(trimmed, linkLabel);
                     }}
                     {...buildLinkMenuHandlers(trimmed, linkLabel, 'skill')}
-                    className="sand-skill-chip inline-flex items-center gap-1 px-1.5 py-[1px] mx-0.5 rounded-[6px] bg-[var(--rok-bg-surface-2)] hover:bg-[var(--rok-border-subtle)] text-[var(--rok-text-primary)] font-medium text-[0.92em] align-baseline no-underline cursor-pointer transition-colors"
+                    className="sand-skill-chip inline-flex items-center gap-1 px-1.5 py-[1px] mx-0.5 rounded-[6px] bg-black/[0.06] dark:bg-white/[0.12] hover:bg-black/[0.10] dark:hover:bg-white/[0.18] text-[var(--rok-text-primary)] font-medium text-[0.92em] align-baseline no-underline cursor-pointer transition-colors"
                   >
                     <Sparkles className="w-3 h-3 shrink-0 opacity-75" />
                     <span>{hq ? transformInlineNode(children, [], hq) : children}</span>
@@ -1483,16 +1801,16 @@ export const MarkdownContent: React.FC<{
                   </a>
                 );
               }
+              const isHttpUrl = /^https?:\/\//i.test(trimmed);
               return (
-                <a
+                <WebLinkWithHoverCard
                   href={trimmed}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  {...buildLinkMenuHandlers(trimmed, linkLabel, 'web')}
-                  className="active:opacity-60"
+                  rawLabel={linkLabel}
+                  isHttpUrl={isHttpUrl}
+                  menuHandlers={buildLinkMenuHandlers(trimmed, linkLabel, 'web')}
                 >
                   {hq ? transformInlineNode(children, [], hq) : children}
-                </a>
+                </WebLinkWithHoverCard>
               );
             },
           }}

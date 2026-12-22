@@ -170,7 +170,7 @@ fun PairingScreen(
         mutableStateOf(initialPassword?.takeIf { it.isNotBlank() }.orEmpty())
     }
     var showPassword by remember { mutableStateOf(false) }
-    var useTailcat by remember { mutableStateOf(TailcatManager.looksLikeTailcatInput(hostInput) || Storage.isTailcatEnabled(context)) }
+    var useTailcat by remember { mutableStateOf(true) }
     var showDevOptions by remember { mutableStateOf(false) }
     var isPairing by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
@@ -463,7 +463,7 @@ fun PairingScreen(
                                         if (logoState == RokBotLogoState.ERROR) logoState = RokBotLogoState.IDLE
                                     },
                                     label = { Text(tr("Host 地址", "Host address")) },
-                                    placeholder = { Text("https://bot.example.com") },
+                                    placeholder = { Text(tr("https://host.example.com 或 tailcat://...", "https://host.example.com or tailcat://...")) },
                                     singleLine = true,
                                     keyboardOptions = KeyboardOptions(
                                         keyboardType = KeyboardType.Uri,
@@ -651,6 +651,47 @@ fun PairingScreen(
                                             }
                                         }
                                 )
+                            }
+
+                            Spacer(Modifier.height(10.dp))
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = colors.bgSurface2.copy(alpha = 0.72f),
+                                border = BorderStroke(RokBotSize.border, colors.borderSubtle),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        if (!TailcatManager.looksLikeTailcatInput(hostInput)) {
+                                            useTailcat = !useTailcat
+                                        }
+                                    }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = tr("尝试 Tailcat 连接", "Try Tailcat connection"),
+                                            color = colors.textPrimary,
+                                            fontSize = 13.5.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        Text(
+                                            text = tr("优先加密直连，不可用时自动回退", "Prefers encrypted tunnel with auto-fallback"),
+                                            color = colors.textMuted,
+                                            fontSize = 11.5.sp
+                                        )
+                                    }
+                                    RokBotSwitch(
+                                        checked = useTailcat || TailcatManager.looksLikeTailcatInput(hostInput),
+                                        onCheckedChange = {
+                                            if (!TailcatManager.looksLikeTailcatInput(hostInput)) {
+                                                useTailcat = it
+                                            }
+                                        }
+                                    )
+                                }
                             }
 
                             if (!errorMessage.isNullOrBlank()) {

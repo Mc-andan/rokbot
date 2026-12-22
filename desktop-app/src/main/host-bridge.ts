@@ -275,16 +275,19 @@ class ManagedSseStream {
           if (dataStr) {
             try {
               const parsed = JSON.parse(dataStr) as Record<string, unknown>;
+              const fallbackChannel =
+                this.stream === 'events' && curEvent && curEvent !== 'message' ? curEvent : undefined;
               if (this.stream === 'events' && parsed && typeof parsed === 'object' && 'channel' in parsed) {
                 this.onEvent({
                   id: curId,
-                  channel: typeof parsed.channel === 'string' ? parsed.channel : undefined,
+                  channel: typeof parsed.channel === 'string' ? parsed.channel : fallbackChannel,
                   event: curEvent,
                   payload: parsed.payload,
                 });
               } else {
                 this.onEvent({
                   id: curId,
+                  ...(fallbackChannel ? { channel: fallbackChannel } : {}),
                   event: curEvent,
                   payload: parsed,
                 });
@@ -384,6 +387,7 @@ export class HostBridge {
   private readonly streams = new Map<'events' | 'notifications', ManagedSseStream>();
   private readonly streamStates = new Map<'events' | 'notifications', HostConnectionState>();
   private readonly inflightRequests = new Map<string, AbortController>();
+  private readonly vncTicketCache = new Map<string, string>();
   private subscribedChannels = new Set<string>();
   private foreground = true;
   private verifyingAuthAccountId: string | null = null;
@@ -392,7 +396,7 @@ export class HostBridge {
     this.store = options.store;
     this.platform = options.platform;
     this.clientDeviceId = options.clientDeviceId;
-    this.bundleId = options.bundleId ?? 'dev.rokbot.app';
+    this.bundleId = options.bundleId ?? 'com.cosfoc.rokbot.desktop';
     this.clientVersion = options.clientVersion ?? '0.1.1';
     this.fetchImpl = options.fetchImpl ?? globalThis.fetch;
     this.sleepFn = options.sleepFn ?? defaultSleep;
@@ -656,9 +660,16 @@ export class HostBridge {
       ...(req.headers ?? {}),
     };
 
-    let bodyInit: string | undefined;
+    let bodyInit: string | Uint8Array<ArrayBuffer> | undefined;
+    const rawBodyEnc = headers['x-rokbot-body-encoding'] ?? headers['X-Rokbot-Body-Encoding'];
+    if (rawBodyEnc) {
+      delete headers['x-rokbot-body-encoding'];
+      delete headers['X-Rokbot-Body-Encoding'];
+    }
     if (req.body !== undefined && req.method !== 'GET') {
-      if (typeof req.body === 'string') {
+      if (typeof req.body === 'string' && rawBodyEnc?.toLowerCase() === 'base64') {
+        bodyInit = new Uint8Array(Buffer.from(req.body, 'base64'));
+      } else if (typeof req.body === 'string') {
         bodyInit = req.body;
       } else {
         bodyInit = JSON.stringify(req.body);
@@ -916,12 +927,61 @@ export class HostBridge {
       creds.account.preferTailcat !== false && (tcStatus?.state === 'running' || Boolean(creds.account.tailcatLink))
         ? 'tailcat'
         : 'direct';
+    // 4b. Bandwidth probes (1 MiB download, 512 KiB upload — best effort for Legacy Host)
+    let downloadMbps: number | null = null;
+    try {
+      const dlBytesTarget = 1024 * 1024;
+      const dlStart = Date.now();
+      const dlRes = await this.request({
+        method: 'GET',
+        path: `/local/speedtest/download?bytes=${dlBytesTarget}`,
+        timeoutMs: 8000,
+        responseType: 'base64',
+      });
+      const dlElapsedMs = Math.max(1, Date.now() - dlStart);
+      if (dlRes.status >= 200 && dlRes.status < 300) {
+        const hdrBytes = Number(dlRes.headers?.['x-rokbot-speedtest-bytes'] || dlBytesTarget);
+        const bytes = Number.isFinite(hdrBytes) && hdrBytes > 0 ? hdrBytes : dlBytesTarget;
+        downloadMbps = Number(((bytes * 8) / (dlElapsedMs * 1000)).toFixed(2));
+      }
+    } catch {
+      downloadMbps = null;
+    }
+
+    let uploadMbps: number | null = null;
+    try {
+      const ulSize = 512 * 1024;
+      const ulPayload = Buffer.alloc(ulSize, 0x5a).toString('base64');
+      const ulStart = Date.now();
+      const ulRes = await this.request({
+        method: 'POST',
+        path: '/local/speedtest/upload',
+        body: ulPayload,
+        headers: { 'content-type': 'application/octet-stream' },
+        timeoutMs: 8000,
+        responseType: 'json',
+      });
+      const ulElapsedMs = Math.max(1, Date.now() - ulStart);
+      if (ulRes.status >= 200 && ulRes.status < 300) {
+        const data = ulRes.body && typeof ulRes.body === 'object' ? (ulRes.body as { bytes?: number; ms?: number }) : null;
+        const bytes = data?.bytes && data.bytes > 0 ? data.bytes : Buffer.byteLength(ulPayload);
+        const ms = data?.ms && data.ms > 0 ? data.ms : ulElapsedMs;
+        uploadMbps = Number(((bytes * 8) / (ms * 1000)).toFixed(2));
+      }
+    } catch {
+      uploadMbps = null;
+    }
+
+    const bwSuffix =
+      downloadMbps !== null || uploadMbps !== null
+        ? ` · ↓${downloadMbps ?? '—'} / ↑${uploadMbps ?? '—'} Mbps`
+        : '';
     const latencyRes: NetworkDiagnosticsReport['categories']['latency'] = {
       ok: samplesMs.length > 0,
       latencyMs: avgMs,
       detail:
         samplesMs.length > 0
-          ? `${route}${tcStatus?.enabled ? ` (tailcat:${tcStatus.state}${tcStatus.path ? `/${tcStatus.path}` : ''})` : ''} avg ${avgMs}ms (min ${minMs}ms, max ${maxMs}ms, jitter ${jitterMs}ms)`
+          ? `${route}${tcStatus?.enabled ? ` (tailcat:${tcStatus.state}${tcStatus.path ? `/${tcStatus.path}` : ''})` : ''} avg ${avgMs}ms (min ${minMs}ms, max ${maxMs}ms, jitter ${jitterMs}ms)${bwSuffix}`
           : 'All latency ping probes failed',
       samplesMs,
       minMs,
@@ -929,6 +989,8 @@ export class HostBridge {
       maxMs,
       jitterMs,
       route,
+      ...(downloadMbps !== null ? { downloadMbps } : {}),
+      ...(uploadMbps !== null ? { uploadMbps } : {}),
     };
 
     return {
@@ -1132,6 +1194,13 @@ export class HostBridge {
       } catch {
         // ignore
       }
+      if (creds.account.publicServer) {
+        try {
+          allowedOrigins.add(new URL(creds.account.publicServer).origin);
+        } catch {
+          // ignore
+        }
+      }
       const tcBase = this.getTailcatBaseUrl?.();
       if (tcBase) {
         try {
@@ -1175,9 +1244,106 @@ export class HostBridge {
       throw buildRpcError(400, { error: 'Invalid VNC path' }, 'Invalid VNC path');
     }
     const effective = this.resolveEffectiveBaseUrl(creds.account);
-    return effective.viaTailcat
-      ? `${effective.url}${resolved.pathname}${resolved.search}`
-      : resolved.toString();
+    const finalUrl = effective.viaTailcat
+      ? new URL(`${effective.url}${resolved.pathname}${resolved.search}`)
+      : resolved;
+
+    // Ensure `encrypt` matches the actual protocol (critical when rebasing https:// onto http://127.0.0.1 Tailcat).
+    if (finalUrl.searchParams.has('encrypt')) {
+      finalUrl.searchParams.set('encrypt', finalUrl.protocol === 'https:' ? '1' : '0');
+    } else if (effective.viaTailcat) {
+      finalUrl.searchParams.set('encrypt', finalUrl.protocol === 'https:' ? '1' : '0');
+    }
+
+    // Cache ticket per (origin, slot) so Chromium sub-resource requests (CSS/JS/SVG/WS)
+    // authenticate on Legacy Host even when SameSite=Strict cookies are blocked in Electron iframes.
+    const slotMatch = /^\/vnc\/([^/]+)\//.exec(finalUrl.pathname);
+    let ticket = finalUrl.searchParams.get('ticket');
+    if (!ticket) {
+      const rawWsPath = finalUrl.searchParams.get('path');
+      if (rawWsPath) {
+        try {
+          ticket = new URL(rawWsPath, 'http://vnc.invalid').searchParams.get('ticket');
+        } catch {
+          // ignore malformed path query
+        }
+      }
+    }
+    if (slotMatch?.[1] && ticket) {
+      this.vncTicketCache.set(`${finalUrl.origin}|${slotMatch[1]}`, ticket);
+    }
+
+    return finalUrl.toString();
+  }
+
+  /**
+   * Returns auth headers for active Host / Tailcat `/vnc/*` requests.
+   * IMPORTANT: Legacy Host (`host/server/index.mjs`) ignores the URL/cookie ticket whenever
+   * an `Authorization` header is present and mints a blank ticket instead. When a ticket is
+   * cached, return ONLY `Cookie` + `hasTicket: true` (never `Authorization`).
+   * Returns `null` for non-matching origins or non-VNC paths.
+   */
+  getVncRequestAuthHeaders(rawUrl: string): { cookie?: string; authorization?: string; hasTicket?: boolean } | null {
+    let target: URL;
+    try {
+      target = new URL(rawUrl);
+    } catch {
+      return null;
+    }
+    const slotMatch = /^\/vnc\/([^/]+)(?:\/|$)/.exec(target.pathname);
+    if (!slotMatch?.[1]) return null;
+    const slot = slotMatch[1];
+
+    const creds = this.store.getActiveCredentialsSync?.() ?? null;
+    const active = this.store.getActiveAccountSync?.() ?? null;
+    const allowedOrigins = new Set<string>();
+    const gatewayRaw = creds?.account?.gatewayUrl ?? active?.gatewayUrl;
+    if (gatewayRaw) {
+      try {
+        allowedOrigins.add(new URL(gatewayRaw).origin);
+      } catch {
+        // ignore
+      }
+    }
+    const publicRaw = creds?.account?.publicServer ?? active?.publicServer;
+    if (publicRaw) {
+      try {
+        allowedOrigins.add(new URL(publicRaw).origin);
+      } catch {
+        // ignore
+      }
+    }
+    const tcBase = this.getTailcatBaseUrl?.();
+    if (tcBase) {
+      try {
+        allowedOrigins.add(new URL(tcBase).origin);
+      } catch {
+        // ignore
+      }
+    }
+    const httpProto =
+      target.protocol === 'wss:' ? 'https:' : target.protocol === 'ws:' ? 'http:' : target.protocol;
+    const normalizedOrigin = `${httpProto}//${target.host}`;
+    if (!allowedOrigins.has(normalizedOrigin)) return null;
+
+    const urlTicket = target.searchParams.get('ticket');
+    if (urlTicket) {
+      this.vncTicketCache.set(`${normalizedOrigin}|${slot}`, urlTicket);
+    }
+    const cachedTicket = urlTicket || this.vncTicketCache.get(`${normalizedOrigin}|${slot}`);
+    if (cachedTicket) {
+      return {
+        cookie: `rokbot_vnc_${slot}=${cachedTicket}`,
+        hasTicket: true,
+      };
+    }
+    if (creds?.token) {
+      return {
+        authorization: `Bearer ${creds.token}`,
+        hasTicket: false,
+      };
+    }
+    return null;
   }
 
   /**

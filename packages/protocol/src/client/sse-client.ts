@@ -1,4 +1,4 @@
-import { HostSseEnvelopeSchema, type HostSseEnvelope } from '../schemas/events.js';
+import { parseHostSseEnvelope, type HostSseEnvelope } from '../schemas/events.js';
 
 export interface SseFrame {
   id?: string;
@@ -247,9 +247,9 @@ export class SseStreamClient {
         if (this.options.onEvent) {
           try {
             const rawJson = JSON.parse(frame.data);
-            const parsed = HostSseEnvelopeSchema.safeParse(rawJson);
-            if (parsed.success) {
-              this.options.onEvent(parsed.data, frame);
+            const parsed = parseHostSseEnvelope(rawJson, frame.event);
+            if (parsed) {
+              this.options.onEvent(parsed, frame);
             }
           } catch {
             // Non-JSON frames are still forwarded via onFrame.

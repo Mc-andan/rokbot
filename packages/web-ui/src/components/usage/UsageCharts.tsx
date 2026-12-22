@@ -6,6 +6,8 @@ import {
   contextHealthColor,
   formatBucketTick,
   formatCompactCount,
+  formatTokenShort,
+  normalizeContextBreakdown,
   resolveContextCategoryStyle,
   usageSeriesColor,
 } from '@/lib/usage-palette';
@@ -611,20 +613,32 @@ export const ContextWindowVisualizer: React.FC<ContextWindowVisualizerProps> = (
   const usedPct = Math.min(100, Math.round((usedTokens / safeTotal) * 100));
   const healthColor = contextHealthColor(usedPct);
 
-  const styledEntries = useMemo(
-    () =>
-      [...breakdownEntries]
-        .filter(([, v]) => Number(v) > 0)
-        .sort((a, b) => Number(b[1]) - Number(a[1]))
-        .map(([k, v], idx) => ({
-          key: k,
-          value: Number(v),
-          style: resolveContextCategoryStyle(k, idx),
-        })),
-    [breakdownEntries],
-  );
+  const styledEntries = useMemo(() => {
+    const normalized = normalizeContextBreakdown(breakdownEntries);
+    return normalized.map(([k, v], idx) => ({
+      key: k,
+      value: v,
+      style: resolveContextCategoryStyle(k, idx),
+    }));
+  }, [breakdownEntries]);
 
-  const breakdownSum = Math.max(1, styledEntries.reduce((acc, e) => acc + e.value, 0));
+  // Cap treemap tiles to top 5 so cramped boxes never overflow vertically over the progress bar.
+  const treemapEntries = useMemo(() => {
+    if (styledEntries.length <= 5) return styledEntries;
+    const top = styledEntries.slice(0, 4);
+    const otherValue = styledEntries.slice(4).reduce((acc, e) => acc + e.value, 0);
+    if (otherValue <= 0) return top;
+    return [
+      ...top,
+      {
+        key: 'other',
+        value: otherValue,
+        style: resolveContextCategoryStyle('other', 4),
+      },
+    ];
+  }, [styledEntries]);
+
+  const breakdownSum = Math.max(1, treemapEntries.reduce((acc, e) => acc + e.value, 0));
   const usedWidthPct =
     usedTokens <= 0 ? 0 : remaining <= 0 ? 100 : Math.max(36, Math.min(82, usedPct));
 
@@ -653,14 +667,14 @@ export const ContextWindowVisualizer: React.FC<ContextWindowVisualizerProps> = (
       {mode === 'treemap' ? (
         <div
           data-testid="context-treemap"
-          className="h-[156px] w-full flex gap-1.5"
+          className="h-[164px] w-full flex gap-1.5 overflow-hidden"
         >
-          {usedWidthPct > 0 && styledEntries.length > 0 && (
+          {usedWidthPct > 0 && treemapEntries.length > 0 && (
             <div
-              className="flex flex-col gap-1.5 h-full min-w-0"
+              className="flex flex-col gap-1 h-full min-w-0 overflow-hidden"
               style={{ width: `${usedWidthPct}%` }}
             >
-              {styledEntries.map((item) => {
+              {treemapEntries.map((item) => {
                 const shareOfUsed = (item.value / breakdownSum) * 100;
                 const tallEnough = shareOfUsed >= 18;
                 return (
@@ -669,11 +683,11 @@ export const ContextWindowVisualizer: React.FC<ContextWindowVisualizerProps> = (
                     data-context-tile={item.key}
                     title={`${lang === 'zh' ? item.style.zh : item.style.en}: ${item.value.toLocaleString()}`}
                     style={{
-                      flexGrow: Math.max(10, shareOfUsed),
+                      flex: `${Math.max(12, shareOfUsed)} 1 0%`,
                       backgroundColor: item.style.fill,
                       borderColor: item.style.stroke,
                     }}
-                    className="min-h-[20px] rounded-[10px] border-[1.5px] px-2 py-1 flex items-center justify-between gap-1 overflow-hidden"
+                    className="min-h-0 rounded-[10px] border-[1.5px] px-2 py-0.5 flex items-center justify-between gap-1 overflow-hidden"
                   >
                     <span
                       className="text-[11px] font-semibold truncate"
@@ -686,7 +700,7 @@ export const ContextWindowVisualizer: React.FC<ContextWindowVisualizerProps> = (
                         className="text-[10.5px] font-mono font-semibold tabular-nums shrink-0"
                         style={{ color: item.style.stroke }}
                       >
-                        {formatCompactCount(item.value, lang)}
+                        {formatTokenShort(item.value)}
                       </span>
                     )}
                   </div>
@@ -707,8 +721,8 @@ export const ContextWindowVisualizer: React.FC<ContextWindowVisualizerProps> = (
               <span className="text-[11px] font-semibold text-[var(--rok-text-muted)]">
                 {bi('剩余', 'Free', lang)}
               </span>
-              <span className="text-[11.5px] font-mono font-semibold tabular-nums text-[var(--rok-text-secondary)] mt-0.5">
-                {formatCompactCount(remaining, lang)}
+              <span className="text-[11.5px] font-mono font-semibold tabular-nums text-[var(--rok-text-secondary)] mt-0.5" title={remaining.toLocaleString()}>
+                {formatTokenShort(remaining)}
               </span>
             </div>
           )}
@@ -752,9 +766,9 @@ export const ContextWindowVisualizer: React.FC<ContextWindowVisualizerProps> = (
             {usedPct}% {bi('已占用', 'used', lang)}
           </span>
           {thPct !== null && thresholdTokens && (
-            <span className="font-mono tabular-nums text-[#E5484D]">
+            <span className="font-mono tabular-nums text-[#E5484D]" title={thresholdTokens.toLocaleString()}>
               {bi('阈值 ', 'Threshold ', lang)}
-              {formatCompactCount(thresholdTokens, lang)}
+              {formatTokenShort(thresholdTokens)}
             </span>
           )}
         </div>

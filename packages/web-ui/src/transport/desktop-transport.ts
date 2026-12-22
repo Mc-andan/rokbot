@@ -1,4 +1,4 @@
-import { HostSseEnvelopeSchema, NotificationItemSchema, type HostSseEnvelope, type NotificationItem } from '@rokbot/protocol';
+import { parseHostSseEnvelope, NotificationItemSchema, type HostSseEnvelope, type NotificationItem } from '@rokbot/protocol';
 import type { HostConnectionState, HostRpcError, RokBotDesktopBridge, Unsub } from './desktop-bridge';
 import {
   extractApiError,
@@ -180,13 +180,11 @@ export class DesktopTransport implements RokBotTransport {
       'events',
       (e) => {
         if (e.id) this._lastEventId = e.id;
-        if (e.channel) {
-          const parsed = HostSseEnvelopeSchema.safeParse({
-            channel: e.channel,
-            payload: e.payload,
-          });
-          if (parsed.success) {
-            handlers.onEvent(parsed.data, e.id);
+        const channel = e.channel || (e.event && e.event !== 'message' ? e.event : undefined);
+        if (channel) {
+          const envelope = parseHostSseEnvelope({ channel, payload: e.payload }, channel);
+          if (envelope) {
+            handlers.onEvent(envelope, e.id);
           }
         }
       },

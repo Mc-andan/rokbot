@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import {
   AlertTriangle,
   ArrowDown,
+  ArrowDownToLine,
   ArrowUp,
   Bell,
   BellOff,
@@ -19,16 +20,17 @@ import {
   LayoutGrid,
   ListChecks,
   ListPlus,
+  LogOut,
   MailCheck,
   MoreHorizontal,
   PanelLeft,
-  PanelLeftClose,
   Pencil,
   Pin,
   Plus,
   RotateCw,
   Search,
   Settings,
+  Sparkles,
   Square,
   Star,
   Trash2,
@@ -39,6 +41,7 @@ import {
 import type { AgentSummary, SidebarSection } from '@rokbot/protocol';
 import { getDesktopBridge, isMacDesktopFrameless } from '@/transport/desktop-bridge';
 import { bi, normalizeInlineRichPreview, parseInlineRichSegments } from '@/lib/i18n';
+import { resolveToolActivityLabel } from '@/components/chat/BotActivityRow';
 import {
   buildOfficialBotSections,
   classifyAgentGroup,
@@ -181,9 +184,13 @@ function renderPreviewText(
     }
   } else if (groupKey === 'running') {
     const progress = agent.activeProgress as { summary?: string; title?: string } | null | undefined;
+    const rawProgress = (progress?.summary || progress?.title || '').trim();
+    const formattedProgress =
+      rawProgress && /^[A-Za-z][A-Za-z0-9_.:-]*$/.test(rawProgress)
+        ? resolveToolActivityLabel(rawProgress, lang) || rawProgress
+        : rawProgress;
     body =
-      progress?.summary ||
-      progress?.title ||
+      formattedProgress ||
       (agent.lastMessagePreview ? `${agent.lastMessagePreview}…` : bi('正在处理…', 'Working…', lang));
   } else if (agent.lastEntry) {
     if (agent.lastEntry.kind === 'text') {
@@ -249,6 +256,7 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
   const deleteAgents = useRosterStore((s) => s.deleteAgents);
 
   const openSettings = useUiStore((s) => s.openSettings);
+  const setChangelogOpen = useUiStore((s) => s.setChangelogOpen);
   const setRoute = useUiStore((s) => s.setRoute);
   const openConnectors = useUiStore((s) => s.openConnectors);
   const setAccountSwitcherOpen = useUiStore((s) => s.setAccountSwitcherOpen);
@@ -263,6 +271,7 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
   const setHiddenDrawerOpen = useUiStore((s) => s.setHiddenDrawerOpen);
   const setTraysOpen = useUiStore((s) => s.setTraysOpen);
   const setTasksHubOpen = useUiStore((s) => s.setTasksHubOpen);
+  const appUpdateNotice = useUiStore((s) => s.appUpdateNotice);
   const trays = useSessionStore((s) => s.trays);
   const pushToast = useUiStore((s) => s.pushToast);
 
@@ -858,7 +867,7 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
           )}
         </div>
         <span className="flex items-center justify-center gap-1 max-w-full px-1">
-          <span className="text-[12.5px] font-medium text-[var(--rok-text-primary)] truncate text-center">
+          <span className="text-[12.5px] font-normal text-[#141416] dark:text-[#F3F4F6] truncate text-center">
             {agent.name}
           </span>
         </span>
@@ -989,10 +998,10 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
         </div>
 
         <div className="flex-1 min-w-0">
-          <div className="text-[13.5px] font-medium truncate text-[var(--rok-text-primary)]">
+          <div className="text-[13.5px] font-normal truncate text-[#141416] dark:text-[#F3F4F6]">
             {agent.name}
           </div>
-          <p className="text-[12px] text-[#8e8e93] dark:text-[var(--rok-text-secondary)] truncate mt-0.5">
+          <p className="text-[12px] text-[#5A5E66] dark:text-[#A4A8B2] truncate mt-0.5">
             {preview.prefix && (
               <span
                 className={
@@ -1058,7 +1067,7 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
           </button>
         </div>
 
-        <div className="flex-1 w-full overflow-y-auto px-2 py-1 space-y-2 flex flex-col items-center">
+        <div className="flex-1 w-full overflow-y-auto rok-no-scrollbar px-2 py-1 space-y-2 flex flex-col items-center">
           {visibleAgents.map((agent) => {
             const gKey = classifyAgentGroup(agent);
             const selected = agent.id === selectedAgentId;
@@ -1105,7 +1114,7 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
                     </span>
                   )}
                 </div>
-                <span className="text-[10.5px] leading-tight truncate max-w-[64px] text-[var(--rok-text-secondary)]">
+                <span className="text-[10.5px] font-normal leading-tight truncate max-w-[64px] text-[#141416] dark:text-[#F3F4F6]">
                   {agent.name}
                 </span>
               </button>
@@ -1160,18 +1169,6 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
         }`}
       >
         <div className="flex items-center gap-1">
-          {!isCompact && (
-            <button
-              type="button"
-              data-testid="sidebar-rail-toggle-btn"
-              onClick={toggleSidebarCollapsed}
-              aria-label={bi('收起为图标栏 (⌘B)', 'Collapse to 88px rail (⌘B)', lang)}
-              title={bi('收起为图标栏 (⌘B)', 'Collapse to 88px rail (⌘B)', lang)}
-              className="rok-titlebar-no-drag w-8 h-8 rounded-full hover:bg-[#1c1c1c0f] dark:hover:bg-white/10 flex items-center justify-center transition cursor-pointer"
-            >
-              <PanelLeftClose className="w-4 h-4 text-[var(--rok-text-secondary)]" />
-            </button>
-          )}
           {trays.length > 0 && (
             <button
               type="button"
@@ -1321,14 +1318,14 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
           }
           className={`rok-titlebar-no-drag w-8 h-8 rounded-full flex items-center justify-center relative transition-colors cursor-pointer ${
             isGrouped
-              ? 'bg-[#DBEAFE] dark:bg-[#1E3A8A]/45'
+              ? 'bg-[#1c1c1c0f] dark:bg-white/12'
               : 'hover:bg-[#1c1c1c0f] dark:hover:bg-white/10'
           }`}
         >
           <Bell
             className={`w-4 h-4 ${
               isGrouped
-                ? 'text-[#1084FE] dark:text-[#60A5FA] fill-current'
+                ? 'text-[var(--rok-text-primary)]'
                 : 'text-[var(--rok-text-secondary)]'
             }`}
           />
@@ -1494,7 +1491,7 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
       )}
 
       {/* Sidebar list: standalone top PinnedTileGrid + 4-status grouping ('lastMessage') OR BOT 分组 ('official') */}
-      <div className="flex-1 overflow-y-auto px-2 pb-20 sm:pb-2">
+      <div className="flex-1 overflow-y-auto rok-no-scrollbar px-2 pb-20 sm:pb-2">
         {totalVisible === 0 && (isGrouped || sidebarSections.length === 0 || Boolean(sidebarFilter)) ? (
           <div
             data-testid="sidebar-empty"
@@ -1705,7 +1702,7 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
                             e.preventDefault();
                             setSectionMenuId((cur) => (cur === section.id ? null : section.id));
                           }}
-                          className="flex-1 min-w-0 flex items-center gap-1.5 text-left text-[12px] font-semibold text-[var(--rok-text-muted)] hover:text-[var(--rok-text-primary)] cursor-pointer"
+                          className="flex-1 min-w-0 flex items-center gap-1.5 text-left text-[12px] font-semibold text-[#686D76] dark:text-[#9CA3AF] hover:text-[var(--rok-text-primary)] cursor-pointer"
                         >
                           <ChevronDown
                             className={`w-3.5 h-3.5 shrink-0 transition-transform duration-200 ${
@@ -1971,14 +1968,14 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
         <button
           type="button"
           data-testid="sidebar-settings-btn"
-          onClick={() => setAccountSwitcherOpen(true)}
+          onClick={() => setAccountMenuOpen((v) => !v)}
           onContextMenu={(e) => {
             e.preventDefault();
             setAccountMenuOpen(true);
           }}
           aria-expanded={accountMenuOpen}
           aria-label={bi('切换账号与个人资料', 'Switch account & profile', lang)}
-          title={bi('切换或添加账号', 'Switch or add account', lang)}
+          title={bi('账号菜单', 'Account menu', lang)}
           className="flex items-center gap-2.5 min-w-0 py-1 px-1 rounded-[10px] hover:bg-[#1c1c1c0a] dark:hover:bg-white/10 transition cursor-pointer"
         >
           <span className="w-8 h-8 rounded-full bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] flex items-center justify-center text-[12px] font-bold text-[var(--rok-text-primary)] shrink-0 overflow-hidden">
@@ -2001,48 +1998,59 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
             />
             <div
               data-testid="sidebar-account-popover"
-              className="absolute left-3 bottom-14 z-50 w-64 bg-[var(--rok-bg-card)] border border-[var(--rok-border)] rounded-[16px] shadow-2xl overflow-hidden text-[13px]"
+              className="rok-menu-opaque absolute left-3 bottom-14 z-50 w-56 rounded-[14px] overflow-hidden text-[13px] py-1"
             >
-              <div className="px-3.5 py-3 border-b border-[var(--rok-border-subtle)] flex items-center gap-2.5">
-                <div className="w-9 h-9 rounded-full bg-[var(--rok-bg-surface-2)] border border-[var(--rok-border)] flex items-center justify-center text-xs font-bold overflow-hidden shrink-0">
-                  {profile.avatarDataUrl ? (
-                    <img src={profile.avatarDataUrl} alt={userName} className="w-full h-full object-cover" />
-                  ) : (
-                    userInitial
-                  )}
-                </div>
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-1.5 min-w-0">
-                    <span className="font-semibold truncate">{userName}</span>
-                    {activeAccount?.user?.role && (
-                      <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-secondary)] shrink-0">
-                        {activeAccount.user.role === 'admin'
-                          ? bi('管理员', 'Admin', lang)
-                          : bi('成员', 'Member', lang)}
-                      </span>
-                    )}
-                  </div>
-                  <div className="flex items-center gap-1.5 text-[11px] text-[var(--rok-text-muted)] truncate">
-                    <span
-                      className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                        connectionState === 'open'
-                          ? 'bg-[var(--rok-success)]'
-                          : 'bg-[var(--rok-warning)]'
-                      }`}
-                    />
-                    <span className="truncate">
-                      {activeAccount?.user?.username
-                        ? `@${activeAccount.user.username}`
-                        : activeAccount?.gatewayUrl ?? 'RokBot'}
-                    </span>
-                  </div>
-                </div>
-              </div>
+              {appUpdateNotice && !appUpdateNotice.dismissed && (
+                <button
+                  type="button"
+                  data-testid="sidebar-account-update-row"
+                  onClick={() => {
+                    setAccountMenuOpen(false);
+                    openSettings('updates');
+                  }}
+                  className="mx-1.5 my-1 px-2.5 py-2 w-[calc(100%-12px)] rounded-[10px] bg-[#E8F3FF] dark:bg-[#1084FE]/20 flex items-center justify-between gap-2 text-left cursor-pointer hover:opacity-95 transition"
+                >
+                  <span className="text-[12.5px] font-semibold text-[#1084FE]">
+                    {bi('发现新版本', 'Update available', lang)}
+                  </span>
+                  <span className="h-6 px-2.5 rounded-full bg-[#1084FE] text-white text-[11px] font-semibold inline-flex items-center shrink-0">
+                    {bi('安装', 'Install', lang)}
+                  </span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                data-testid="sidebar-account-changelog-btn"
+                onClick={() => {
+                  setAccountMenuOpen(false);
+                  setChangelogOpen(true);
+                }}
+                className="w-full px-3.5 py-2 flex items-center gap-2.5 hover:bg-[var(--rok-bg-surface-2)] text-left cursor-pointer text-[var(--rok-text-primary)]"
+              >
+                <Sparkles className="w-4 h-4 text-[var(--rok-text-secondary)]" />
+                <span>{bi('更新日志', 'Changelog', lang)}</span>
+              </button>
+
+              <button
+                type="button"
+                data-testid="sidebar-account-settings-btn"
+                onClick={() => {
+                  setAccountMenuOpen(false);
+                  openSettings('account');
+                }}
+                className="w-full px-3.5 py-2 flex items-center gap-2.5 hover:bg-[var(--rok-bg-surface-2)] text-left cursor-pointer text-[var(--rok-text-primary)]"
+              >
+                <Settings className="w-4 h-4 text-[var(--rok-text-secondary)]" />
+                <span>{bi('设置', 'Settings', lang)}</span>
+              </button>
+
+              <div className="my-1 border-t border-[var(--rok-border-subtle)]" />
 
               {accounts.length > 1 && (
-                <div className="py-1 max-h-44 overflow-y-auto border-b border-[var(--rok-border-subtle)]">
-                  <div className="px-3.5 py-1 text-[10.5px] font-bold uppercase text-[var(--rok-text-muted)]">
-                    {bi('切换已保存账号', 'Switch Account', lang)}
+                <div className="py-0.5 max-h-40 overflow-y-auto border-b border-[var(--rok-border-subtle)] mb-1">
+                  <div className="px-3.5 py-1 text-[10.5px] font-semibold text-[var(--rok-text-muted)]">
+                    {bi('切换账号', 'Switch Account', lang)}
                   </div>
                   {accounts.map((acc) => {
                     const isCurrent = acc.id === activeAccount?.id;
@@ -2058,12 +2066,11 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
                         <div className="min-w-0 flex-1">
                           <div className="text-[12.5px] font-medium truncate">{acc.label}</div>
                           <div className="text-[11px] text-[var(--rok-text-muted)] truncate">
-                            {acc.user?.username ? `@${acc.user.username} · ` : ''}
-                            {acc.gatewayUrl}
+                            {acc.user?.username ? `@${acc.user.username}` : acc.gatewayUrl}
                           </div>
                         </div>
                         {isCurrent && (
-                          <Check className="w-3.5 h-3.5 text-[var(--rok-blue-accent)] shrink-0" />
+                          <Check className="w-3.5 h-3.5 text-[var(--rok-text-primary)] shrink-0" />
                         )}
                       </button>
                     );
@@ -2071,32 +2078,31 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
                 </div>
               )}
 
-              <div className="py-1">
-                <button
-                  type="button"
-                  data-testid="sidebar-account-add-btn"
-                  onClick={() => {
-                    setAccountMenuOpen(false);
-                    setRoute('login');
-                  }}
-                  className="w-full px-3.5 py-2 flex items-center gap-2 hover:bg-[var(--rok-bg-surface-2)] text-left cursor-pointer"
-                >
-                  <UserPlus className="w-3.5 h-3.5 text-[var(--rok-text-secondary)]" />
-                  <span>{bi('登录其他账号', 'Sign in another account', lang)}</span>
-                </button>
-                <button
-                  type="button"
-                  data-testid="sidebar-account-settings-btn"
-                  onClick={() => {
-                    setAccountMenuOpen(false);
-                    openSettings('account');
-                  }}
-                  className="w-full px-3.5 py-2 flex items-center gap-2 hover:bg-[var(--rok-bg-surface-2)] text-left cursor-pointer"
-                >
-                  <Settings className="w-3.5 h-3.5 text-[var(--rok-text-secondary)]" />
-                  <span>{bi('账号与设置', 'Account & Settings', lang)}</span>
-                </button>
-              </div>
+              <button
+                type="button"
+                data-testid="sidebar-account-add-btn"
+                onClick={() => {
+                  setAccountMenuOpen(false);
+                  setAccountSwitcherOpen(true);
+                }}
+                className="w-full px-3.5 py-2 flex items-center gap-2.5 hover:bg-[var(--rok-bg-surface-2)] text-left cursor-pointer text-[var(--rok-text-primary)]"
+              >
+                <UserPlus className="w-4 h-4 text-[var(--rok-text-secondary)]" />
+                <span>{bi('账户与连接', 'Accounts & Host', lang)}</span>
+              </button>
+
+              <button
+                type="button"
+                data-testid="sidebar-account-logout-btn"
+                onClick={() => {
+                  setAccountMenuOpen(false);
+                  setRoute('login');
+                }}
+                className="w-full px-3.5 py-2 flex items-center gap-2.5 hover:bg-[var(--rok-bg-surface-2)] text-left cursor-pointer text-[var(--rok-text-secondary)]"
+              >
+                <LogOut className="w-4 h-4" />
+                <span>{bi('退出登录', 'Sign out', lang)}</span>
+              </button>
             </div>
           </>
         )}
@@ -2129,6 +2135,27 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
               />
             )}
           </button>
+
+          {appUpdateNotice && !appUpdateNotice.dismissed && (
+            <button
+              type="button"
+              data-testid="sidebar-update-download-btn"
+              onClick={() => openSettings('updates')}
+              aria-label={bi(
+                `发现新版本 v${appUpdateNotice.versionName}`,
+                `Update v${appUpdateNotice.versionName} available`,
+                lang,
+              )}
+              title={bi(
+                `发现新版本 v${appUpdateNotice.versionName} · 点击下载更新`,
+                `Update v${appUpdateNotice.versionName} available · Click to update`,
+                lang,
+              )}
+              className="w-7 h-7 rounded-full bg-[#1084FE] hover:bg-[#0B73E0] text-white flex items-center justify-center shadow-sm transition cursor-pointer shrink-0"
+            >
+              <ArrowDownToLine className="w-3.5 h-3.5" />
+            </button>
+          )}
         </div>
       </div>
 
@@ -2848,7 +2875,7 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
                 <div className="flex items-center gap-2.5 min-w-0">
                   <RokBotLivingAvatar id={agent.id} name={agent.name} size={32} />
                   <div className="min-w-0">
-                    <div className="text-[13.5px] font-medium truncate">{agent.name}</div>
+                    <div className="text-[13.5px] font-normal text-[#141416] dark:text-[#F3F4F6] truncate">{agent.name}</div>
                     {typeof agent.subtitle === 'string' && agent.subtitle && (
                       <div className="text-[11.5px] text-[var(--rok-text-muted)] truncate">
                         {agent.subtitle}

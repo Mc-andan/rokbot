@@ -26,7 +26,12 @@ export interface HomeSnapshot {
   savedAt: number;
   agents: AgentSummary[];
   hostSettings: Partial<HostSettings>;
-  profile?: { displayName?: string; avatarUrl?: string | null };
+  profile?: {
+    displayName?: string;
+    username?: string;
+    avatarUrl?: string | null;
+    avatarDataUrl?: string | null;
+  };
 }
 
 export interface DraftAttachment {
@@ -196,16 +201,55 @@ export class HostLocalCache {
   writeHomeSnapshot(snap: Omit<HomeSnapshot, 'v' | 'savedAt'>): void {
     const slimAgents = snap.agents.map((a) => ({
       ...a,
-      avatarDataUrl: null,
+      avatarDataUrl:
+        typeof a.avatarDataUrl === 'string' && a.avatarDataUrl.length < 12_000
+          ? a.avatarDataUrl
+          : null,
     }));
+    const safeProfile = snap.profile
+      ? {
+          ...snap.profile,
+          avatarDataUrl:
+            typeof snap.profile.avatarDataUrl === 'string' &&
+            snap.profile.avatarDataUrl.length < 150_000
+              ? snap.profile.avatarDataUrl
+              : null,
+        }
+      : undefined;
     const payload: HomeSnapshot = {
       v: 1,
       savedAt: Date.now(),
       agents: slimAgents,
       hostSettings: snap.hostSettings,
-      profile: snap.profile,
+      profile: safeProfile,
     };
     writeJson(this.k('home'), payload);
+  }
+
+  readLastSelectedAgentId(): string | null {
+    const id = safeGetItem(this.k('lastSelectedAgentId'));
+    return id && id.trim() ? id.trim() : null;
+  }
+
+  writeLastSelectedAgentId(agentId: string | null): void {
+    if (agentId && agentId.trim()) {
+      safeSetItem(this.k('lastSelectedAgentId'), agentId.trim());
+    } else {
+      safeRemoveItem(this.k('lastSelectedAgentId'));
+    }
+  }
+
+  readRecentTranscriptTails(limit = 10): Record<string, TolerantTranscriptEntry[]> {
+    const out: Record<string, TolerantTranscriptEntry[]> = {};
+    const lru = readJson<string[]>(this.k('tail_lru')) ?? [];
+    for (const id of lru.slice(0, Math.max(0, limit))) {
+      if (!id) continue;
+      const entries = this.readTranscriptTail(id);
+      if (entries) {
+        out[id] = entries;
+      }
+    }
+    return out;
   }
 
   // Per-chat tail cache (LRU 30 chats max, 80 entries max)
@@ -355,6 +399,28 @@ export class HostLocalCache {
 
   writeSoundPref(id: SoundName): void {
     safeSetItem(this.k('soundId'), id);
+  }
+
+  readCustomSound(): { name: string; dataUrl: string } | null {
+    const raw = safeGetItem(this.k('customSound'));
+    if (!raw) return null;
+    try {
+      const parsed = JSON.parse(raw) as { name?: unknown; dataUrl?: unknown };
+      if (typeof parsed.name === 'string' && typeof parsed.dataUrl === 'string' && parsed.dataUrl.startsWith('data:')) {
+        return { name: parsed.name, dataUrl: parsed.dataUrl };
+      }
+    } catch {
+      // ignore
+    }
+    return null;
+  }
+
+  writeCustomSound(val: { name: string; dataUrl: string } | null): void {
+    if (!val) {
+      safeSetItem(this.k('customSound'), '');
+      return;
+    }
+    safeSetItem(this.k('customSound'), JSON.stringify(val));
   }
 
   readPlayNotificationSound(): boolean {

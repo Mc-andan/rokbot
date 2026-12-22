@@ -26,8 +26,49 @@ function makeTestDelta(base: Buffer, target: Buffer): Buffer {
   return zlib.gzipSync(Buffer.concat([header, opCopy, opInsert, Buffer.from([0x00])]));
 }
 
-describe('Round 33: Desktop updater CF fallback & RBDELTA1', () => {
-  it('falls back to CF manifest when Host returns 404, and respects disabled:true without fallback', async () => {
+describe('Round 33: Desktop updater update channel, CF fallback & RBDELTA1', () => {
+  it('queries CF directly on default update channel and ignores legacy Host /local/updates', async () => {
+    const calledUrls: string[] = [];
+    let hostCalls = 0;
+    const fetchMock: typeof fetch = async (input) => {
+      calledUrls.push(String(input));
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          version: '0.2.0',
+          notarized: true,
+          teamId: '33R6USA42W',
+          downloadUrl: `${DEFAULT_CF_UPDATES_BASE}/latest/RokBot-mac-arm64-latest.dmg`,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    };
+
+    const legacyHost = {
+      request: async () => {
+        hostCalls += 1;
+        return {
+          status: 200,
+          headers: {},
+          body: { ok: true, version: '1.11.5', downloadUrl: 'https://legacy.invalid/app.dmg' },
+        };
+      },
+    } as unknown as HostBridge;
+
+    const info = await checkUpdateManifest({
+      currentVersion: '0.1.4',
+      platform: 'darwin',
+      hostBridge: legacyHost,
+      fetchImpl: fetchMock,
+    });
+    expect(info.available).toBe(true);
+    expect(info.latestVersion).toBe('0.2.0');
+    expect(info.track).toBe('update');
+    expect(hostCalls).toBe(0);
+    expect(calledUrls[0]).toBe(`${DEFAULT_CF_UPDATES_BASE}/mac.json`);
+  });
+
+  it('falls back to CF manifest on stable track when Host returns 404, and respects disabled:true without fallback', async () => {
     const calledUrls: string[] = [];
     const fetchMock: typeof fetch = async (input) => {
       calledUrls.push(String(input));
@@ -50,6 +91,7 @@ describe('Round 33: Desktop updater CF fallback & RBDELTA1', () => {
     const info = await checkUpdateManifest({
       currentVersion: '0.1.2',
       platform: 'darwin',
+      track: 'stable',
       hostBridge: host404,
       fetchImpl: fetchMock,
     });
@@ -57,7 +99,7 @@ describe('Round 33: Desktop updater CF fallback & RBDELTA1', () => {
     expect(info.latestVersion).toBe('0.2.0');
     expect(calledUrls[0]).toBe(`${DEFAULT_CF_UPDATES_BASE}/mac.json`);
 
-    // Host explicitly disabled updates -> must NOT fall back to CF
+    // Host explicitly disabled updates on stable track -> must NOT fall back to CF
     calledUrls.length = 0;
     const hostDisabled = {
       request: async () => ({ status: 200, headers: {}, body: { ok: false, disabled: true } }),
@@ -65,6 +107,7 @@ describe('Round 33: Desktop updater CF fallback & RBDELTA1', () => {
     const disabledInfo = await checkUpdateManifest({
       currentVersion: '0.1.2',
       platform: 'darwin',
+      track: 'stable',
       hostBridge: hostDisabled,
       fetchImpl: fetchMock,
     });

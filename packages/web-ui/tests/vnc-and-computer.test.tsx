@@ -384,12 +384,13 @@ describe('VNC resolution & Cloud Computer 1:1 UX', () => {
     }
   });
 
-  it('ChatPane header computer button opens CloudComputerModal and TranscriptEntryCard handoff wires computer takeover', async () => {
+  it('ChatPane more menu computer button opens CloudComputerModal and TranscriptEntryCard handoff wires computer takeover', async () => {
     vi.spyOn(useChatStore.getState(), 'openChat').mockResolvedValue(undefined);
     render(<ChatPane />);
 
-    const headerBtn = screen.getByTestId('chat-open-computer-btn');
-    await userEvent.click(headerBtn);
+    await userEvent.click(screen.getByTestId('chat-more-btn'));
+    const menuBtn = screen.getByTestId('chat-menu-computer-btn');
+    await userEvent.click(menuBtn);
     expect(useUiStore.getState().computerModal).toEqual({
       agentId: 'bot-1',
       initialInteractive: false,

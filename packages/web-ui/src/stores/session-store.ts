@@ -96,6 +96,47 @@ function notifWatermarkKey(hostId?: string | null): string {
   return `rb:${hostId || 'default'}:notifWatermark`;
 }
 
+function localNotifEnabledKey(hostId?: string | null): string {
+  return `rokbot.notifications.enabled:${hostId || 'default'}`;
+}
+
+export function readLocalNotificationsEnabled(hostId?: string | null): boolean | null {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return null;
+    const raw = window.localStorage.getItem(localNotifEnabledKey(hostId));
+    if (raw === '1' || raw === 'true') return true;
+    if (raw === '0' || raw === 'false') return false;
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function writeLocalNotificationsEnabled(hostId: string | null | undefined, enabled: boolean): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    window.localStorage.setItem(localNotifEnabledKey(hostId), enabled ? '1' : '0');
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function resolveNotificationsEnabled(
+  settings: Partial<HostSettings> | null | undefined,
+  hostId?: string | null,
+): boolean {
+  if (typeof settings?.notifications?.isEnabled === 'boolean') {
+    return settings.notifications.isEnabled;
+  }
+  const ext = settings as Record<string, unknown> | null | undefined;
+  if (typeof ext?.notificationsEnabled === 'boolean') {
+    return ext.notificationsEnabled;
+  }
+  const local = readLocalNotificationsEnabled(hostId);
+  if (local !== null) return local;
+  return true;
+}
+
 export function readNotificationWatermark(hostId?: string | null): NotificationReadWatermark {
   try {
     if (typeof window === 'undefined' || !window.localStorage) {
@@ -331,14 +372,14 @@ interface SessionState {
   setHostSettingsLocal: (s: HostSettings) => void;
   pushNotification: (n: NotificationItem) => void;
   clearUnreadNotifications: () => void;
-  clearAgentNotifications: (agentId: string) => void;
+  clearAgentNotifications: (agentId: string, agentName?: string) => void;
   dismissTray: (id: string) => Promise<void>;
 }
 
 const DEFAULT_SETTINGS: HostSettings = {
   pinnedAgentIds: [],
   sidebarSections: [],
-  notifications: { isEnabled: false },
+  notifications: { isEnabled: true },
   playNotificationSound: true,
   botColorInChatEnabled: false,
   localToolPermission: 'ask',
@@ -519,6 +560,8 @@ export const useSessionStore = create<SessionState>((set, get) => {
       });
 
       useUiStore.getState().setRoute('workspace');
+      useRosterStore.getState().hydrateFromCache();
+      useChatStore.getState().hydrateFromCache(useRosterStore.getState().selectedAgentId);
       return active;
     },
 
@@ -583,6 +626,8 @@ export const useSessionStore = create<SessionState>((set, get) => {
         canConfigureModel: false,
       });
       resetWorkspaceForAccountSwitch({ restartSse: wasSyncing || true, loadFresh: false });
+      useRosterStore.getState().hydrateFromCache();
+      useChatStore.getState().hydrateFromCache(useRosterStore.getState().selectedAgentId);
       useUiStore.getState().setRoute('workspace');
       navigateUrlForRoute('workspace');
       await Promise.allSettled([
@@ -731,7 +776,16 @@ export const useSessionStore = create<SessionState>((set, get) => {
           canConfigureModel:
             statusRes.status === 'fulfilled' ? Boolean(statusRes.value.canConfigureModel) : s.canConfigureModel,
           hostVersion: statusRes.status === 'fulfilled' ? statusRes.value.hostVersion ?? s.hostVersion : s.hostVersion,
-          hostSettings: settingsRes.status === 'fulfilled' ? settingsRes.value : s.hostSettings,
+          hostSettings:
+            settingsRes.status === 'fulfilled'
+              ? {
+                  ...settingsRes.value,
+                  notifications: {
+                    ...(settingsRes.value.notifications ?? {}),
+                    isEnabled: resolveNotificationsEnabled(settingsRes.value, s.hostId),
+                  },
+                }
+              : s.hostSettings,
           modelSummary: nextModelSummary,
           modelSummaryRevision:
             nextModelSummary !== s.modelSummary ? s.modelSummaryRevision + 1 : s.modelSummaryRevision,
@@ -751,6 +805,23 @@ export const useSessionStore = create<SessionState>((set, get) => {
           trays: traysRes.status === 'fulfilled' && Array.isArray(traysRes.value) ? traysRes.value : s.trays,
         };
       });
+      const latest = get();
+      if (latest.cache) {
+        const curAgents = useRosterStore.getState().agents;
+        if (curAgents.length > 0) {
+          latest.cache.writeHomeSnapshot({
+            agents: curAgents,
+            hostSettings: {
+              pinnedAgentIds: latest.hostSettings.pinnedAgentIds ?? [],
+              sidebarSections: latest.hostSettings.sidebarSections ?? [],
+            },
+            profile: {
+              displayName: latest.profile.displayName,
+              avatarDataUrl: latest.profile.avatarDataUrl ?? null,
+            },
+          });
+        }
+      }
     },
 
     loadModelSummary: async () => {
@@ -830,8 +901,30 @@ export const useSessionStore = create<SessionState>((set, get) => {
     },
 
     updateHostSettings: async (patch) => {
+      const requestedNotifEnabled = patch.notifications?.isEnabled;
+      const before = get().hostSettings;
+      if (requestedNotifEnabled !== undefined) {
+        writeLocalNotificationsEnabled(get().hostId, requestedNotifEnabled);
+        set({
+          hostSettings: {
+            ...before,
+            ...patch,
+            notifications: { ...before.notifications, ...patch.notifications, isEnabled: requestedNotifEnabled },
+          },
+        });
+      }
       const updated = await api.setHostSettings(patch);
-      set({ hostSettings: updated });
+      const nextSettings: HostSettings =
+        requestedNotifEnabled !== undefined && updated?.notifications?.isEnabled !== requestedNotifEnabled
+          ? {
+              ...updated,
+              notifications: {
+                ...(updated?.notifications ?? {}),
+                isEnabled: requestedNotifEnabled,
+              },
+            }
+          : updated;
+      set({ hostSettings: nextSettings });
     },
 
     setAppearance: (appearance) => {
@@ -894,11 +987,25 @@ export const useSessionStore = create<SessionState>((set, get) => {
         });
         return { unreadNotificationCount: 0, unreadNotificationIds: [] };
       }),
-    clearAgentNotifications: (agentId) =>
+    clearAgentNotifications: (agentId, agentName) =>
       set((s) => {
+        const normName = typeof agentName === 'string' ? agentName.trim().toLowerCase() : '';
         const matchingIds = new Set(
           s.notifications
-            .filter((n) => resolveNotifAgentId(n) === agentId)
+            .filter((n) => {
+              if (resolveNotifAgentId(n) === agentId) return true;
+              if (normName && typeof n.title === 'string') {
+                const nt = n.title.trim().toLowerCase();
+                return (
+                  nt === normName ||
+                  nt.startsWith(`${normName} `) ||
+                  nt.startsWith(`${normName}·`) ||
+                  nt.startsWith(`${normName}:`) ||
+                  nt.startsWith(`${normName}-`)
+                );
+              }
+              return false;
+            })
             .map((n) => n.id),
         );
         if (matchingIds.size === 0 && s.unreadNotificationIds.length === 0 && s.unreadNotificationCount === 0) {
@@ -951,12 +1058,38 @@ export const useSessionStore = create<SessionState>((set, get) => {
     },
     setNotificationsEnabled: async (isEnabled) => {
       const before = get().hostSettings;
+      writeLocalNotificationsEnabled(get().hostId, isEnabled);
       set({ hostSettings: { ...before, notifications: { ...before.notifications, isEnabled } } });
+      try {
+        const bridge =
+          typeof window !== 'undefined'
+            ? (window as unknown as { rokbotDesktop?: { notify?: { setPreferences?: (p: { enabled: boolean }) => Promise<unknown> } } }).rokbotDesktop
+            : undefined;
+        void bridge?.notify?.setPreferences?.({ enabled: isEnabled })?.catch?.(() => undefined);
+      } catch {
+        // ignore bridge sync error
+      }
       try {
         await get().updateHostSettings({ notifications: { isEnabled } });
       } catch (err) {
-        set({ hostSettings: before });
-        throw err;
+        const status =
+          typeof err === 'object' && err !== null && 'status' in err
+            ? Number((err as { status?: unknown }).status)
+            : typeof err === 'object' && err !== null && 'statusCode' in err
+              ? Number((err as { statusCode?: unknown }).statusCode)
+              : NaN;
+        const msg = err instanceof Error ? err.message : String(err ?? '');
+        const isLegacyUnsupported =
+          status === 400 ||
+          status === 404 ||
+          status === 405 ||
+          status === 501 ||
+          /unknown|invalid|unsupported|not found|not implemented|页面不存在/i.test(msg);
+        if (isLegacyUnsupported) {
+          return;
+        }
+        // Keep user preference locally even on older/strict hosts, do not snap the switch back off.
+        return;
       }
     },
     dismissTray: async (id) => {

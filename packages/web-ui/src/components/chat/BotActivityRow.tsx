@@ -31,6 +31,7 @@ const TOOL_ACTIVITY_LABELS: ReadonlyArray<{
   { match: (n) => /generate_?video|video_?gen|veo/.test(n), zh: '正在生成视频…', en: 'Generating video…' },
   { match: (n) => /synthesize_?speech|^tts$|audio_?gen/.test(n), zh: '正在生成语音…', en: 'Generating audio…' },
   { match: (n) => /transcribe|whisper|speech_to_text/.test(n), zh: '正在转写语音…', en: 'Transcribing audio…' },
+  { match: (n) => /send_?message|sendmessagetoolcall|reply_?user/.test(n), zh: '正在发送消息…', en: 'Sending message…' },
   { match: (n) => /message_?agent|send_?agent_?message|ask_?agent/.test(n), zh: '正在联系其他 Bot…', en: 'Messaging another Bot…' },
   { match: (n) => /subagent|spawn_?agent|delegate/.test(n), zh: '正在委派子任务…', en: 'Delegating task…' },
   { match: (n) => /memory_?search|search_?memory|recall/.test(n), zh: '正在检索记忆…', en: 'Searching memory…' },
@@ -90,6 +91,78 @@ export interface ActivityEvaluation {
   graceMs: number;
 }
 
+export function hasVisibleStreamingMessage(entries: readonly TolerantTranscriptEntry[]): boolean {
+  for (let i = entries.length - 1; i >= 0; i -= 1) {
+    const e = entries[i]!;
+    if (e.kind === 'turn-ended') return false;
+    if (e.kind !== 'message' && e.kind !== 'send-message' && e.kind !== 'agent-message') continue;
+    const rec = e as {
+      role?: string;
+      isStreaming?: boolean;
+      streaming?: boolean;
+      content?: unknown;
+      text?: unknown;
+      message?: { content?: unknown; text?: unknown };
+    };
+    if (rec.role === 'user') continue;
+    if (rec.isStreaming !== true && rec.streaming !== true) continue;
+    const raw =
+      (typeof rec.content === 'string' && rec.content) ||
+      (typeof rec.text === 'string' && rec.text) ||
+      (typeof rec.message?.content === 'string' && rec.message.content) ||
+      (typeof rec.message?.text === 'string' && rec.message.text) ||
+      '';
+    if (raw.trim().length > 0) return true;
+  }
+  return false;
+}
+
+export function inferActiveTranscriptRun(
+  entries: readonly TolerantTranscriptEntry[],
+  nowMs = Date.now(),
+): boolean {
+  const completedIds = new Set<string>();
+  for (const e of entries) {
+    if (e.kind === 'tool-result') {
+      const tr = e as ToolResultTranscriptEntry;
+      const key = tr.toolCallId ?? tr.callId;
+      if (key) completedIds.add(key);
+    }
+  }
+  for (let i = entries.length - 1; i >= 0; i -= 1) {
+    const e = entries[i]!;
+    if (e.kind === 'turn-ended') return false;
+    if (e.kind === 'message' && (e as { role?: string }).role === 'user') break;
+    if (e.kind === 'tool-call') {
+      const tc = e as ToolCallTranscriptEntry;
+      const key = tc.toolCallId ?? tc.callId ?? tc.id;
+      const status = String(tc.status ?? '').toLowerCase();
+      const done =
+        status === 'done' ||
+        status === 'completed' ||
+        status === 'error' ||
+        status === 'failed' ||
+        status === 'cancelled' ||
+        (key ? completedIds.has(key) : false);
+      if (!done) {
+        if (status === 'running' || status === 'pending' || status === 'in_progress') {
+          return true;
+        }
+        if (typeof tc.timestampMs === 'number' && nowMs - tc.timestampMs < 10 * 60 * 1000) {
+          return true;
+        }
+      }
+    }
+    if (e.kind === 'reasoning') {
+      const rec = e as { isStreaming?: boolean; streaming?: boolean };
+      if (rec.isStreaming === true || rec.streaming === true) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 export function evaluateBotActivity(params: {
   entries: readonly TolerantTranscriptEntry[];
   isRunning: boolean;
@@ -114,12 +187,8 @@ export function evaluateBotActivity(params: {
     return { active: false, state: 'working', activeToolName: null, graceMs: 0 };
   }
 
-  // Hidden immediately when any entry has isStreaming === true (or streaming === true)
-  const hasStreamingEntry = entries.some((e) => {
-    const rec = e as { isStreaming?: boolean; streaming?: boolean };
-    return rec.isStreaming === true || rec.streaming === true;
-  });
-  if (hasStreamingEntry) {
+  // Hidden immediately only when a visible assistant message is actively streaming text
+  if (hasVisibleStreamingMessage(entries)) {
     return { active: false, state: 'typing', activeToolName: null, graceMs: 0 };
   }
 
@@ -240,7 +309,12 @@ export const BotActivityRow: React.FC<BotActivityRowProps> = ({
   const latestTargetToolRef = useRef<string | null>(displayedToolName);
 
   // 260ms cubic exit fade + scale
-  const [mounted, setMounted] = useState(false);
+  const [mounted, setMounted] = useState(
+    () =>
+      !hasFailedSend &&
+      !hasVisibleStreamingMessage(entries) &&
+      evaluateBotActivity({ entries, isRunning, isComposingMessage, needsUser, hasFailedSend }).active,
+  );
   const [fadingOut, setFadingOut] = useState(false);
   const exitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -326,10 +400,7 @@ export const BotActivityRow: React.FC<BotActivityRowProps> = ({
   const effectiveGraceMs = immediate || evalResult.activeToolName || effectiveTool ? 0 : evalResult.graceMs;
   const elapsedMs = runStartedAtMs ? Math.max(0, nowMs - runStartedAtMs) : 0;
 
-  const hasStreamingEntry = entries.some((e) => {
-    const rec = e as { isStreaming?: boolean; streaming?: boolean };
-    return rec.isStreaming === true || rec.streaming === true;
-  });
+  const hasStreamingEntry = useMemo(() => hasVisibleStreamingMessage(entries), [entries]);
 
   const shouldBeVisible =
     !hasFailedSend &&
@@ -429,6 +500,7 @@ export const BotActivityRow: React.FC<BotActivityRowProps> = ({
           avatarColor={avatarColor}
           avatarUrl={avatarUrl}
           avatarDataUrl={avatarDataUrl}
+          avatarVersion={avatarVersion}
           size={28}
           livingState={avatarLivingState}
           pokeTrigger={pokeTick}

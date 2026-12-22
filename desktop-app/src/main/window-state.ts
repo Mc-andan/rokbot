@@ -22,7 +22,7 @@ const DEFAULT_HEIGHT = 820;
 const MIN_WIDTH = 520;
 const MIN_HEIGHT = 480;
 
-export const TITLE_BAR_OVERLAY_HEIGHT = 51;
+export const TITLE_BAR_OVERLAY_HEIGHT = 44;
 export const POPOUT_WINDOW_WIDTH = 512;
 export const POPOUT_WINDOW_HEIGHT = 760;
 export const SPOTLIGHT_WINDOW_WIDTH = 707;

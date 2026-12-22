@@ -3,7 +3,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { probeCodexCli } from '../src/main/codex-bridge.js';
-import { readSoundBase64, resolveSoundAssetPath, VALID_SOUND_NAMES } from '../src/main/sound-assets.js';
+import {
+  BUILTIN_SOUND_NAMES,
+  readSoundBase64,
+  resolveSoundAssetPath,
+  VALID_SOUND_NAMES,
+} from '../src/main/sound-assets.js';
 import { TailcatManager } from '../src/main/tailcat.js';
 
 const tempDirs: string[] = [];
@@ -61,10 +66,11 @@ describe('TailcatManager & Codex probe & sound assets', () => {
     expect(found).toEqual({ available: true, path: fakeBin, version: 'codex 1.2.3' });
   });
 
-  it('resolves and reads all 5 design-tokens notification WAVs', async () => {
+  it('resolves and reads all 5 design-tokens notification WAVs and allows custom sound', async () => {
     const soundsDir = path.resolve(import.meta.dirname, '../../packages/design-tokens/assets/sounds');
-    expect(VALID_SOUND_NAMES.size).toBe(5);
-    for (const name of VALID_SOUND_NAMES) {
+    expect(BUILTIN_SOUND_NAMES.size).toBe(5);
+    expect(VALID_SOUND_NAMES.has('custom')).toBe(true);
+    for (const name of BUILTIN_SOUND_NAMES) {
       const p = resolveSoundAssetPath(soundsDir, name);
       expect(p.endsWith(`${name}.wav`)).toBe(true);
       const b64 = await readSoundBase64(soundsDir, name);

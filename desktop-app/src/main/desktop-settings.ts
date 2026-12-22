@@ -1,7 +1,54 @@
+import { execFile } from 'node:child_process';
 import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { promisify } from 'node:util';
 import type { DesktopRuntimePreferences } from '../shared/desktop-bridge.js';
+
+const execFileAsync = promisify(execFile);
+
+export const WINDOWS_RUN_KEY = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run';
+export const WINDOWS_RUN_VALUE = 'RokBotDesktop';
+
+export function buildWindowsAutoStartRegArgs(
+  enabled: boolean,
+  exePath: string,
+): { action: 'add' | 'delete'; args: string[] } {
+  if (enabled) {
+    return {
+      action: 'add',
+      args: ['add', WINDOWS_RUN_KEY, '/v', WINDOWS_RUN_VALUE, '/t', 'REG_SZ', '/d', `"${exePath}"`, '/f'],
+    };
+  }
+  return {
+    action: 'delete',
+    args: ['delete', WINDOWS_RUN_KEY, '/v', WINDOWS_RUN_VALUE, '/f'],
+  };
+}
+
+export async function readWindowsAutoStartRegistry(): Promise<boolean | null> {
+  if (process.platform !== 'win32') return null;
+  try {
+    const res = await execFileAsync('reg.exe', ['query', WINDOWS_RUN_KEY, '/v', WINDOWS_RUN_VALUE], {
+      windowsHide: true,
+      timeout: 3000,
+    });
+    return res.stdout.includes(WINDOWS_RUN_VALUE);
+  } catch {
+    return false;
+  }
+}
+
+export async function syncWindowsAutoStartRegistry(enabled: boolean, exePath: string): Promise<boolean> {
+  if (process.platform !== 'win32') return enabled;
+  const spec = buildWindowsAutoStartRegArgs(enabled, exePath);
+  try {
+    await execFileAsync('reg.exe', spec.args, { windowsHide: true, timeout: 4000 });
+    return true;
+  } catch {
+    return !enabled;
+  }
+}
 
 export const DEFAULT_RUNTIME_PREFERENCES: DesktopRuntimePreferences = {
   spellCheckEnabled: true,
@@ -43,6 +90,7 @@ export class DesktopRuntimeSettingsStore {
   private openAtLogin = false;
   private tailcatEnabled = true;
   private themeSource: DesktopThemeSource | undefined;
+  private language: 'zh' | 'en' | undefined;
   private initialHardwareAccel: boolean;
 
   constructor(filePath: string) {
@@ -54,14 +102,17 @@ export class DesktopRuntimeSettingsStore {
         openAtLogin?: unknown;
         tailcatEnabled?: unknown;
         themeSource?: unknown;
+        language?: unknown;
       };
       this.openAtLogin = typeof parsed.openAtLogin === 'boolean' ? parsed.openAtLogin : false;
       this.tailcatEnabled = typeof parsed.tailcatEnabled === 'boolean' ? parsed.tailcatEnabled : true;
       this.themeSource = parseThemeSource(parsed.themeSource);
+      this.language = parsed.language === 'zh' || parsed.language === 'en' ? parsed.language : undefined;
     } catch {
       this.openAtLogin = false;
       this.tailcatEnabled = true;
       this.themeSource = undefined;
+      this.language = undefined;
     }
     this.initialHardwareAccel = this.prefs.hardwareAccelerationEnabled;
   }
@@ -69,8 +120,19 @@ export class DesktopRuntimeSettingsStore {
   get(): DesktopRuntimePreferences {
     return {
       ...this.prefs,
+      ...(this.language ? { language: this.language } : {}),
       restartRequired: this.prefs.hardwareAccelerationEnabled !== this.initialHardwareAccel,
     };
+  }
+
+  getLanguage(): 'zh' | 'en' | undefined {
+    return this.language;
+  }
+
+  async setLanguage(lang: 'zh' | 'en'): Promise<'zh' | 'en'> {
+    this.language = lang === 'en' ? 'en' : 'zh';
+    await this.persist();
+    return this.language;
   }
 
   getOpenAtLogin(): boolean {
@@ -127,6 +189,7 @@ export class DesktopRuntimeSettingsStore {
           openAtLogin: this.openAtLogin,
           tailcatEnabled: this.tailcatEnabled,
           ...(this.themeSource ? { themeSource: this.themeSource } : {}),
+          ...(this.language ? { language: this.language } : {}),
         },
         null,
         2,

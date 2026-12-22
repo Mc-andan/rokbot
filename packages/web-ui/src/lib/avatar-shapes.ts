@@ -159,20 +159,20 @@ export function getAvatarShapePath(raw?: string | null): string {
   return resolveAvatarShape(raw)?.path ?? AVATAR_SHAPE_PATHS.blob;
 }
 
-/** 12 canonical named colors matching Desktop 1.11 & Android picker semantics. */
+/** 12 canonical named colors tuned to soft studio matte clay tones (matching original Desktop). */
 export const CANONICAL_AVATAR_COLORS = {
-  black: '#1E293B',
-  brown: '#936439',
-  red: '#FF263C',
-  orange: '#FF6700',
-  yellow: '#FF9800',
-  green: '#00C972',
-  teal: '#00BCA6',
-  cyan: '#06B6D4',
-  blue: '#1084FE',
-  violet: '#9159FE',
-  magenta: '#FF309B',
-  gray: '#777777',
+  black: '#2A2D34',
+  brown: '#977255',
+  red: '#E45757',
+  orange: '#F27A34',
+  yellow: '#F0B62B',
+  green: '#36B36C',
+  teal: '#25B5C7',
+  cyan: '#2DB9CB',
+  blue: '#4A8AF4',
+  violet: '#6F61E8',
+  magenta: '#EA4F8B',
+  gray: '#8A8F98',
 } as const;
 
 export type CanonicalAvatarColorName = keyof typeof CANONICAL_AVATAR_COLORS;

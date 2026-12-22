@@ -61,9 +61,22 @@ const appCommandListeners = new Set<(cmd: DesktopAppCommand) => void>();
 const powerResumeListeners = new Set<() => void>();
 const cuaStatusListeners = new Set<(s: CuaDriverSnapshot) => void>();
 
-// Play notification sounds via WebAudio in the renderer context using WAV bytes from main.
+// Play notification sounds (built-in WAV base64 or custom audio data URL) in the renderer context.
 let sharedAudioCtx: AudioContext | null = null;
-async function playBase64Wav(base64: string): Promise<void> {
+async function playEncodedAudio(payload: string): Promise<void> {
+  if (!payload) return;
+  if (payload.startsWith('data:')) {
+    try {
+      const audio = new Audio(payload);
+      audio.volume = 0.8;
+      await audio.play();
+      return;
+    } catch {
+      const comma = payload.indexOf(',');
+      if (comma >= 0) payload = payload.slice(comma + 1);
+      else return;
+    }
+  }
   const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
   if (!AudioCtx) return;
   if (!sharedAudioCtx) {
@@ -72,7 +85,7 @@ async function playBase64Wav(base64: string): Promise<void> {
   if (sharedAudioCtx.state === 'suspended') {
     await sharedAudioCtx.resume().catch(() => {});
   }
-  const binary = atob(base64);
+  const binary = atob(payload);
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i += 1) {
     bytes[i] = binary.charCodeAt(i);
@@ -143,8 +156,8 @@ ipcRenderer.on(IPC.CUA_STATUS_CHANGED, (_event, status: CuaDriverSnapshot) => {
   for (const cb of cuaStatusListeners) cb(status);
 });
 
-ipcRenderer.on(IPC.NOTIFY_SOUND_RENDERER_PLAY, (_event, base64: string) => {
-  void playBase64Wav(base64).catch(() => {});
+ipcRenderer.on(IPC.NOTIFY_SOUND_RENDERER_PLAY, (_event, payload: string) => {
+  void playEncodedAudio(payload).catch(() => {});
 });
 
 function addListener<T>(set: Set<T>, cb: T): Unsub {
@@ -186,9 +199,11 @@ const bridge: RokBotDesktopBridge = {
     setHardwareAccelerationEnabled: (enabled) => ipcRenderer.invoke(IPC.APP_SET_HW_ACCEL, enabled),
     getOpenAtLogin: () => ipcRenderer.invoke(IPC.APP_GET_OPEN_AT_LOGIN),
     setOpenAtLogin: (enabled) => ipcRenderer.invoke(IPC.APP_SET_OPEN_AT_LOGIN, enabled),
+    setLanguage: (lang) => ipcRenderer.invoke(IPC.APP_SET_LANGUAGE, lang),
     relaunchDesktop: () => ipcRenderer.invoke(IPC.APP_RELAUNCH),
     openHostAdmin: () => ipcRenderer.invoke(IPC.APP_OPEN_HOST_ADMIN),
     openExternal: (url) => ipcRenderer.invoke(IPC.APP_OPEN_EXTERNAL, url),
+    fetchLinkPreview: (url) => ipcRenderer.invoke(IPC.APP_FETCH_LINK_PREVIEW, url),
   },
 
   updater: {
@@ -256,9 +271,9 @@ const bridge: RokBotDesktopBridge = {
   notify: {
     show: (n) => ipcRenderer.invoke(IPC.NOTIFY_SHOW, n),
     playSound: async (name: SoundName) => {
-      const b64 = (await ipcRenderer.invoke(IPC.NOTIFY_PLAY_SOUND, name)) as string;
-      if (b64) {
-        await playBase64Wav(b64).catch(() => {});
+      const payload = (await ipcRenderer.invoke(IPC.NOTIFY_PLAY_SOUND, name)) as string;
+      if (payload) {
+        await playEncodedAudio(payload).catch(() => {});
       }
     },
     setBadge: (count) => ipcRenderer.invoke(IPC.NOTIFY_SET_BADGE, count),
@@ -268,6 +283,8 @@ const bridge: RokBotDesktopBridge = {
     getPermission: () => ipcRenderer.invoke(IPC.NOTIFY_GET_PERMISSION),
     requestPermission: () => ipcRenderer.invoke(IPC.NOTIFY_REQUEST_PERMISSION),
     openSettings: () => ipcRenderer.invoke(IPC.NOTIFY_OPEN_SETTINGS),
+    pickCustomSound: () => ipcRenderer.invoke(IPC.NOTIFY_PICK_CUSTOM_SOUND),
+    clearCustomSound: () => ipcRenderer.invoke(IPC.NOTIFY_CLEAR_CUSTOM_SOUND),
   },
 
   window: {

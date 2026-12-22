@@ -223,7 +223,7 @@ describe('HostBridge', () => {
       getTailcatBaseUrl: () => 'http://127.0.0.1:45678',
     });
     const tailcatVnc = await tailcatBridge.resolveVncUrl('/vnc/fork/vnc.html?ticket=fork-tc&token=11');
-    expect(tailcatVnc).toBe('http://127.0.0.1:45678/vnc/fork/vnc.html?ticket=fork-tc&token=11');
+    expect(tailcatVnc).toBe('http://127.0.0.1:45678/vnc/fork/vnc.html?ticket=fork-tc&token=11&encrypt=0');
 
     await expect(bridge.resolveVncUrl('/api/listAgents')).rejects.toThrow(/Invalid VNC path/);
     await expect(bridge.resolveVncUrl('/vnc/desktop/../../etc/passwd')).rejects.toThrow(/Invalid VNC path/);

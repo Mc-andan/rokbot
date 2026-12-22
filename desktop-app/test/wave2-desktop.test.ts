@@ -75,7 +75,7 @@ describe('Wave 2 — Frameless Desktop Chrome, Multi-Display Bounds, Popout & Sp
       symbolColor: '#141414',
       height: TITLE_BAR_OVERLAY_HEIGHT,
     });
-    expect(TITLE_BAR_OVERLAY_HEIGHT).toBe(51);
+    expect(TITLE_BAR_OVERLAY_HEIGHT).toBe(44);
 
     const linuxOpts = buildFramelessChromeOptions('linux', true);
     expect(linuxOpts.titleBarStyle).toBe('default');

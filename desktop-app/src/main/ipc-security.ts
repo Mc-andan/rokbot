@@ -91,6 +91,7 @@ const soundNameSchema = z.enum([
   'ping-3-double-tick',
   'ping-4-chime-a',
   'ping-5-chime-b',
+  'custom',
 ]);
 
 const agentIdSchema = z
@@ -101,13 +102,15 @@ const agentIdSchema = z
 
 export const IPC_ARG_SCHEMAS = {
   [IPC.APP_SET_UPDATE_PREFS]: z.object({
-    track: z.enum(['stable', 'beta']).optional(),
+    track: z.enum(['update', 'stable', 'beta']).optional(),
     autoUpdateWhenIdle: z.boolean().optional(),
   }),
   [IPC.APP_SET_SPELLCHECK]: z.boolean(),
   [IPC.APP_SET_HW_ACCEL]: z.boolean(),
   [IPC.APP_SET_OPEN_AT_LOGIN]: z.boolean(),
+  [IPC.APP_SET_LANGUAGE]: z.enum(['zh', 'en']),
   [IPC.APP_OPEN_EXTERNAL]: z.string().min(1).max(4096),
+  [IPC.APP_FETCH_LINK_PREVIEW]: z.string().min(1).max(4096),
 
   [IPC.ACCOUNTS_PAIR]: z
     .object({
@@ -158,6 +161,7 @@ export const IPC_ARG_SCHEMAS = {
     messageId: z.string().max(256).optional(),
     sound: soundNameSchema.nullable().optional(),
     silent: z.boolean().optional(),
+    force: z.boolean().optional(),
   }),
   [IPC.NOTIFY_PLAY_SOUND]: soundNameSchema,
   [IPC.NOTIFY_SET_BADGE]: z.number().finite().min(0).max(999_999),
@@ -166,6 +170,9 @@ export const IPC_ARG_SCHEMAS = {
     playSound: z.boolean().optional(),
     sound: soundNameSchema.optional(),
     frequency: z.enum(['every-reply', 'task-complete']).optional(),
+    showBadge: z.boolean().optional(),
+    customSoundPath: z.string().max(1024).nullable().optional(),
+    customSoundName: z.string().max(256).nullable().optional(),
   }),
 
   [IPC.WINDOW_SET_THEME_SOURCE]: z.enum(['light', 'dark', 'system']),

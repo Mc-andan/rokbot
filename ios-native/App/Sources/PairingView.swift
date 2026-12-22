@@ -24,7 +24,7 @@ struct PairingView: View {
     @State private var username: String = "admin"
     @State private var password: String = ""
     @State private var showPassword: Bool = false
-    @State private var isTailcat: Bool = false
+    @State private var isTailcat: Bool = true
     @State private var isConnecting: Bool = false
     @State private var errorText: String? = nil
     @State private var showDevOptions: Bool = false
@@ -602,7 +602,7 @@ struct PairingView: View {
                     Image(systemName: "server.rack")
                         .font(.system(size: 14))
                         .foregroundStyle(p.textSecondary)
-                    TextField("http://127.0.0.1:18990", text: $hostURL)
+                    TextField(L10n.t("https://host.example.com 或 tailcat://...", "https://host.example.com or tailcat://..."), text: $hostURL)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .keyboardType(.URL)
@@ -729,6 +729,29 @@ struct PairingView: View {
                         .stroke(p.borderSubtle, lineWidth: 1)
                 )
             }
+
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(L10n.t("尝试 Tailcat 连接", "Try Tailcat connection"))
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(p.textPrimary)
+                    Text(L10n.t("优先加密直连，不可用时自动回退", "Prefers encrypted tunnel with auto-fallback"))
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(p.textMuted)
+                }
+                Spacer(minLength: 8)
+                Toggle("", isOn: $isTailcat)
+                    .labelsHidden()
+                    .toggleStyle(RokBotMonochromeToggleStyle())
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .background(p.bgSurface2.opacity(0.75))
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .stroke(p.borderSubtle, lineWidth: 1)
+            )
 
             if let errorText {
                 HStack(spacing: 8) {
@@ -913,7 +936,8 @@ struct PairingView: View {
             try await session.login(
                 hostURLString: hostURL,
                 username: username,
-                password: password
+                password: password,
+                preferTailcat: isTailcat
             )
             keepPreviousAccount = false
             showSignInForm = false

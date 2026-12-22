@@ -956,16 +956,82 @@ export class RokBotApi {
   }
 
   // Transcript
-  openAgentWindowed(body: TranscriptWindowRequest): Promise<TranscriptWindowResponse> {
-    return this.transport.rpc('openAgentWindowed', body);
+  private normalizeTranscriptWindowResponse(raw: unknown): TranscriptWindowResponse {
+    if (Array.isArray(raw)) {
+      return { entries: raw as TolerantTranscriptEntry[], nextBeforeSeq: null };
+    }
+    if (!raw || typeof raw !== 'object') {
+      return { entries: [], nextBeforeSeq: null };
+    }
+    const obj = raw as Record<string, unknown>;
+    const nestedPage = obj.page && typeof obj.page === 'object' ? (obj.page as Record<string, unknown>) : null;
+    const entriesCandidate =
+      (Array.isArray(obj.entries) ? obj.entries : null) ??
+      (Array.isArray(nestedPage?.entries) ? nestedPage.entries : null) ??
+      (Array.isArray(obj.transcript) ? obj.transcript : null) ??
+      (Array.isArray(obj.messages) ? obj.messages : null) ??
+      (Array.isArray(obj.items) ? obj.items : null) ??
+      [];
+    const nextBeforeSeqRaw = obj.nextBeforeSeq ?? nestedPage?.nextBeforeSeq ?? null;
+    const nextBeforeSeq =
+      typeof nextBeforeSeqRaw === 'number' && Number.isFinite(nextBeforeSeqRaw)
+        ? nextBeforeSeqRaw
+        : null;
+    return {
+      entries: entriesCandidate as TolerantTranscriptEntry[],
+      nextBeforeSeq,
+    };
   }
 
-  getAgentTranscriptWindow(body: TranscriptWindowRequest): Promise<TranscriptWindowResponse> {
-    return this.transport.rpc('getAgentTranscriptWindow', body);
+  async openAgentWindowed(body: TranscriptWindowRequest): Promise<TranscriptWindowResponse> {
+    const limit =
+      typeof body.limit === 'number' && Number.isFinite(body.limit) && body.limit > 0
+        ? Math.floor(body.limit)
+        : 80;
+    const payload: Record<string, unknown> = { id: body.id, limit };
+    try {
+      const raw = await this.transport.rpc<unknown>('openAgentWindowed', payload);
+      return this.normalizeTranscriptWindowResponse(raw);
+    } catch {
+      try {
+        return await this.getAgentTranscriptTail({ ...body, limit });
+      } catch {
+        try {
+          return await this.getAgentTranscriptWindow({ ...body, limit });
+        } catch {
+          const full = await this.transport.rpc<unknown>('getAgentTranscript', { id: body.id });
+          return this.normalizeTranscriptWindowResponse(full);
+        }
+      }
+    }
   }
 
-  getAgentTranscriptTail(body: TranscriptWindowRequest): Promise<TranscriptWindowResponse> {
-    return this.transport.rpc('getAgentTranscriptTail', body);
+  async getAgentTranscriptWindow(body: TranscriptWindowRequest): Promise<TranscriptWindowResponse> {
+    const limit =
+      typeof body.limit === 'number' && Number.isFinite(body.limit) && body.limit > 0
+        ? Math.floor(body.limit)
+        : 80;
+    const payload: Record<string, unknown> = {
+      id: body.id,
+      limit,
+      ...(body.beforeSeq !== undefined ? { beforeSeq: body.beforeSeq } : {}),
+    };
+    const raw = await this.transport.rpc<unknown>('getAgentTranscriptWindow', payload);
+    return this.normalizeTranscriptWindowResponse(raw);
+  }
+
+  async getAgentTranscriptTail(body: TranscriptWindowRequest): Promise<TranscriptWindowResponse> {
+    const limit =
+      typeof body.limit === 'number' && Number.isFinite(body.limit) && body.limit > 0
+        ? Math.floor(body.limit)
+        : 80;
+    const payload: Record<string, unknown> = {
+      id: body.id,
+      limit,
+      ...(body.beforeSeq !== undefined ? { beforeSeq: body.beforeSeq } : {}),
+    };
+    const raw = await this.transport.rpc<unknown>('getAgentTranscriptTail', payload);
+    return this.normalizeTranscriptWindowResponse(raw);
   }
 
   // Sending & run control
@@ -1042,12 +1108,29 @@ export class RokBotApi {
     url: string,
     opts?: { cacheOnly?: boolean },
   ): Promise<LinkPreviewResponse> {
-    const r = await this.transport.request<LinkPreviewResponse>({
-      method: 'POST',
-      path: '/local/link-preview',
-      body: { url, ...(opts?.cacheOnly ? { cacheOnly: true } : {}) },
-    });
-    return r.data;
+    try {
+      const r = await this.transport.request<LinkPreviewResponse>({
+        method: 'POST',
+        path: '/local/link-preview',
+        body: { url, ...(opts?.cacheOnly ? { cacheOnly: true } : {}) },
+      });
+      if (r.data?.ok && r.data.preview) {
+        return r.data;
+      }
+    } catch {
+      // Fall back to desktop main-process link preview fetcher on legacy Hosts
+    }
+    if (!opts?.cacheOnly) {
+      const desktopPreview = await getDesktopBridge()?.app?.fetchLinkPreview?.(url).catch(() => null);
+      if (desktopPreview?.ok && desktopPreview.preview) {
+        return {
+          ok: true,
+          cached: false,
+          preview: desktopPreview.preview as unknown as LinkPreviewResponse['preview'],
+        };
+      }
+    }
+    return { ok: false, cached: false, preview: null };
   }
 
   voteFeedback(agentId: string, entryId: string, vote: 'up' | 'down'): Promise<null> {
@@ -1712,14 +1795,31 @@ export class RokBotApi {
       if (status2 !== 404 && status2 !== 405 && status2 !== 501) throw err2;
     }
 
-    // Legacy Host fallback: extract memory sections from system prompt context inspection
+    // Legacy Host fallback 1: try readMainAgentContext RPC if available
+    try {
+      const mainCtx = await this.transport.rpc<unknown>('readMainAgentContext', { id: agentId });
+      const parsedMain = extractMemoryFromMainContext(mainCtx);
+      if (parsedMain.content.trim().length > 0 || parsedMain.entries.length > 0) {
+        return {
+          content: parsedMain.content,
+          entries: parsedMain.entries,
+          updatedAtMs: null,
+          readOnly: true,
+          source: 'main_context_fallback',
+        };
+      }
+    } catch {
+      // Continue to context snapshot fallback
+    }
+
+    // Legacy Host fallback 2: extract memory sections from full context inspection
     try {
       const ctx = await this.transport.request<{
-        items?: Array<{ category?: string; content?: string; text?: string }>;
-        context?: { items?: Array<{ category?: string; content?: string; text?: string }> };
+        items?: Array<{ category?: string; title?: string; content?: string; text?: string; preview?: string }>;
+        context?: { items?: Array<{ category?: string; title?: string; content?: string; text?: string; preview?: string }> };
       }>({
         method: 'GET',
-        path: `/local/context/${encodeURIComponent(agentId)}?includeItems=true&category=system`,
+        path: `/local/context/${encodeURIComponent(agentId)}?includeItems=1&category=all`,
       });
       const ctxItems = Array.isArray(ctx.data?.items)
         ? ctx.data!.items
@@ -1727,10 +1827,53 @@ export class RokBotApi {
           ? ctx.data!.context!.items
           : [];
       const extracted = extractMemoryFromContextItems(ctxItems);
-      return { content: extracted, entries: [], updatedAtMs: null, readOnly: true, source: 'context_fallback' };
+      if (extracted.trim().length > 0) {
+        return { content: extracted, entries: [], updatedAtMs: null, readOnly: true, source: 'context_fallback' };
+      }
     } catch {
-      return { content: '', entries: [], updatedAtMs: null, readOnly: true, source: 'context_fallback' };
+      // Continue to workspace files fallback
     }
+
+    // Legacy Host fallback 3: inspect workspace files for profile.md / memory.md
+    try {
+      const filesResp = await this.transport.request<{
+        files?: Array<{ name?: string; path?: string }>;
+        items?: Array<{ name?: string; path?: string }>;
+      }>({
+        method: 'GET',
+        path: `/local/files?agentId=${encodeURIComponent(agentId)}`,
+      });
+      const fileList = Array.isArray(filesResp.data?.files)
+        ? filesResp.data!.files
+        : Array.isArray(filesResp.data?.items)
+          ? filesResp.data!.items
+          : [];
+      const memFile = fileList.find((f) => {
+        const fname = String(f?.name ?? f?.path ?? '').trim();
+        return /(?:^|\/)(?:profile|memory|agent[_-]?memory|user[_-]?memory)\.md$/i.test(fname);
+      });
+      const targetName = memFile?.name ?? memFile?.path;
+      if (targetName) {
+        const contentResp = await this.transport.request<string | { content?: string }>({
+          method: 'GET',
+          path: `/local/files/content?agentId=${encodeURIComponent(agentId)}&name=${encodeURIComponent(targetName)}`,
+          responseType: 'text',
+        });
+        const text =
+          typeof contentResp.data === 'string'
+            ? contentResp.data
+            : typeof contentResp.data?.content === 'string'
+              ? contentResp.data.content
+              : '';
+        if (text.trim().length > 0) {
+          return { content: text, entries: [], updatedAtMs: null, readOnly: true, source: 'files_fallback' };
+        }
+      }
+    } catch {
+      // Ignore workspace files fallback errors
+    }
+
+    return { content: '', entries: [], updatedAtMs: null, readOnly: true, source: 'context_fallback' };
   }
 
   async updateAgentMemory(
@@ -2940,8 +3083,134 @@ export class RokBotApi {
     return { ...r.data, rttMs: Math.round(performance.now() - start) };
   }
 
+  async speedtestBandwidth(opts?: {
+    downloadBytes?: number;
+    uploadBytes?: number;
+  }): Promise<{
+    ok: boolean;
+    rttMs: number;
+    downloadMbps: number | null;
+    uploadMbps: number | null;
+    downloadBytes: number;
+    uploadBytes: number;
+  }> {
+    const dlTarget = opts?.downloadBytes ?? 1024 * 1024;
+    const ulTarget = opts?.uploadBytes ?? 512 * 1024;
+    const ping = await this.speedtestPing();
+
+    let downloadMbps: number | null = null;
+    let downloadBytes = 0;
+    try {
+      const dlStart = performance.now();
+      const dl = await this.transport.request<unknown>({
+        method: 'GET',
+        path: `/local/speedtest/download?bytes=${dlTarget}`,
+        responseType: 'base64',
+        timeoutMs: 12_000,
+      });
+      const dlMs = Math.max(1, performance.now() - dlStart);
+      if (dl.status >= 200 && dl.status < 300) {
+        const hdr = Number(dl.headers?.['x-rokbot-speedtest-bytes'] || dlTarget);
+        downloadBytes = Number.isFinite(hdr) && hdr > 0 ? hdr : dlTarget;
+        downloadMbps = Number(((downloadBytes * 8) / (dlMs * 1000)).toFixed(2));
+      }
+    } catch {
+      downloadMbps = null;
+    }
+
+    let uploadMbps: number | null = null;
+    let uploadBytes = 0;
+    try {
+      const chunk = new Uint8Array(ulTarget);
+      for (let i = 0; i < ulTarget; i += 4096) chunk[i] = (i * 31) & 0xff;
+      let bin = '';
+      for (let i = 0; i < chunk.length; i += 0x8000) {
+        bin += String.fromCharCode(...chunk.subarray(i, i + 0x8000));
+      }
+      const b64 = btoa(bin);
+      const ulStart = performance.now();
+      const ul = await this.transport.request<{ bytes?: number; ms?: number }>({
+        method: 'POST',
+        path: '/local/speedtest/upload',
+        body: b64,
+        headers: {
+          'content-type': 'application/octet-stream',
+          'x-rokbot-body-encoding': 'base64',
+        },
+        timeoutMs: 12_000,
+      });
+      const ulMsClient = Math.max(1, performance.now() - ulStart);
+      if (ul.status >= 200 && ul.status < 300) {
+        uploadBytes = ul.data?.bytes && ul.data.bytes > 0 ? ul.data.bytes : ulTarget;
+        const ulMs = ul.data?.ms && ul.data.ms > 0 ? ul.data.ms : ulMsClient;
+        uploadMbps = Number(((uploadBytes * 8) / (ulMs * 1000)).toFixed(2));
+      }
+    } catch {
+      uploadMbps = null;
+    }
+
+    return {
+      ok: Boolean(ping.ok),
+      rttMs: ping.rttMs,
+      downloadMbps,
+      uploadMbps,
+      downloadBytes,
+      uploadBytes,
+    };
+  }
+
   async getMigrateInfo(): Promise<Record<string, unknown>> {
     const r = await this.transport.request<Record<string, unknown>>({ method: 'GET', path: '/local/migrate' });
+    return r.data;
+  }
+
+  async previewMigratePackage(id: string): Promise<Record<string, unknown>> {
+    const r = await this.transport.request<Record<string, unknown>>({
+      method: 'GET',
+      path: `/local/migrate/packages/${encodeURIComponent(id)}`,
+    });
+    return r.data;
+  }
+
+  async importMigratePackage(
+    id: string,
+    body: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    const r = await this.transport.request<Record<string, unknown>>({
+      method: 'POST',
+      path: `/local/migrate/packages/${encodeURIComponent(id)}/import`,
+      body,
+      timeoutMs: 180_000,
+    });
+    return r.data;
+  }
+
+  async discardMigratePackage(id: string): Promise<unknown> {
+    const r = await this.transport.request({
+      method: 'DELETE',
+      path: `/local/migrate/packages/${encodeURIComponent(id)}`,
+    });
+    return r.data;
+  }
+
+  async uploadMigratePackage(file: File): Promise<Record<string, unknown>> {
+    const buf = new Uint8Array(await file.arrayBuffer());
+    let bin = '';
+    for (let i = 0; i < buf.length; i += 0x8000) {
+      bin += String.fromCharCode(...buf.subarray(i, i + 0x8000));
+    }
+    const b64 = btoa(bin);
+    const isJson = /\.json$/i.test(file.name) || file.type.includes('json');
+    const r = await this.transport.request<Record<string, unknown>>({
+      method: 'POST',
+      path: `/local/migrate/packages?name=${encodeURIComponent(file.name)}`,
+      body: b64,
+      headers: {
+        'content-type': isJson ? 'application/json' : 'application/zip',
+        'x-rokbot-body-encoding': 'base64',
+      },
+      timeoutMs: 120_000,
+    });
     return r.data;
   }
 
@@ -3426,15 +3695,9 @@ export class RokBotApi {
   }
 }
 
-export function extractMemoryFromContextItems(
-  items: Array<{ category?: string; content?: string; text?: string }>,
-): string {
-  const sysText = items
-    .filter((it) => !it.category || it.category.toLowerCase() === 'system')
-    .map((it) => String(it.content ?? it.text ?? ''))
-    .filter((s) => s.trim().length > 0)
-    .join('\n\n');
-  if (!sysText) return '';
+export function extractMemoryFromText(rawText: string): string {
+  const sysText = String(rawText ?? '');
+  if (!sysText.trim()) return '';
 
   const found: string[] = [];
   const seen = new Set<string>();
@@ -3446,14 +3709,16 @@ export function extractMemoryFromContextItems(
     }
   };
 
-  const xmlRe = /<(memory|agent_memory|bot_memory|user_memory|long_term_memory)>([\s\S]*?)<\/\1>/gi;
+  const xmlRe =
+    /<((?:agent|bot|user|shared|long[_-]?term|persistent|recalled|recent)?[_-]?memor(?:y|ies|y[_-]?profile|y[_-]?context|y[_-]?log)|user[_-]?profile|agent[_-]?profile|recent[_-]?facts)\b[^>]*>([\s\S]*?)<\/\1>/gi;
   let xmlMatch: RegExpExecArray | null;
   while ((xmlMatch = xmlRe.exec(sysText)) !== null) {
     add(xmlMatch[2] ?? '');
   }
   if (found.length > 0) return found.join('\n\n');
 
-  const headingRe = /^(#{1,3})\s*(?:(?:Memory|Long[- ]term Memory|Persistent Memory|Agent Memory|Bot Memory|User Memory)\b|记忆|长期记忆|持久记忆)[^\n]*$/gim;
+  const headingRe =
+    /^(#{1,4})\s*(?:(?:Memory|Memories|Long[- ]term Memory|Persistent Memory|Agent Memory|Bot Memory|User Memory|Shared User Memory|User Profile|Bot Profile|Profile|Recent Facts|Known Facts|About the User|What you remember)\b|记忆|长期记忆|持久记忆|用户记忆|共享用户记忆|用户画像|Bot\s*记忆|最近事实|已知事实)[^\n]*$/gim;
   let hMatch: RegExpExecArray | null;
   while ((hMatch = headingRe.exec(sysText)) !== null) {
     const level = (hMatch[1] ?? '##').length;
@@ -3465,7 +3730,119 @@ export function extractMemoryFromContextItems(
     const end = nextMatch ? after + nextMatch.index : sysText.length;
     add(sysText.slice(start, end));
   }
+  if (found.length > 0) return found.join('\n\n');
+
+  const bracketRe = /^\[(?:Memory|Memories|User Memory|Agent Memory|Shared User Memory|记忆)\][^\n]*\n([\s\S]*?)(?=\n\[[A-Z\u4e00-\u9fa5][^\]]{1,40}\]|$)/gim;
+  let bMatch: RegExpExecArray | null;
+  while ((bMatch = bracketRe.exec(sysText)) !== null) {
+    add(bMatch[0] ?? '');
+  }
   return found.join('\n\n');
+}
+
+export function extractMemoryFromContextItems(
+  items: Array<{ category?: string; title?: string; content?: string; text?: string; preview?: string }>,
+): string {
+  const toText = (it: { content?: string; text?: string; preview?: string }) =>
+    String(it.content ?? it.text ?? it.preview ?? '');
+
+  const primaryText = items
+    .filter((it) => {
+      const cat = (it.category ?? '').toLowerCase();
+      return !cat || cat === 'system' || cat === 'developer';
+    })
+    .map(toText)
+    .filter((s) => s.trim().length > 0)
+    .join('\n\n');
+  const fromPrimary = extractMemoryFromText(primaryText);
+  if (fromPrimary) return fromPrimary;
+
+  const taggedText = items
+    .filter((it) => /(?:memory|profile|记忆)/i.test(`${it.category ?? ''} ${it.title ?? ''}`))
+    .map(toText)
+    .filter((s) => s.trim().length > 0)
+    .join('\n\n');
+  if (taggedText) {
+    return extractMemoryFromText(taggedText) || taggedText.trim();
+  }
+  return '';
+}
+
+export function extractMemoryFromMainContext(
+  raw: unknown,
+): { content: string; entries: Array<BotMemoryEntry & { date?: string; title?: string }> } {
+  if (!raw) return { content: '', entries: [] };
+  if (typeof raw === 'string') {
+    return { content: extractMemoryFromText(raw), entries: [] };
+  }
+  if (typeof raw !== 'object') return { content: '', entries: [] };
+  const d = raw as Record<string, unknown>;
+  const entries: Array<BotMemoryEntry & { date?: string; title?: string }> = [];
+  const rawArr = Array.isArray(d.memories)
+    ? d.memories
+    : Array.isArray(d.memoryEntries)
+      ? d.memoryEntries
+      : Array.isArray(d.entries)
+        ? d.entries
+        : [];
+  for (const item of rawArr) {
+    if (typeof item === 'string' && item.trim()) {
+      entries.push({ content: item.trim() });
+    } else if (item && typeof item === 'object') {
+      const obj = item as Record<string, unknown>;
+      const text = String(obj.content ?? obj.text ?? obj.value ?? '').trim();
+      if (text) {
+        entries.push({
+          ...(typeof obj.id === 'string' && obj.id ? { id: obj.id } : {}),
+          ...(typeof obj.date === 'string' && obj.date ? { date: obj.date } : {}),
+          ...(typeof obj.title === 'string' && obj.title ? { title: obj.title } : {}),
+          content: text,
+          ...(typeof obj.updatedAtMs === 'number' ? { updatedAtMs: obj.updatedAtMs } : {}),
+        });
+      }
+    }
+  }
+  const directFields = [
+    d.memory,
+    d.agentMemory,
+    d.botMemory,
+    d.userMemory,
+    d.memoryProfile,
+    d.profile,
+  ];
+  for (const field of directFields) {
+    if (typeof field === 'string' && field.trim()) {
+      return { content: field.trim(), entries };
+    }
+  }
+  if (entries.length > 0) {
+    const synthesized = entries
+      .map((e) => {
+        const heading = e.title || e.date;
+        return heading ? `## ${heading}\n${e.content}` : `- ${e.content}`;
+      })
+      .join('\n\n');
+    return { content: synthesized, entries };
+  }
+  const promptText = [d.systemPrompt, d.context, d.prompt]
+    .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+    .join('\n\n');
+  if (promptText) {
+    const extracted = extractMemoryFromText(promptText);
+    if (extracted) return { content: extracted, entries: [] };
+  }
+  const nestedItems = Array.isArray(d.items)
+    ? d.items
+    : Array.isArray(d.sections)
+      ? d.sections
+      : [];
+  if (nestedItems.length > 0) {
+    const extracted = extractMemoryFromContextItems(
+      nestedItems as Array<{ category?: string; title?: string; content?: string; text?: string; preview?: string }>,
+    );
+    if (extracted) return { content: extracted, entries: [] };
+  }
+  return { content: '', entries: [] };
 }
 
 export function createDefaultTransport(): RokBotTransport {

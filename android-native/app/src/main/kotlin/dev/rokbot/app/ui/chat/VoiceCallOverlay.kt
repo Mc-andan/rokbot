@@ -1325,11 +1325,8 @@ private fun VoiceCallSessionContent(
         VoiceCallService.stop(context)
         recordCallReceiptOnce(ending = "user-ended")
         controller.minimizeSheet()
-        if ((liveTurns.isNotEmpty() || elapsedSec >= 3) && !feedbackSubmitted) {
-            showFeedbackSheet = true
-        } else {
-            latestOnDismiss()
-        }
+        // Post-call feedback sheet intentionally disabled per user preference.
+        latestOnDismiss()
     }
 
     // Load real voice options upfront

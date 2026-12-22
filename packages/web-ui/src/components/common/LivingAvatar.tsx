@@ -5,6 +5,7 @@ import {
 } from '@rokbot/design-tokens';
 import type { AgentSummary } from '@rokbot/protocol';
 import { api } from '@/transport';
+import { useUiStore } from '@/stores/ui-store';
 import {
   getAvatarShapePath,
   resolveAvatarColorHex,
@@ -57,7 +58,7 @@ export interface LivingAvatarProps {
   className?: string;
 }
 
-const VALID_STYLES = new Set<BotAvatarStyleId>(['orb', 'chassis', 'antenna', 'visor', 'pixel']);
+const VALID_STYLES = new Set<BotAvatarStyleId>(['orb', 'chassis', 'antenna', 'visor', 'pixel', 'official']);
 
 const SHAPE_EYE_CALIBRATION: Record<
   OrganicAvatarShapeId,
@@ -166,15 +167,14 @@ function useSeededIrregularBlink(seedId: string, state: BotLivingState): boolean
   return blinking;
 }
 
-export function resolveAvatarStyle(raw?: string | null): BotAvatarStyleId {
+export function resolveAvatarStyle(raw?: string | null, fallback?: BotAvatarStyleId): BotAvatarStyleId {
   if (raw) {
     const normalized = raw.trim().toLowerCase();
-    if (normalized === 'official') return 'orb';
     if (VALID_STYLES.has(normalized as BotAvatarStyleId)) {
       return normalized as BotAvatarStyleId;
     }
   }
-  return DEFAULT_BOT_AVATAR_STYLE;
+  return fallback ?? DEFAULT_BOT_AVATAR_STYLE;
 }
 
 function resolveBaseHex(raw: string | null | undefined, id: string): string {
@@ -208,11 +208,11 @@ const LivingStyleSvg: React.FC<{
   blinking: boolean;
 }> = ({ styleId, baseColor, shapeId, shapePath, size, livingState, blinking }) => {
   const uid = useId().replace(/:/g, '');
-  const topColor = mixHex(baseColor, '#FFFFFF', 0.24);
-  const botColor = mixHex(baseColor, '#0A0F1C', 0.34);
-  const orbStart = mixHex(baseColor, '#FFFFFF', 0.16);
-  const orbEnd = mixHex(baseColor, '#0A0F1C', 0.24);
-  const highlight = mixHex(baseColor, '#FFFFFF', 0.56);
+  const topColor = mixHex(baseColor, '#FFFBF5', 0.06);
+  const botColor = mixHex(baseColor, '#1D1815', 0.10);
+  const orbStart = mixHex(baseColor, '#FFFBF5', 0.05);
+  const orbEnd = mixHex(baseColor, '#1D1815', 0.09);
+  const highlight = mixHex(baseColor, '#FFFDF9', 0.22);
 
   const cal = SHAPE_EYE_CALIBRATION[shapeId] ?? SHAPE_EYE_CALIBRATION.blob;
   const halfGap = cal.gap / 2;
@@ -235,30 +235,30 @@ const LivingStyleSvg: React.FC<{
       <clipPath id={`${uid}-clip`}>
         <path d={shapePath} />
       </clipPath>
-      <linearGradient id={`${uid}-body`} x1="50" y1="8" x2="50" y2="92" gradientUnits="userSpaceOnUse">
+      <radialGradient id={`${uid}-body`} cx="38%" cy="30%" r="72%">
         <stop offset="0%" stopColor={topColor} />
-        <stop offset="52%" stopColor={baseColor} />
+        <stop offset="56%" stopColor={baseColor} />
         <stop offset="100%" stopColor={botColor} />
-      </linearGradient>
-      <linearGradient id={`${uid}-orb-fluid`} x1="12" y1="8" x2="88" y2="92" gradientUnits="userSpaceOnUse">
+      </radialGradient>
+      <radialGradient id={`${uid}-orb-fluid`} cx="38%" cy="30%" r="74%">
         <stop offset="0%" stopColor={orbStart} />
-        <stop offset="52%" stopColor={baseColor} />
+        <stop offset="58%" stopColor={baseColor} />
         <stop offset="100%" stopColor={orbEnd} />
-      </linearGradient>
-      <radialGradient id={`${uid}-orb-core`} cx="50%" cy="50%" r="50%">
-        <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.46" />
-        <stop offset="48%" stopColor={highlight} stopOpacity="0.22" />
-        <stop offset="100%" stopColor="#FFFFFF" stopOpacity="0" />
+      </radialGradient>
+      <radialGradient id={`${uid}-orb-core`} cx="46%" cy="42%" r="54%">
+        <stop offset="0%" stopColor="#FFFDF9" stopOpacity="0.06" />
+        <stop offset="55%" stopColor={highlight} stopOpacity="0.03" />
+        <stop offset="100%" stopColor="#FFFDF9" stopOpacity="0" />
       </radialGradient>
       <radialGradient id={`${uid}-orb-sat-glow`} cx="50%" cy="50%" r="50%">
-        <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.95" />
-        <stop offset="42%" stopColor="#FFFFFF" stopOpacity="0.45" />
+        <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.72" />
+        <stop offset="45%" stopColor="#FFFFFF" stopOpacity="0.22" />
         <stop offset="100%" stopColor="#FFFFFF" stopOpacity="0" />
       </radialGradient>
-      <radialGradient id={`${uid}-gloss`} cx="36%" cy="30%" r="48%">
-        <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.36" />
-        <stop offset="55%" stopColor={highlight} stopOpacity="0.14" />
-        <stop offset="100%" stopColor="#FFFFFF" stopOpacity="0" />
+      <radialGradient id={`${uid}-gloss`} cx="36%" cy="28%" r="58%">
+        <stop offset="0%" stopColor="#FFFDF9" stopOpacity="0.04" />
+        <stop offset="65%" stopColor={highlight} stopOpacity="0.01" />
+        <stop offset="100%" stopColor="#FFFDF9" stopOpacity="0" />
       </radialGradient>
     </defs>
   );
@@ -267,19 +267,12 @@ const LivingStyleSvg: React.FC<{
     <>
       <path d={shapePath} fill={`url(#${uid}-body)`} />
       <g clipPath={`url(#${uid}-clip)`}>
-        <ellipse
-          cx="36"
-          cy="30"
-          rx="36"
-          ry="28"
-          transform="rotate(-18 36 30)"
-          fill={`url(#${uid}-gloss)`}
-        />
+        <rect x="0" y="0" width="100" height="100" fill={`url(#${uid}-gloss)`} />
         <path
           d={shapePath}
           fill="none"
-          stroke="rgba(255,255,255,0.28)"
-          strokeWidth="2.4"
+          stroke="rgba(0,0,0,0.06)"
+          strokeWidth="1.2"
           strokeLinejoin="round"
         />
       </g>
@@ -366,7 +359,7 @@ const LivingStyleSvg: React.FC<{
           width={eyeW}
           height={eyeH}
           rx={eyeRx}
-          fill="#FFFFFF"
+          fill="#FFFDF9"
           style={{ transform: `scaleY(${eyeScaleY})` }}
         />
         <rect
@@ -377,7 +370,7 @@ const LivingStyleSvg: React.FC<{
           width={eyeW}
           height={eyeH}
           rx={eyeRx}
-          fill="#FFFFFF"
+          fill="#FFFDF9"
           style={{ transform: `scaleY(${eyeScaleY})` }}
         />
       </g>
@@ -500,7 +493,34 @@ const LivingStyleSvg: React.FC<{
     );
   }
 
-  // Canonical #1 Official Default: 'orb' (3-stop fluid gradient, drifting core, specular gloss, orbiting satellite)
+  // Official classic silhouette: clean studio-matte organic shape WITHOUT orbiting star dot or core flare
+  if (styleId === 'official') {
+    return (
+      <svg
+        width={size}
+        height={size}
+        viewBox="0 0 100 100"
+        fill="none"
+        aria-hidden="true"
+        style={{ overflow: 'clip' }}
+      >
+        {sharedDefs}
+        <g className={motionClass}>
+          <path d={shapePath} fill={`url(#${uid}-orb-fluid)`} />
+          <path
+            d={shapePath}
+            fill="none"
+            stroke="rgba(0,0,0,0.06)"
+            strokeWidth="1.2"
+            strokeLinejoin="round"
+          />
+          {renderCalibratedFace()}
+        </g>
+      </svg>
+    );
+  }
+
+  // Canonical #1 Official Default: 'orb' (studio matte fluid tint, drifting core, orbiting satellite)
   const isOrbActive = isThinkingAnim || livingState === 'streaming' || livingState === 'listening';
   return (
     <svg
@@ -522,21 +542,12 @@ const LivingStyleSvg: React.FC<{
             fill={`url(#${uid}-orb-core)`}
             className={isOrbActive ? 'rok-orb-core-drift rok-orb-core-drift-active' : 'rok-orb-core-drift'}
           />
-          <ellipse
-            cx="34"
-            cy="24"
-            rx="24"
-            ry="15"
-            transform="rotate(-22 34 24)"
-            fill={`url(#${uid}-gloss)`}
-            className="rok-orb-specular"
-          />
         </g>
         <path
           d={shapePath}
           fill="none"
-          stroke="rgba(255,255,255,0.28)"
-          strokeWidth="1.8"
+          stroke="rgba(0,0,0,0.06)"
+          strokeWidth="1.2"
           strokeLinejoin="round"
         />
         {renderCalibratedFace()}
@@ -652,7 +663,8 @@ export const RokBotLivingAvatar: React.FC<LivingAvatarProps> = ({
     ? avatarDataUrl || (effectiveAvatarUrl ? api.transport.assetUrl(effectiveAvatarUrl) : '')
     : '';
 
-  const styleId = resolveAvatarStyle(avatarStyle);
+  const defaultBotAvatarStyle = useUiStore((s) => s.defaultBotAvatarStyle);
+  const styleId = resolveAvatarStyle(avatarStyle, defaultBotAvatarStyle);
   const baseColor = resolveBaseHex(avatarColor, id);
   const shape = resolveAvatarShape(avatarShape);
   const shapeId: OrganicAvatarShapeId = shape?.id ?? 'blob';
@@ -677,7 +689,7 @@ export const RokBotLivingAvatar: React.FC<LivingAvatarProps> = ({
           src={resolvedSrc}
           alt={name}
           onError={() => setImgFailed(true)}
-          className="w-full h-full object-cover rounded-full"
+          className="w-full h-full object-cover rounded-full bg-[var(--rok-bg-surface-2)]"
         />
         {showRunningDot && (
           <span
@@ -721,7 +733,7 @@ export const RokBotLivingAvatar: React.FC<LivingAvatarProps> = ({
                 : null;
             const mUrl = m.avatarUrl || (mVer && m.id ? `/avatars/${encodeURIComponent(m.id)}?v=${encodeURIComponent(mVer)}` : '');
             const mSrc = m.avatarDataUrl || (mUrl ? api.transport.assetUrl(mUrl) : '');
-            const mStyle = resolveAvatarStyle((m as { avatarStyle?: string }).avatarStyle);
+            const mStyle = resolveAvatarStyle((m as { avatarStyle?: string }).avatarStyle, defaultBotAvatarStyle);
             const mColor = resolveBaseHex((m as { avatarColor?: string }).avatarColor, m.id);
             const mShape = resolveAvatarShape((m as { avatarShape?: string }).avatarShape);
             const mShapeId: OrganicAvatarShapeId = mShape?.id ?? 'blob';

@@ -1,11 +1,11 @@
 import React, { Suspense, lazy, useEffect, useRef, useState } from 'react';
-import { AlertTriangle, Download, Loader2, RefreshCw, X } from 'lucide-react';
+import { AlertTriangle, Loader2, RefreshCw, X } from 'lucide-react';
 import { bi, formatBytes } from '@/lib/i18n';
 import { useChatStore } from '@/stores/chat-store';
 import { useOutboxStore } from '@/stores/outbox-store';
 import { useRosterStore } from '@/stores/roster-store';
 import { useSessionStore } from '@/stores/session-store';
-import { startRealtimeSync, stopRealtimeSync } from '@/stores/sse-coordinator';
+import { startRealtimeSync, stopRealtimeSync, syncUnreadBadge } from '@/stores/sse-coordinator';
 import { useUiStore, type SettingsAnchor } from '@/stores/ui-store';
 import { api } from '@/transport';
 import { getDesktopBridge, openHostAdminUrl } from '@/transport/desktop-bridge';
@@ -17,9 +17,10 @@ import {
   VoiceCallHostContext,
 } from '@/components/chat/VoiceCallOverlay';
 import { AccountSwitcherModal } from '@/components/common/AccountSwitcherModal';
-import { OnboardingTour } from '@/components/common/OnboardingTour';
+import { isOnboardingCompleted, OnboardingTour } from '@/components/common/OnboardingTour';
 import { BotDetailPanel } from '@/components/detail/BotDetailPanel';
 import { PluginSandboxedDrawer } from '@/components/plugins/PluginSlotRenderer';
+import { ChangelogModal } from '@/components/settings/ChangelogModal';
 import { StageViewerPane } from '@/components/stage/StageViewers';
 import { NewBotDialog } from './NewBotDialog';
 import { NewGroupDialog } from './NewGroupDialog';
@@ -104,11 +105,13 @@ export const WorkspacePage: React.FC = () => {
   const closeStageItem = useUiStore((s) => s.closeStageItem);
   const sidebarWidth = useUiStore((s) => s.sidebarWidth);
   const sidebarCollapsed = useUiStore((s) => s.sidebarCollapsed);
+  const setSidebarCollapsed = useUiStore((s) => s.setSidebarCollapsed);
   const toggleSidebarCollapsed = useUiStore((s) => s.toggleSidebarCollapsed);
   const setSidebarWidth = useUiStore((s) => s.setSidebarWidth);
   const setShortcutsOpen = useUiStore((s) => s.setShortcutsOpen);
   const openSettings = useUiStore((s) => s.openSettings);
   const settingsOpen = useUiStore((s) => s.settingsOpen);
+  const changelogOpen = useUiStore((s) => s.changelogOpen);
   const connectorsOpen = useUiStore((s) => s.connectorsOpen);
   const computerModal = useUiStore((s) => s.computerModal);
   const pluginStudioOpen = useUiStore((s) => s.pluginStudioOpen);
@@ -116,10 +119,29 @@ export const WorkspacePage: React.FC = () => {
   const setNewBotOpen = useUiStore((s) => s.setNewBotOpen);
   const setNewGroupOpen = useUiStore((s) => s.setNewGroupOpen);
   const setSearchOpen = useUiStore((s) => s.setSearchOpen);
-  const appUpdateNotice = useUiStore((s) => s.appUpdateNotice);
+  const setOnboardingOpen = useUiStore((s) => s.setOnboardingOpen);
   const setAppUpdateNotice = useUiStore((s) => s.setAppUpdateNotice);
-  const dismissAppUpdateNotice = useUiStore((s) => s.dismissAppUpdateNotice);
   const activeAccount = useSessionStore((s) => s.activeAccount);
+  const authenticated = useSessionStore((s) => s.authenticated);
+
+  // Preload SettingsModal chunk during idle time so opening Settings is instant
+  useEffect(() => {
+    const id = window.setTimeout(() => {
+      void import('@/components/settings/SettingsModal');
+    }, 600);
+    return () => window.clearTimeout(id);
+  }, []);
+
+  // Auto-open interactive first-install onboarding tour once per account
+  useEffect(() => {
+    if (!authenticated || !activeAccount?.id) return;
+    if (typeof navigator !== 'undefined' && navigator.webdriver) return;
+    if (isOnboardingCompleted(activeAccount.id)) return;
+    const t = window.setTimeout(() => {
+      setOnboardingOpen(true);
+    }, 450);
+    return () => window.clearTimeout(t);
+  }, [authenticated, activeAccount?.id, setOnboardingOpen]);
 
   const width = useWindowWidth();
   const isCompact = width < 600;
@@ -164,9 +186,12 @@ export const WorkspacePage: React.FC = () => {
     }
   }, [selectedAgentId]);
 
-  // Initial load + SSE realtime sync
+  // Initial load + SSE realtime sync (idempotent instant hydration -> silent background refresh)
   useEffect(() => {
-    hydrateFromCache();
+    if (useRosterStore.getState().agents.length === 0) {
+      hydrateFromCache();
+    }
+    useChatStore.getState().hydrateFromCache(useRosterStore.getState().selectedAgentId);
     useOutboxStore.getState().hydrate();
     void Promise.all([refreshHostContext(), loadAgents()]);
     const unsubSse = startRealtimeSync();
@@ -188,35 +213,46 @@ export const WorkspacePage: React.FC = () => {
   // Quiet background update check on session mount (Electron + Web)
   useEffect(() => {
     const bridge = getDesktopBridge();
+    const detectedPlatform =
+      bridge?.platform === 'win32'
+        ? 'win'
+        : bridge?.platform === 'linux'
+          ? 'linux'
+          : bridge
+            ? 'mac'
+            : 'web';
     let unsubUpdater: (() => void) | undefined;
+    const syncDesktopUpdate = (st: {
+      available?: boolean;
+      currentVersion?: string;
+      latestVersion?: string;
+      notes?: string;
+      downloadUrl?: string;
+    }) => {
+      const hasNewer =
+        Boolean(st.available) &&
+        Boolean(st.latestVersion) &&
+        st.latestVersion !== st.currentVersion;
+      if (hasNewer && st.latestVersion) {
+        setAppUpdateNotice({
+          platform: detectedPlatform,
+          versionName: st.latestVersion,
+          releaseNotes: st.notes,
+          downloadUrl: st.downloadUrl,
+          source: 'auto-check',
+        });
+      } else {
+        setAppUpdateNotice(null);
+      }
+    };
     if (bridge?.updater) {
-      unsubUpdater = bridge.updater.onStateChanged?.((st) => {
-        if (st.available && st.latestVersion) {
-          setAppUpdateNotice({
-            platform: 'mac',
-            versionName: st.latestVersion,
-            releaseNotes: st.notes,
-            downloadUrl: st.downloadUrl,
-            source: 'auto-check',
-          });
-        }
-      });
+      unsubUpdater = bridge.updater.onStateChanged?.(syncDesktopUpdate);
     }
     const timer = window.setTimeout(() => {
       if (bridge?.updater?.check) {
         void bridge.updater
           .check()
-          .then((st) => {
-            if (st.available && st.latestVersion) {
-              setAppUpdateNotice({
-                platform: 'mac',
-                versionName: st.latestVersion,
-                releaseNotes: st.notes,
-                downloadUrl: st.downloadUrl,
-                source: 'auto-check',
-              });
-            }
-          })
+          .then(syncDesktopUpdate)
           .catch(() => undefined);
       } else {
         void api
@@ -235,7 +271,7 @@ export const WorkspacePage: React.FC = () => {
                 .split('-')[0]!
                 .split('.')
                 .map((n) => Number.parseInt(n, 10) || 0);
-            const cur = parse('0.1.2');
+            const cur = parse('0.1.6');
             const next = parse(ver);
             const newer =
               next[0]! > cur[0]! ||
@@ -265,6 +301,12 @@ export const WorkspacePage: React.FC = () => {
       unsubUpdater?.();
     };
   }, [setAppUpdateNotice]);
+
+  // Sync UI language to desktop tray/menu
+  useEffect(() => {
+    const bridge = getDesktopBridge();
+    void bridge?.app?.setLanguage?.(lang)?.catch?.(() => undefined);
+  }, [lang]);
 
   // Desktop menu commands and window focus (deep links are handled at App root)
   useEffect(() => {
@@ -315,6 +357,10 @@ export const WorkspacePage: React.FC = () => {
 
     const unsubWinFocus = bridge.window.onFocus((focused) => {
       void api.setWindowFocused(focused).catch(() => undefined);
+      if (focused) {
+        bridge.window.setViewingAgent?.(useRosterStore.getState().selectedAgentId ?? null);
+        syncUnreadBadge();
+      }
     });
 
     return () => {
@@ -397,12 +443,24 @@ export const WorkspacePage: React.FC = () => {
   const clampedRightPanelWidth = Math.min(rightPanelWidth, maxAllowedRightWidth);
 
   const startResize = (e: React.MouseEvent) => {
-    if (sidebarCollapsed) return;
     e.preventDefault();
+    const COLLAPSE_THRESHOLD = 175;
+    const EXPAND_MIN_WIDTH = 220;
     const startX = e.clientX;
-    const startW = effectiveSidebarWidth;
+    let currentlyCollapsed = useUiStore.getState().sidebarCollapsed;
+    const startW = currentlyCollapsed ? 88 : sidebarWidth;
     const onMove = (ev: MouseEvent) => {
-      setSidebarWidth(startW + (ev.clientX - startX));
+      const candidate = startW + (ev.clientX - startX);
+      if (!currentlyCollapsed && candidate < COLLAPSE_THRESHOLD) {
+        currentlyCollapsed = true;
+        setSidebarCollapsed(true);
+      } else if (currentlyCollapsed && candidate >= COLLAPSE_THRESHOLD) {
+        currentlyCollapsed = false;
+        setSidebarCollapsed(false);
+        setSidebarWidth(Math.max(EXPAND_MIN_WIDTH, candidate));
+      } else if (!currentlyCollapsed) {
+        setSidebarWidth(candidate);
+      }
     };
     const onUp = () => {
       window.removeEventListener('mousemove', onMove);
@@ -452,51 +510,7 @@ export const WorkspacePage: React.FC = () => {
         </div>
       )}
 
-      {appUpdateNotice && !appUpdateNotice.dismissed && (
-        <div
-          data-testid="app-update-banner"
-          className="px-4 py-2 bg-[var(--rok-bg-card)] border-b border-[var(--rok-border)] text-xs flex items-center justify-between gap-3"
-        >
-          <div className="flex items-center gap-2 min-w-0">
-            <Download className="w-3.5 h-3.5 shrink-0 text-[var(--rok-text-primary)]" />
-            <span className="font-semibold shrink-0">
-              {bi(
-                `发现新版本 v${appUpdateNotice.versionName}`,
-                `Update v${appUpdateNotice.versionName} available`,
-                lang,
-              )}
-            </span>
-            {appUpdateNotice.platform && appUpdateNotice.platform !== 'all' && (
-              <span className="px-1.5 py-0.5 rounded-full bg-[var(--rok-bg-surface-2)] text-[10px] font-medium uppercase shrink-0">
-                {appUpdateNotice.platform}
-              </span>
-            )}
-            {appUpdateNotice.releaseNotes && (
-              <span className="truncate text-[var(--rok-text-muted)]">
-                {appUpdateNotice.releaseNotes}
-              </span>
-            )}
-          </div>
-          <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              data-testid="app-update-banner-action"
-              onClick={() => openSettings('updates')}
-              className="h-6 px-3 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-[11px] font-semibold cursor-pointer"
-            >
-              {bi('查看与下载', 'View & Download', lang)}
-            </button>
-            <button
-              type="button"
-              data-testid="app-update-banner-dismiss"
-              onClick={dismissAppUpdateNotice}
-              className="text-[var(--rok-text-muted)] hover:text-[var(--rok-text-primary)] cursor-pointer"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          </div>
-        </div>
-      )}
+      {/* Update notices render subtly in the Sidebar bottom-left download badge */}
 
       {trays.slice(0, 1).map((t) => {
         const trayRecord = t as { id: string; title?: string; body?: string; message?: string };
@@ -759,10 +773,16 @@ export const WorkspacePage: React.FC = () => {
             <div style={{ width: isExpanded ? effectiveSidebarWidth : sidebarCollapsed ? 88 : 280 }} className="h-full shrink-0">
               <Sidebar />
             </div>
-            {isExpanded && !sidebarCollapsed && (
+            {isExpanded && (
               <div
+                data-testid="sidebar-resize-handle"
+                role="separator"
+                aria-orientation="vertical"
+                aria-label={bi('拖拽调整侧边栏宽度，拖窄自动收起', 'Drag to resize sidebar; drag narrow to collapse', lang)}
+                title={bi('拖拽调整宽度，拖窄自动收起（双击切换）', 'Drag to resize; drag narrow to collapse (double-click to toggle)', lang)}
                 onMouseDown={startResize}
-                className="w-1 cursor-col-resize hover:bg-[var(--rok-blue-accent)]/40 transition-colors shrink-0"
+                onDoubleClick={() => toggleSidebarCollapsed()}
+                className="w-1.5 -ml-[1px] cursor-col-resize hover:bg-[var(--rok-blue-accent)]/35 active:bg-[var(--rok-blue-accent)]/55 transition-colors shrink-0 z-20"
               />
             )}
 
@@ -830,6 +850,7 @@ export const WorkspacePage: React.FC = () => {
       <NotificationsDrawer />
       <AccountSwitcherModal />
       <OnboardingTour />
+      <ChangelogModal />
       <PluginSandboxedDrawer />
       <LightboxModal />
       <Suspense fallback={null}>

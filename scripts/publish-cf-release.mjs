@@ -558,7 +558,7 @@ function parseArgs(argv) {
     assetsDir: '',
     bucket: 'rokbot-updates',
     domain: 'https://updates.rokbot.cosfoc.com',
-    channel: 'stable',
+    channel: 'update',
     notes: '',
     notesFile: '',
     stageDir: '',
@@ -669,9 +669,11 @@ function parseArgs(argv) {
       case '--domain':
         args.domain = next().replace(/\/+$/, '');
         break;
-      case '--channel':
-        args.channel = next() === 'beta' ? 'beta' : 'stable';
+      case '--channel': {
+        const raw = next();
+        args.channel = raw === 'beta' ? 'beta' : raw === 'stable' ? 'stable' : 'update';
         break;
+      }
       case '--notes':
         args.notes = next();
         break;
@@ -2232,6 +2234,81 @@ async function main() {
       }
     }
 
+    let asarManifest = undefined;
+    if (args.winZip && fs.existsSync(args.winZip)) {
+      try {
+        const desktopPkg = JSON.parse(
+          fs.readFileSync(path.join(REPO_ROOT, 'desktop-app', 'package.json'), 'utf8'),
+        );
+        const electronVersion = String(desktopPkg?.devDependencies?.electron ?? '').replace(/^[\^~]/, '') || undefined;
+        const asarBuf = execFileSync('unzip', ['-p', path.resolve(args.winZip), 'resources/app.asar'], {
+          maxBuffer: 128 * 1024 * 1024,
+        });
+        const asarSha256 = sha256Hex(asarBuf);
+        const asarSize = asarBuf.length;
+        const asarGzBuf = zlib.gzipSync(asarBuf, { level: 9 });
+        const asarGzSha256 = sha256Hex(asarGzBuf);
+        const asarGzSize = asarGzBuf.length;
+        const asarGzFile = path.join(stageDir, `win-v${winVersion}-app.asar.gz`);
+        fs.writeFileSync(asarGzFile, asarGzBuf);
+        const asarGzKey = `${versionPrefix}/app.asar.gz`;
+        const asarGzUrl = `${args.domain}/${asarGzKey}`;
+        queuePut(asarGzKey, asarGzFile, 'application/gzip', 'public, max-age=31536000, immutable');
+        console.log(`Windows app.asar: ${formatBytes(asarSize)} (gz ${formatBytes(asarGzSize)})`);
+
+        const asarDeltas = [];
+        const asarBaselinePaths = new Set(args.winBaselines.map((p) => path.resolve(p)));
+        asarBaselinePaths.delete(path.resolve(args.winZip));
+        const seenAsarSha = new Set([asarSha256]);
+        for (const baseZip of asarBaselinePaths) {
+          if (!fs.existsSync(baseZip)) continue;
+          try {
+            const baseAsarBuf = execFileSync('unzip', ['-p', baseZip, 'resources/app.asar'], {
+              maxBuffer: 128 * 1024 * 1024,
+            });
+            const baseAsarSha = sha256Hex(baseAsarBuf);
+            if (seenAsarSha.has(baseAsarSha)) continue;
+            seenAsarSha.add(baseAsarSha);
+            const tmpBaseAsar = path.join(deltaDir, `base-asar-${baseAsarSha.slice(0, 10)}.asar`);
+            fs.writeFileSync(tmpBaseAsar, baseAsarBuf);
+            const shortSha = baseAsarSha.slice(0, 10);
+            const fileName = `from-asar-${shortSha}.rbdelta`;
+            const deltaKey = `${versionPrefix}/deltas/${fileName}`;
+            const res = generateAndVerifyDelta({
+              basePath: tmpBaseAsar,
+              targetBuf: asarBuf,
+              targetSha: asarSha256,
+              targetSize: asarSize,
+              outDir: deltaDir,
+              fileName,
+              deltaKey,
+              domain: args.domain,
+              metaExtra: { fromFile: `${path.basename(baseZip)}#resources/app.asar` },
+            });
+            fs.rmSync(tmpBaseAsar, { force: true });
+            if (res) {
+              asarDeltas.push(res.entry);
+              queuePut(res.upload.key, res.upload.filePath, 'application/octet-stream', 'public, max-age=31536000, immutable');
+            }
+          } catch (asarBaseErr) {
+            console.warn(`  [asar delta skip] ${path.basename(baseZip)}: ${asarBaseErr?.message ?? asarBaseErr}`);
+          }
+        }
+
+        asarManifest = {
+          electronVersion,
+          sha256: asarSha256,
+          size: asarSize,
+          gzUrl: asarGzUrl,
+          gzSha256: asarGzSha256,
+          gzSize: asarGzSize,
+          deltas: asarDeltas,
+        };
+      } catch (asarErr) {
+        console.warn(`  [asar bundle skipped] ${asarErr?.message ?? asarErr}`);
+      }
+    }
+
     winManifest = {
       ok: true,
       platform: 'win',
@@ -2256,6 +2333,7 @@ async function main() {
       publishedAt,
       track: args.channel,
       deltas,
+      ...(asarManifest ? { asar: asarManifest } : {}),
     };
   } else {
     winManifest = (await fetchExistingManifest(`${args.domain}/win.json`)) || {

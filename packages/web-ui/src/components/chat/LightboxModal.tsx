@@ -9,18 +9,30 @@ import {
   FolderDown,
   Forward,
   Loader2,
+  Maximize2,
+  Minimize2,
+  Pause,
+  PictureInPicture2,
+  Play,
+  Repeat,
   RotateCcw,
   Send,
+  SlidersHorizontal,
+  Volume2,
+  VolumeX,
   X,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
 import { bi } from '@/lib/i18n';
-import { generateNonce, useChatStore } from '@/stores/chat-store';
+import { loadAttachmentBlobUrlViaChunks } from '@/lib/legacy-media-fallback';
+import { useChatStore, generateNonce } from '@/stores/chat-store';
 import { useRosterStore } from '@/stores/roster-store';
 import { useSessionStore } from '@/stores/session-store';
 import { useUiStore } from '@/stores/ui-store';
 import { api } from '@/transport';
+import { isMacDesktopFrameless, isWindowsDesktopOverlay } from '@/transport/desktop-bridge';
+import { MediaContextMenu, type MediaContextMenuItem } from './MediaContextMenu';
 
 const MIN_SCALE = 1;
 const MAX_SCALE = 5;
@@ -121,6 +133,47 @@ export function clampLightboxPan(
   };
 }
 
+/**
+ * Interactive drag bounds for LightboxModal:
+ * - When the scaled image exceeds the viewport, pans edge-to-edge without exposing gaps.
+ * - When the scaled image fits inside the viewport (e.g. a QR code or 100% view),
+ *   allows dragging it freely inside the viewport without going off-screen.
+ */
+export function clampLightboxInteractivePan(
+  panX: number,
+  panY: number,
+  scale: number,
+  frameW: number,
+  frameH: number,
+  viewportW: number,
+  viewportH: number,
+): { x: number; y: number } {
+  if (
+    !Number.isFinite(panX) ||
+    !Number.isFinite(panY) ||
+    !Number.isFinite(scale) ||
+    !Number.isFinite(frameW) ||
+    !Number.isFinite(frameH) ||
+    !Number.isFinite(viewportW) ||
+    !Number.isFinite(viewportH) ||
+    scale <= 0 ||
+    frameW <= 0 ||
+    frameH <= 0 ||
+    viewportW <= 0 ||
+    viewportH <= 0
+  ) {
+    return { x: 0, y: 0 };
+  }
+  const scaledW = frameW * scale;
+  const scaledH = frameH * scale;
+  const maxX = Math.abs(scaledW - viewportW) / 2;
+  const maxY = Math.abs(scaledH - viewportH) / 2;
+  return {
+    x: Math.max(-maxX, Math.min(maxX, panX)) || 0,
+    y: Math.max(-maxY, Math.min(maxY, panY)) || 0,
+  };
+}
+
 function clampVal(v: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, v));
 }
@@ -201,6 +254,13 @@ export const LightboxModal: React.FC = () => {
   const [forwardCaption, setForwardCaption] = useState('');
   const [forwarding, setForwarding] = useState(false);
   const [resolvedMap, setResolvedMap] = useState<Record<string, string>>({});
+  const [videoPaused, setVideoPaused] = useState(false);
+  const [videoMuted, setVideoMuted] = useState(false);
+  const [videoRate, setVideoRate] = useState<number>(1);
+  const [videoLoop, setVideoLoop] = useState(false);
+  const [videoFillMode, setVideoFillMode] = useState<'contain' | 'wide'>('contain');
+  const [videoSettingsOpen, setVideoSettingsOpen] = useState(false);
+  const [mediaMenu, setMediaMenu] = useState<{ x: number; y: number } | null>(null);
   const agents = useRosterStore((s) => s.agents);
   const forwardTargets = useMemo(
     () => agents.filter((a) => !a.isHiddenFromSidebar && !a.isGroup),
@@ -209,6 +269,8 @@ export const LightboxModal: React.FC = () => {
 
   const viewportRef = useRef<HTMLDivElement>(null);
   const mediaRef = useRef<HTMLImageElement>(null);
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const videoSettingsRef = useRef<HTMLDivElement>(null);
   const activeThumbRef = useRef<HTMLButtonElement | null>(null);
   const wheelCooldownRef = useRef(0);
   const scaleRef = useRef(MIN_SCALE);
@@ -255,15 +317,39 @@ export const LightboxModal: React.FC = () => {
     setCopiedImg(false);
     setNaturalSize(null);
     setSlideEnterOffsetX(0);
+    setVideoSettingsOpen(false);
+    setMediaMenu(null);
+    setVideoFillMode('contain');
     resetTransform(false);
   }, [lightbox, resetTransform]);
 
   useEffect(() => {
     setCopiedImg(false);
     setForwardOpen(false);
+    setVideoSettingsOpen(false);
+    setMediaMenu(null);
     setNaturalSize(null);
     resetTransform(false);
   }, [index, resetTransform]);
+
+  useEffect(() => {
+    const v = videoRef.current;
+    if (!v) return;
+    v.playbackRate = videoRate;
+    v.loop = videoLoop;
+    v.muted = videoMuted;
+  }, [videoRate, videoLoop, videoMuted, index, lightbox]);
+
+  useEffect(() => {
+    if (!videoSettingsOpen) return;
+    const onOutside = (e: MouseEvent) => {
+      if (videoSettingsRef.current && !videoSettingsRef.current.contains(e.target as Node)) {
+        setVideoSettingsOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onOutside);
+    return () => document.removeEventListener('mousedown', onOutside);
+  }, [videoSettingsOpen]);
 
   // Animate incoming slide position back to 0 when navigating between items
   useEffect(() => {
@@ -300,6 +386,16 @@ export const LightboxModal: React.FC = () => {
     },
     [currentIdx, totalImages],
   );
+
+  const clampInteractivePan = useCallback((rawX: number, rawY: number, nextScale: number) => {
+    const vp = viewportRef.current?.getBoundingClientRect();
+    const img = mediaRef.current;
+    const frameW = img?.clientWidth || vp?.width || 800;
+    const frameH = img?.clientHeight || vp?.height || 600;
+    const vpW = vp?.width || 800;
+    const vpH = vp?.height || 600;
+    return clampLightboxInteractivePan(rawX, rawY, nextScale, frameW, frameH, vpW, vpH);
+  }, []);
 
   const clampCurrentPan = useCallback((rawX: number, rawY: number, nextScale: number) => {
     const vp = viewportRef.current?.getBoundingClientRect();
@@ -369,7 +465,33 @@ export const LightboxModal: React.FC = () => {
       if (e.key === 'Escape') {
         e.preventDefault();
         e.stopPropagation();
+        if (videoSettingsOpen) {
+          setVideoSettingsOpen(false);
+          return;
+        }
+        if (mediaMenu) {
+          setMediaMenu(null);
+          return;
+        }
         closeLightbox();
+      } else if (e.key === ' ' && videoRef.current) {
+        e.preventDefault();
+        const v = videoRef.current;
+        if (v.paused) {
+          void v.play().catch(() => undefined);
+        } else {
+          v.pause();
+        }
+      } else if ((e.key === 'm' || e.key === 'M') && videoRef.current) {
+        e.preventDefault();
+        setVideoMuted((m) => !m);
+      } else if (e.key === 'ArrowLeft' && videoRef.current && totalImages <= 1) {
+        e.preventDefault();
+        videoRef.current.currentTime = Math.max(0, videoRef.current.currentTime - 5);
+      } else if (e.key === 'ArrowRight' && videoRef.current && totalImages <= 1) {
+        e.preventDefault();
+        const maxDur = Number.isFinite(videoRef.current.duration) ? videoRef.current.duration : Infinity;
+        videoRef.current.currentTime = Math.min(maxDur, videoRef.current.currentTime + 5);
       } else if (e.key === '+' || e.key === '=') {
         e.preventDefault();
         applyScaleAtFocal(scaleRef.current * KEY_ZOOM_STEP, undefined, undefined, true);
@@ -416,6 +538,8 @@ export const LightboxModal: React.FC = () => {
     totalImages,
     currentIdx,
     navigateToIndex,
+    videoSettingsOpen,
+    mediaMenu,
   ]);
 
   const current = lightbox?.images[currentIdx];
@@ -425,6 +549,8 @@ export const LightboxModal: React.FC = () => {
     current?.kind === 'video' || /\.(mp4|mov|webm|mkv|avi|m4v|ogv)(\?.*)?$/i.test(current?.name ?? '');
 
   const requestedKeysRef = useRef<Set<string>>(new Set());
+  const videoFallbackTriedRef = useRef<Set<string>>(new Set());
+  const [videoFallbackLoading, setVideoFallbackLoading] = useState(false);
 
   useEffect(() => {
     if (!lightbox || lightbox.images.length === 0) return;
@@ -620,6 +746,14 @@ export const LightboxModal: React.FC = () => {
 
     const pid = e.pointerId ?? 0;
     e.currentTarget.setPointerCapture?.(pid);
+    const startedOnImage =
+      !isVideo &&
+      mediaRef.current !== null &&
+      target !== null &&
+      (target === mediaRef.current || mediaRef.current.contains(target));
+    const isTouch = e.pointerType === 'touch';
+    const initialMode =
+      !isVideo && (scaleRef.current > MIN_SCALE || (startedOnImage && !isTouch)) ? 'pan' : 'undecided';
     gestureRef.current = {
       pointerId: pid,
       startX: e.clientX ?? 0,
@@ -627,13 +761,9 @@ export const LightboxModal: React.FC = () => {
       startTime: typeof performance !== 'undefined' ? performance.now() : Date.now(),
       originPanX: panRef.current.x,
       originPanY: panRef.current.y,
-      mode: scaleRef.current > MIN_SCALE && !isVideo ? 'pan' : 'undecided',
+      mode: initialMode,
       moved: false,
     };
-    if (scaleRef.current > MIN_SCALE && !isVideo) {
-      setGestureActive(true);
-      setAnimatedTransform(false);
-    }
   };
 
   const handleViewportPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -659,7 +789,7 @@ export const LightboxModal: React.FC = () => {
     if (!g.moved) return;
 
     if (g.mode === 'pan') {
-      setPan(clampCurrentPan(g.originPanX + dx, g.originPanY + dy, scaleRef.current));
+      setPan(clampInteractivePan(g.originPanX + dx, g.originPanY + dy, scaleRef.current));
     } else if (g.mode === 'swipe-x') {
       const atStartEdge = currentIdx === 0 && dx > 0;
       const atEndEdge = currentIdx === totalImages - 1 && dx < 0;
@@ -783,7 +913,7 @@ export const LightboxModal: React.FC = () => {
       aria-modal="true"
       aria-label={current.name}
       data-dismiss-dragging={dismissDistance > 0 ? 'true' : undefined}
-      className="fixed inset-0 z-[70] text-[#1C1C1E] dark:text-[#F5F5F7] flex flex-col select-none"
+      className="rok-titlebar-no-drag fixed inset-0 z-[70] text-[#1C1C1E] dark:text-[#F5F5F7] flex flex-col select-none"
       onClick={() => {
         if (!gestureRef.current.moved && scale <= MIN_SCALE) {
           closeLightbox();
@@ -797,20 +927,22 @@ export const LightboxModal: React.FC = () => {
         style={{ opacity: backdropDimOpacity }}
         className="absolute inset-0 bg-[#F6F6F8] dark:bg-[#161618] transition-opacity duration-150 pointer-events-none"
       />
-      {/* Floating minimal top chrome (upstream LH style — no heavy border header bar) */}
+      {/* Floating minimal top chrome (upstream LH style — offset clear of native window controls) */}
       {showFloatingChrome && (
         <div
           data-testid="lightbox-header"
-          className="absolute top-3 left-4 right-4 z-20 pointer-events-none flex items-center justify-between gap-3"
+          className={`rok-titlebar-no-drag absolute top-3 z-30 pointer-events-none flex items-center justify-between gap-3 ${
+            isMacDesktopFrameless() ? 'left-[84px]' : 'left-4'
+          } ${isWindowsDesktopOverlay() ? 'right-[152px]' : 'right-4'}`}
           onClick={(e) => e.stopPropagation()}
         >
-          <div className="pointer-events-auto inline-flex items-center gap-2 max-w-[46vw] px-3 py-1.5 rounded-full bg-black/[0.05] dark:bg-white/[0.09] backdrop-blur-md text-[12.5px] font-medium text-[#3A3A3C] dark:text-white/90 truncate">
+          <div className="rok-titlebar-no-drag pointer-events-auto inline-flex items-center gap-2 max-w-[46vw] px-3 py-1.5 rounded-full bg-black/[0.05] dark:bg-white/[0.09] backdrop-blur-md text-[12.5px] font-medium text-[#3A3A3C] dark:text-white/90 truncate">
             <span className="truncate">
               {current.name} ({currentIdx + 1}/{totalImages})
             </span>
           </div>
 
-          <div className="pointer-events-auto flex items-center gap-1.5">
+          <div className="rok-titlebar-no-drag pointer-events-auto flex items-center gap-1.5">
             {!isVideo && (
               <div className="inline-flex items-center gap-1 px-1 py-0.5 rounded-full bg-black/[0.05] dark:bg-white/[0.09] backdrop-blur-md">
                 <button
@@ -830,7 +962,7 @@ export const LightboxModal: React.FC = () => {
                   className="h-7 px-2 rounded-full hover:bg-black/[0.08] dark:hover:bg-white/[0.14] text-[11.5px] font-mono tabular-nums cursor-pointer inline-flex items-center gap-1 transition"
                 >
                   <span>{Math.round(scale * 100)}%</span>
-                  {scale > MIN_SCALE && <RotateCcw className="w-3 h-3 opacity-75" />}
+                  {(scale > MIN_SCALE || pan.x !== 0 || pan.y !== 0) && <RotateCcw className="w-3 h-3 opacity-75" />}
                 </button>
                 <button
                   type="button"
@@ -915,6 +1047,123 @@ export const LightboxModal: React.FC = () => {
               </button>
             )}
 
+            {isVideo && (
+              <>
+                <button
+                  type="button"
+                  data-testid="lightbox-video-mute-btn"
+                  onClick={() => setVideoMuted((m) => !m)}
+                  aria-label={videoMuted ? bi('取消静音 (M)', 'Unmute (M)', lang) : bi('静音 (M)', 'Mute (M)', lang)}
+                  title={videoMuted ? bi('取消静音 (M)', 'Unmute (M)', lang) : bi('静音 (M)', 'Mute (M)', lang)}
+                  className={iconBtnCls}
+                >
+                  {videoMuted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
+                </button>
+                <div ref={videoSettingsRef} className="relative">
+                  <button
+                    type="button"
+                    data-testid="lightbox-video-settings-btn"
+                    onClick={() => setVideoSettingsOpen((v) => !v)}
+                    aria-label={bi('视频播放设置', 'Video playback settings', lang)}
+                    title={bi('视频播放设置', 'Video playback settings', lang)}
+                    className="h-8 px-2.5 rounded-full bg-black/[0.06] hover:bg-black/[0.12] dark:bg-white/[0.11] dark:hover:bg-white/[0.20] text-[#1C1C1E] dark:text-white/95 backdrop-blur-md inline-flex items-center gap-1.5 text-[12px] font-medium cursor-pointer transition"
+                  >
+                    <SlidersHorizontal className="w-3.5 h-3.5" />
+                    <span className="font-mono tabular-nums">{videoRate}x</span>
+                  </button>
+                  {videoSettingsOpen && (
+                    <div
+                      data-testid="lightbox-video-settings-popover"
+                      className="absolute right-0 top-10 w-60 rounded-[16px] p-3 z-30 shadow-[0_14px_38px_rgba(0,0,0,0.22)] border border-[var(--rok-border)] bg-[#FFFFFF] dark:bg-[#1E1E22] text-[var(--rok-text-primary)] space-y-3"
+                    >
+                      <div className="space-y-1.5">
+                        <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--rok-text-muted)]">
+                          {bi('倍速播放', 'Playback Speed', lang)}
+                        </div>
+                        <div className="grid grid-cols-3 gap-1.5">
+                          {[0.5, 0.75, 1, 1.25, 1.5, 2].map((spd) => (
+                            <button
+                              key={spd}
+                              type="button"
+                              data-testid={`lightbox-speed-${spd}`}
+                              onClick={() => setVideoRate(spd)}
+                              className={`h-7 rounded-[8px] text-[12px] font-mono font-medium cursor-pointer transition ${
+                                videoRate === spd
+                                  ? 'bg-[#1C1C1E] text-white dark:bg-white dark:text-[#1C1C1E]'
+                                  : 'bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-primary)] hover:opacity-85'
+                              }`}
+                            >
+                              {spd}x
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                      <div className="h-px bg-[var(--rok-border-subtle)]" />
+                      <div className="space-y-1">
+                        <button
+                          type="button"
+                          data-testid="lightbox-video-loop-toggle"
+                          onClick={() => setVideoLoop((v) => !v)}
+                          className="w-full px-2.5 py-1.5 rounded-[10px] hover:bg-[var(--rok-bg-surface-2)] flex items-center justify-between text-[12.5px] cursor-pointer"
+                        >
+                          <span className="inline-flex items-center gap-2">
+                            <Repeat className="w-3.5 h-3.5 opacity-80" />
+                            <span>{bi('循环播放', 'Loop', lang)}</span>
+                          </span>
+                          {videoLoop && <Check className="w-3.5 h-3.5" />}
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="lightbox-video-fit-toggle"
+                          onClick={() => setVideoFillMode((m) => (m === 'contain' ? 'wide' : 'contain'))}
+                          className="w-full px-2.5 py-1.5 rounded-[10px] hover:bg-[var(--rok-bg-surface-2)] flex items-center justify-between text-[12.5px] cursor-pointer"
+                        >
+                          <span className="inline-flex items-center gap-2">
+                            {videoFillMode === 'wide' ? (
+                              <Minimize2 className="w-3.5 h-3.5 opacity-80" />
+                            ) : (
+                              <Maximize2 className="w-3.5 h-3.5 opacity-80" />
+                            )}
+                            <span>{videoFillMode === 'wide' ? bi('适应窗口', 'Fit Window', lang) : bi('放大视野', 'Expand View', lang)}</span>
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setVideoMuted((m) => !m)}
+                          className="w-full px-2.5 py-1.5 rounded-[10px] hover:bg-[var(--rok-bg-surface-2)] flex items-center justify-between text-[12.5px] cursor-pointer"
+                        >
+                          <span className="inline-flex items-center gap-2">
+                            {videoMuted ? <VolumeX className="w-3.5 h-3.5 opacity-80" /> : <Volume2 className="w-3.5 h-3.5 opacity-80" />}
+                            <span>{bi('静音', 'Mute', lang)}</span>
+                          </span>
+                          {videoMuted && <Check className="w-3.5 h-3.5" />}
+                        </button>
+                        {typeof document !== 'undefined' && document.pictureInPictureEnabled && (
+                          <button
+                            type="button"
+                            data-testid="lightbox-video-pip-btn"
+                            onClick={() => {
+                              const v = videoRef.current;
+                              if (v && typeof v.requestPictureInPicture === 'function') {
+                                void v.requestPictureInPicture().catch(() => undefined);
+                                setVideoSettingsOpen(false);
+                              }
+                            }}
+                            className="w-full px-2.5 py-1.5 rounded-[10px] hover:bg-[var(--rok-bg-surface-2)] flex items-center justify-between text-[12.5px] cursor-pointer"
+                          >
+                            <span className="inline-flex items-center gap-2">
+                              <PictureInPicture2 className="w-3.5 h-3.5 opacity-80" />
+                              <span>{bi('画中画', 'Picture-in-Picture', lang)}</span>
+                            </span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </>
+            )}
+
             <button
               type="button"
               onClick={() => void handleDownloadOne()}
@@ -966,7 +1215,7 @@ export const LightboxModal: React.FC = () => {
                 : 'grab'
               : 'zoom-out',
         }}
-        className="flex-1 flex items-center justify-center relative overflow-hidden px-12 pt-14 pb-6 rok-lightbox-enter"
+        className="flex-1 min-h-0 flex items-center justify-center relative overflow-hidden px-12 pt-16 pb-6 rok-lightbox-enter"
         onClick={(e) => {
           e.stopPropagation();
           if (gestureRef.current.moved) return;
@@ -1023,26 +1272,74 @@ export const LightboxModal: React.FC = () => {
         )}
 
         {isVideo && currentResolvedSrc ? (
-          <video
-            data-testid="lightbox-video-player"
-            src={currentResolvedSrc}
-            poster={current.posterUrl}
-            controls
-            autoPlay
-            playsInline
-            onClick={(e) => e.stopPropagation()}
-            style={{
-              transform: `translate3d(${dragOffsetX + slideEnterOffsetX}px, ${dismissOffsetY}px, 0) scale(${dismissScale})`,
-              transition: !gestureActive && animatedTransform ? ANIM_EASE : 'none',
-            }}
-            className="max-w-full max-h-full rounded-[12px] bg-black shadow-[0_12px_40px_rgba(0,0,0,0.28)]"
-          />
+          <div className="relative w-full h-full min-h-0 flex items-center justify-center">
+            <video
+              ref={videoRef}
+              data-testid="lightbox-video-player"
+              src={currentResolvedSrc}
+              poster={current.posterUrl}
+              controls
+              autoPlay
+              playsInline
+              loop={videoLoop}
+              muted={videoMuted}
+              onPlay={() => setVideoPaused(false)}
+              onPause={() => setVideoPaused(true)}
+              onVolumeChange={(e) => setVideoMuted(e.currentTarget.muted)}
+              onLoadedMetadata={(e) => {
+                e.currentTarget.playbackRate = videoRate;
+              }}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                setMediaMenu({ x: e.clientX, y: e.clientY });
+              }}
+              onError={() => {
+                if (
+                  !current?.agentId ||
+                  !current?.path ||
+                  videoFallbackTriedRef.current.has(currentKey)
+                ) {
+                  return;
+                }
+                videoFallbackTriedRef.current.add(currentKey);
+                setVideoFallbackLoading(true);
+                void loadAttachmentBlobUrlViaChunks(current.agentId, current.path)
+                  .then((blobUrl) => {
+                    if (blobUrl) {
+                      setResolvedMap((prev) => ({ ...prev, [currentKey]: blobUrl }));
+                    }
+                  })
+                  .finally(() => setVideoFallbackLoading(false));
+              }}
+              onClick={(e) => e.stopPropagation()}
+              style={{
+                transform: `translate3d(${dragOffsetX + slideEnterOffsetX}px, ${dismissOffsetY}px, 0) scale(${dismissScale})`,
+                transition: !gestureActive && animatedTransform ? ANIM_EASE : 'none',
+              }}
+              className={`${
+                videoFillMode === 'wide'
+                  ? 'max-w-[calc(100vw-32px)] max-h-[calc(100vh-148px)]'
+                  : 'max-w-[calc(100vw-96px)] max-h-[calc(100vh-196px)]'
+              } w-auto h-auto object-contain rounded-[12px] bg-black shadow-[0_12px_40px_rgba(0,0,0,0.28)]`}
+            />
+            {videoFallbackLoading && (
+              <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
+                <Loader2 className="w-7 h-7 text-white animate-spin" />
+              </div>
+            )}
+          </div>
         ) : currentResolvedSrc ? (
           <img
             ref={mediaRef}
             src={currentResolvedSrc}
             alt={current.name}
             draggable={false}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              setMediaMenu({ x: e.clientX, y: e.clientY });
+            }}
             onLoad={(e) => {
               const img = e.currentTarget;
               if (img.naturalWidth > 0 && img.naturalHeight > 0) {
@@ -1068,13 +1365,17 @@ export const LightboxModal: React.FC = () => {
                 : {}),
             }}
             className={`max-w-[calc(100vw-96px)] max-h-[calc(100vh-190px)] rounded-[10px] object-contain shadow-[0_8px_30px_rgba(0,0,0,0.12)] dark:shadow-[0_14px_44px_rgba(0,0,0,0.5)] ${
-              scale > MIN_SCALE ? (gestureActive ? 'cursor-grabbing' : 'cursor-grab') : 'cursor-zoom-in'
+              gestureActive ? 'cursor-grabbing' : 'cursor-grab'
             }`}
           />
         ) : (
-          <div className="flex flex-col items-center gap-2 text-[var(--rok-text-muted)] text-sm">
+          <div
+            data-testid="lightbox-loading"
+            aria-busy="true"
+            aria-label={bi('加载中', 'Loading', lang)}
+            className="flex items-center justify-center text-[var(--rok-text-muted)]"
+          >
             <Loader2 className="w-6 h-6 animate-spin" />
-            <span>{current.name}</span>
           </div>
         )}
 
@@ -1162,9 +1463,7 @@ export const LightboxModal: React.FC = () => {
                     {thumb ? (
                       <img src={thumb} alt="" className="w-full h-full object-cover" />
                     ) : (
-                      <span className="text-[10px] text-[var(--rok-text-muted)] px-1 truncate block">
-                        {item.name}
-                      </span>
+                      <span className="w-full h-full block rok-shimmer" aria-hidden="true" />
                     )}
                     {active && minimapRect && (
                       <span
@@ -1186,6 +1485,114 @@ export const LightboxModal: React.FC = () => {
           )}
         </div>
       )}
+      <MediaContextMenu
+        open={mediaMenu !== null}
+        x={mediaMenu?.x ?? 0}
+        y={mediaMenu?.y ?? 0}
+        onClose={() => setMediaMenu(null)}
+        testId="lightbox-media-context-menu"
+        items={
+          (isVideo
+            ? [
+                {
+                  id: 'play-pause',
+                  label: videoPaused ? bi('播放', 'Play', lang) : bi('暂停', 'Pause', lang),
+                  icon: videoPaused ? <Play className="w-3.5 h-3.5" /> : <Pause className="w-3.5 h-3.5" />,
+                  onSelect: () => {
+                    const v = videoRef.current;
+                    if (!v) return;
+                    if (v.paused) void v.play().catch(() => undefined);
+                    else v.pause();
+                  },
+                },
+                {
+                  id: 'mute',
+                  label: videoMuted ? bi('取消静音', 'Unmute', lang) : bi('静音', 'Mute', lang),
+                  icon: videoMuted ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />,
+                  onSelect: () => setVideoMuted((m) => !m),
+                },
+                {
+                  id: 'loop',
+                  label: bi('循环播放', 'Loop', lang),
+                  icon: <Repeat className="w-3.5 h-3.5" />,
+                  checked: videoLoop,
+                  onSelect: () => setVideoLoop((v) => !v),
+                },
+                { id: 'sep-spd', separator: true },
+                ...([0.5, 1, 1.25, 1.5, 2] as const).map((spd) => ({
+                  id: `speed-${spd}`,
+                  label: bi(`倍速 ${spd}x`, `Speed ${spd}x`, lang),
+                  checked: videoRate === spd,
+                  onSelect: () => setVideoRate(spd),
+                })),
+                ...(typeof document !== 'undefined' && document.pictureInPictureEnabled
+                  ? [
+                      {
+                        id: 'pip',
+                        label: bi('画中画', 'Picture-in-Picture', lang),
+                        icon: <PictureInPicture2 className="w-3.5 h-3.5" />,
+                        onSelect: () => {
+                          const v = videoRef.current;
+                          if (v && typeof v.requestPictureInPicture === 'function') {
+                            void v.requestPictureInPicture().catch(() => undefined);
+                          }
+                        },
+                      },
+                    ]
+                  : []),
+                { id: 'sep-act', separator: true },
+                {
+                  id: 'save',
+                  label: bi('保存视频', 'Save video', lang),
+                  icon: <Download className="w-3.5 h-3.5" />,
+                  onSelect: () => void handleDownloadOne(),
+                },
+                {
+                  id: 'close',
+                  label: bi('关闭预览', 'Close preview', lang),
+                  icon: <X className="w-3.5 h-3.5" />,
+                  onSelect: closeLightbox,
+                },
+              ]
+            : [
+                {
+                  id: 'copy',
+                  label: bi('复制图片', 'Copy image', lang),
+                  icon: <Copy className="w-3.5 h-3.5" />,
+                  onSelect: () => void handleCopyImage(),
+                },
+                {
+                  id: 'save',
+                  label: bi('保存图片', 'Save image', lang),
+                  icon: <Download className="w-3.5 h-3.5" />,
+                  onSelect: () => void handleDownloadOne(),
+                },
+                {
+                  id: 'forward',
+                  label: bi('转发给 Bot', 'Forward to Bot', lang),
+                  icon: <Forward className="w-3.5 h-3.5" />,
+                  disabled: forwardTargets.length === 0,
+                  onSelect: () => setForwardOpen(true),
+                },
+                {
+                  id: 'zoom-toggle',
+                  label: scale > MIN_SCALE ? bi('重置缩放', 'Reset zoom', lang) : bi('放大至 200%', 'Zoom to 200%', lang),
+                  icon: scale > MIN_SCALE ? <RotateCcw className="w-3.5 h-3.5" /> : <ZoomIn className="w-3.5 h-3.5" />,
+                  onSelect: () => {
+                    if (scale > MIN_SCALE) resetTransform(true);
+                    else applyScaleAtFocal(2, undefined, undefined, true);
+                  },
+                },
+                { id: 'sep-close', separator: true },
+                {
+                  id: 'close',
+                  label: bi('关闭预览', 'Close preview', lang),
+                  icon: <X className="w-3.5 h-3.5" />,
+                  onSelect: closeLightbox,
+                },
+              ]) as MediaContextMenuItem[]
+        }
+      />
     </div>
   );
 };

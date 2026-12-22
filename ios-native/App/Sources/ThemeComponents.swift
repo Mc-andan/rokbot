@@ -1253,6 +1253,17 @@ func resolveAttachmentStreamRequest(
        let ticketed = try? await http.issueAudioStreamTicket(path: path, agentId: agentId) {
         return (ticketed.url, [:])
     }
+    let streamSupported = await http.supportsAttachmentStream(agentId: agentId, path: path)
+    if !streamSupported {
+        if let localFile = try? await http.downloadAttachmentToTempFile(
+            agentId: agentId,
+            path: path,
+            filenameHint: att.name
+        ) {
+            return (localFile, [:])
+        }
+        return nil
+    }
     guard let base = await http.currentBaseURL() else { return nil }
     var comps = URLComponents(url: base.appendingPathComponent("local/attachments/stream"), resolvingAgainstBaseURL: false)
     var items = [

@@ -1,10 +1,13 @@
+import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import type {
   DesktopPlatform,
   DesktopUpdateInfo,
+  DesktopUpdateKind,
   DesktopUpdatePreferences,
   DesktopUpdateStatus,
   DesktopUpdateTrack,
@@ -21,6 +24,16 @@ export interface UpdateDeltaEntry {
   sha256: string;
   size: number;
   url: string;
+}
+
+export interface UpdateAsarBundle {
+  electronVersion?: string;
+  sha256: string;
+  size?: number;
+  gzUrl?: string;
+  gzSha256?: string;
+  gzSize?: number;
+  deltas?: UpdateDeltaEntry[];
 }
 
 export interface UpdateManifest {
@@ -44,6 +57,7 @@ export interface UpdateManifest {
   pubDate?: string;
   track?: DesktopUpdateTrack;
   deltas?: UpdateDeltaEntry[];
+  asar?: UpdateAsarBundle;
 }
 
 const RBDELTA_MAGIC = Buffer.from('RBDELTA1', 'ascii');
@@ -106,14 +120,175 @@ export function applyRbDeltaBuffer(baseBuf: Buffer, deltaGzipBuf: Buffer): Buffe
   return out;
 }
 
-/** Stages a desktop update package using RBDELTA1 when a matching baseline buffer is provided. */
+export interface StageProgressPayload {
+  downloadedBytes: number;
+  totalBytes: number;
+  percent: number;
+  usedDelta: boolean;
+  updateKind: DesktopUpdateKind;
+  phase: 'downloading' | 'verifying';
+}
+
+async function downloadToBufferWithProgress(
+  url: string,
+  fetchImpl: typeof fetch,
+  expectedTotalBytes: number,
+  onByteProgress?: (downloadedBytes: number, totalBytes: number, percent: number) => void,
+): Promise<Buffer> {
+  const res = await fetchImpl(url);
+  if (!res.ok) throw new Error(`HTTP ${res.status} downloading update`);
+  const hdrLen = Number(res.headers?.get?.('content-length') ?? 0);
+  const totalBytes = Number.isFinite(hdrLen) && hdrLen > 0 ? hdrLen : expectedTotalBytes;
+
+  if (!res.body || typeof res.body.getReader !== 'function') {
+    const buf = Buffer.from(await res.arrayBuffer());
+    const finalTotal = totalBytes > 0 ? totalBytes : buf.length;
+    onByteProgress?.(buf.length, finalTotal, 100);
+    return buf;
+  }
+
+  const reader = res.body.getReader();
+  const chunks: Buffer[] = [];
+  let downloaded = 0;
+  let lastEmitAt = 0;
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    if (value && value.byteLength > 0) {
+      const chunk = Buffer.from(value.buffer, value.byteOffset, value.byteLength);
+      chunks.push(chunk);
+      downloaded += chunk.length;
+      const now = Date.now();
+      if (now - lastEmitAt >= 100) {
+        lastEmitAt = now;
+        const pct = totalBytes > 0 ? Math.min(99, Math.round((downloaded / totalBytes) * 100)) : 0;
+        onByteProgress?.(downloaded, totalBytes, pct);
+      }
+    }
+  }
+  const full = Buffer.concat(chunks, downloaded);
+  onByteProgress?.(full.length, totalBytes > 0 ? totalBytes : full.length, 100);
+  return full;
+}
+
+/**
+ * Stages a desktop update package strictly in-app using:
+ * 1) Windows `asar-delta` (RBDELTA1 against installed resources/app.asar)
+ * 2) Windows `asar-full` (gzipped resources/app.asar)
+ * 3) ZIP `zip-delta` (RBDELTA1 against cached baseline ZIP)
+ * 4) Full ZIP `zip-full` (signed macOS .zip or full Windows .zip)
+ */
 export async function stageDesktopUpdatePackage(options: {
   manifest: UpdateManifest;
   baselinePath?: string;
   outPath: string;
+  platform?: DesktopPlatform;
+  currentElectronVersion?: string;
+  installedAsarPath?: string;
   fetchImpl?: typeof fetch;
-}): Promise<{ usedDelta: boolean; downloadBytes: number; sha256: string; outPath: string }> {
+  onProgress?: (p: StageProgressPayload) => void;
+}): Promise<{
+  usedDelta: boolean;
+  updateKind: DesktopUpdateKind;
+  downloadBytes: number;
+  sha256: string;
+  outPath: string;
+}> {
   const f = options.fetchImpl ?? globalThis.fetch;
+  const emit = (
+    phase: 'downloading' | 'verifying',
+    downloadedBytes: number,
+    totalBytes: number,
+    percent: number,
+    usedDelta: boolean,
+    updateKind: DesktopUpdateKind,
+  ) => {
+    options.onProgress?.({ downloadedBytes, totalBytes, percent, usedDelta, updateKind, phase });
+  };
+
+  // 1 & 2) Fast Windows app.asar delta / gzipped replacement (when Electron ABI matches)
+  const asarBundle = options.manifest.asar;
+  const electronMatches =
+    !asarBundle?.electronVersion ||
+    !options.currentElectronVersion ||
+    asarBundle.electronVersion === options.currentElectronVersion;
+  if (options.platform === 'win32' && asarBundle?.sha256 && electronMatches) {
+    const targetAsarSha = asarBundle.sha256.toLowerCase();
+    // 1) RBDELTA1 asar-delta
+    if (options.installedAsarPath && Array.isArray(asarBundle.deltas) && asarBundle.deltas.length > 0) {
+      try {
+        const baseAsarBuf = await fs.readFile(options.installedAsarPath);
+        const baseAsarSha = crypto.createHash('sha256').update(baseAsarBuf).digest('hex');
+        const match = asarBundle.deltas.find(
+          (d) => (d.fromSha256 ?? d.baseSha256 ?? '').toLowerCase() === baseAsarSha && Boolean(d.url),
+        );
+        if (match) {
+          const deltaBuf = await downloadToBufferWithProgress(
+            match.url,
+            f,
+            match.size || 0,
+            (dl, tot, pct) => emit('downloading', dl, tot, pct, true, 'asar-delta'),
+          );
+          emit('verifying', deltaBuf.length, match.size || deltaBuf.length, 100, true, 'asar-delta');
+          const deltaSha = crypto.createHash('sha256').update(deltaBuf).digest('hex');
+          if (!match.sha256 || deltaSha === match.sha256.toLowerCase()) {
+            const recon = applyRbDeltaBuffer(baseAsarBuf, deltaBuf);
+            const reconSha = crypto.createHash('sha256').update(recon).digest('hex');
+            if (reconSha === targetAsarSha) {
+              await fs.mkdir(path.dirname(options.outPath), { recursive: true });
+              await fs.writeFile(options.outPath, recon);
+              return {
+                usedDelta: true,
+                updateKind: 'asar-delta',
+                downloadBytes: deltaBuf.length,
+                sha256: reconSha,
+                outPath: options.outPath,
+              };
+            }
+          }
+        }
+      } catch {
+        // Fall through cleanly to asar-full
+      }
+    }
+
+    // 2) Gzipped app.asar full (~5-6 MB instead of 150 MB)
+    if (asarBundle.gzUrl) {
+      try {
+        const gzBuf = await downloadToBufferWithProgress(
+          asarBundle.gzUrl,
+          f,
+          asarBundle.gzSize || 0,
+          (dl, tot, pct) => emit('downloading', dl, tot, pct, true, 'asar-full'),
+        );
+        emit('verifying', gzBuf.length, asarBundle.gzSize || gzBuf.length, 100, true, 'asar-full');
+        if (asarBundle.gzSha256) {
+          const gzSha = crypto.createHash('sha256').update(gzBuf).digest('hex');
+          if (gzSha !== asarBundle.gzSha256.toLowerCase()) {
+            throw new Error('Downloaded app.asar.gz SHA-256 mismatch');
+          }
+        }
+        const rawAsar = zlib.gunzipSync(gzBuf);
+        const rawSha = crypto.createHash('sha256').update(rawAsar).digest('hex');
+        if (rawSha !== targetAsarSha) {
+          throw new Error('Reconstructed app.asar SHA-256 mismatch');
+        }
+        await fs.mkdir(path.dirname(options.outPath), { recursive: true });
+        await fs.writeFile(options.outPath, rawAsar);
+        return {
+          usedDelta: true,
+          updateKind: 'asar-full',
+          downloadBytes: gzBuf.length,
+          sha256: rawSha,
+          outPath: options.outPath,
+        };
+      } catch {
+        // Fall through cleanly to ZIP delta/full
+      }
+    }
+  }
+
+  // 3) RBDELTA1 ZIP delta
   const targetSha = options.manifest.sha256?.toLowerCase();
   if (options.baselinePath && targetSha && Array.isArray(options.manifest.deltas)) {
     try {
@@ -123,18 +298,27 @@ export async function stageDesktopUpdatePackage(options: {
         (d) => (d.fromSha256 ?? d.baseSha256 ?? '').toLowerCase() === baseSha && Boolean(d.url),
       );
       if (match) {
-        const res = await f(match.url);
-        if (res.ok) {
-          const deltaBuf = Buffer.from(await res.arrayBuffer());
-          const deltaSha = crypto.createHash('sha256').update(deltaBuf).digest('hex');
-          if (!match.sha256 || deltaSha === match.sha256.toLowerCase()) {
-            const recon = applyRbDeltaBuffer(baseBuf, deltaBuf);
-            const reconSha = crypto.createHash('sha256').update(recon).digest('hex');
-            if (reconSha === targetSha) {
-              await fs.mkdir(path.dirname(options.outPath), { recursive: true });
-              await fs.writeFile(options.outPath, recon);
-              return { usedDelta: true, downloadBytes: deltaBuf.length, sha256: reconSha, outPath: options.outPath };
-            }
+        const deltaBuf = await downloadToBufferWithProgress(
+          match.url,
+          f,
+          match.size || 0,
+          (dl, tot, pct) => emit('downloading', dl, tot, pct, true, 'zip-delta'),
+        );
+        emit('verifying', deltaBuf.length, match.size || deltaBuf.length, 100, true, 'zip-delta');
+        const deltaSha = crypto.createHash('sha256').update(deltaBuf).digest('hex');
+        if (!match.sha256 || deltaSha === match.sha256.toLowerCase()) {
+          const recon = applyRbDeltaBuffer(baseBuf, deltaBuf);
+          const reconSha = crypto.createHash('sha256').update(recon).digest('hex');
+          if (reconSha === targetSha) {
+            await fs.mkdir(path.dirname(options.outPath), { recursive: true });
+            await fs.writeFile(options.outPath, recon);
+            return {
+              usedDelta: true,
+              updateKind: 'zip-delta',
+              downloadBytes: deltaBuf.length,
+              sha256: reconSha,
+              outPath: options.outPath,
+            };
           }
         }
       }
@@ -142,6 +326,8 @@ export async function stageDesktopUpdatePackage(options: {
       // Fall through cleanly to full download
     }
   }
+
+  // 4) Full ZIP / package download
   const fullUrl =
     options.manifest.zipUrl ??
     options.manifest.dmgUrl ??
@@ -151,24 +337,267 @@ export async function stageDesktopUpdatePackage(options: {
     options.manifest.downloadUrl ??
     options.manifest.url;
   if (!fullUrl) throw new Error('Update manifest has no download URL');
-  const fullRes = await f(fullUrl);
-  if (!fullRes.ok) throw new Error(`HTTP ${fullRes.status} downloading update`);
-  const fullBuf = Buffer.from(await fullRes.arrayBuffer());
+  const fullBuf = await downloadToBufferWithProgress(
+    fullUrl,
+    f,
+    options.manifest.size || 0,
+    (dl, tot, pct) => emit('downloading', dl, tot, pct, false, 'zip-full'),
+  );
+  emit('verifying', fullBuf.length, options.manifest.size || fullBuf.length, 100, false, 'zip-full');
   const fullSha = crypto.createHash('sha256').update(fullBuf).digest('hex');
   if (targetSha && fullSha !== targetSha) {
     throw new Error('Downloaded update SHA-256 mismatch');
   }
   await fs.mkdir(path.dirname(options.outPath), { recursive: true });
   await fs.writeFile(options.outPath, fullBuf);
-  return { usedDelta: false, downloadBytes: fullBuf.length, sha256: fullSha, outPath: options.outPath };
+  return {
+    usedDelta: false,
+    updateKind: 'zip-full',
+    downloadBytes: fullBuf.length,
+    sha256: fullSha,
+    outPath: options.outPath,
+  };
+}
+
+const WIN_UNINSTALL_GUID = '8b4e2f19-6c3a-4d7e-a915-2f0c8e7d4b31';
+
+export function buildWindowsAsarUpdateScript(params: {
+  parentPid: number;
+  stagedAsarPath: string;
+  installDir: string;
+  version: string;
+  exeName?: string;
+}): string {
+  const exeName = params.exeName ?? 'RokBot.exe';
+  const targetAsar = path.win32.join(params.installDir, 'resources', 'app.asar');
+  const backupAsar = `${targetAsar}.bak`;
+  const exePath = path.win32.join(params.installDir, exeName);
+  const unKey = `HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${WIN_UNINSTALL_GUID}`;
+  return [
+    '@echo off',
+    'chcp 65001 >nul',
+    'setlocal enabledelayedexpansion',
+    `set "PARENT_PID=${params.parentPid}"`,
+    `set "STAGED=${params.stagedAsarPath}"`,
+    `set "TARGET=${targetAsar}"`,
+    `set "BACKUP=${backupAsar}"`,
+    `set "EXE=${exePath}"`,
+    'set /a WAIT=0',
+    ':wait_exit',
+    'tasklist /FI "PID eq %PARENT_PID%" 2>NUL | find /I "%PARENT_PID%" >NUL',
+    'if not errorlevel 1 (',
+    '  set /a WAIT+=1',
+    '  if !WAIT! GEQ 8 ( taskkill /F /PID %PARENT_PID% >NUL 2>&1 )',
+    '  if !WAIT! LSS 15 (',
+    '    ping -n 2 127.0.0.1 >NUL',
+    '    goto wait_exit',
+    '  )',
+    ')',
+    'if exist "%TARGET%" copy /Y "%TARGET%" "%BACKUP%" >NUL 2>&1',
+    'set /a TRIES=0',
+    'set "OK=0"',
+    ':copy_loop',
+    'set /a TRIES+=1',
+    'copy /Y "%STAGED%" "%TARGET%" >NUL 2>&1',
+    'if not errorlevel 1 (',
+    '  set "OK=1"',
+    '  goto copied',
+    ')',
+    'if !TRIES! LSS 12 (',
+    '  ping -n 2 127.0.0.1 >NUL',
+    '  goto copy_loop',
+    ')',
+    ':copied',
+    'if "!OK!"=="1" (',
+    '  del /F /Q "%BACKUP%" >NUL 2>&1',
+    `  reg add "${unKey}" /v DisplayVersion /t REG_SZ /d "${params.version}" /f >NUL 2>&1`,
+    `  reg add "${unKey}" /v DisplayName /t REG_SZ /d "RokBot ${params.version}" /f >NUL 2>&1`,
+    ') else (',
+    '  if exist "%BACKUP%" copy /Y "%BACKUP%" "%TARGET%" >NUL 2>&1',
+    ')',
+    'del /F /Q "%STAGED%" >NUL 2>&1',
+    'start "" "%EXE%"',
+    'del "%~f0" >NUL 2>&1',
+    '',
+  ].join('\r\n');
+}
+
+export function buildWindowsZipUpdateScript(params: {
+  parentPid: number;
+  stagedZipPath: string;
+  installDir: string;
+  extractDir: string;
+  baselineZipPath: string;
+  version: string;
+  exeName?: string;
+}): string {
+  const exeName = params.exeName ?? 'RokBot.exe';
+  const exePath = path.win32.join(params.installDir, exeName);
+  const unKey = `HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${WIN_UNINSTALL_GUID}`;
+  return [
+    '@echo off',
+    'chcp 65001 >nul',
+    'setlocal enabledelayedexpansion',
+    `set "PARENT_PID=${params.parentPid}"`,
+    `set "STAGED=${params.stagedZipPath}"`,
+    `set "EXTRACT=${params.extractDir}"`,
+    `set "INSTALL=${params.installDir}"`,
+    `set "BASELINE=${params.baselineZipPath}"`,
+    `set "EXE=${exePath}"`,
+    'set /a WAIT=0',
+    ':wait_exit',
+    'tasklist /FI "PID eq %PARENT_PID%" 2>NUL | find /I "%PARENT_PID%" >NUL',
+    'if not errorlevel 1 (',
+    '  set /a WAIT+=1',
+    '  if !WAIT! GEQ 8 ( taskkill /F /PID %PARENT_PID% >NUL 2>&1 )',
+    '  if !WAIT! LSS 15 (',
+    '    ping -n 2 127.0.0.1 >NUL',
+    '    goto wait_exit',
+    '  )',
+    ')',
+    'if exist "%EXTRACT%" rmdir /S /Q "%EXTRACT%" >NUL 2>&1',
+    'powershell -NoProfile -ExecutionPolicy Bypass -Command "Expand-Archive -LiteralPath \'%STAGED%\' -DestinationPath \'%EXTRACT%\' -Force"',
+    'if not errorlevel 1 (',
+    '  robocopy "%EXTRACT%" "%INSTALL%" /E /NFL /NDL /NJH /NJS /R:6 /W:1 >NUL',
+    '  copy /Y "%STAGED%" "%BASELINE%" >NUL 2>&1',
+    `  reg add "${unKey}" /v DisplayVersion /t REG_SZ /d "${params.version}" /f >NUL 2>&1`,
+    `  reg add "${unKey}" /v DisplayName /t REG_SZ /d "RokBot ${params.version}" /f >NUL 2>&1`,
+    ')',
+    'if exist "%EXTRACT%" rmdir /S /Q "%EXTRACT%" >NUL 2>&1',
+    'del /F /Q "%STAGED%" >NUL 2>&1',
+    'start "" "%EXE%"',
+    'del "%~f0" >NUL 2>&1',
+    '',
+  ].join('\r\n');
+}
+
+function shQuote(s: string): string {
+  return `'${s.replace(/'/g, `'\\''`)}'`;
+}
+
+export function buildMacAppUpdateScript(params: {
+  parentPid: number;
+  stagedZipPath: string;
+  targetAppPath: string;
+  extractDir: string;
+  baselineZipPath: string;
+}): string {
+  const prevApp = `${params.targetAppPath}.prev`;
+  return [
+    '#!/bin/sh',
+    'set -u',
+    `PARENT_PID=${shQuote(String(params.parentPid))}`,
+    `STAGED=${shQuote(params.stagedZipPath)}`,
+    `TARGET=${shQuote(params.targetAppPath)}`,
+    `PREV=${shQuote(prevApp)}`,
+    `EXTRACT=${shQuote(params.extractDir)}`,
+    `BASELINE=${shQuote(params.baselineZipPath)}`,
+    'i=0',
+    'while [ "$i" -lt 15 ] && kill -0 "$PARENT_PID" 2>/dev/null; do',
+    '  sleep 1',
+    '  i=$((i + 1))',
+    'done',
+    'rm -rf "$EXTRACT" "$PREV"',
+    'mkdir -p "$EXTRACT"',
+    'if ditto -xk "$STAGED" "$EXTRACT" && [ -d "$EXTRACT/RokBot.app" ]; then',
+    '  if [ -d "$TARGET" ]; then',
+    '    mv "$TARGET" "$PREV" || exit 1',
+    '  fi',
+    '  if mv "$EXTRACT/RokBot.app" "$TARGET"; then',
+    '    rm -rf "$PREV"',
+    '    cp -f "$STAGED" "$BASELINE" 2>/dev/null || true',
+    '  else',
+    '    [ -d "$PREV" ] && mv "$PREV" "$TARGET"',
+    '  fi',
+    'fi',
+    'rm -rf "$EXTRACT" "$STAGED"',
+    'open -n "$TARGET"',
+    'rm -f "$0"',
+    '',
+  ].join('\n');
+}
+
+export async function applyStagedDesktopUpdate(params: {
+  platform: DesktopPlatform;
+  execPath: string;
+  stagedPath: string;
+  updateKind: DesktopUpdateKind;
+  version: string;
+  parentPid: number;
+  stagingDir: string;
+}): Promise<void> {
+  const ts = Date.now();
+  await fs.mkdir(params.stagingDir, { recursive: true });
+  const baselineZipPath = path.join(params.stagingDir, 'installed-baseline.zip');
+
+  if (params.platform === 'win32') {
+    const installDir = path.dirname(params.execPath);
+    const scriptPath = path.join(os.tmpdir(), `rokbot-update-${ts}.cmd`);
+    const script =
+      params.updateKind === 'asar-delta' || params.updateKind === 'asar-full'
+        ? buildWindowsAsarUpdateScript({
+            parentPid: params.parentPid,
+            stagedAsarPath: params.stagedPath,
+            installDir,
+            version: params.version,
+          })
+        : buildWindowsZipUpdateScript({
+            parentPid: params.parentPid,
+            stagedZipPath: params.stagedPath,
+            installDir,
+            extractDir: path.join(os.tmpdir(), `rokbot-extract-${ts}`),
+            baselineZipPath,
+            version: params.version,
+          });
+    await fs.writeFile(scriptPath, script, 'utf8');
+    const child = spawn('cmd.exe', ['/c', scriptPath], {
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: true,
+    });
+    child.unref();
+    return;
+  }
+
+  if (params.platform === 'darwin') {
+    const rawTarget = path.resolve(params.execPath, '../../..');
+    const targetAppPath =
+      rawTarget.endsWith('.app') && !rawTarget.startsWith('/Volumes/')
+        ? rawTarget
+        : '/Applications/RokBot.app';
+    const scriptPath = path.join(os.tmpdir(), `rokbot-update-${ts}.sh`);
+    const script = buildMacAppUpdateScript({
+      parentPid: params.parentPid,
+      stagedZipPath: params.stagedPath,
+      targetAppPath,
+      extractDir: path.join(os.tmpdir(), `rokbot-extract-${ts}`),
+      baselineZipPath,
+    });
+    await fs.writeFile(scriptPath, script, { encoding: 'utf8', mode: 0o700 });
+    const child = spawn('/bin/sh', [scriptPath], {
+      detached: true,
+      stdio: 'ignore',
+    });
+    child.unref();
+    return;
+  }
+
+  throw new Error(`In-app auto-update is not implemented for platform: ${params.platform}`);
 }
 
 export const UPDATE_CHECK_INTERVAL_MS = 3600 * 1000;
 
 export const DEFAULT_UPDATER_PREFS: DesktopUpdatePreferences = {
-  track: 'stable',
-  autoUpdateWhenIdle: false,
+  track: 'update',
+  autoUpdateWhenIdle: true,
 };
+
+const UPDATE_PREFS_SCHEMA_VERSION = 2;
+
+function normalizeUpdateTrack(raw: unknown, fallback: DesktopUpdateTrack = 'update'): DesktopUpdateTrack {
+  if (raw === 'update' || raw === 'stable' || raw === 'beta') return raw;
+  return fallback;
+}
 
 export function compareSemver(a: string, b: string): number {
   const clean = (v: string) =>
@@ -212,11 +641,20 @@ export class UpdaterPreferencesStore {
     if (this.loaded) return { ...this.prefs };
     try {
       const raw = await fs.readFile(this.filePath, 'utf8');
-      const parsed = JSON.parse(raw) as Partial<DesktopUpdatePreferences>;
+      const parsed = JSON.parse(raw) as Partial<DesktopUpdatePreferences> & { schemaVersion?: number };
       if (parsed && typeof parsed === 'object') {
+        const schemaVersion = typeof parsed.schemaVersion === 'number' ? parsed.schemaVersion : 1;
+        let track = normalizeUpdateTrack(parsed.track, 'update');
+        // Migrate legacy v1 default ('stable') to the authoritative 'update' channel.
+        if (schemaVersion < UPDATE_PREFS_SCHEMA_VERSION && track === 'stable') {
+          track = 'update';
+        }
         this.prefs = {
-          track: parsed.track === 'beta' ? 'beta' : 'stable',
-          autoUpdateWhenIdle: Boolean(parsed.autoUpdateWhenIdle),
+          track,
+          autoUpdateWhenIdle:
+            typeof parsed.autoUpdateWhenIdle === 'boolean'
+              ? parsed.autoUpdateWhenIdle
+              : DEFAULT_UPDATER_PREFS.autoUpdateWhenIdle,
         };
       }
     } catch {
@@ -229,13 +667,17 @@ export class UpdaterPreferencesStore {
   async update(patch: Partial<DesktopUpdatePreferences>): Promise<DesktopUpdatePreferences> {
     await this.load();
     this.prefs = {
-      track: patch.track === 'beta' || patch.track === 'stable' ? patch.track : this.prefs.track,
+      track: patch.track ? normalizeUpdateTrack(patch.track, this.prefs.track) : this.prefs.track,
       autoUpdateWhenIdle:
         typeof patch.autoUpdateWhenIdle === 'boolean' ? patch.autoUpdateWhenIdle : this.prefs.autoUpdateWhenIdle,
     };
     await fs.mkdir(path.dirname(this.filePath), { recursive: true, mode: 0o700 });
     const tmp = `${this.filePath}.tmp-${process.pid}-${Date.now()}`;
-    await fs.writeFile(tmp, JSON.stringify(this.prefs, null, 2), { encoding: 'utf8', mode: 0o600 });
+    await fs.writeFile(
+      tmp,
+      JSON.stringify({ schemaVersion: UPDATE_PREFS_SCHEMA_VERSION, ...this.prefs }, null, 2),
+      { encoding: 'utf8', mode: 0o600 },
+    );
     await fs.rename(tmp, this.filePath);
     return { ...this.prefs };
   }
@@ -245,7 +687,7 @@ export class UpdaterPreferencesStore {
  * Checks `/local/updates/:platform.json` (or track-specific query/path) on the paired Host
  * (or an explicit `manifestUrl` override) and compares semantic versions cleanly.
  */
-export async function checkUpdateManifest(options: {
+async function fetchUpdateManifestResult(options: {
   currentVersion: string;
   platform: DesktopPlatform;
   hostBridge: HostBridge;
@@ -253,12 +695,26 @@ export async function checkUpdateManifest(options: {
   manifestUrl?: string;
   disableFallback?: boolean;
   fetchImpl?: typeof fetch;
-}): Promise<DesktopUpdateInfo> {
+}): Promise<{ info: DesktopUpdateInfo; manifest: UpdateManifest | null }> {
   const slug = updatePlatformSlug(options.platform);
-  const track: DesktopUpdateTrack = options.track === 'beta' ? 'beta' : 'stable';
+  const track: DesktopUpdateTrack = normalizeUpdateTrack(options.track, 'update');
   let manifest: UpdateManifest | null = null;
   let explicitlyDisabled = false;
   const f = options.fetchImpl ?? globalThis.fetch;
+
+  const fetchCfManifest = async (): Promise<UpdateManifest | null> => {
+    try {
+      const cfUrl = new URL(`${DEFAULT_CF_UPDATES_BASE}/${slug}.json`);
+      if (track === 'beta') cfUrl.searchParams.set('track', 'beta');
+      const res = await f(cfUrl.toString(), { headers: { Accept: 'application/json' } });
+      if (res.ok) {
+        return (await res.json()) as UpdateManifest;
+      }
+    } catch {
+      // Offline / CF unreachable
+    }
+    return null;
+  };
 
   if (options.manifestUrl) {
     const urlObj = new URL(options.manifestUrl);
@@ -268,6 +724,12 @@ export async function checkUpdateManifest(options: {
     const res = await f(urlObj.toString(), { headers: { Accept: 'application/json' } });
     if (res.ok) {
       manifest = (await res.json()) as UpdateManifest;
+    }
+  } else if (track === 'update') {
+    // Authoritative CF `update` channel: never query paired Host `/local/updates/*` so
+    // legacy patched Hosts (e.g. v1.11.x) cannot hijack desktop update checks.
+    if (!options.disableFallback) {
+      manifest = await fetchCfManifest();
     }
   } else {
     try {
@@ -305,39 +767,49 @@ export async function checkUpdateManifest(options: {
     }
 
     if (!manifest && !explicitlyDisabled && !options.disableFallback) {
-      try {
-        const cfUrl = new URL(`${DEFAULT_CF_UPDATES_BASE}/${slug}.json`);
-        if (track === 'beta') cfUrl.searchParams.set('track', 'beta');
-        const res = await f(cfUrl.toString(), { headers: { Accept: 'application/json' } });
-        if (res.ok) {
-          manifest = (await res.json()) as UpdateManifest;
-        }
-      } catch {
-        // Offline / CF unreachable
-      }
+      manifest = await fetchCfManifest();
     }
   }
 
   const resolvedVersion = manifest?.version ?? manifest?.versionName;
   if (!manifest || manifest.disabled === true || typeof resolvedVersion !== 'string' || !resolvedVersion.trim()) {
-    return { available: false, currentVersion: options.currentVersion, track, status: 'idle' };
+    return {
+      info: { available: false, currentVersion: options.currentVersion, track, status: 'idle' },
+      manifest: null,
+    };
   }
 
   const newer = compareSemver(resolvedVersion, options.currentVersion) > 0;
   return {
-    available: newer,
-    currentVersion: options.currentVersion,
-    latestVersion: resolvedVersion,
-    notes: manifest.notes ?? manifest.releaseNotes,
-    downloadUrl: manifest.downloadUrl ?? manifest.url,
-    track,
-    status: newer ? 'available' : 'idle',
+    info: {
+      available: newer,
+      currentVersion: options.currentVersion,
+      latestVersion: resolvedVersion,
+      notes: manifest.notes ?? manifest.releaseNotes,
+      downloadUrl: manifest.downloadUrl ?? manifest.url,
+      track,
+      status: newer ? 'available' : 'idle',
+    },
+    manifest,
   };
+}
+
+export async function checkUpdateManifest(options: {
+  currentVersion: string;
+  platform: DesktopPlatform;
+  hostBridge: HostBridge;
+  track?: DesktopUpdateTrack;
+  manifestUrl?: string;
+  disableFallback?: boolean;
+  fetchImpl?: typeof fetch;
+}): Promise<DesktopUpdateInfo> {
+  const { info } = await fetchUpdateManifestResult(options);
+  return info;
 }
 
 /**
  * Staged desktop updater lifecycle controller (`idle | checking | available | downloading | downloaded | error`)
- * supporting `stable | beta` update tracks and `autoUpdateWhenIdle`.
+ * supporting `update | stable | beta` update tracks and `autoUpdateWhenIdle`.
  */
 export class UpdaterController {
   private readonly prefsStore: UpdaterPreferencesStore;
@@ -346,12 +818,23 @@ export class UpdaterController {
   private readonly hostBridge: HostBridge;
   private readonly manifestUrl?: string;
   private readonly fetchImpl?: typeof fetch;
+  private readonly stagingDir?: string;
+  private readonly execPath?: string;
+  private readonly installedAsarPath?: string;
+  private readonly currentElectronVersion?: string;
+  private readonly applyUpdate?: (params: {
+    stagedPath: string;
+    updateKind: DesktopUpdateKind;
+    version: string;
+  }) => Promise<void>;
+  private readonly onExitForUpdate?: () => void;
   private readonly onOpenDownload?: (url: string) => Promise<void>;
   private readonly onRelaunch?: () => void;
   private readonly onStateChange?: (info: DesktopUpdateInfo) => void;
 
   private status: DesktopUpdateStatus = 'idle';
   private lastInfo: DesktopUpdateInfo;
+  private lastManifest: UpdateManifest | null = null;
   private restartDismissed = false;
   private inFlightCheck: Promise<DesktopUpdateInfo> | null = null;
   private inFlightDownload: Promise<DesktopUpdateInfo> | null = null;
@@ -364,6 +847,16 @@ export class UpdaterController {
     hostBridge: HostBridge;
     manifestUrl?: string;
     fetchImpl?: typeof fetch;
+    stagingDir?: string;
+    execPath?: string;
+    installedAsarPath?: string;
+    currentElectronVersion?: string;
+    applyUpdate?: (params: {
+      stagedPath: string;
+      updateKind: DesktopUpdateKind;
+      version: string;
+    }) => Promise<void>;
+    onExitForUpdate?: () => void;
     onOpenDownload?: (url: string) => Promise<void>;
     onRelaunch?: () => void;
     onStateChange?: (info: DesktopUpdateInfo) => void;
@@ -374,13 +867,19 @@ export class UpdaterController {
     this.hostBridge = options.hostBridge;
     this.manifestUrl = options.manifestUrl;
     this.fetchImpl = options.fetchImpl;
+    this.stagingDir = options.stagingDir;
+    this.execPath = options.execPath;
+    this.installedAsarPath = options.installedAsarPath;
+    this.currentElectronVersion = options.currentElectronVersion;
+    this.applyUpdate = options.applyUpdate;
+    this.onExitForUpdate = options.onExitForUpdate;
     this.onOpenDownload = options.onOpenDownload;
     this.onRelaunch = options.onRelaunch;
     this.onStateChange = options.onStateChange;
     this.lastInfo = {
       available: false,
       currentVersion: options.currentVersion,
-      track: 'stable',
+      track: this.prefsStore.getPreferencesSync().track,
       status: 'idle',
     };
   }
@@ -439,7 +938,7 @@ export class UpdaterController {
       this.lastInfo = { ...this.lastInfo, track: prefs.track, status: 'checking', error: undefined };
       this.emitState();
       try {
-        const info = await checkUpdateManifest({
+        const { info, manifest } = await fetchUpdateManifestResult({
           currentVersion: this.currentVersion,
           platform: this.platform,
           hostBridge: this.hostBridge,
@@ -447,8 +946,19 @@ export class UpdaterController {
           manifestUrl: this.manifestUrl,
           fetchImpl: this.fetchImpl,
         });
+        this.lastManifest = manifest;
         this.status = info.available ? 'available' : 'idle';
-        this.lastInfo = { ...info, track: prefs.track, status: this.status };
+        this.lastInfo = {
+          ...info,
+          track: prefs.track,
+          status: this.status,
+          progressPercent: undefined,
+          downloadedBytes: undefined,
+          totalBytes: undefined,
+          usedDelta: undefined,
+          updateKind: undefined,
+          stagedPath: undefined,
+        };
         if (info.available) {
           this.restartDismissed = false;
         }
@@ -473,14 +983,85 @@ export class UpdaterController {
     return this.inFlightCheck;
   }
 
-  async downloadUpdate(): Promise<DesktopUpdateInfo> {
+  async downloadUpdate(opts?: { autoInstall?: boolean }): Promise<DesktopUpdateInfo> {
     if (this.inFlightDownload) {
       return this.inFlightDownload;
     }
 
     this.inFlightDownload = (async () => {
-      const info = this.lastInfo.available ? this.lastInfo : await this.checkForUpdates();
-      if (info.available && info.downloadUrl) {
+      const info = this.lastInfo.available && this.lastManifest ? this.lastInfo : await this.checkForUpdates();
+      if (!info.available) {
+        return this.getState();
+      }
+
+      if (this.stagingDir && this.lastManifest) {
+        this.status = 'downloading';
+        this.lastInfo = {
+          ...info,
+          status: 'downloading',
+          progressPercent: 0,
+          downloadedBytes: 0,
+          error: undefined,
+        };
+        this.emitState();
+        try {
+          const isWinAsarCandidate =
+            this.platform === 'win32' && Boolean(this.lastManifest.asar?.sha256);
+          const ext = isWinAsarCandidate ? 'bin' : 'zip';
+          const targetVer = info.latestVersion ?? 'next';
+          const outPath = path.join(this.stagingDir, `staged-${targetVer}.${ext}`);
+          const baselinePath = path.join(this.stagingDir, 'installed-baseline.zip');
+          const staged = await stageDesktopUpdatePackage({
+            manifest: this.lastManifest,
+            baselinePath,
+            outPath,
+            platform: this.platform,
+            currentElectronVersion: this.currentElectronVersion,
+            installedAsarPath: this.installedAsarPath,
+            fetchImpl: this.fetchImpl,
+            onProgress: (p) => {
+              this.status = p.phase;
+              this.lastInfo = {
+                ...this.lastInfo,
+                status: p.phase,
+                progressPercent: p.percent,
+                downloadedBytes: p.downloadedBytes,
+                totalBytes: p.totalBytes,
+                usedDelta: p.usedDelta,
+                updateKind: p.updateKind,
+              };
+              this.emitState();
+            },
+          });
+          this.status = 'downloaded';
+          this.lastInfo = {
+            ...this.lastInfo,
+            status: 'downloaded',
+            progressPercent: 100,
+            usedDelta: staged.usedDelta,
+            updateKind: staged.updateKind,
+            stagedPath: staged.outPath,
+            error: undefined,
+          };
+          this.emitState();
+        } catch (err) {
+          this.status = 'error';
+          this.lastInfo = {
+            ...info,
+            status: 'error',
+            error: err instanceof Error ? err.message : String(err),
+          };
+          this.emitState();
+          throw err;
+        }
+        if (opts?.autoInstall) {
+          await this.quitAndInstall();
+        }
+        return this.getState();
+      }
+
+      // Legacy fallback mode (used when no stagingDir is provided, e.g. unit tests)
+      if (info.downloadUrl) {
         this.status = 'downloading';
         this.lastInfo = { ...info, status: 'downloading' };
         this.emitState();
@@ -511,6 +1092,10 @@ export class UpdaterController {
   }
 
   async installUpdate(): Promise<void> {
+    if (this.stagingDir) {
+      await this.downloadUpdate({ autoInstall: true });
+      return;
+    }
     await this.downloadUpdate();
   }
 
@@ -523,7 +1108,29 @@ export class UpdaterController {
   }
 
   async quitAndInstall(): Promise<void> {
-    if (this.lastInfo.available && this.lastInfo.downloadUrl && this.status !== 'downloaded') {
+    if (this.stagingDir) {
+      if (this.lastInfo.available && this.status !== 'downloaded') {
+        await this.downloadUpdate({ autoInstall: false });
+      }
+      const stagedPath = this.lastInfo.stagedPath;
+      const updateKind = this.lastInfo.updateKind;
+      if (this.applyUpdate && stagedPath && updateKind) {
+        this.status = 'installing';
+        this.lastInfo = { ...this.lastInfo, status: 'installing', progressPercent: 100 };
+        this.emitState();
+        await this.applyUpdate({
+          stagedPath,
+          updateKind,
+          version: this.lastInfo.latestVersion ?? this.currentVersion,
+        });
+        if (this.onExitForUpdate) {
+          this.onExitForUpdate();
+        } else {
+          this.onRelaunch?.();
+        }
+        return;
+      }
+    } else if (this.lastInfo.available && this.lastInfo.downloadUrl && this.status !== 'downloaded') {
       await this.downloadUpdate();
     }
     this.onRelaunch?.();

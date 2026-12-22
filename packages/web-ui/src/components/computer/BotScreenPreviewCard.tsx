@@ -98,6 +98,7 @@ export const BotScreenPreviewCard: React.FC<BotScreenPreviewCardProps> = ({
       resize: 'scale',
       autoconnect: 'true',
       view_only: 'true',
+      encrypt: resolvedBaseUrl.startsWith('https:') ? '1' : '0',
     });
   }, [resolvedBaseUrl]);
 
@@ -148,7 +149,8 @@ export const BotScreenPreviewCard: React.FC<BotScreenPreviewCardProps> = ({
             data-testid="computer-preview-iframe"
             title={bi(`${agentName} 的屏幕`, `${agentName}'s Screen`, lang)}
             src={previewVncSrc}
-            className="w-full h-full border-0 pointer-events-none select-none"
+            scrolling="no"
+            className="w-full h-full border-0 pointer-events-none select-none overflow-hidden"
           />
 
           <div className="absolute inset-0 bg-black/25 opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 transition-opacity pointer-events-none" />

@@ -1,7 +1,7 @@
 import { playNotificationSound } from '@/lib/sounds';
 import { api } from '@/transport';
 import { getDesktopBridge, type Unsub } from '@/transport/desktop-bridge';
-import { useChatStore } from './chat-store';
+import { syncRosterFromTranscriptEntry, useChatStore } from './chat-store';
 import { useOutboxStore } from './outbox-store';
 import { classifyAgentGroup, isAgentActivelyViewed, useRosterStore } from './roster-store';
 import { sanitizeDiskPressure, useSessionStore } from './session-store';
@@ -21,22 +21,37 @@ function markViewedAgentReadDebounced(agentId: string): void {
   void api.markAgentRead?.(agentId)?.catch?.(() => undefined);
 }
 
-function resolveNotificationAgentId(n: { agentId?: string; deepLink?: string }): string | null {
+function resolveNotificationAgentId(n: { agentId?: string; deepLink?: string; title?: string }): string | null {
   if (n.agentId) return n.agentId;
   const m = n.deepLink ? /agent\/([^/?#]+)/.exec(n.deepLink) : null;
-  return m ? decodeURIComponent(m[1]!) : null;
+  if (m) return decodeURIComponent(m[1]!);
+  if (typeof n.title === 'string' && n.title.trim()) {
+    const normTitle = n.title.trim().toLowerCase();
+    const agents = useRosterStore.getState().agents;
+    for (const a of agents) {
+      const an = (a.name || '').trim().toLowerCase();
+      if (
+        an &&
+        (normTitle === an ||
+          normTitle.startsWith(`${an} `) ||
+          normTitle.startsWith(`${an}·`) ||
+          normTitle.startsWith(`${an}:`) ||
+          normTitle.startsWith(`${an}-`))
+      ) {
+        return a.id;
+      }
+    }
+  }
+  return null;
 }
 
 export function computeUnreadBadgeCount(): number {
   const agents = useRosterStore.getState().agents;
-  const agentAttention = agents.filter((a) => {
+  return agents.filter((a) => {
     if (a.isHiddenFromSidebar) return false;
     const g = classifyAgentGroup(a);
     return g === 'pending' || g === 'unread';
   }).length;
-  const notifUnread = useSessionStore.getState().unreadNotificationCount;
-  const activityUnread = useSessionStore.getState().activityInboxUnreadCount;
-  return Math.max(0, agentAttention, notifUnread, activityUnread);
 }
 
 export function syncUnreadBadge(explicitCount?: number): void {
@@ -58,6 +73,7 @@ export function startRealtimeSync(): Unsub {
   stopRealtimeSync();
 
   let wasClosed = false;
+  const streamStartedAtMs = Date.now();
 
   const unsub = api.transport.subscribeEvents({
     onConnection: (status) => {
@@ -129,9 +145,27 @@ export function startRealtimeSync(): Unsub {
           downloadUrl?: string;
           releaseNotes?: string;
         };
-        if (extra.versionName) {
+        const b = getDesktopBridge();
+        const myPlatform =
+          b?.platform === 'win32'
+            ? 'win'
+            : b?.platform === 'linux'
+              ? 'linux'
+              : b
+                ? 'mac'
+                : 'web';
+        const target = (extra.targetPlatform || 'all').trim().toLowerCase();
+        const platformMatches =
+          target === 'all' ||
+          target === myPlatform ||
+          (myPlatform === 'win' && target === 'windows') ||
+          (myPlatform === 'mac' && target === 'macos');
+        // Ignore legacy Host upstream v1.x.x notices on RokBot 0.x desktop tracks
+        const isLegacyUpstream =
+          typeof extra.versionName === 'string' && /^v?1\./i.test(extra.versionName.trim());
+        if (extra.versionName && platformMatches && !isLegacyUpstream) {
           useUiStore.getState().setAppUpdateNotice({
-            platform: extra.targetPlatform || 'all',
+            platform: target,
             versionName: extra.versionName,
             versionCode: extra.versionCode,
             downloadUrl: extra.downloadUrl,
@@ -140,16 +174,25 @@ export function startRealtimeSync(): Unsub {
           });
         }
         useUiStore.getState().bumpUpdatesRevision();
-        const b = getDesktopBridge();
         if (b?.updater?.check) {
           void b.updater.check().catch(() => undefined);
         }
       }
 
       const bridge = getDesktopBridge();
-      if (bridge?.notify?.show) {
-        // Main-process NotificationDecider already handles incoming Host SSE notifications
-        // natively in Electron; avoid duplicate OS banners + overlapping sounds here.
+      const rawNotifTs = (notif as { createdAtMs?: number; timestampMs?: number; createdAt?: number | string }).createdAtMs
+        ?? (notif as { timestampMs?: number }).timestampMs
+        ?? (notif as { createdAt?: number | string }).createdAt;
+      const notifTs =
+        typeof rawNotifTs === 'number' && Number.isFinite(rawNotifTs)
+          ? (rawNotifTs < 1e12 ? rawNotifTs * 1000 : rawNotifTs)
+          : typeof rawNotifTs === 'string'
+            ? (Number.isFinite(Date.parse(rawNotifTs)) ? Date.parse(rawNotifTs) : null)
+            : null;
+      const isStaleHistorical = notifTs !== null && notifTs < streamStartedAtMs - 15_000;
+      if (bridge?.notify?.show || isStaleHistorical) {
+        // Main-process NotificationDecider handles live notifications natively in Electron;
+        // also suppress browser banners/sounds for historical notifications replayed on connect.
       } else {
         if (playSound) {
           void playNotificationSound(session.soundId);
@@ -228,19 +271,15 @@ export function startRealtimeSync(): Unsub {
           const p = env.payload;
           if (p.type === 'appended' || p.type === 'updated') {
             useChatStore.getState().queueStreamingEntry(p.agentId, p.type, p.entry);
-            if (p.type === 'appended' && isAgentActivelyViewed(p.agentId)) {
-              const roster = useRosterStore.getState();
-              const cur = roster.agents.find((a) => a.id === p.agentId);
-              if (cur) {
-                const ts = Math.max(Date.now(), cur.lastViewedAt ?? 0, cur.lastMessageAt ?? 0, p.entry.timestampMs ?? 0);
-                roster.upsertAgent({
-                  ...cur,
-                  hasUnread: false,
-                  unreadCount: 0,
-                  lastViewedAt: ts,
-                });
-              }
+            const viewed = isAgentActivelyViewed(p.agentId);
+            syncRosterFromTranscriptEntry(p.agentId, p.entry, {
+              isViewed: viewed,
+              eventType: p.type,
+            });
+            if (p.type === 'appended' && viewed) {
               markViewedAgentReadDebounced(p.agentId);
+              syncUnreadBadge();
+            } else if (p.type === 'appended') {
               syncUnreadBadge();
             }
           } else if (p.type === 'snapshot') {
@@ -254,6 +293,43 @@ export function startRealtimeSync(): Unsub {
           useChatStore
             .getState()
             .queueReasoningDelta(env.payload.agentId, env.payload.entryId, env.payload.delta);
+          const cur = useRosterStore.getState().agents.find((a) => a.id === env.payload.agentId);
+          if (cur && !cur.isRunning) {
+            useRosterStore.getState().upsertAgent({ ...cur, isRunning: true });
+          }
+          break;
+        }
+        case 'agent-run': {
+          const status = String(env.payload.status ?? '').toLowerCase();
+          const cur = useRosterStore.getState().agents.find((a) => a.id === env.payload.agentId);
+          if (cur) {
+            if (['running', 'started', 'in_progress', 'working', 'thinking'].includes(status)) {
+              if (!cur.isRunning) {
+                useRosterStore.getState().upsertAgent({ ...cur, isRunning: true });
+              }
+            } else if (['completed', 'done', 'finished', 'failed', 'error', 'cancelled', 'aborted', 'idle'].includes(status)) {
+              if (cur.isRunning || cur.isComposingMessage) {
+                useRosterStore.getState().upsertAgent({ ...cur, isRunning: false, isComposingMessage: false });
+              }
+            }
+          }
+          break;
+        }
+        case 'agent-state': {
+          const status = String(env.payload.status ?? '').toLowerCase();
+          const cur = useRosterStore.getState().agents.find((a) => a.id === env.payload.agentId);
+          if (cur) {
+            if (['running', 'working', 'thinking', 'composing'].includes(status)) {
+              const composing = status === 'composing';
+              if (!cur.isRunning || cur.isComposingMessage !== composing) {
+                useRosterStore.getState().upsertAgent({ ...cur, isRunning: true, isComposingMessage: composing });
+              }
+            } else if (['idle', 'done', 'completed', 'error'].includes(status)) {
+              if (cur.isRunning || cur.isComposingMessage) {
+                useRosterStore.getState().upsertAgent({ ...cur, isRunning: false, isComposingMessage: false });
+              }
+            }
+          }
           break;
         }
         case 'host-settings': {
@@ -362,8 +438,23 @@ export function startRealtimeSync(): Unsub {
               deltaCount?: unknown;
             };
             const versionName = typeof p.versionName === 'string' ? p.versionName.trim() : '';
-            const platform = typeof p.platform === 'string' ? p.platform.trim() : 'all';
-            if (versionName) {
+            const platform = typeof p.platform === 'string' ? p.platform.trim().toLowerCase() : 'all';
+            const b = getDesktopBridge();
+            const myPlatform =
+              b?.platform === 'win32'
+                ? 'win'
+                : b?.platform === 'linux'
+                  ? 'linux'
+                  : b
+                    ? 'mac'
+                    : 'web';
+            const platformMatches =
+              platform === 'all' ||
+              platform === myPlatform ||
+              (myPlatform === 'win' && platform === 'windows') ||
+              (myPlatform === 'mac' && platform === 'macos');
+            const isLegacyUpstream = /^v?1\./i.test(versionName);
+            if (versionName && platformMatches && !isLegacyUpstream) {
               useUiStore.getState().setAppUpdateNotice({
                 platform,
                 versionName,
@@ -373,15 +464,8 @@ export function startRealtimeSync(): Unsub {
                 ...(typeof p.deltaCount === 'number' ? { deltaCount: p.deltaCount } : {}),
                 source: 'push',
               });
-              useUiStore
-                .getState()
-                .pushToast(
-                  `发现新版本 v${versionName} / Update v${versionName} available`,
-                  'info',
-                );
             }
             useUiStore.getState().bumpUpdatesRevision();
-            const b = getDesktopBridge();
             if (b?.updater?.check) {
               void b.updater.check().catch(() => undefined);
             }
@@ -442,16 +526,25 @@ export function startRealtimeSync(): Unsub {
       triggerResumeTailRefresh(selectedId);
     }
     const cur = useRosterStore.getState().agents.find((a) => a.id === selectedId);
-    if (
-      cur &&
-      (cur.hasUnread ||
+    if (cur) {
+      useRosterStore.getState().upsertAgent({
+        ...cur,
+        hasUnread: false,
+        unreadCount: 0,
+        lastViewedAt: Math.max(Date.now(), cur.lastViewedAt ?? 0, cur.lastMessageAt ?? 0),
+      });
+      useSessionStore.getState().clearAgentNotifications(selectedId, cur.name);
+      if (
+        cur.hasUnread ||
         (cur.unreadCount ?? 0) > 0 ||
-        (cur.lastMessageAt ?? 0) > (cur.lastViewedAt ?? 0))
-    ) {
-      useRosterStore.getState().upsertAgent(cur);
-      markViewedAgentReadDebounced(selectedId);
-      syncUnreadBadge();
+        (cur.lastMessageAt ?? 0) > (cur.lastViewedAt ?? 0)
+      ) {
+        markViewedAgentReadDebounced(selectedId);
+      }
+    } else {
+      useSessionStore.getState().clearAgentNotifications(selectedId);
     }
+    syncUnreadBadge();
   };
   if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     window.addEventListener('focus', clearViewedOnActivate);

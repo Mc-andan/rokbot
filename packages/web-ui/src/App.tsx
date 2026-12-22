@@ -81,7 +81,19 @@ export const App: React.FC = () => {
           setRoute('login');
         }
       } else if (link.kind === 'agent') {
-        useRosterStore.getState().selectAgent(link.agentId);
+        const ui = useUiStore.getState();
+        ui.closeSettings();
+        ui.closeConnectors();
+        ui.setNotificationsOpen(false);
+        ui.setRoute('workspace');
+        ui.setMobileView('chat');
+        const roster = useRosterStore.getState();
+        roster.selectAgent(link.agentId);
+        if (!roster.agents.some((a) => a.id === link.agentId)) {
+          void roster.loadAgents().then(() => {
+            useRosterStore.getState().selectAgent(link.agentId);
+          });
+        }
       } else if (link.kind === 'settings') {
         openSettings(mapDeepLinkAnchor(link.anchor));
       } else if (link.kind === 'oauth-callback') {

@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import type { BotAvatarStyleId } from '@rokbot/design-tokens';
 import type { TolerantTranscriptEntry } from '@rokbot/protocol';
 import type { CuaDriverSnapshot } from '@/transport/desktop-bridge';
 
@@ -162,6 +163,7 @@ interface UiState {
   accountSwitcherOpen: boolean;
   pluginStudioOpen: boolean;
   onboardingOpen: boolean;
+  changelogOpen: boolean;
   pluginRuntimeRevision: number;
   pluginDrawer: { pluginId: string; title: string; url: string } | null;
   voiceCallAgentId: string | null;
@@ -172,9 +174,11 @@ interface UiState {
   pendingJumpEntryId: string | null;
   composerSuggestionsVisible: boolean;
   botColorInChatEnabled: boolean;
+  defaultBotAvatarStyle: BotAvatarStyleId;
   lightbox: LightboxState | null;
   computerModal: ComputerModalState | null;
   agentExchangeTarget: AgentExchangeTarget | null;
+  activeContextEntryId: string | null;
   foreverBoxRevisionByAgent: Record<string, number>;
   toolDrawerEntry: TolerantTranscriptEntry | null;
   toasts: ToastItem[];
@@ -216,6 +220,7 @@ interface UiState {
   setAccountSwitcherOpen: (open: boolean) => void;
   setPluginStudioOpen: (open: boolean) => void;
   setOnboardingOpen: (open: boolean) => void;
+  setChangelogOpen: (open: boolean) => void;
   bumpPluginRuntimeRevision: () => void;
   setPluginDrawer: (drawer: { pluginId: string; title: string; url: string } | null) => void;
   setVoiceCallAgentId: (agentId: string | null) => void;
@@ -230,6 +235,7 @@ interface UiState {
   setPendingJumpEntryId: (entryId: string | null) => void;
   setComposerSuggestionsVisible: (visible: boolean) => void;
   setBotColorInChatEnabled: (enabled: boolean) => void;
+  setDefaultBotAvatarStyle: (style: BotAvatarStyleId) => void;
   openLightbox: (images: LightboxImageItem[], index?: number) => void;
   closeLightbox: () => void;
   openComputerModal: (
@@ -239,18 +245,43 @@ interface UiState {
   closeComputerModal: () => void;
   openAgentExchange: (target: AgentExchangeTarget) => void;
   closeAgentExchange: () => void;
+  setActiveContextEntryId: (entryId: string | null) => void;
   bumpForeverBoxRevision: (agentId: string) => void;
   setToolDrawerEntry: (entry: TolerantTranscriptEntry | null) => void;
   pushToast: (message: string, tone?: ToastItem['tone']) => void;
   dismissToast: (id: string) => void;
 }
 
+const DEFAULT_AVATAR_STYLE_STORAGE_KEY = 'rokbot.defaultAvatarStyle';
+const VALID_AVATAR_STYLES = new Set<BotAvatarStyleId>([
+  'orb',
+  'chassis',
+  'antenna',
+  'visor',
+  'pixel',
+  'official',
+]);
+
+function readStoredDefaultBotAvatarStyle(): BotAvatarStyleId {
+  try {
+    const v = localStorage.getItem(DEFAULT_AVATAR_STYLE_STORAGE_KEY)?.trim().toLowerCase();
+    if (v && VALID_AVATAR_STYLES.has(v as BotAvatarStyleId)) {
+      return v as BotAvatarStyleId;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return 'orb';
+}
+
+const toastTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
 function readStoredBotColorInChat(): boolean {
   try {
     const v = localStorage.getItem('rokbot.botColorInChat');
-    return v === null ? true : v !== '0' && v !== 'false';
+    return v === '1' || v === 'true';
   } catch {
-    return true;
+    return false;
   }
 }
 
@@ -262,10 +293,10 @@ function readStoredSidebarCollapsed(): boolean {
   }
 }
 
-export const useUiStore = create<UiState>((set) => ({
+export const useUiStore = create<UiState>((set, get) => ({
   route: 'login',
   mobileView: 'list',
-  rightPanelOpen: true,
+  rightPanelOpen: false,
   rightPanelTab: 'detail',
   rightPanelWidth: 340,
   sidebarWidth: 280,
@@ -295,6 +326,7 @@ export const useUiStore = create<UiState>((set) => ({
   accountSwitcherOpen: false,
   pluginStudioOpen: false,
   onboardingOpen: false,
+  changelogOpen: false,
   pluginRuntimeRevision: 0,
   pluginDrawer: null,
   voiceCallAgentId: null,
@@ -305,9 +337,11 @@ export const useUiStore = create<UiState>((set) => ({
   pendingJumpEntryId: null,
   composerSuggestionsVisible: false,
   botColorInChatEnabled: readStoredBotColorInChat(),
+  defaultBotAvatarStyle: readStoredDefaultBotAvatarStyle(),
   lightbox: null,
   computerModal: null,
   agentExchangeTarget: null,
+  activeContextEntryId: null,
   foreverBoxRevisionByAgent: {},
   toolDrawerEntry: null,
   toasts: [],
@@ -322,7 +356,7 @@ export const useUiStore = create<UiState>((set) => ({
     })),
   setRightPanelTab: (rightPanelTab) => set({ rightPanelTab, rightPanelOpen: true }),
   setRightPanelWidth: (width) => set({ rightPanelWidth: Math.min(680, Math.max(300, width)) }),
-  setSidebarWidth: (width) => set({ sidebarWidth: Math.min(340, Math.max(240, width)) }),
+  setSidebarWidth: (width) => set({ sidebarWidth: Math.min(360, Math.max(220, width)) }),
   setSidebarCollapsed: (sidebarCollapsed) => {
     try {
       localStorage.setItem('rokbot.sidebarCollapsed', sidebarCollapsed ? '1' : '0');
@@ -384,6 +418,7 @@ export const useUiStore = create<UiState>((set) => ({
   setAccountSwitcherOpen: (accountSwitcherOpen) => set({ accountSwitcherOpen }),
   setPluginStudioOpen: (pluginStudioOpen) => set({ pluginStudioOpen }),
   setOnboardingOpen: (onboardingOpen) => set({ onboardingOpen }),
+  setChangelogOpen: (changelogOpen) => set({ changelogOpen }),
   bumpPluginRuntimeRevision: () =>
     set((s) => ({ pluginRuntimeRevision: s.pluginRuntimeRevision + 1 })),
   setPluginDrawer: (pluginDrawer) => set({ pluginDrawer }),
@@ -411,6 +446,14 @@ export const useUiStore = create<UiState>((set) => ({
     }
     set({ botColorInChatEnabled });
   },
+  setDefaultBotAvatarStyle: (defaultBotAvatarStyle) => {
+    try {
+      localStorage.setItem(DEFAULT_AVATAR_STYLE_STORAGE_KEY, defaultBotAvatarStyle);
+    } catch {
+      // ignore storage errors
+    }
+    set({ defaultBotAvatarStyle });
+  },
   openLightbox: (images, index = 0) => set({ lightbox: { images, index } }),
   closeLightbox: () => set({ lightbox: null }),
   openComputerModal: (agentId, opts) =>
@@ -426,6 +469,7 @@ export const useUiStore = create<UiState>((set) => ({
   closeComputerModal: () => set({ computerModal: null }),
   openAgentExchange: (agentExchangeTarget) => set({ agentExchangeTarget }),
   closeAgentExchange: () => set({ agentExchangeTarget: null }),
+  setActiveContextEntryId: (activeContextEntryId) => set({ activeContextEntryId }),
   bumpForeverBoxRevision: (agentId) =>
     set((s) => ({
       foreverBoxRevisionByAgent: {
@@ -435,13 +479,39 @@ export const useUiStore = create<UiState>((set) => ({
     })),
   setToolDrawerEntry: (toolDrawerEntry) => set({ toolDrawerEntry }),
   pushToast: (message, tone = 'info') => {
+    const existing = get().toasts.find((t) => t.message === message && t.tone === tone);
+    if (existing) {
+      const oldTimer = toastTimers.get(existing.id);
+      if (oldTimer) clearTimeout(oldTimer);
+      const nextTimer = setTimeout(() => {
+        toastTimers.delete(existing.id);
+        set((s) => ({ toasts: s.toasts.filter((t) => t.id !== existing.id) }));
+      }, 3500);
+      toastTimers.set(existing.id, nextTimer);
+      set((s) => ({
+        toasts: [
+          ...s.toasts.filter((t) => t.id !== existing.id),
+          { id: existing.id, message, tone },
+        ],
+      }));
+      return;
+    }
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     set((s) => ({ toasts: [...s.toasts.slice(-4), { id, message, tone }] }));
-    setTimeout(() => {
+    const timer = setTimeout(() => {
+      toastTimers.delete(id);
       set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) }));
     }, 3500);
+    toastTimers.set(id, timer);
   },
-  dismissToast: (id) => set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) })),
+  dismissToast: (id) => {
+    const timer = toastTimers.get(id);
+    if (timer) {
+      clearTimeout(timer);
+      toastTimers.delete(id);
+    }
+    set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) }));
+  },
 }));
 
 export function navigateUrlForRoute(route: AppRoute): void {

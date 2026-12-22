@@ -15,6 +15,7 @@ export const DEFAULT_NOTIFICATION_PREFS: DesktopNotificationPreferences = {
   playSound: true,
   sound: 'ping-1-open-blip',
   frequency: 'every-reply',
+  showBadge: true,
 };
 
 export interface NotificationDecision {
@@ -38,6 +39,69 @@ interface AgentObservedState {
   notificationsEnabled: boolean;
 }
 
+export function extractAgentIdFromNotificationPayload(
+  obj: Record<string, unknown>,
+  depth = 0,
+): string | undefined {
+  for (const key of ['agentId', 'botId', 'agent_id', 'bot_id']) {
+    const raw = obj[key];
+    if (typeof raw === 'string' && raw.trim()) return raw.trim();
+  }
+  for (const key of ['deepLink', 'deep_link', 'url']) {
+    const raw = obj[key];
+    if (typeof raw === 'string') {
+      const m = /agent\/([^/?#]+)/i.exec(raw);
+      if (m?.[1]) {
+        try {
+          return decodeURIComponent(m[1]).trim();
+        } catch {
+          return m[1].trim();
+        }
+      }
+    }
+  }
+  if (depth < 1) {
+    for (const nestedKey of ['notification', 'data', 'payload', 'meta']) {
+      const nested = obj[nestedKey];
+      if (nested && typeof nested === 'object' && !Array.isArray(nested)) {
+        const hit = extractAgentIdFromNotificationPayload(nested as Record<string, unknown>, depth + 1);
+        if (hit) return hit;
+      }
+    }
+  }
+  return undefined;
+}
+
+function normalizeNotificationPrefs(
+  base: DesktopNotificationPreferences,
+  patch: Partial<DesktopNotificationPreferences>,
+): DesktopNotificationPreferences {
+  const out: DesktopNotificationPreferences = {
+    enabled: typeof patch.enabled === 'boolean' ? patch.enabled : base.enabled,
+    playSound: typeof patch.playSound === 'boolean' ? patch.playSound : base.playSound,
+    sound:
+      typeof patch.sound === 'string' && VALID_SOUND_NAMES.has(patch.sound as SoundName)
+        ? (patch.sound as SoundName)
+        : base.sound,
+    frequency:
+      patch.frequency === 'task-complete' || patch.frequency === 'every-reply'
+        ? patch.frequency
+        : base.frequency,
+    showBadge: typeof patch.showBadge === 'boolean' ? patch.showBadge : base.showBadge ?? true,
+  };
+  const nextPath =
+    patch.customSoundPath === undefined ? base.customSoundPath : patch.customSoundPath;
+  const nextName =
+    patch.customSoundName === undefined ? base.customSoundName : patch.customSoundName;
+  if (typeof nextPath === 'string' && nextPath.trim()) {
+    out.customSoundPath = nextPath.trim();
+  }
+  if (typeof nextName === 'string' && nextName.trim()) {
+    out.customSoundName = nextName.trim();
+  }
+  return out;
+}
+
 export class NotificationPreferencesStore {
   private readonly filePath: string;
   private prefs: DesktopNotificationPreferences = { ...DEFAULT_NOTIFICATION_PREFS };
@@ -53,18 +117,7 @@ export class NotificationPreferencesStore {
       const raw = await fs.readFile(this.filePath, 'utf8');
       const parsed = JSON.parse(raw) as Partial<DesktopNotificationPreferences>;
       if (parsed && typeof parsed === 'object') {
-        this.prefs = {
-          enabled: typeof parsed.enabled === 'boolean' ? parsed.enabled : DEFAULT_NOTIFICATION_PREFS.enabled,
-          playSound: typeof parsed.playSound === 'boolean' ? parsed.playSound : DEFAULT_NOTIFICATION_PREFS.playSound,
-          sound:
-            typeof parsed.sound === 'string' && VALID_SOUND_NAMES.has(parsed.sound as SoundName)
-              ? (parsed.sound as SoundName)
-              : DEFAULT_NOTIFICATION_PREFS.sound,
-          frequency:
-            parsed.frequency === 'task-complete' || parsed.frequency === 'every-reply'
-              ? parsed.frequency
-              : DEFAULT_NOTIFICATION_PREFS.frequency,
-        };
+        this.prefs = normalizeNotificationPrefs(DEFAULT_NOTIFICATION_PREFS, parsed);
       }
     } catch (err) {
       const code = (err as NodeJS.ErrnoException)?.code;
@@ -82,18 +135,7 @@ export class NotificationPreferencesStore {
 
   async update(patch: Partial<DesktopNotificationPreferences>): Promise<DesktopNotificationPreferences> {
     await this.load();
-    this.prefs = {
-      enabled: typeof patch.enabled === 'boolean' ? patch.enabled : this.prefs.enabled,
-      playSound: typeof patch.playSound === 'boolean' ? patch.playSound : this.prefs.playSound,
-      sound:
-        typeof patch.sound === 'string' && VALID_SOUND_NAMES.has(patch.sound as SoundName)
-          ? (patch.sound as SoundName)
-          : this.prefs.sound,
-      frequency:
-        patch.frequency === 'task-complete' || patch.frequency === 'every-reply'
-          ? patch.frequency
-          : this.prefs.frequency,
-    };
+    this.prefs = normalizeNotificationPrefs(this.prefs, patch);
     await this.persist();
     return { ...this.prefs };
   }
@@ -111,6 +153,7 @@ export interface NotificationDeciderOptions {
   doneThrottleMs?: number;
   maxSeenPerAgent?: number;
   nowFn?: () => number;
+  isWindowFocusedFn?: () => boolean;
 }
 
 /**
@@ -126,9 +169,13 @@ export class NotificationDecider {
   private readonly doneThrottleMs: number;
   private readonly maxSeenPerAgent: number;
   private readonly nowFn: () => number;
+  private readonly isWindowFocusedFn?: () => boolean;
 
   private viewingAgentId: string | null = null;
+  private viewingAgentName: string | null = null;
   private windowFocused = true;
+  private bootedAtMs: number;
+  private hasSeenInitialRoster = false;
 
   private readonly seenIdsByAgent = new Map<string, string[]>();
   private readonly lastDoneAtByAgent = new Map<string, number>();
@@ -142,6 +189,8 @@ export class NotificationDecider {
     this.doneThrottleMs = Math.max(0, options.doneThrottleMs ?? 5000);
     this.maxSeenPerAgent = Math.max(16, options.maxSeenPerAgent ?? 256);
     this.nowFn = options.nowFn ?? (() => Date.now());
+    this.isWindowFocusedFn = options.isWindowFocusedFn;
+    this.bootedAtMs = this.nowFn();
   }
 
   getPreferences(): DesktopNotificationPreferences {
@@ -149,23 +198,56 @@ export class NotificationDecider {
   }
 
   setPreferences(patch: Partial<DesktopNotificationPreferences>): DesktopNotificationPreferences {
-    this.prefs = {
-      enabled: typeof patch.enabled === 'boolean' ? patch.enabled : this.prefs.enabled,
-      playSound: typeof patch.playSound === 'boolean' ? patch.playSound : this.prefs.playSound,
-      sound:
-        typeof patch.sound === 'string' && VALID_SOUND_NAMES.has(patch.sound as SoundName)
-          ? (patch.sound as SoundName)
-          : this.prefs.sound,
-      frequency:
-        patch.frequency === 'task-complete' || patch.frequency === 'every-reply'
-          ? patch.frequency
-          : this.prefs.frequency,
-    };
+    this.prefs = normalizeNotificationPrefs(this.prefs, patch);
     return this.getPreferences();
   }
 
-  setViewingAgent(agentId: string | null): void {
-    this.viewingAgentId = typeof agentId === 'string' && agentId.trim() ? agentId.trim() : null;
+  resolveAgentIdByName(name?: string | null): string | undefined {
+    const target = typeof name === 'string' ? name.trim() : '';
+    if (!target) return undefined;
+    for (const [id, snap] of this.agentSnapshots.entries()) {
+      if (snap.name.trim() === target) return id;
+    }
+    const lower = target.toLowerCase();
+    for (const [id, snap] of this.agentSnapshots.entries()) {
+      if (snap.name.trim().toLowerCase() === lower) return id;
+    }
+    return undefined;
+  }
+
+  registerAgentNames(entries: Array<{ id: string; name: string }>): void {
+    for (const entry of entries) {
+      const id = typeof entry.id === 'string' ? entry.id.trim() : '';
+      const name = typeof entry.name === 'string' ? entry.name.trim() : '';
+      if (!id || !name) continue;
+      const existing = this.agentSnapshots.get(id);
+      if (existing) {
+        existing.name = name;
+      } else {
+        this.agentSnapshots.set(id, {
+          name,
+          isRunning: false,
+          awaitingInput: false,
+          lastActivityAtMs: 0,
+          isHiddenFromSidebar: false,
+          notificationsEnabled: true,
+        });
+      }
+      if (id === this.viewingAgentId) {
+        this.viewingAgentName = name;
+      }
+    }
+  }
+
+  setViewingAgent(agentId: string | null, agentName?: string | null): void {
+    const cleanId = typeof agentId === 'string' && agentId.trim() ? agentId.trim() : null;
+    this.viewingAgentId = cleanId;
+    if (!cleanId) {
+      this.viewingAgentName = null;
+      return;
+    }
+    const explicit = typeof agentName === 'string' && agentName.trim() ? agentName.trim() : null;
+    this.viewingAgentName = explicit ?? this.agentSnapshots.get(cleanId)?.name ?? null;
   }
 
   getViewingAgent(): string | null {
@@ -185,6 +267,28 @@ export class NotificationDecider {
     this.lastDoneAtByAgent.clear();
     this.agentSnapshots.clear();
     this.viewingAgentId = null;
+    this.viewingAgentName = null;
+    this.hasSeenInitialRoster = false;
+    this.bootedAtMs = this.nowFn();
+  }
+
+  markStreamConnected(): void {
+    this.bootedAtMs = this.nowFn();
+    this.hasSeenInitialRoster = false;
+  }
+
+  private extractEventTimestampMs(obj: Record<string, unknown>): number | null {
+    for (const key of ['createdAtMs', 'timestampMs', 'timestamp', 'createdAt', 'at', 'sentAt']) {
+      const raw = obj[key];
+      if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) {
+        return raw < 1e12 ? raw * 1000 : raw;
+      }
+      if (typeof raw === 'string' && raw.trim()) {
+        const parsed = Date.parse(raw);
+        if (Number.isFinite(parsed) && parsed > 0) return parsed;
+      }
+    }
+    return null;
   }
 
   private recordSeenMessage(agentKey: string, messageId: string): boolean {
@@ -203,10 +307,25 @@ export class NotificationDecider {
     return true;
   }
 
-  private isSuppressedOnScreen(agentId?: string): boolean {
-    if (!this.windowFocused) return false;
-    if (!agentId || !this.viewingAgentId) return false;
-    return this.viewingAgentId === agentId;
+  private isSuppressedOnScreen(agentId?: string, title?: string): boolean {
+    const focused = this.isWindowFocusedFn ? this.isWindowFocusedFn() : this.windowFocused;
+    if (!focused) return false;
+    if (agentId && this.viewingAgentId && this.viewingAgentId === agentId) return true;
+    if (title && this.viewingAgentName) {
+      const normTitle = title.trim().toLowerCase();
+      const normViewing = this.viewingAgentName.trim().toLowerCase();
+      if (
+        normViewing &&
+        (normTitle === normViewing ||
+          normTitle.startsWith(`${normViewing} `) ||
+          normTitle.startsWith(`${normViewing}·`) ||
+          normTitle.startsWith(`${normViewing}:`) ||
+          normTitle.startsWith(`${normViewing}-`))
+      ) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /**
@@ -229,7 +348,7 @@ export class NotificationDecider {
     if (candidate.notificationsEnabled === false) return null;
 
     const isNeedsInput = candidate.kind === 'needs-input';
-    if (this.isSuppressedOnScreen(candidate.agentId)) {
+    if (this.isSuppressedOnScreen(candidate.agentId, candidate.title)) {
       return null;
     }
     if (this.windowFocused && candidate.readAtLatestActivity && !isNeedsInput) {
@@ -297,7 +416,6 @@ export class NotificationDecider {
     }
 
     if (stream === 'notifications') {
-      const agentId = typeof obj.agentId === 'string' ? obj.agentId : undefined;
       const messageId =
         typeof obj.messageId === 'string'
           ? obj.messageId
@@ -334,6 +452,21 @@ export class NotificationDecider {
             : isNeedsInput
               ? `${agentName} is waiting for your confirmation.`
               : '';
+      const agentId =
+        extractAgentIdFromNotificationPayload(obj) ??
+        this.resolveAgentIdByName(agentName) ??
+        this.resolveAgentIdByName(title);
+
+      // Suppress historical/read/replayed notifications emitted on fresh install or reconnect.
+      if (obj.read === true || obj.isRead === true || obj.replayed === true || obj.historical === true) {
+        if (messageId) this.recordSeenMessage(agentId ?? '__global__', messageId);
+        return [];
+      }
+      const eventTs = this.extractEventTimestampMs(obj);
+      if (eventTs !== null && eventTs < this.bootedAtMs - 15_000) {
+        if (messageId) this.recordSeenMessage(agentId ?? '__global__', messageId);
+        return [];
+      }
 
       const decision = this.decide({
         kind,
@@ -357,6 +490,10 @@ export class NotificationDecider {
             ? [obj]
             : [];
 
+      const isInitialRosterSnapshot = !this.hasSeenInitialRoster && Array.isArray(obj.agents);
+      if (isInitialRosterSnapshot) {
+        this.hasSeenInitialRoster = true;
+      }
       const decisions: NotificationDecision[] = [];
       for (const ag of rawAgents) {
         const id = typeof ag.id === 'string' ? ag.id : '';
@@ -390,6 +527,11 @@ export class NotificationDecider {
           isHiddenFromSidebar,
           notificationsEnabled,
         });
+
+        // Do not flood desktop toasts for pre-existing pending bots on initial roster hydration.
+        if (isInitialRosterSnapshot) {
+          continue;
+        }
 
         // Elevate needs-input transition immediately
         if (awaitingInput && (!prev || !prev.awaitingInput)) {
@@ -452,14 +594,33 @@ export async function playSoundNative(
       ? 'win32'
       : 'linux',
   spawnImpl: SpawnLike = spawn,
+  customSoundPath?: string | null,
 ): Promise<boolean> {
-  const wavPath = resolveUnpackedSoundAssetPath(soundsDir, soundName);
+  let audioPath: string;
+  if (soundName === 'custom') {
+    const cleanCustom = typeof customSoundPath === 'string' ? customSoundPath.trim() : '';
+    if (!cleanCustom) {
+      audioPath = resolveUnpackedSoundAssetPath(soundsDir, 'ping-1-open-blip');
+    } else {
+      const ext = path.extname(cleanCustom).slice(1).toLowerCase();
+      // PowerShell Media.SoundPlayer only supports WAV; let Chromium renderer <audio> play mp3/m4a/ogg/flac.
+      if (platform === 'win32' && ext !== 'wav') {
+        return false;
+      }
+      if (platform === 'linux' && ext !== 'wav' && ext !== 'ogg') {
+        return false;
+      }
+      audioPath = cleanCustom;
+    }
+  } else {
+    audioPath = resolveUnpackedSoundAssetPath(soundsDir, soundName);
+  }
   const asarMarker = `${path.sep}app.asar${path.sep}`;
-  if (wavPath.includes(asarMarker) && !wavPath.includes(`${path.sep}app.asar.unpacked${path.sep}`)) {
+  if (audioPath.includes(asarMarker) && !audioPath.includes(`${path.sep}app.asar.unpacked${path.sep}`)) {
     return false;
   }
   try {
-    await fs.access(wavPath);
+    await fs.access(audioPath);
   } catch {
     return false;
   }
@@ -501,10 +662,10 @@ export async function playSoundNative(
     });
 
   if (platform === 'darwin') {
-    return tryCommand('afplay', [wavPath]);
+    return tryCommand('afplay', [audioPath]);
   }
   if (platform === 'win32') {
-    const escaped = wavPath.replace(/'/g, "''");
+    const escaped = audioPath.replace(/'/g, "''");
     return tryCommand('powershell', [
       '-NoProfile',
       '-NonInteractive',
@@ -512,9 +673,9 @@ export async function playSoundNative(
       `(New-Object Media.SoundPlayer '${escaped}').PlaySync()`,
     ]);
   }
-  const okPaplay = await tryCommand('paplay', [wavPath]);
+  const okPaplay = await tryCommand('paplay', [audioPath]);
   if (okPaplay) return true;
-  return tryCommand('aplay', ['-q', wavPath]);
+  return tryCommand('aplay', ['-q', audioPath]);
 }
 
 /* --------------------- Crisp 16x16 Windows Overlay Badge PNG --------------------- */

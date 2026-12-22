@@ -1763,6 +1763,24 @@ private fun UnsupportedBinaryPreviewer(
     }
 }
 
+internal fun resolveLocalDeviceFile(path: String): File? {
+    val trimmed = path.trim()
+    if (
+        trimmed.isBlank() ||
+        trimmed.startsWith("content://", ignoreCase = true) ||
+        trimmed.startsWith("http://", ignoreCase = true) ||
+        trimmed.startsWith("https://", ignoreCase = true)
+    ) {
+        return null
+    }
+    val candidatePath = stripFileSchemePath(trimmed)
+    if (candidatePath.isBlank()) return null
+    return runCatching {
+        val f = File(candidatePath)
+        f.takeIf { it.exists() && it.isFile && it.canRead() }
+    }.getOrNull()
+}
+
 private suspend fun downloadAttachmentToCacheWithProgress(
     context: android.content.Context,
     ref: AttachmentRef,
@@ -1772,25 +1790,21 @@ private suspend fun downloadAttachmentToCacheWithProgress(
 ): File? {
     val safeName = ref.resolvedName.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "attachment.bin" }
     val p = ref.resolvedPath?.takeIf { it.isNotBlank() } ?: return null
-    if (p.startsWith("content://", true) || p.startsWith("file://", true)) {
+    if (p.startsWith("content://", ignoreCase = true)) {
         val uri = Uri.parse(p)
-        if (p.startsWith("file://", true)) {
-            val f = File(uri.path.orEmpty())
-            if (f.exists() && f.canRead()) return f
-        }
         val dest = File(context.cacheDir, "preview_${p.hashCode()}_$safeName")
         context.contentResolver.openInputStream(uri)?.use { input ->
             FileOutputStream(dest).use { out -> input.copyTo(out) }
         }
         return dest.takeIf { it.exists() && it.length() > 0L }
     }
-    val localFile = File(p)
-    if (localFile.exists() && localFile.canRead()) return localFile
+    resolveLocalDeviceFile(p)?.let { return it }
 
-    val cached = File(context.cacheDir, "preview_${p.hashCode()}_$safeName")
+    val remotePath = stripFileSchemePath(p)
+    val cached = File(context.cacheDir, "preview_${remotePath.hashCode()}_$safeName")
     if (cached.exists() && cached.length() > 0L) return cached
 
-    val spec = runCatching { repository.api.attachmentStreamSpec(agentId, p, download = true) }.getOrNull()
+    val spec = runCatching { repository.api.attachmentStreamSpec(agentId, remotePath, download = true) }.getOrNull()
     if (spec != null) {
         val reqBuilder = Request.Builder().url(spec.url).get()
         spec.headers.forEach { (k, v) -> reqBuilder.header(k, v) }
@@ -1799,7 +1813,7 @@ private suspend fun downloadAttachmentToCacheWithProgress(
                 if (!resp.isSuccessful) return@use false
                 val body = resp.body ?: return@use false
                 val tot = body.contentLength()
-                val tmp = File(context.cacheDir, "preview_${p.hashCode()}_.tmp")
+                val tmp = File(context.cacheDir, "preview_${remotePath.hashCode()}_.tmp")
                 var dl = 0L
                 val buf = ByteArray(16 * 1024)
                 body.byteStream().use { input ->
@@ -1827,6 +1841,11 @@ private suspend fun downloadAttachmentToCacheWithProgress(
         }.getOrDefault(false)
         if (ok && cached.exists()) return cached
     }
+
+    val chunkMime = runCatching {
+        repository.api.downloadAttachmentChunksToFile(agentId, p, cached, onProgress)
+    }.getOrNull()
+    if (chunkMime != null && cached.exists()) return cached
 
     return runCatching {
         val (bytes, _) = repository.api.readAttachmentBytes(agentId, p)

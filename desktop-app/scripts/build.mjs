@@ -64,6 +64,7 @@ async function ensureWinIco(logoDir) {
   const icoPath = path.join(logoDir, 'rokbot-icon-win.ico');
   const entries = [
     [16, 'rokbot-icon-16.png'],
+    [24, 'rokbot-icon-24.png'],
     [32, 'rokbot-icon-32.png'],
     [48, 'rokbot-icon-48.png'],
     [64, 'rokbot-icon-64.png'],
@@ -138,7 +139,7 @@ async function run() {
       platform: 'node',
       format: 'cjs',
       target: 'node22',
-      external: ['electron'],
+      external: ['electron', 'original-fs'],
       sourcemap: !isRelease,
       minify: isRelease,
     }),
@@ -149,7 +150,29 @@ async function run() {
       platform: 'node',
       format: 'cjs',
       target: 'node22',
-      external: ['electron'],
+      external: ['electron', 'original-fs'],
+      sourcemap: !isRelease,
+      minify: isRelease,
+    }),
+    build({
+      entryPoints: [path.join(root, 'src/preload/toast-preload.ts')],
+      outfile: path.join(root, 'dist/preload/toast-preload.cjs'),
+      bundle: true,
+      platform: 'node',
+      format: 'cjs',
+      target: 'node22',
+      external: ['electron', 'original-fs'],
+      sourcemap: !isRelease,
+      minify: isRelease,
+    }),
+    build({
+      entryPoints: [path.join(root, 'src/preload/setup-preload.ts')],
+      outfile: path.join(root, 'dist/preload/setup-preload.cjs'),
+      bundle: true,
+      platform: 'node',
+      format: 'cjs',
+      target: 'node22',
+      external: ['electron', 'original-fs'],
       sourcemap: !isRelease,
       minify: isRelease,
     }),
@@ -162,13 +185,35 @@ async function run() {
   await ensureMacIcns(path.join(localAssets, 'logo'));
   await ensureWinIco(path.join(localAssets, 'logo'));
 
-  // Bundle rokbot-tailcat sidecar binary ONLY when targeting macOS (never ship a Mach-O binary in Windows/Linux builds).
+  // Bundle platform-appropriate rokbot-tailcat sidecar binary cleanly.
   const buildTarget = (process.env.ROKBOT_BUILD_TARGET || '').trim().toLowerCase();
   const destBinDir = path.join(localAssets, 'bin');
-  const destBinPath = path.join(destBinDir, 'rokbot-tailcat');
-  if (buildTarget === 'win' || buildTarget === 'linux') {
-    await fs.rm(destBinPath, { force: true }).catch(() => {});
+  const destMacBinPath = path.join(destBinDir, 'rokbot-tailcat');
+  const destWinBinPath = path.join(destBinDir, 'rokbot-tailcat.exe');
+  if (buildTarget === 'win') {
+    await fs.rm(destMacBinPath, { force: true }).catch(() => {});
+    const winCandidates = [
+      process.env.ROKBOT_TAILCAT_WIN_BIN || '',
+      path.join(root, 'build', 'tailcat-win', 'rokbot-tailcat.exe'),
+    ].filter(Boolean);
+    for (const candidate of winCandidates) {
+      try {
+        const st = await fs.stat(candidate);
+        if (st.isFile() && st.size > 0) {
+          await fs.mkdir(destBinDir, { recursive: true });
+          await fs.copyFile(candidate, destWinBinPath);
+          console.log(`Bundled Windows rokbot-tailcat.exe from ${candidate} -> desktop-app/assets/bin/rokbot-tailcat.exe`);
+          break;
+        }
+      } catch {
+        // try next candidate
+      }
+    }
+  } else if (buildTarget === 'linux') {
+    await fs.rm(destMacBinPath, { force: true }).catch(() => {});
+    await fs.rm(destWinBinPath, { force: true }).catch(() => {});
   } else if (process.platform === 'darwin') {
+    await fs.rm(destWinBinPath, { force: true }).catch(() => {});
     const tailcatCandidates = [
       process.env.ROKBOT_TAILCAT_BIN || '',
       '/Applications/RokBot.app/Contents/Resources/rokbot-tailcat',
@@ -178,8 +223,8 @@ async function run() {
         const st = await fs.stat(candidate);
         if (st.isFile() && st.size > 0) {
           await fs.mkdir(destBinDir, { recursive: true });
-          await fs.copyFile(candidate, destBinPath);
-          await fs.chmod(destBinPath, 0o755);
+          await fs.copyFile(candidate, destMacBinPath);
+          await fs.chmod(destMacBinPath, 0o755);
           console.log(`Bundled rokbot-tailcat from ${candidate} -> desktop-app/assets/bin/rokbot-tailcat`);
           break;
         }

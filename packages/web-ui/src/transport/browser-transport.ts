@@ -145,7 +145,14 @@ export class BrowserTransport implements RokBotTransport {
   }
 
   async pair(params: PairParams): Promise<TransportAccount> {
-    const gatewayUrl = stripTrailingSlash(params.gatewayUrl || this.getBaseUrl());
+    const rawGateway = (params.gatewayUrl || '').trim();
+    if (/^tailcat:\/\/connect\//i.test(rawGateway) || /^tc[A-Za-z0-9_-]{30,16384}$/.test(rawGateway)) {
+      throw new TransportError(
+        '纯浏览器模式暂不支持直接建立 Tailcat 隧道，请使用 RokBot 桌面端/移动端，或填写 HTTP/HTTPS Host 地址。 / Browser mode cannot open a Tailcat tunnel directly. Use RokBot Desktop/Mobile or an HTTP(S) Host URL.',
+        400,
+      );
+    }
+    const gatewayUrl = stripTrailingSlash(rawGateway || this.getBaseUrl());
     // Generate a fresh unique per-account clientDeviceId (web-acct-<24hex>) so multiple accounts
     // on the same Host never collide or overwrite each other's device record.
     const clientDeviceId = generateAccountClientDeviceId();

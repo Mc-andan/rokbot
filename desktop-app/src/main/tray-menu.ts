@@ -10,6 +10,8 @@ export interface TrayAttentionBot {
   label: string;
 }
 
+export type TrayLanguage = 'zh' | 'en';
+
 export interface TrayStateSnapshot {
   status: TrayStatus;
   detail?: string;
@@ -17,6 +19,7 @@ export interface TrayStateSnapshot {
   updateReadyToInstall?: boolean;
   badgeCount?: number;
   attentionBots?: TrayAttentionBot[];
+  language?: TrayLanguage;
 }
 
 export interface TrackedTrayAgent {
@@ -56,7 +59,9 @@ export function toTrackedTrayAgent(raw: unknown): TrackedTrayAgent | null {
 export function deriveTrayAttentionBots(
   agents: Iterable<TrackedTrayAgent>,
   max = 3,
+  language: TrayLanguage = 'en',
 ): TrayAttentionBot[] {
+  const isZh = language === 'zh';
   const candidates: Array<{
     bot: TrayAttentionBot;
     pending: number;
@@ -76,10 +81,16 @@ export function deriveTrayAttentionBots(
           ? Date.parse(rawUpdated) || 0
           : 0;
     const label = pending
-      ? 'Approval'
+      ? isZh
+        ? '待审批'
+        : 'Approval'
       : unread > 1
-        ? `${unread} unread`
-        : 'Unread';
+        ? isZh
+          ? `${unread} 条未读`
+          : `${unread} unread`
+        : isZh
+          ? '未读'
+          : 'Unread';
     candidates.push({
       bot: { id: a.id, name: a.name || a.id, label },
       pending,
@@ -180,22 +191,36 @@ export interface TrayController {
 }
 
 export function formatTrayStatusLabel(state: TrayStateSnapshot): string {
+  const isZh = state.language === 'zh';
   const base =
     state.status === 'updating'
-      ? 'Status: Updating…'
+      ? isZh
+        ? '状态：正在更新…'
+        : 'Status: Updating…'
       : state.status === 'attention'
-        ? 'Status: Attention Needed'
-        : 'Status: Connected';
+        ? isZh
+          ? '状态：有待处理事项'
+          : 'Status: Attention Needed'
+        : isZh
+          ? '状态：已连接'
+          : 'Status: Connected';
   return state.detail ? `${base} (${state.detail})` : base;
 }
 
 export function formatTrayTooltip(state: TrayStateSnapshot): string {
+  const isZh = state.language === 'zh';
   const suffix =
     state.status === 'updating'
-      ? 'Updating…'
+      ? isZh
+        ? '正在更新…'
+        : 'Updating…'
       : state.status === 'attention'
-        ? 'Attention Needed'
-        : 'Connected';
+        ? isZh
+          ? '有待处理事项'
+          : 'Attention Needed'
+        : isZh
+          ? '已连接'
+          : 'Connected';
   return state.detail ? `RokBot — ${suffix} (${state.detail})` : `RokBot — ${suffix}`;
 }
 
@@ -213,11 +238,18 @@ export function buildTrayMenuTemplate(
     | 'onQuit'
   >,
 ): MenuItemConstructorOptions[] {
+  const isZh = state.language === 'zh';
   const updateLabel = state.updateReadyToInstall
-    ? 'Restart to Install Update'
+    ? isZh
+      ? '重启以安装更新'
+      : 'Restart to Install Update'
     : state.updateAvailable
-      ? 'Download Available Update…'
-      : 'Check for Updates…';
+      ? isZh
+        ? '下载可用更新…'
+        : 'Download Available Update…'
+      : isZh
+        ? '检查更新…'
+        : 'Check for Updates…';
   const attentionBots = (state.attentionBots ?? []).slice(0, 3);
 
   return [
@@ -225,7 +257,7 @@ export function buildTrayMenuTemplate(
     { type: 'separator' },
     ...(attentionBots.length > 0
       ? [
-          { label: 'Needs Attention', enabled: false } as MenuItemConstructorOptions,
+          { label: isZh ? '待处理' : 'Needs Attention', enabled: false } as MenuItemConstructorOptions,
           ...attentionBots.map((bot) => ({
             label: bot.label ? `${bot.name} — ${bot.label}` : bot.name,
             click: () => {
@@ -236,21 +268,21 @@ export function buildTrayMenuTemplate(
           { type: 'separator' as const },
         ]
       : []),
-    { label: 'Show Main Window', click: () => deps.onShowWindow() },
+    { label: isZh ? '显示主窗口' : 'Show Main Window', click: () => deps.onShowWindow() },
     {
-      label: 'Spotlight',
+      label: isZh ? '快捷唤起 (Spotlight)' : 'Spotlight',
       accelerator: 'CmdOrCtrl+Shift+Space',
       click: () => deps.onToggleSpotlight?.(),
     },
     {
-      label: 'New Chat',
+      label: isZh ? '新建对话' : 'New Chat',
       click: () => {
         deps.onShowWindow();
         deps.onMenuCommand('new-bot');
       },
     },
     {
-      label: 'New Group',
+      label: isZh ? '新建群聊' : 'New Group',
       click: () => {
         deps.onShowWindow();
         deps.onMenuCommand('new-group');
@@ -262,14 +294,14 @@ export function buildTrayMenuTemplate(
       click: () => deps.onCheckForUpdates?.(),
     },
     {
-      label: 'Settings…',
+      label: isZh ? '设置…' : 'Settings…',
       click: () => {
         deps.onShowWindow();
         deps.onMenuCommand('settings');
       },
     },
     {
-      label: 'Open Host Admin Console',
+      label: isZh ? '打开 Host 管理后台' : 'Open Host Admin Console',
       click: () => {
         if (deps.onOpenHostAdmin) deps.onOpenHostAdmin();
         else deps.onMenuCommand('open-host-admin');
@@ -277,7 +309,7 @@ export function buildTrayMenuTemplate(
     },
     { type: 'separator' },
     {
-      label: 'CUA Emergency Stop',
+      label: isZh ? 'CUA 紧急停止' : 'CUA Emergency Stop',
       accelerator: 'CmdOrCtrl+Shift+.',
       click: () => {
         if (deps.onCuaEmergencyStop) deps.onCuaEmergencyStop();
@@ -285,7 +317,7 @@ export function buildTrayMenuTemplate(
       },
     },
     { type: 'separator' },
-    { label: 'Quit RokBot', click: () => deps.onQuit() },
+    { label: isZh ? '退出 RokBot' : 'Quit RokBot', click: () => deps.onQuit() },
   ];
 }
 

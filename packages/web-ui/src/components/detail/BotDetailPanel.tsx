@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   Bell,
   Brain,
@@ -10,6 +10,7 @@ import {
   Copy,
   Cpu,
   ExternalLink,
+  FileText,
   FolderOpen,
   LineChart,
   Loader2,
@@ -42,9 +43,20 @@ import {
   formatDeltaPct,
   formatKindLabel,
   formatLatencyMs,
+  formatTokenShort,
+  normalizeContextBreakdown,
   resolveContextCategoryStyle,
   usageSeriesColor,
 } from '@/lib/usage-palette';
+import {
+  detailCacheKeys,
+  fetchWithSwr,
+  getBotDetailCacheValue,
+  getDetailScrollTop,
+  invalidateBotDetailCacheKey,
+  setBotDetailCache,
+  setDetailScrollTop,
+} from '@/lib/bot-detail-cache';
 import {
   ContextWindowVisualizer,
   TokenCompositionBar,
@@ -53,6 +65,7 @@ import {
   type UsageTrendMode,
 } from '@/components/usage/UsageCharts';
 import { bi } from '@/lib/i18n';
+import { useChatStore } from '@/stores/chat-store';
 import { useRosterStore } from '@/stores/roster-store';
 import { useSessionStore } from '@/stores/session-store';
 import { useUiStore, type RightPanelTab } from '@/stores/ui-store';
@@ -65,6 +78,7 @@ import { Modal } from '@/components/common/Modal';
 import { MarkdownContent } from '@/components/chat/MarkdownContent';
 import { MarkdownDocumentEditor } from '@/components/common/MarkdownDocumentEditor';
 import { RokBotSwitch } from '@/components/common/RokBotSwitch';
+import { RokBotSelect } from '@/components/common/RokBotSelect';
 import { SegmentedTabs } from '@/components/common/SegmentedTabs';
 import { AvatarPhotoCropperModal } from './AvatarPhotoCropperModal';
 import { SkillsPanel } from './SkillsPanel';
@@ -121,7 +135,6 @@ export function resolveBotVoiceProfile(agent: AgentSummary | null | undefined): 
 const CANONICAL_AVATAR_SWATCHES = CANONICAL_SWATCH_LIST;
 
 function resolveCanonicalStyle(raw?: string | null): BotAvatarStyleId {
-  if (raw === 'official') return 'orb';
   return resolveAvatarStyle(raw);
 }
 
@@ -232,8 +245,14 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
   const pushToast = useUiStore((s) => s.pushToast);
 
   const agent = agents.find((a) => a.id === selectedAgentId) ?? null;
+  const agentId = agent?.id ?? null;
+  const isGroup = Boolean(agent?.isGroup);
+  const chatEntriesCount = useChatStore((s) =>
+    agentId ? (s.entriesByAgent[agentId]?.length ?? 0) : 0,
+  );
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
 
-  const [localSubView, setLocalSubView] = useState<'model' | 'usage' | 'context' | null>(null);
+  const [localSubView, setLocalSubView] = useState<'model' | 'usage' | 'context' | 'persona' | null>(null);
   const [usageRange, setUsageRange] = useState<'today' | '7d' | '30d' | 'all'>('today');
   const [usageTrendMode, setUsageTrendMode] = useState<UsageTrendMode>('type');
   const [contextChartMode, setContextChartMode] = useState<'treemap' | 'grid'>('treemap');
@@ -267,14 +286,30 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
   const [modelUpdating, setModelUpdating] = useState(false);
   const [memberAddOpen, setMemberAddOpen] = useState(false);
 
-  const [contextDetail, setContextDetail] = useState<ContextOverviewItem | null>(null);
+  const [contextDetail, setContextDetail] = useState<ContextOverviewItem | null>(() =>
+    agentId && !isGroup
+      ? (getBotDetailCacheValue<ContextOverviewItem | null>(detailCacheKeys.contextDetail(agentId)) ?? null)
+      : null,
+  );
   const [contextLoading, setContextLoading] = useState(false);
   const [compacting, setCompacting] = useState(false);
-  const [usageReport, setUsageReport] = useState<UsageReportResponse | null>(null);
+  const [usageReport, setUsageReport] = useState<UsageReportResponse | null>(() =>
+    agentId && !isGroup
+      ? (getBotDetailCacheValue<UsageReportResponse | null>(
+          detailCacheKeys.usageReport(agentId, 'today'),
+        ) ?? null)
+      : null,
+  );
   const [usageLoading, setUsageLoading] = useState(false);
 
-  const [workflows, setWorkflows] = useState<WorkflowSummary[]>([]);
-  const [proactiveCfg, setProactiveCfg] = useState<Record<string, unknown>>({});
+  const [workflows, setWorkflows] = useState<WorkflowSummary[]>(() =>
+    agentId ? (getBotDetailCacheValue<WorkflowSummary[]>(detailCacheKeys.workflows(agentId)) ?? []) : [],
+  );
+  const [proactiveCfg, setProactiveCfg] = useState<Record<string, unknown>>(() =>
+    agentId
+      ? (getBotDetailCacheValue<Record<string, unknown>>(detailCacheKeys.proactiveCfg(agentId)) ?? {})
+      : {},
+  );
 
   useEffect(() => {
     setLocalSubView(null);
@@ -293,10 +328,13 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
   }, [agent]);
 
   useEffect(() => {
-    if (!editOpen || !agent || agent.isGroup) return;
-    const vp = resolveBotVoiceProfile(agent);
-    setEditVoiceId(vp.voiceId);
-    setEditVoiceSpeed(vp.voiceSpeed);
+    if (!editOpen || !agentId || isGroup) return;
+    const currentAgent = useRosterStore.getState().agents.find((a) => a.id === agentId);
+    if (currentAgent) {
+      const vp = resolveBotVoiceProfile(currentAgent);
+      setEditVoiceId(vp.voiceId);
+      setEditVoiceSpeed(vp.voiceSpeed);
+    }
     let cancelled = false;
     void api
       .getVoiceOptions()
@@ -309,24 +347,37 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
     return () => {
       cancelled = true;
     };
-  }, [editOpen, agent]);
+  }, [editOpen, agentId, isGroup]);
 
-  const loadContext = useCallback(() => {
-    if (!agent || agent.isGroup) {
-      setContextDetail(null);
-      return;
-    }
-    setContextLoading(true);
-    void api
-      .getContextDetail(agent.id, true)
-      .then((res) => setContextDetail(res))
-      .catch(() => setContextDetail(null))
-      .finally(() => setContextLoading(false));
-  }, [agent]);
+  const loadContext = useCallback(
+    (force = false) => {
+      if (!agentId || isGroup) {
+        setContextDetail(null);
+        setContextLoading(false);
+        return;
+      }
+      const key = detailCacheKeys.contextDetail(agentId);
+      const cached = getBotDetailCacheValue<ContextOverviewItem | null>(key);
+      if (cached !== undefined) {
+        setContextDetail(cached);
+        setContextLoading(false);
+      } else {
+        setContextLoading(true);
+      }
+      void fetchWithSwr(key, () => api.getContextDetail(agentId, true), { force })
+        .then((res) => setContextDetail(res))
+        .catch(() => {
+          if (cached === undefined) setContextDetail(null);
+        })
+        .finally(() => setContextLoading(false));
+    },
+    [agentId, isGroup],
+  );
 
   useEffect(() => {
-    if (!agent || agent.isGroup) {
+    if (!agentId || isGroup) {
       setFallbackSummary(null);
+      setContextDetail(null);
       return;
     }
     let cancelled = false;
@@ -366,39 +417,108 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
         })
         .catch(() => undefined);
     });
-    loadContext();
+    loadContext(false);
+    // Quietly warm Tools & Connectors cache so tapping "工具与权限" opens instantly.
+    if (typeof api.getBotToolPermissions === 'function') {
+      void fetchWithSwr(detailCacheKeys.toolPerms(agentId), () =>
+        api.getBotToolPermissions(agentId),
+      ).catch(() => undefined);
+    }
+    if (typeof api.listConnectors === 'function') {
+      void fetchWithSwr(detailCacheKeys.connectors(), () => api.listConnectors()).catch(
+        () => undefined,
+      );
+    }
     return () => {
       cancelled = true;
     };
-  }, [agent, loadContext, loadModelSummary]);
+  }, [agentId, isGroup, loadContext, loadModelSummary]);
 
   useEffect(() => {
-    if (!agent || agent.isGroup) {
+    if (!agentId || isGroup) {
       setUsageReport(null);
+      setUsageLoading(false);
       return;
     }
-    setUsageLoading(true);
-    void api
-      .getUsageReport({ range: usageRange, agent: agent.id, limit: 200 })
-      .then((res) => setUsageReport(res))
-      .catch(() => setUsageReport(null))
-      .finally(() => setUsageLoading(false));
-  }, [agent, usageRange]);
+    const key = detailCacheKeys.usageReport(agentId, usageRange);
+    const cached = getBotDetailCacheValue<UsageReportResponse | null>(key);
+    if (cached !== undefined) {
+      setUsageReport(cached);
+      setUsageLoading(false);
+    } else {
+      setUsageLoading(true);
+    }
+    let cancelled = false;
+    void fetchWithSwr(key, () => api.getUsageReport({ range: usageRange, agent: agentId, limit: 200 }))
+      .then((res) => {
+        if (!cancelled) setUsageReport(res);
+      })
+      .catch(() => {
+        if (!cancelled && cached === undefined) setUsageReport(null);
+      })
+      .finally(() => {
+        if (!cancelled) setUsageLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [agentId, isGroup, usageRange]);
 
   useEffect(() => {
-    if (!agent) return;
+    if (!agentId) return;
     if (tab === 'skills') {
-      void api.getAgentWorkflows(agent.id).then(setWorkflows).catch(() => setWorkflows([]));
+      const key = detailCacheKeys.workflows(agentId);
+      const cached = getBotDetailCacheValue<WorkflowSummary[]>(key);
+      if (cached !== undefined) setWorkflows(cached);
+      void fetchWithSwr(key, () => api.getAgentWorkflows(agentId))
+        .then(setWorkflows)
+        .catch(() => {
+          if (cached === undefined) setWorkflows([]);
+        });
     } else if (tab === 'notifications') {
-      void api
-        .getBotProactive(agent.id)
-        .then((res) => {
+      const key = detailCacheKeys.proactiveCfg(agentId);
+      const cached = getBotDetailCacheValue<Record<string, unknown>>(key);
+      if (cached !== undefined) setProactiveCfg(cached);
+      void fetchWithSwr(key, () =>
+        api.getBotProactive(agentId).then((res) => {
           const cfg = (res as { config?: Record<string, unknown> }).config ?? res;
-          setProactiveCfg(cfg && typeof cfg === 'object' ? cfg : {});
-        })
-        .catch(() => setProactiveCfg({}));
+          return cfg && typeof cfg === 'object' ? (cfg as Record<string, unknown>) : {};
+        }),
+      )
+        .then(setProactiveCfg)
+        .catch(() => {
+          if (cached === undefined) setProactiveCfg({});
+        });
     }
-  }, [agent, tab]);
+  }, [agentId, tab]);
+
+  const normalizedTab: RightPanelTab =
+    tab === 'library'
+      ? 'files'
+      : tab === 'context'
+        ? 'memory'
+        : tab === 'browser' || tab === 'canvas'
+          ? 'computer'
+          : tab;
+  const isSubTabActive = normalizedTab !== 'detail';
+  const activeViewKey = isSubTabActive
+    ? `tab:${normalizedTab}`
+    : localSubView
+      ? `sub:${localSubView}`
+      : 'overview';
+
+  useLayoutEffect(() => {
+    const el = scrollContainerRef.current;
+    if (!el || !agentId) return;
+    const saved = getDetailScrollTop(agentId, activeViewKey);
+    el.scrollTop = saved;
+    const raf = requestAnimationFrame(() => {
+      if (scrollContainerRef.current) {
+        scrollContainerRef.current.scrollTop = saved;
+      }
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [agentId, activeViewKey]);
 
   if (!agent) return null;
 
@@ -413,7 +533,14 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
   const currentAvatarShape = (agent as { avatarShape?: string }).avatarShape ?? 'blob';
   const currentAvatarColor =
     (agent as { avatarColor?: string }).avatarColor ?? CANONICAL_AVATAR_SWATCHES[8] ?? '#2563EB';
-  const hasCustomAvatarImage = Boolean(agent.avatarUrl || agent.avatarDataUrl);
+  const currentAvatarVersion = (agent as { avatarVersion?: string | number | null }).avatarVersion;
+  const hasCustomAvatarImage = Boolean(
+    agent.avatarUrl ||
+      agent.avatarDataUrl ||
+      (currentAvatarVersion != null &&
+        String(currentAvatarVersion).trim() !== '' &&
+        String(currentAvatarVersion).trim() !== '0'),
+  );
   const avatarBusy = avatarUploading || avatarGenerating;
 
   const handleStyleChange = async (styleId: BotAvatarStyleId) => {
@@ -450,11 +577,79 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
     }
   };
 
+  const resizeDataUrlToAvatarPng = (
+    dataUrl: string,
+    targetSize = 256,
+  ): Promise<{ dataUrl: string; base64: string }> =>
+    new Promise((resolve) => {
+      const fallback = () => {
+        const b64 = dataUrl.includes(',') ? (dataUrl.split(',')[1] ?? '') : dataUrl;
+        resolve({ dataUrl, base64: b64 });
+      };
+      if (typeof Image === 'undefined' || typeof document === 'undefined') {
+        fallback();
+        return;
+      }
+      const img = new Image();
+      let settled = false;
+      const done = (res: { dataUrl: string; base64: string }) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(res);
+      };
+      const timer = setTimeout(() => {
+        const b64 = dataUrl.includes(',') ? (dataUrl.split(',')[1] ?? '') : dataUrl;
+        done({ dataUrl, base64: b64 });
+      }, 1000);
+      img.onload = () => {
+        try {
+          const canvas = document.createElement('canvas');
+          canvas.width = targetSize;
+          canvas.height = targetSize;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            const b64 = dataUrl.includes(',') ? (dataUrl.split(',')[1] ?? '') : dataUrl;
+            done({ dataUrl, base64: b64 });
+            return;
+          }
+          const side = Math.min(img.naturalWidth || targetSize, img.naturalHeight || targetSize);
+          const sx = Math.max(0, Math.round(((img.naturalWidth || side) - side) / 2));
+          const sy = Math.max(0, Math.round(((img.naturalHeight || side) - side) / 2));
+          ctx.drawImage(img, sx, sy, side, side, 0, 0, targetSize, targetSize);
+          const compressedUrl = canvas.toDataURL('image/png');
+          const b64 = compressedUrl.split(',')[1] ?? '';
+          done({ dataUrl: compressedUrl, base64: b64 });
+        } catch {
+          const b64 = dataUrl.includes(',') ? (dataUrl.split(',')[1] ?? '') : dataUrl;
+          done({ dataUrl, base64: b64 });
+        }
+      };
+      img.onerror = () => {
+        const b64 = dataUrl.includes(',') ? (dataUrl.split(',')[1] ?? '') : dataUrl;
+        done({ dataUrl, base64: b64 });
+      };
+      img.src = dataUrl;
+    });
+
   const handleSaveCroppedAvatar = async (pngBase64: string) => {
     setAvatarUploading(true);
+    const prevAgent = agent;
+    const optimisticDataUrl = `data:image/png;base64,${pngBase64}`;
+    const ver = String(Date.now());
+    upsertAgent({
+      ...agent,
+      avatarDataUrl: optimisticDataUrl,
+      avatarVersion: ver,
+    } as typeof agent);
     try {
       const updated = await api.setAgentAvatarBytes(agent.id, pngBase64);
-      upsertAgent(updated);
+      upsertAgent({
+        ...agent,
+        ...updated,
+        avatarDataUrl: updated.avatarDataUrl || optimisticDataUrl,
+        avatarVersion: (updated as { avatarVersion?: string | number | null }).avatarVersion ?? ver,
+      } as typeof agent);
       setGeneratedPreview(null);
       setCropperOpen(false);
       setCropFile(null);
@@ -462,6 +657,7 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
       setAvatarModalOpen(false);
       pushToast(bi('头像已更新', 'Avatar updated', lang), 'success');
     } catch (err) {
+      upsertAgent(prevAgent);
       pushToast(err instanceof Error ? err.message : bi('上传头像失败', 'Avatar upload failed', lang), 'danger');
     } finally {
       setAvatarUploading(false);
@@ -550,16 +746,32 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
   };
 
   const handleApplyGeneratedAvatar = async () => {
-    if (!generatedPreview) return;
-    const b64 = generatedPreview.split(',')[1] ?? '';
+    if (!generatedPreview || avatarUploading) return;
+    setAvatarUploading(true);
+    const prevAgent = agent;
     try {
-      const updated = await api.setAgentAvatarBytes(agent.id, b64);
-      upsertAgent(updated);
+      const resized = await resizeDataUrlToAvatarPng(generatedPreview, 256);
+      const ver = String(Date.now());
+      upsertAgent({
+        ...agent,
+        avatarDataUrl: resized.dataUrl,
+        avatarVersion: ver,
+      } as typeof agent);
       setGeneratedPreview(null);
       setAvatarModalOpen(false);
+      const updated = await api.setAgentAvatarBytes(agent.id, resized.base64);
+      upsertAgent({
+        ...agent,
+        ...updated,
+        avatarDataUrl: updated.avatarDataUrl || resized.dataUrl,
+        avatarVersion: (updated as { avatarVersion?: string | number | null }).avatarVersion ?? ver,
+      } as typeof agent);
       pushToast(bi('AI 头像已应用', 'AI avatar applied', lang), 'success');
     } catch (err) {
+      upsertAgent(prevAgent);
       pushToast(err instanceof Error ? err.message : 'Failed', 'danger');
+    } finally {
+      setAvatarUploading(false);
     }
   };
 
@@ -658,7 +870,8 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
     try {
       await api.compactContext(agent.id, true);
       pushToast(bi('上下文已压缩', 'Context compacted', lang), 'success');
-      loadContext();
+      invalidateBotDetailCacheKey(detailCacheKeys.contextDetail(agent.id));
+      loadContext(true);
     } catch (err) {
       pushToast(err instanceof Error ? err.message : bi('压缩失败', 'Compact failed', lang), 'danger');
     } finally {
@@ -666,16 +879,6 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
     }
   };
 
-  const normalizedTab: RightPanelTab =
-    tab === 'library'
-      ? 'files'
-      : tab === 'context'
-        ? 'memory'
-        : tab === 'browser' || tab === 'canvas'
-          ? 'computer'
-          : tab;
-
-  const isSubTabActive = normalizedTab !== 'detail';
   const activeSubTitle = isSubTabActive
     ? normalizedTab === 'files'
       ? bi('文件', 'Files', lang)
@@ -696,7 +899,9 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
         ? bi('用量', 'Usage', lang)
         : localSubView === 'context'
           ? bi('上下文窗口', 'Context Window', lang)
-          : null;
+          : localSubView === 'persona'
+            ? bi('简介与人设', 'Bio & Persona', lang)
+            : null;
 
   const inSubView = Boolean(activeSubTitle);
 
@@ -740,8 +945,8 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
     ? bi('加载中…', 'Loading…', lang)
     : usageTotalTokens > 0
       ? usageRange === 'today'
-        ? bi(`今日 ${formatCompactCount(usageTotalTokens, lang)} Token · ${usageTotalRequests} 次`, `Today ${formatCompactCount(usageTotalTokens, lang)} tok · ${usageTotalRequests} reqs`, lang)
-        : `${usageTotalTokens.toLocaleString()} tokens`
+        ? bi(`今日 ${formatTokenShort(usageTotalTokens)} tokens · ${usageTotalRequests} 次`, `Today ${formatTokenShort(usageTotalTokens)} tok · ${usageTotalRequests} reqs`, lang)
+        : `${formatTokenShort(usageTotalTokens)} tokens`
       : usageRange === 'today'
         ? bi('今日暂无用量', 'No usage today', lang)
         : bi('暂无用量', 'No usage yet', lang);
@@ -777,11 +982,11 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
       data-testid="bot-detail-panel"
       className="h-full flex flex-col bg-[var(--rok-bg-chrome)] overflow-hidden"
     >
-      {/* Top bar matching 52px chat header height */}
+      {/* Top bar matching 48px chat header height */}
       <div
-        className={`h-[52px] pl-3.5 flex items-center justify-between shrink-0 ${
+        className={`h-[48px] pl-3.5 flex items-center justify-between shrink-0 ${
           !isCompact && getDesktopBridge() ? 'rok-titlebar-drag' : ''
-        } ${isWindowsDesktopOverlay() ? 'pr-[140px]' : 'pr-3.5'}`}
+        } ${isWindowsDesktopOverlay() ? 'pr-[148px]' : 'pr-3.5'}`}
       >
         <div className="flex items-center gap-1.5 min-w-0">
           {(isCompact || inSubView) && (
@@ -801,19 +1006,7 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
           </span>
         </div>
 
-        <div className="flex items-center gap-1 shrink-0">
-          {!agent.isGroup && !inSubView && (
-            <button
-              type="button"
-              data-testid="detail-voice-call-btn"
-              onClick={() => setVoiceCallAgentId(agent.id)}
-              className="w-7 h-7 rounded-full flex items-center justify-center text-[var(--rok-text-secondary)] hover:text-[var(--rok-text-primary)] hover:bg-[var(--rok-bg-surface-2)] cursor-pointer transition"
-              aria-label={bi('语音通话', 'Voice call', lang)}
-              title={bi('语音通话', 'Voice call', lang)}
-            >
-              <Phone className="w-3.5 h-3.5" />
-            </button>
-          )}
+        <div className="flex items-center gap-1 shrink-0 rok-titlebar-no-drag">
           {!isCompact && (
             <button
               type="button"
@@ -828,7 +1021,13 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
         </div>
       </div>
 
-      <div className="flex-1 overflow-y-auto px-4 pb-6 pt-1 space-y-4">
+      <div
+        ref={scrollContainerRef}
+        onScroll={(e) => {
+          setDetailScrollTop(agentId, activeViewKey, e.currentTarget.scrollTop);
+        }}
+        className="flex-1 overflow-y-auto rok-no-scrollbar px-4 pb-6 pt-1 space-y-4"
+      >
         {!inSubView && (
           <>
             {/* Centered Hero: 80px Living Avatar (tap -> Avatar Studio) + Name + [✏️ 编辑] pill */}
@@ -852,6 +1051,7 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
                   avatarColor={(agent as { avatarColor?: string }).avatarColor}
                   avatarUrl={agent.avatarUrl}
                   avatarDataUrl={agent.avatarDataUrl}
+                  avatarVersion={currentAvatarVersion}
                   isGroup={agent.isGroup}
                   memberAgents={members}
                   size={80}
@@ -888,24 +1088,6 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
               </button>
             </div>
 
-            {/* 1. 简介 */}
-            <section className="space-y-1.5">
-              <div className="px-0.5 text-[12px] font-medium text-[var(--rok-text-muted)]">
-                {bi('简介', 'Bio', lang)}
-              </div>
-              <div className="rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] px-3.5 py-2.5">
-                {agent.description ? (
-                  <p className="text-[13px] text-[var(--rok-text-primary)] whitespace-pre-wrap leading-relaxed">
-                    {agent.description}
-                  </p>
-                ) : (
-                  <p className="text-[13px] text-[var(--rok-text-muted)]">
-                    {bi('还没有简介，点编辑补充这个 Bot 的用途。', 'No bio yet. Tap Edit to describe this Bot.', lang)}
-                  </p>
-                )}
-              </div>
-            </section>
-
             {/* 2. 群成员 (n/6) */}
             <section className="space-y-1.5">
               <div className="px-0.5 flex items-center justify-between text-[12px] font-medium text-[var(--rok-text-muted)]">
@@ -927,6 +1109,8 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
                           avatarShape={(m as { avatarShape?: string }).avatarShape}
                           avatarColor={(m as { avatarColor?: string }).avatarColor}
                           avatarUrl={m.avatarUrl}
+                          avatarDataUrl={m.avatarDataUrl}
+                          avatarVersion={(m as { avatarVersion?: string | number | null }).avatarVersion}
                           size={20}
                         />
                         <span className="truncate max-w-[110px]">{m.name}</span>
@@ -980,6 +1164,7 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
                                 avatarColor={(candidate as { avatarColor?: string }).avatarColor}
                                 avatarUrl={candidate.avatarUrl}
                                 avatarDataUrl={candidate.avatarDataUrl}
+                                avatarVersion={(candidate as { avatarVersion?: string | number | null }).avatarVersion}
                                 size={24}
                               />
                               <span className="truncate">{candidate.name}</span>
@@ -1072,42 +1257,63 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
                   className="w-full rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] hover:bg-[var(--rok-bg-surface-2)]/50 p-3.5 space-y-2.5 text-left cursor-pointer transition"
                 >
                   <div className="flex items-center justify-between gap-2 text-[12.5px]">
-                    <span className="text-[var(--rok-text-secondary)] tabular-nums truncate">
-                      {contextLoading
-                        ? bi('加载中…', 'Loading…', lang)
-                        : contextDetail
-                          ? `${ctxUsed.toLocaleString()} / ${ctxTotal.toLocaleString()}`
-                          : bi('未统计', 'Unavailable', lang)}
+                    <span
+                      className="text-[var(--rok-text-muted)] tabular-nums truncate"
+                      title={contextDetail ? `${ctxUsed.toLocaleString()} / ${ctxTotal.toLocaleString()} tokens` : undefined}
+                    >
+                      {contextLoading ? (
+                        bi('加载中…', 'Loading…', lang)
+                      ) : contextDetail ? (
+                        <>
+                          <span className="font-semibold text-[var(--rok-text-primary)]">
+                            {formatTokenShort(ctxUsed)}
+                          </span>
+                          <span>{` / ${formatTokenShort(ctxTotal)} tokens`}</span>
+                        </>
+                      ) : (
+                        bi('未统计', 'Unavailable', lang)
+                      )}
                     </span>
                     <span className="inline-flex items-center gap-1 font-mono text-[12px] text-[var(--rok-text-muted)] shrink-0">
                       <span>{contextDetail ? `${ctxPct}%` : '—'}</span>
                       <ChevronRight className="w-4 h-4 text-[var(--rok-text-muted)]" />
                     </span>
                   </div>
-                  <div className="h-2 rounded-full bg-[var(--rok-bg-surface-2)] overflow-hidden flex gap-[1px]">
-                    {contextDetail?.breakdown && Object.values(contextDetail.breakdown).some((v) => Number(v) > 0) ? (
-                      Object.entries(contextDetail.breakdown)
-                        .filter(([, v]) => Number(v) > 0)
-                        .sort((a, b) => Number(b[1]) - Number(a[1]))
-                        .map(([k, v], idx) => (
-                          <div
-                            key={k}
-                            className="h-full transition-all"
-                            style={{
-                              width: `${Math.max(1.5, (Number(v) / Math.max(1, ctxTotal, ctxUsed)) * 100)}%`,
-                              backgroundColor: resolveContextCategoryStyle(k, idx).solid,
-                            }}
-                          />
-                        ))
-                    ) : (
-                      <div
-                        className="h-full rounded-full transition-all"
-                        style={{
-                          width: `${ctxPct}%`,
-                          backgroundColor: contextHealthColor(ctxPct),
-                        }}
-                      />
-                    )}
+                  <div
+                    data-testid="detail-context-track"
+                    className="h-2 rounded-full bg-[var(--rok-bg-surface-2)] overflow-hidden"
+                  >
+                    {(() => {
+                      const entries = normalizeContextBreakdown(contextDetail?.breakdown);
+                      const usedTrackPct =
+                        ctxUsed > 0 ? Math.min(100, Math.max(1, (ctxUsed / Math.max(1, ctxTotal)) * 100)) : 0;
+                      if (usedTrackPct <= 0) return null;
+                      return (
+                        <div
+                          data-testid="detail-context-fill"
+                          className="h-full rounded-full overflow-hidden flex gap-[1px] transition-all"
+                          style={{ width: `${usedTrackPct}%` }}
+                        >
+                          {entries.length > 0 ? (
+                            entries.map(([k, v], idx) => (
+                              <div
+                                key={k}
+                                className="h-full min-w-[2px]"
+                                style={{
+                                  flex: `${Math.max(1, Number(v))} 1 0%`,
+                                  backgroundColor: resolveContextCategoryStyle(k, idx).solid,
+                                }}
+                              />
+                            ))
+                          ) : (
+                            <div
+                              className="w-full h-full rounded-full"
+                              style={{ backgroundColor: contextHealthColor(ctxPct) }}
+                            />
+                          )}
+                        </div>
+                      );
+                    })()}
                   </div>
                   {contextDetail?.compaction?.entryCount !== undefined && (
                     <div className="text-[11px] text-[var(--rok-text-muted)]">
@@ -1122,51 +1328,31 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
               </section>
             )}
 
-            {/* Instructions Markdown Preview Card */}
-            {!agent.isGroup && (
-              <section className="space-y-1.5" data-testid="detail-instructions-section">
-                <div className="px-0.5 flex items-center justify-between gap-2">
-                  <span className="text-[12px] font-medium text-[var(--rok-text-muted)]">
-                    {bi('指令 / 人设', 'Instructions', lang)}
-                  </span>
-                  <button
-                    type="button"
-                    data-testid="detail-instructions-edit-btn"
-                    onClick={() => {
-                      setInstructionsDraft(agent.description ?? '');
-                      setInstructionsOpen(true);
-                    }}
-                    className="text-[11.5px] font-medium text-[var(--rok-text-secondary)] hover:text-[var(--rok-text-primary)] inline-flex items-center gap-1 cursor-pointer"
-                  >
-                    <Pencil className="w-3 h-3" />
-                    <span>{bi('编辑', 'Edit', lang)}</span>
-                  </button>
-                </div>
-                <div className="rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] p-3 text-[13px] max-h-[180px] overflow-y-auto">
-                  {agent.description?.trim() ? (
-                    <MarkdownContent content={agent.description} />
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setInstructionsDraft('');
-                        setInstructionsOpen(true);
-                      }}
-                      className="text-[12.5px] text-[var(--rok-text-muted)] hover:text-[var(--rok-text-primary)] cursor-pointer"
-                    >
-                      {bi('点击使用 Markdown 编写 Bot 人设与指令…', 'Tap to write Bot instructions in Markdown…', lang)}
-                    </button>
-                  )}
-                </div>
-              </section>
-            )}
-
-            {/* 5. Sub-page Drill-Down List (includes 电脑 > and Webhook >) */}
+            {/* 5. Sub-page Drill-Down List (includes 简介与人设 >, 电脑 >, Webhook >) */}
             <section className="space-y-1.5">
               <div className="px-0.5 text-[12px] font-medium text-[var(--rok-text-muted)]">
                 {bi('能力与设置', 'Workspace & Settings', lang)}
               </div>
               <div className="rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] divide-y divide-[var(--rok-border-subtle)] overflow-hidden">
+                <button
+                  type="button"
+                  data-testid="detail-nav-persona"
+                  onClick={() => setLocalSubView('persona')}
+                  className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-[13.5px] font-medium text-[var(--rok-text-primary)] hover:bg-[var(--rok-bg-surface-2)]/50 cursor-pointer transition text-left"
+                >
+                  <span className="flex items-center gap-3 min-w-0">
+                    <FileText className="w-4 h-4 text-[var(--rok-text-secondary)] shrink-0" />
+                    <span className="min-w-0">
+                      <span className="block">{bi('简介与人设', 'Bio & Persona', lang)}</span>
+                      <span className="block text-[11.5px] font-normal text-[var(--rok-text-muted)] truncate max-w-[180px]">
+                        {agent.description?.trim()
+                          ? agent.description.replace(/[#*`>\-\n]+/g, ' ').trim().slice(0, 48)
+                          : bi('未设置，点击编辑', 'Not set · tap to edit', lang)}
+                      </span>
+                    </span>
+                  </span>
+                  <ChevronRight className="w-4 h-4 text-[var(--rok-text-muted)] shrink-0" />
+                </button>
                 {drillDownItems.map((item) => (
                   <button
                     key={item.id}
@@ -1454,7 +1640,7 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
                     )}
                   </div>
                   <div className="text-[17px] font-bold font-mono tabular-nums mt-0.5" title={usageTotalTokens.toLocaleString()}>
-                    {usageTotalTokens.toLocaleString()}
+                    {formatTokenShort(usageTotalTokens)}
                   </div>
                 </div>
 
@@ -1692,11 +1878,8 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
 
         {/* Drill-down: Detailed Context Window Inspector (Magpie colorful Treemap / Grid) */}
         {!isSubTabActive && localSubView === 'context' && (() => {
-          const breakdownEntries = contextDetail?.breakdown
-            ? Object.entries(contextDetail.breakdown)
-                .filter(([, v]) => Number(v) > 0)
-                .sort((a, b) => Number(b[1]) - Number(a[1]))
-            : [];
+          const breakdownEntries = normalizeContextBreakdown(contextDetail?.breakdown);
+          const displayEntryCount = contextDetail?.compaction?.entryCount || chatEntriesCount;
           const breakdownTotal = Math.max(1, ctxTotal, breakdownEntries.reduce((acc, [, v]) => acc + Number(v), 0));
           const lastCompactedAtRaw = contextDetail?.compaction?.lastCompactedAtMs;
           const lastCompactedAt =
@@ -1725,7 +1908,7 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
                   <div className="flex items-center gap-1.5">
                     <button
                       type="button"
-                      onClick={loadContext}
+                      onClick={() => loadContext(true)}
                       disabled={contextLoading}
                       className="h-7 px-2.5 rounded-full bg-[var(--rok-bg-surface-2)] text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
                     >
@@ -1783,22 +1966,22 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
                 />
 
                 <div className="grid grid-cols-3 gap-2 pt-0.5 text-[11.5px]">
-                  <div className="p-2 rounded-[10px] bg-[var(--rok-bg-surface-2)]/60">
+                  <div className="p-2 rounded-[10px] bg-[var(--rok-bg-surface-2)]/60" title={ctxUsed.toLocaleString()}>
                     <div className="text-[10.5px] text-[var(--rok-text-muted)]">{bi('已用', 'Used', lang)}</div>
-                    <div className="font-mono font-semibold tabular-nums mt-0.5">{ctxUsed.toLocaleString()}</div>
+                    <div className="font-mono font-semibold tabular-nums mt-0.5">{formatTokenShort(ctxUsed)}</div>
                   </div>
-                  <div className="p-2 rounded-[10px] bg-[var(--rok-bg-surface-2)]/60">
+                  <div className="p-2 rounded-[10px] bg-[var(--rok-bg-surface-2)]/60" title={remainingTokens.toLocaleString()}>
                     <div className="text-[10.5px] text-[var(--rok-text-muted)]">{bi('剩余', 'Remaining', lang)}</div>
-                    <div className="font-mono font-semibold tabular-nums mt-0.5">{remainingTokens.toLocaleString()}</div>
+                    <div className="font-mono font-semibold tabular-nums mt-0.5">{formatTokenShort(remainingTokens)}</div>
                   </div>
-                  <div className="p-2 rounded-[10px] bg-[var(--rok-bg-surface-2)]/60">
+                  <div className="p-2 rounded-[10px] bg-[var(--rok-bg-surface-2)]/60" title={ctxTotal.toLocaleString()}>
                     <div className="text-[10.5px] text-[var(--rok-text-muted)]">{bi('上限', 'Window', lang)}</div>
-                    <div className="font-mono font-semibold tabular-nums mt-0.5">{ctxTotal.toLocaleString()}</div>
+                    <div className="font-mono font-semibold tabular-nums mt-0.5">{formatTokenShort(ctxTotal)}</div>
                   </div>
                 </div>
 
                 <div className="text-[11px] text-[var(--rok-text-muted)] flex items-center justify-between pt-1 border-t border-[var(--rok-border-subtle)]">
-                  <span>{bi(`消息记录：${contextDetail?.compaction?.entryCount ?? 0} 条`, `Entries: ${contextDetail?.compaction?.entryCount ?? 0}`, lang)}</span>
+                  <span>{bi(`消息记录：${displayEntryCount} 条`, `Entries: ${displayEntryCount}`, lang)}</span>
                   <span>
                     {lastCompactedAt
                       ? bi(`上次压缩：${new Date(lastCompactedAt).toLocaleDateString()}`, `Compacted: ${new Date(lastCompactedAt).toLocaleDateString()}`, lang)
@@ -1827,8 +2010,8 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
                               />
                               <span className="truncate font-medium">{lang === 'zh' ? style.zh : style.en}</span>
                             </span>
-                            <span className="font-mono tabular-nums text-[var(--rok-text-primary)] shrink-0">
-                              {val.toLocaleString()}{' '}
+                            <span className="font-mono tabular-nums text-[var(--rok-text-primary)] shrink-0" title={val.toLocaleString()}>
+                              {formatTokenShort(val)}{' '}
                               <span className="text-[var(--rok-text-muted)]">({sharePct}%)</span>
                             </span>
                           </div>
@@ -1850,6 +2033,37 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
             </div>
           );
         })()}
+
+        {!isSubTabActive && localSubView === 'persona' && (
+          <div data-testid="detail-persona-subview" className="space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[12px] font-medium text-[var(--rok-text-muted)]">
+                {bi('完整简介与指令', 'Full Bio & Instructions', lang)}
+              </span>
+              <button
+                type="button"
+                data-testid="detail-instructions-edit-btn"
+                onClick={() => {
+                  setInstructionsDraft(agent.description ?? '');
+                  setInstructionsOpen(true);
+                }}
+                className="h-7 px-3 rounded-full border border-[var(--rok-border)] bg-[var(--rok-bg-card)] hover:bg-[var(--rok-bg-surface-2)] text-[12px] font-medium inline-flex items-center gap-1 cursor-pointer transition"
+              >
+                <Pencil className="w-3 h-3" />
+                <span>{bi('编辑', 'Edit', lang)}</span>
+              </button>
+            </div>
+            <div className="rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] p-3.5 text-[13px] leading-relaxed">
+              {agent.description?.trim() ? (
+                <MarkdownContent content={agent.description} />
+              ) : (
+                <p className="text-[var(--rok-text-muted)]">
+                  {bi('还没有设置简介与人设，点击右上角「编辑」使用 Markdown 编写。', 'No bio or persona set yet. Tap Edit to write instructions in Markdown.', lang)}
+                </p>
+              )}
+            </div>
+          </div>
+        )}
 
         {normalizedTab === 'files' && <LibrarySubTab agentId={agent.id} />}
 
@@ -2031,41 +2245,45 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
         </div>
       </Modal>
 
-      {/* Edit name / title / persona modal */}
+      {/* Edit name / title / persona modal (custom RokBotSelect, zero native dropdowns) */}
       <Modal
         open={editOpen}
         onClose={() => setEditOpen(false)}
         title={bi('编辑资料', 'Edit profile', lang)}
+        maxWidthClass="max-w-lg"
       >
-        <form onSubmit={handleSaveProfile} className="p-4 space-y-3">
-          <div>
-            <label className="block text-xs font-semibold text-[var(--rok-text-secondary)] mb-1">
-              {bi('名称', 'Name', lang)}
-            </label>
-            <input
-              type="text"
-              required
-              value={editName}
-              onChange={(e) => setEditName(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.nativeEvent.isComposing || e.keyCode === 229) e.stopPropagation();
-              }}
-              className="w-full h-10 px-3 rounded-[12px] bg-[var(--rok-bg-surface-2)] text-[14px] outline-none"
-            />
+        <form onSubmit={handleSaveProfile} className="p-5 space-y-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-[12px] font-medium text-[var(--rok-text-secondary)] mb-1.5">
+                {bi('名称', 'Name', lang)}
+              </label>
+              <input
+                type="text"
+                required
+                value={editName}
+                onChange={(e) => setEditName(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.nativeEvent.isComposing || e.keyCode === 229) e.stopPropagation();
+                }}
+                className="w-full h-10 px-3 rounded-[12px] border border-[var(--rok-border-subtle)] bg-[var(--rok-bg-surface-2)]/75 focus:bg-[var(--rok-bg-card)] focus:border-[var(--rok-text-primary)]/40 text-[13.5px] outline-none transition"
+              />
+            </div>
+            <div>
+              <label className="block text-[12px] font-medium text-[var(--rok-text-secondary)] mb-1.5">
+                {bi('头衔', 'Subtitle', lang)}
+              </label>
+              <input
+                type="text"
+                value={editTitle}
+                onChange={(e) => setEditTitle(e.target.value)}
+                placeholder={bi('可选，显示在名称下方', 'Optional subtitle', lang)}
+                className="w-full h-10 px-3 rounded-[12px] border border-[var(--rok-border-subtle)] bg-[var(--rok-bg-surface-2)]/75 focus:bg-[var(--rok-bg-card)] focus:border-[var(--rok-text-primary)]/40 text-[13.5px] outline-none transition"
+              />
+            </div>
           </div>
           <div>
-            <label className="block text-xs font-semibold text-[var(--rok-text-secondary)] mb-1">
-              {bi('头衔', 'Subtitle', lang)}
-            </label>
-            <input
-              type="text"
-              value={editTitle}
-              onChange={(e) => setEditTitle(e.target.value)}
-              className="w-full h-10 px-3 rounded-[12px] bg-[var(--rok-bg-surface-2)] text-[14px] outline-none"
-            />
-          </div>
-          <div>
-            <label className="block text-xs font-semibold text-[var(--rok-text-secondary)] mb-1">
+            <label className="block text-[12px] font-medium text-[var(--rok-text-secondary)] mb-1.5">
               {bi('指令 / 人设 (Markdown)', 'Persona / Instructions (Markdown)', lang)}
             </label>
             <MarkdownDocumentEditor
@@ -2079,64 +2297,58 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
             />
           </div>
           {!agent.isGroup && (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+            <div className="p-3.5 rounded-[14px] bg-[var(--rok-bg-paper)] border border-[var(--rok-border-subtle)] grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <label
                   htmlFor="edit-profile-voice-select"
-                  className="block text-xs font-semibold text-[var(--rok-text-secondary)] mb-1"
+                  className="block text-[12px] font-medium text-[var(--rok-text-secondary)] mb-1.5"
                 >
                   {bi('语音音色', 'Voice', lang)}
                 </label>
-                <select
+                <RokBotSelect
                   id="edit-profile-voice-select"
-                  data-testid="edit-profile-voice-select"
+                  testId="edit-profile-voice-select"
                   value={editVoiceId}
-                  onChange={(e) => setEditVoiceId(e.target.value)}
-                  className="w-full h-10 px-3 rounded-[12px] bg-[var(--rok-bg-surface-2)] text-[13.5px] outline-none"
-                >
-                  <option value="">{bi('跟随全局默认', 'System default', lang)}</option>
-                  {editVoiceId &&
-                    !voiceOptions.some((v) => v.id === editVoiceId) && (
-                      <option value={editVoiceId}>{editVoiceId}</option>
-                    )}
-                  {voiceOptions.map((v) => (
-                    <option key={v.id} value={v.id}>
-                      {v.name}
-                    </option>
-                  ))}
-                </select>
+                  onChange={setEditVoiceId}
+                  searchable
+                  searchPlaceholder={bi('搜索音色…', 'Search voices…', lang)}
+                  options={[
+                    { value: '', label: bi('跟随全局默认', 'System default', lang) },
+                    ...(editVoiceId && !voiceOptions.some((v) => v.id === editVoiceId)
+                      ? [{ value: editVoiceId, label: editVoiceId }]
+                      : []),
+                    ...voiceOptions.map((v) => ({ value: v.id, label: v.name })),
+                  ]}
+                />
               </div>
               <div>
-                <div className="flex items-center justify-between mb-1">
+                <div className="flex items-center justify-between mb-1.5">
                   <label
                     htmlFor="edit-profile-speed-select"
-                    className="block text-xs font-semibold text-[var(--rok-text-secondary)]"
+                    className="block text-[12px] font-medium text-[var(--rok-text-secondary)]"
                   >
                     {bi('语速', 'Voice Speed', lang)}
                   </label>
                   <span
                     data-testid="edit-profile-speed-value"
-                    className="text-xs font-mono text-[var(--rok-text-muted)] tabular-nums"
+                    className="text-[11.5px] font-mono text-[var(--rok-text-muted)] tabular-nums"
                   >
                     {editVoiceSpeed.toFixed(2).replace(/\.00$/, '.0')}x
                   </span>
                 </div>
-                <select
+                <RokBotSelect
                   id="edit-profile-speed-select"
-                  data-testid="edit-profile-speed-select"
+                  testId="edit-profile-speed-select"
                   value={String(editVoiceSpeed)}
-                  onChange={(e) => setEditVoiceSpeed(Number(e.target.value))}
-                  className="w-full h-10 px-3 rounded-[12px] bg-[var(--rok-bg-surface-2)] text-[13.5px] outline-none"
-                >
-                  {!BOT_VOICE_SPEED_OPTIONS.includes(editVoiceSpeed as 1.0) && (
-                    <option value={String(editVoiceSpeed)}>{editVoiceSpeed}x</option>
-                  )}
-                  {BOT_VOICE_SPEED_OPTIONS.map((sp) => (
-                    <option key={sp} value={String(sp)}>
-                      {sp}x
-                    </option>
-                  ))}
-                </select>
+                  onChange={(v) => setEditVoiceSpeed(Number(v))}
+                  searchable={false}
+                  options={[
+                    ...(!BOT_VOICE_SPEED_OPTIONS.includes(editVoiceSpeed as 1.0)
+                      ? [{ value: String(editVoiceSpeed), label: `${editVoiceSpeed}x` }]
+                      : []),
+                    ...BOT_VOICE_SPEED_OPTIONS.map((sp) => ({ value: String(sp), label: `${sp}x` })),
+                  ]}
+                />
               </div>
             </div>
           )}
@@ -2144,13 +2356,13 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
             <button
               type="button"
               onClick={() => setEditOpen(false)}
-              className="h-9 px-4 rounded-full bg-[var(--rok-bg-surface-2)] text-sm"
+              className="h-9 px-4 rounded-full bg-[var(--rok-bg-surface-2)] hover:opacity-85 text-[13px] font-medium cursor-pointer transition"
             >
               {bi('取消', 'Cancel', lang)}
             </button>
             <button
               type="submit"
-              className="h-9 px-5 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-sm font-semibold"
+              className="h-9 px-5 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] hover:opacity-90 text-[13px] font-semibold cursor-pointer transition"
             >
               {bi('保存', 'Save', lang)}
             </button>
@@ -2181,6 +2393,7 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
                 avatarColor={currentAvatarColor}
                 avatarUrl={agent.avatarUrl}
                 avatarDataUrl={agent.avatarDataUrl}
+                avatarVersion={currentAvatarVersion}
                 isGroup={agent.isGroup}
                 memberAgents={members}
                 size={68}
@@ -2453,10 +2666,12 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
                     <button
                       type="button"
                       data-testid="avatar-studio-apply-btn"
+                      disabled={avatarUploading}
                       onClick={() => void handleApplyGeneratedAvatar()}
-                      className="h-9 px-5 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-sm font-semibold cursor-pointer"
+                      className="h-9 px-5 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-sm font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
                     >
-                      {bi('设为头像', 'Use this avatar', lang)}
+                      {avatarUploading && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                      <span>{avatarUploading ? bi('应用中…', 'Applying…', lang) : bi('设为头像', 'Use this avatar', lang)}</span>
                     </button>
                   </div>
                 </div>

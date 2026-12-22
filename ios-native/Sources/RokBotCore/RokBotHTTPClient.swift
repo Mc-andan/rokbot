@@ -67,6 +67,7 @@ public actor RokBotHTTPClient {
     private var baseURL: URL?
     private var token: String?
     private var adminPassword: String?
+    private var attachmentStreamSupportByOrigin: [String: Bool] = [:]
     public private(set) var lastRouteHeader: String?
     private var onUnauthorized: (@Sendable () async -> Void)?
 
@@ -776,6 +777,123 @@ public actor RokBotHTTPClient {
         }
         let res = try await rpc("readAttachmentImage", args: .object(args))
         return res["dataUrl"]?.text
+    }
+
+    public func supportsAttachmentStream(agentId: String, path: String) async -> Bool {
+        guard let base = baseURL else { return false }
+        let originKey = base.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        if let cached = attachmentStreamSupportByOrigin[originKey] {
+            return cached
+        }
+        var comps = URLComponents(url: base.appendingPathComponent("local/attachments/stream"), resolvingAgainstBaseURL: false)
+        comps?.queryItems = [
+            URLQueryItem(name: "agentId", value: agentId),
+            URLQueryItem(name: "path", value: path),
+        ]
+        guard let url = comps?.url else { return false }
+        var req = URLRequest(url: url)
+        req.httpMethod = "GET"
+        req.timeoutInterval = 12
+        req.setValue("bytes=0-0", forHTTPHeaderField: "Range")
+        if let token, !token.isEmpty {
+            req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        }
+        do {
+            let (_, httpResp) = try await transport.data(for: req)
+            if httpResp.statusCode == 404 || httpResp.statusCode == 405 || httpResp.statusCode == 501 {
+                attachmentStreamSupportByOrigin[originKey] = false
+                return false
+            }
+            if (200...299).contains(httpResp.statusCode) {
+                attachmentStreamSupportByOrigin[originKey] = true
+                return true
+            }
+        } catch {
+            // Do not permanently cache transient network failures.
+        }
+        return false
+    }
+
+    public func readAttachmentChunk(
+        agentId: String,
+        path: String,
+        offset: Int,
+        length: Int = defaultChunkSize
+    ) async throws -> (data: Data, totalSize: Int, mime: String) {
+        let res = try await rpc("readAttachmentChunk", args: .object([
+            "agentId": .string(agentId),
+            "path": .string(path),
+            "offset": .number(Double(offset)),
+            "length": .number(Double(length)),
+        ]), timeout: 45)
+        let b64 = res["bytesBase64"]?.text ?? ""
+        guard let decoded = Data(base64Encoded: b64) else {
+            throw RokBotError.invalidResponse("Invalid base64 chunk")
+        }
+        let total = res["totalSize"]?.double.map { Int($0) } ?? decoded.count
+        let mime = res["mime"]?.text ?? "application/octet-stream"
+        return (decoded, total, mime)
+    }
+
+    public func downloadAttachmentToTempFile(
+        agentId: String,
+        path: String,
+        filenameHint: String
+    ) async throws -> URL {
+        let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        let stripped: String
+        if trimmed.lowercased().hasPrefix("file://") {
+            stripped = String(trimmed.dropFirst("file://".count))
+        } else {
+            stripped = trimmed
+        }
+        var candidates: [String] = []
+        for c in [trimmed, stripped, "file://\(stripped)"] where !c.isEmpty && !candidates.contains(c) {
+            candidates.append(c)
+        }
+        let rawName = filenameHint.isEmpty ? (stripped as NSString).lastPathComponent : filenameHint
+        let safeName = rawName.replacingOccurrences(of: "[^A-Za-z0-9._-]", with: "_", options: .regularExpression)
+        let finalName = safeName.isEmpty ? "media.mp4" : safeName
+        var stableHash: UInt64 = 14695981039346656037
+        for byte in "\(agentId)|\(trimmed)".utf8 {
+            stableHash ^= UInt64(byte)
+            stableHash &*= 1099511628211
+        }
+        let dest = FileManager.default.temporaryDirectory
+            .appendingPathComponent("rokbot_att_\(String(stableHash, radix: 16))_\(finalName)")
+        if let attrs = try? FileManager.default.attributesOfItem(atPath: dest.path),
+           let size = attrs[.size] as? NSNumber,
+           size.int64Value > 0 {
+            return dest
+        }
+
+        let part = dest.appendingPathExtension("part")
+        var lastError: Error = RokBotError.invalidResponse("Empty attachment")
+        for candidate in candidates {
+            try? FileManager.default.removeItem(at: part)
+            FileManager.default.createFile(atPath: part.path, contents: nil)
+            do {
+                let handle = try FileHandle(forWritingTo: part)
+                defer { try? handle.close() }
+                var offset = 0
+                while true {
+                    let chunk = try await readAttachmentChunk(agentId: agentId, path: candidate, offset: offset)
+                    if chunk.data.isEmpty { break }
+                    try handle.write(contentsOf: chunk.data)
+                    offset += chunk.data.count
+                    if offset >= chunk.totalSize { break }
+                }
+                if offset > 0 {
+                    try? FileManager.default.removeItem(at: dest)
+                    try FileManager.default.moveItem(at: part, to: dest)
+                    return dest
+                }
+            } catch {
+                lastError = error
+            }
+            try? FileManager.default.removeItem(at: part)
+        }
+        throw lastError
     }
 
     public func issueAudioStreamTicket(path: String, agentId: String) async throws -> (url: URL, expiresAtMs: Double?)? {

@@ -415,10 +415,12 @@ describe('Milestone M3c — Deep R3 UX Alignment', () => {
     // Composer stays clean (model switcher only lives in Bot Detail Settings)
     expect(screen.queryByTestId('quick-model-switcher')).not.toBeInTheDocument();
 
-    // ChatPane more menu uses rok-pop-spring and closes on Escape
+    // ChatPane more menu uses rok-pop-spring, stays open on mouseLeave, and closes on Escape
     await userEvent.click(screen.getByTestId('chat-more-btn'));
     const moreMenu = screen.getByTestId('chat-more-menu');
     expect(moreMenu.className).toContain('rok-pop-spring');
+    fireEvent.mouseLeave(moreMenu);
+    expect(screen.getByTestId('chat-more-menu')).toBeInTheDocument();
     fireEvent.keyDown(document, { key: 'Escape' });
     expect(screen.queryByTestId('chat-more-menu')).not.toBeInTheDocument();
   });

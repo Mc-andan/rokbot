@@ -29,6 +29,7 @@ import java.net.URLEncoder
 import java.nio.charset.Charset
 import java.nio.charset.StandardCharsets
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 data class StreamRequestSpec(
@@ -1112,6 +1113,44 @@ class HostApiService(
         return "$base/local/attachments/stream?agentId=$qAgent&path=$qPath$suffix"
     }
 
+    private val attachmentStreamSupportByBase = ConcurrentHashMap<String, Boolean>()
+
+    fun markAttachmentStreamUnsupported(baseUrl: String?) {
+        val clean = baseUrl?.trimEnd('/')?.takeIf { it.isNotBlank() } ?: return
+        attachmentStreamSupportByBase[clean] = false
+    }
+
+    private suspend fun isAttachmentStreamSupported(
+        base: String,
+        token: String,
+        agentId: String,
+        path: String
+    ): Boolean = withContext(Dispatchers.IO) {
+        val cleanBase = base.trimEnd('/')
+        attachmentStreamSupportByBase[cleanBase]?.let { return@withContext it }
+        runCatching {
+            val req = Request.Builder()
+                .url(attachmentStreamUrl(cleanBase, agentId, path))
+                .header("Authorization", "Bearer $token")
+                .header("Range", "bytes=0-0")
+                .get()
+                .build()
+            okHttpClient.newCall(req).execute().use { resp ->
+                when (resp.code) {
+                    404, 405, 501 -> {
+                        attachmentStreamSupportByBase[cleanBase] = false
+                        false
+                    }
+                    in 200..299 -> {
+                        attachmentStreamSupportByBase[cleanBase] = true
+                        true
+                    }
+                    else -> false
+                }
+            }
+        }.getOrDefault(false)
+    }
+
     suspend fun attachmentStreamSpec(
         agentId: String,
         path: String,
@@ -1130,10 +1169,78 @@ class HostApiService(
             return@withContext StreamRequestSpec(trimmed, headers)
         }
         if (base.isNullOrBlank() || token.isNullOrBlank()) return@withContext null
+        if (!isAttachmentStreamSupported(base, token, agentId, trimmed)) {
+            return@withContext null
+        }
         StreamRequestSpec(
             url = attachmentStreamUrl(base, agentId, trimmed, download),
             headers = mapOf("Authorization" to "Bearer $token")
         )
+    }
+
+    /**
+     * Streams an attachment via Legacy Host `readAttachmentChunk` RPC directly into `destFile`
+     * without buffering the entire file in RAM. Tries raw, stripped, and `file://` path variants.
+     */
+    suspend fun downloadAttachmentChunksToFile(
+        agentId: String,
+        path: String,
+        destFile: File,
+        onProgress: ((downloadedBytes: Long, totalBytes: Long) -> Unit)? = null
+    ): String? = withContext(Dispatchers.IO) {
+        val trimmed = path.trim()
+        if (trimmed.isEmpty()) return@withContext null
+        val stripped = if (trimmed.startsWith("file://", ignoreCase = true)) {
+            trimmed.removePrefix("file://").removePrefix("FILE://")
+        } else {
+            trimmed
+        }
+        val candidates = listOf(trimmed, stripped, "file://$stripped").distinct().filter { it.isNotBlank() }
+        destFile.parentFile?.mkdirs()
+        val tmp = File(destFile.parentFile, "${destFile.name}.part")
+        for (candidate in candidates) {
+            val ok = runCatching<String?> {
+                var offset = 0L
+                var expectedTotal = -1L
+                var mime = "application/octet-stream"
+                FileOutputStream(tmp).use { output ->
+                    while (true) {
+                        val res: ReadAttachmentChunkResponse = rpc(
+                            "readAttachmentChunk",
+                            buildJsonObject {
+                                put("agentId", agentId)
+                                put("path", candidate)
+                                put("offset", offset)
+                                put("length", 512 * 1024)
+                            }
+                        )
+                        mime = res.mime
+                        if (res.totalSize >= 0L) expectedTotal = res.totalSize
+                        val decoded = Base64.decode(res.bytesBase64, Base64.DEFAULT)
+                        if (decoded.isEmpty()) break
+                        output.write(decoded)
+                        offset += decoded.size
+                        onProgress?.invoke(offset, res.totalSize)
+                        if (offset >= res.totalSize) break
+                    }
+                    output.flush()
+                }
+                if (tmp.length() <= 0L && expectedTotal != 0L) {
+                    tmp.delete()
+                    return@runCatching null
+                }
+                if (destFile.exists()) destFile.delete()
+                val moved = tmp.renameTo(destFile) || run {
+                    tmp.copyTo(destFile, overwrite = true)
+                    tmp.delete()
+                    true
+                }
+                if (moved) mime else null
+            }.getOrNull()
+            if (ok != null) return@withContext ok
+            runCatching { tmp.delete() }
+        }
+        null
     }
 
     suspend fun downloadStreamToFile(spec: StreamRequestSpec, destFile: File): Boolean = withContext(Dispatchers.IO) {
@@ -1161,33 +1268,48 @@ class HostApiService(
     }
 
     suspend fun readAttachmentBytes(agentId: String, path: String): Pair<ByteArray, String> = withContext(Dispatchers.IO) {
-        var offset = 0L
-        val chunks = mutableListOf<ByteArray>()
-        var mime = "application/octet-stream"
-        while (true) {
-            val res: ReadAttachmentChunkResponse = rpc(
-                "readAttachmentChunk",
-                buildJsonObject {
-                    put("agentId", agentId)
-                    put("path", path)
-                    put("offset", offset)
-                    put("length", 512 * 1024)
+        val trimmed = path.trim()
+        val stripped = if (trimmed.startsWith("file://", ignoreCase = true)) {
+            trimmed.removePrefix("file://").removePrefix("FILE://")
+        } else {
+            trimmed
+        }
+        val candidates = listOf(trimmed, stripped, "file://$stripped").distinct().filter { it.isNotBlank() }
+        var lastError: Throwable? = null
+        for (candidate in candidates) {
+            try {
+                var offset = 0L
+                val chunks = mutableListOf<ByteArray>()
+                var mime = "application/octet-stream"
+                while (true) {
+                    val res: ReadAttachmentChunkResponse = rpc(
+                        "readAttachmentChunk",
+                        buildJsonObject {
+                            put("agentId", agentId)
+                            put("path", candidate)
+                            put("offset", offset)
+                            put("length", 512 * 1024)
+                        }
+                    )
+                    mime = res.mime
+                    val decoded = Base64.decode(res.bytesBase64, Base64.DEFAULT)
+                    if (decoded.isEmpty()) break
+                    chunks.add(decoded)
+                    offset += decoded.size
+                    if (offset >= res.totalSize) break
                 }
-            )
-            mime = res.mime
-            val decoded = Base64.decode(res.bytesBase64, Base64.DEFAULT)
-            if (decoded.isEmpty()) break
-            chunks.add(decoded)
-            offset += decoded.size
-            if (offset >= res.totalSize) break
+                val out = ByteArray(chunks.sumOf { it.size })
+                var pos = 0
+                for (c in chunks) {
+                    System.arraycopy(c, 0, out, pos, c.size)
+                    pos += c.size
+                }
+                return@withContext out to mime
+            } catch (e: Throwable) {
+                lastError = e
+            }
         }
-        val out = ByteArray(chunks.sumOf { it.size })
-        var pos = 0
-        for (c in chunks) {
-            System.arraycopy(c, 0, out, pos, c.size)
-            pos += c.size
-        }
-        out to mime
+        throw lastError ?: IllegalStateException("Unable to read attachment: $path")
     }
 
     // ---- Delete messages ----

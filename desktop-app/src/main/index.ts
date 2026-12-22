@@ -19,6 +19,7 @@ import {
   type WebContents,
 } from 'electron';
 import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import type {
   DesktopAppCommand,
@@ -29,6 +30,7 @@ import type {
   DesktopPlatform,
   DesktopSwipeDirection,
   DesktopUpdatePreferences,
+  SoundName,
   WindowStateSnapshot,
 } from '../shared/desktop-bridge.js';
 import { IPC } from '../shared/ipc-channels.js';
@@ -44,8 +46,14 @@ import {
   CuaHostRelay,
 } from './cua-driver.js';
 import { findDeepLinkInArgv, parseDeepLink } from './deep-link.js';
-import { DesktopRuntimeSettingsStore } from './desktop-settings.js';
+import {
+  DesktopRuntimeSettingsStore,
+  readWindowsAutoStartRegistry,
+  syncWindowsAutoStartRegistry,
+} from './desktop-settings.js';
 import { createClientDeviceId, HostBridge } from './host-bridge.js';
+import { serveAttachmentViaRpcChunks } from './legacy-media-stream.js';
+import { fetchDesktopLinkPreview } from './link-preview.js';
 import { createSecureIpcRegistrar, IPC_ARG_SCHEMAS, type SenderValidationOptions } from './ipc-security.js';
 import { executeLocalCommand } from './local-exec.js';
 import { LocalPermissionStore } from './local-permissions.js';
@@ -57,8 +65,10 @@ import {
   type NotificationDecision,
 } from './notifications.js';
 import { PluginHost } from './plugin-sdk.js';
-import { readSoundBase64 } from './sound-assets.js';
-import { TailcatManager } from './tailcat.js';
+import { CUSTOM_SOUND_EXTENSIONS, readAudioFileAsDataUrl, readSoundBase64 } from './sound-assets.js';
+import { detectSetupWizardMode, runDesktopSetupWizard } from './setup-wizard.js';
+import { getTailcatBinaryName, TailcatManager } from './tailcat.js';
+import { ToastWindowManager } from './toast-window.js';
 import {
   buildDockMenuTemplate,
   createTrayController,
@@ -71,7 +81,16 @@ import {
   type TrayAttentionBot,
   type TrayController,
 } from './tray-menu.js';
-import { UPDATE_CHECK_INTERVAL_MS, UpdaterController } from './updater.js';
+import {
+  UPDATE_CHECK_INTERVAL_MS,
+  UpdaterController,
+  applyStagedDesktopUpdate,
+} from './updater.js';
+import {
+  DiskAssetCache,
+  isCacheableAssetUrl,
+  isImmutableVersionedAvatarUrl,
+} from './asset-cache.js';
 import {
   buildFramelessChromeOptions,
   buildPopoutWindowOptions,
@@ -192,8 +211,38 @@ function navigateWebContentsHistory(contents: WebContents, direction: 'back' | '
 }
 
 async function main(): Promise<void> {
+  app.setName('RokBot');
+  if (process.platform === 'win32') {
+    app.setAppUserModelId('com.cosfoc.rokbot.desktop');
+  }
+
+  // Embedded frameless 60fps Electron Orbital Setup & Uninstall Wizard (`--rokbot-setup` / `--rokbot-uninstall`).
+  const setupMode = detectSetupWizardMode(process.argv);
+  if (setupMode) {
+    const tempSetupData = path.join(os.tmpdir(), `rokbot-setup-runtime-${process.pid}`);
+    app.setPath('userData', tempSetupData);
+    await app.whenReady();
+    const setupAssetsDir =
+      (await resolveExistingDir([
+        process.env.ROKBOT_ASSETS_DIR ?? '',
+        path.join(app.getAppPath(), 'assets'),
+        path.join(__dirname, '..', '..', 'assets'),
+        path.join(__dirname, '..', '..', '..', 'packages', 'design-tokens', 'assets'),
+      ])) ?? resolveAssetsRoot();
+    await runDesktopSetupWizard({
+      mode: setupMode,
+      argv: process.argv,
+      assetsDir: setupAssetsDir,
+      tempUserDataDir: tempSetupData,
+    });
+    return;
+  }
+
   if (process.env.ROKBOT_USER_DATA_DIR?.trim()) {
     app.setPath('userData', path.resolve(process.env.ROKBOT_USER_DATA_DIR.trim()));
+  } else {
+    // Isolate cleanroom desktop state from old patched RokBot (`RokBot` / `RokBot Local`).
+    app.setPath('userData', path.join(app.getPath('appData'), 'RokBotDesktop'));
   }
 
   // Read runtime preferences synchronously before app.whenReady() so hardware acceleration can be disabled cleanly.
@@ -221,6 +270,8 @@ async function main(): Promise<void> {
   let isQuitting = false;
   let pendingDeepLink: DesktopDeepLink | null = null;
   let currentBadgeCount = 0;
+  let currentLanguage: 'zh' | 'en' =
+    runtimeSettingsStore.getLanguage() ?? (app.getLocale().toLowerCase().startsWith('zh') ? 'zh' : 'en');
   let currentViewingAgentId: string | null = null;
   let latestHostStreamOpen = true;
   let blurIdleTimer: ReturnType<typeof setTimeout> | null = null;
@@ -256,8 +307,21 @@ async function main(): Promise<void> {
   const showAndFocusMainWindow = () => {
     if (!mainWindow || mainWindow.isDestroyed()) return;
     if (mainWindow.isMinimized()) mainWindow.restore();
-    mainWindow.show();
-    mainWindow.focus();
+    if (process.platform === 'win32') {
+      mainWindow.setAlwaysOnTop(true, 'screen-saver');
+      mainWindow.show();
+      mainWindow.moveTop();
+      mainWindow.focus();
+      setTimeout(() => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.setAlwaysOnTop(false);
+        }
+      }, 120);
+    } else {
+      app.focus({ steal: true });
+      mainWindow.show();
+      mainWindow.focus();
+    }
   };
 
   app.on('open-url', (event, url) => {
@@ -314,24 +378,100 @@ async function main(): Promise<void> {
 
   const notificationPrefsStore = new NotificationPreferencesStore(path.join(userDataDir, 'notifications.json'));
   const initialNotifPrefs = await notificationPrefsStore.load();
-  const notificationDecider = new NotificationDecider({ prefs: initialNotifPrefs });
+  const notificationDecider = new NotificationDecider({
+    prefs: initialNotifPrefs,
+    isWindowFocusedFn: () =>
+      Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isFocused() && mainWindow.isVisible()),
+  });
 
   const windowStateStore = new WindowStateStore(path.join(userDataDir, 'window-state.json'));
   const pluginHost = new PluginHost(path.join(userDataDir, 'plugins'));
   const clientDeviceId = createClientDeviceId(userDataDir);
+  const unpackedAssetsDir = assetsDir.replace(/([\\/])app\.asar([\\/]|$)/i, '$1app.asar.unpacked$2');
   const tailcat = new TailcatManager({
     binaryPath: process.env.ROKBOT_TAILCAT_BIN,
     stateDir: path.join(userDataDir, 'tailcat'),
     enabled: runtimeSettingsStore.getTailcatEnabled(),
     extraCandidatePaths: [
-      path.join(assetsDir, 'bin', 'rokbot-tailcat'),
+      path.join(unpackedAssetsDir, 'bin', getTailcatBinaryName()),
     ],
   });
 
   const activeNotifications = new Set<Notification>();
+  const toastManager = new ToastWindowManager({
+    appIconPath: resolveIconAsset(assetsDir, 'rokbot-icon-128.png'),
+  });
+
+  const openAgentInMainWindow = (agentId: string) => {
+    showAndFocusMainWindow();
+    if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isLoading()) {
+      mainWindow.webContents.send(IPC.NAV_DEEP_LINK, {
+        kind: 'agent',
+        agentId,
+      } satisfies DesktopDeepLink);
+    } else {
+      pendingDeepLink = { kind: 'agent', agentId };
+    }
+  };
+
+  const readSoundPayloadForRenderer = async (soundName: SoundName): Promise<string> => {
+    if (soundName === 'custom') {
+      const customPath = notificationPrefsStore.getSync().customSoundPath;
+      if (customPath) {
+        const dataUrl = await readAudioFileAsDataUrl(customPath).catch(() => '');
+        if (dataUrl) return dataUrl;
+      }
+      return readSoundBase64(soundsDir, 'ping-1-open-blip').catch(() => '');
+    }
+    return readSoundBase64(soundsDir, soundName).catch(() => '');
+  };
 
   const dispatchNativeNotification = async (decision: NotificationDecision): Promise<void> => {
-    if (Notification.isSupported()) {
+    const openDecisionTarget = () => {
+      let targetAgentId =
+        decision.agentId ?? notificationDecider.resolveAgentIdByName(decision.title);
+      if (!targetAgentId) {
+        const normTitle = decision.title.trim().toLowerCase();
+        for (const a of trackedTrayAgents.values()) {
+          const n = (a.name || '').trim().toLowerCase();
+          if (n && (normTitle === n || normTitle.startsWith(`${n} `) || normTitle.startsWith(`${n}·`) || normTitle.startsWith(`${n}:`))) {
+            targetAgentId = a.id;
+            break;
+          }
+        }
+      }
+      if (targetAgentId) {
+        const tracked = trackedTrayAgents.get(targetAgentId);
+        if (tracked) {
+          tracked.hasUnread = false;
+          tracked.unreadCount = 0;
+        }
+        toastManager.dismissByAgent(targetAgentId);
+        syncTrackedAgentAttention();
+        openAgentInMainWindow(targetAgentId);
+      } else {
+        showAndFocusMainWindow();
+      }
+    };
+
+    let shownCustomToast = false;
+    if (!isHeadlessSmoke) {
+      try {
+        toastManager.show({
+          id: decision.messageId || (decision.agentId ? `${decision.agentId}-${decision.kind}-${Date.now()}` : undefined),
+          title: decision.title,
+          body: decision.body,
+          agentId: decision.agentId,
+          appIconPath: resolveIconAsset(assetsDir, 'rokbot-icon-128.png'),
+          onClick: openDecisionTarget,
+        });
+        shownCustomToast = true;
+      } catch {
+        shownCustomToast = false;
+      }
+    }
+
+    if (!shownCustomToast && Notification.isSupported()) {
       const icon = nativeImage.createFromPath(resolveIconAsset(assetsDir, 'rokbot-icon-128.png'));
       const notif = new Notification({
         title: decision.title,
@@ -348,22 +488,23 @@ async function main(): Promise<void> {
       notif.on('failed', releaseNotif);
       notif.on('click', () => {
         releaseNotif();
-        showAndFocusMainWindow();
-        if (decision.agentId && mainWindow && !mainWindow.isDestroyed()) {
-          mainWindow.webContents.send(IPC.NAV_DEEP_LINK, {
-            kind: 'agent',
-            agentId: decision.agentId,
-          } satisfies DesktopDeepLink);
-        }
+        openDecisionTarget();
       });
       notif.show();
     }
     if (decision.playSound) {
-      const playedNative = await playSoundNative(soundsDir, decision.sound, desktopPlatform()).catch(() => false);
+      const customPath = notificationPrefsStore.getSync().customSoundPath;
+      const playedNative = await playSoundNative(
+        soundsDir,
+        decision.sound,
+        desktopPlatform(),
+        undefined,
+        customPath,
+      ).catch(() => false);
       if (!playedNative && mainWindow && !mainWindow.isDestroyed()) {
-        const b64 = await readSoundBase64(soundsDir, decision.sound).catch(() => '');
-        if (b64) {
-          mainWindow.webContents.send(IPC.NOTIFY_SOUND_RENDERER_PLAY, b64);
+        const payload = await readSoundPayloadForRenderer(decision.sound);
+        if (payload) {
+          mainWindow.webContents.send(IPC.NOTIFY_SOUND_RENDERER_PLAY, payload);
         }
       }
     }
@@ -372,18 +513,6 @@ async function main(): Promise<void> {
   let cuaDriverRef: CuaDriver | null = null;
   let cuaRelayRef: CuaHostRelay | null = null;
   let updaterRef: UpdaterController | null = null;
-
-  const openAgentInMainWindow = (agentId: string) => {
-    showAndFocusMainWindow();
-    if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isLoading()) {
-      mainWindow.webContents.send(IPC.NAV_DEEP_LINK, {
-        kind: 'agent',
-        agentId,
-      } satisfies DesktopDeepLink);
-    } else {
-      pendingDeepLink = { kind: 'agent', agentId };
-    }
-  };
 
   let dockMenuSyncedRef: (() => void) | null = null;
 
@@ -401,36 +530,44 @@ async function main(): Promise<void> {
       updState?.status === 'error' ||
       !latestHostStreamOpen;
 
+    const isZh = currentLanguage === 'zh';
     const status = isUpdating ? 'updating' : needsAttention ? 'attention' : 'connected';
     let detail: string | undefined;
-    if (updState?.status === 'downloading') detail = 'Downloading update';
-    else if (updState?.status === 'downloaded') detail = `Ready: v${updState.latestVersion ?? ''}`.trim();
-    else if (updState?.status === 'available') detail = `Update v${updState.latestVersion ?? ''}`.trim();
-    else if (cuaStopped) detail = 'CUA Halted';
-    else if (!latestHostStreamOpen) detail = 'Reconnecting';
-    else if (currentAttentionBots.length > 0) detail = `${currentAttentionBots.length} active`;
+    if (updState?.status === 'downloading') detail = isZh ? '正在下载更新' : 'Downloading update';
+    else if (updState?.status === 'downloaded')
+      detail = isZh ? `更新已就绪 v${updState.latestVersion ?? ''}`.trim() : `Ready: v${updState.latestVersion ?? ''}`.trim();
+    else if (updState?.status === 'available')
+      detail = isZh ? `发现新版本 v${updState.latestVersion ?? ''}`.trim() : `Update v${updState.latestVersion ?? ''}`.trim();
+    else if (cuaStopped) detail = isZh ? 'CUA 已急停' : 'CUA Halted';
+    else if (!latestHostStreamOpen) detail = isZh ? '重新连接中' : 'Reconnecting';
+    else if (currentAttentionBots.length > 0)
+      detail = isZh ? `${currentAttentionBots.length} 个待处理` : `${currentAttentionBots.length} active`;
 
+    const showBadge = notificationPrefsStore.getSync().showBadge !== false;
     trayController.updateState({
       status,
       detail,
       updateAvailable: Boolean(updState?.available),
       updateReadyToInstall: updState?.status === 'downloaded',
-      badgeCount: currentBadgeCount,
+      badgeCount: showBadge ? currentBadgeCount : 0,
       attentionBots: currentAttentionBots,
+      language: currentLanguage,
     });
     dockMenuSyncedRef?.();
   };
 
   const syncTrackedAgentAttention = () => {
-    currentAttentionBots = deriveTrayAttentionBots(trackedTrayAgents.values(), 3);
-    let attentionCount = 0;
+    currentAttentionBots = deriveTrayAttentionBots(trackedTrayAgents.values(), 3, currentLanguage);
+    let totalUnread = 0;
     for (const a of trackedTrayAgents.values()) {
       if (a.isHiddenFromSidebar) continue;
-      if (a.pendingApproval || a.hasUnread || (a.unreadCount ?? 0) > 0) {
-        attentionCount += 1;
+      if (typeof a.unreadCount === 'number' && a.unreadCount > 0) {
+        totalUnread += Math.floor(a.unreadCount);
+      } else if (a.hasUnread || a.pendingApproval) {
+        totalUnread += 1;
       }
     }
-    applyBadgeCount(trayBadgeCoordinator.setFromSseAgents(attentionCount));
+    applyBadgeCount(trayBadgeCoordinator.setFromSseAgents(totalUnread));
   };
 
   const resetAccountTrayState = () => {
@@ -519,7 +656,6 @@ async function main(): Promise<void> {
       } else if (stream === 'events' && event.channel === 'notifications-read') {
         applyBadgeCount(trayBadgeCoordinator.clearFromSseNotificationsRead());
       } else if (stream === 'notifications') {
-        applyBadgeCount(trayBadgeCoordinator.bumpFromSseNotification());
         const nType = (event.payload as { type?: unknown } | undefined)?.type;
         if (nType === 'update') {
           void updater.checkForUpdates().catch(() => undefined);
@@ -555,6 +691,9 @@ async function main(): Promise<void> {
       }
       if (!isHeadlessSmoke) {
         const decisions = notificationDecider.evaluateHostEvent(stream, event);
+        if (stream === 'notifications' && decisions.length > 0) {
+          applyBadgeCount(trayBadgeCoordinator.bumpFromSseNotification());
+        }
         for (const decision of decisions) {
           void dispatchNativeNotification(decision).catch(() => undefined);
         }
@@ -574,16 +713,31 @@ async function main(): Promise<void> {
     app.quit();
   };
 
+  const updateStagingDir = path.join(userDataDir, 'updates');
   const updater = new UpdaterController({
     prefsFilePath: path.join(userDataDir, 'updater-prefs.json'),
     currentVersion: app.getVersion(),
     platform: desktopPlatform(),
     hostBridge,
     manifestUrl: process.env.ROKBOT_UPDATE_MANIFEST_URL,
-    onOpenDownload: async (downloadUrl) => {
-      if (isAllowedExternalUrl(downloadUrl)) {
-        await shell.openExternal(downloadUrl);
-      }
+    stagingDir: updateStagingDir,
+    execPath: process.execPath,
+    installedAsarPath: path.join(process.resourcesPath, 'app.asar'),
+    currentElectronVersion: process.versions.electron,
+    applyUpdate: async ({ stagedPath, updateKind, version }) => {
+      await applyStagedDesktopUpdate({
+        platform: desktopPlatform(),
+        execPath: process.execPath,
+        stagedPath,
+        updateKind,
+        version,
+        parentPid: process.pid,
+        stagingDir: updateStagingDir,
+      });
+    },
+    onExitForUpdate: () => {
+      isQuitting = true;
+      app.exit(0);
     },
     onRelaunch: relaunchDesktop,
     onStateChange: (info) => {
@@ -604,6 +758,16 @@ async function main(): Promise<void> {
   };
 
   const getOpenAtLogin = (): boolean => {
+    if (process.platform === 'win32') {
+      void readWindowsAutoStartRegistry()
+        .then((val) => {
+          if (typeof val === 'boolean' && val !== runtimeSettingsStore.getOpenAtLogin()) {
+            void runtimeSettingsStore.setOpenAtLogin(val).catch(() => undefined);
+          }
+        })
+        .catch(() => undefined);
+      return runtimeSettingsStore.getOpenAtLogin();
+    }
     try {
       const info = app.getLoginItemSettings();
       if (typeof info?.openAtLogin === 'boolean') {
@@ -617,6 +781,16 @@ async function main(): Promise<void> {
 
   const setOpenAtLogin = async (enabled: boolean): Promise<boolean> => {
     const next = await runtimeSettingsStore.setOpenAtLogin(enabled);
+    if (process.platform === 'win32') {
+      await syncWindowsAutoStartRegistry(next, process.execPath);
+      try {
+        // Remove any legacy duplicate electron.app.RokBot login item key on Windows
+        app.setLoginItemSettings({ openAtLogin: false });
+      } catch {
+        // ignore
+      }
+      return next;
+    }
     try {
       app.setLoginItemSettings({ openAtLogin: next });
     } catch {
@@ -628,15 +802,17 @@ async function main(): Promise<void> {
   const applyBadgeCount = (count: number) => {
     const safeCount = Number.isFinite(count) ? Math.max(0, Math.floor(count)) : 0;
     currentBadgeCount = safeCount;
+    const showBadge = notificationPrefsStore.getSync().showBadge !== false;
+    const visibleCount = showBadge ? safeCount : 0;
     if (process.platform === 'darwin') {
-      app.setBadgeCount(safeCount);
-      app.dock?.setBadge(safeCount > 0 ? (safeCount > 99 ? '99+' : String(safeCount)) : '');
+      app.setBadgeCount(visibleCount);
+      app.dock?.setBadge(visibleCount > 0 ? (visibleCount > 99 ? '99+' : String(visibleCount)) : '');
     } else if (process.platform === 'linux') {
-      app.setBadgeCount(safeCount);
+      app.setBadgeCount(visibleCount);
     } else if (process.platform === 'win32' && mainWindow && !mainWindow.isDestroyed()) {
-      const png = renderWindowsBadgeOverlayPng(safeCount);
+      const png = renderWindowsBadgeOverlayPng(visibleCount);
       const img = png ? nativeImage.createFromBuffer(png) : null;
-      mainWindow.setOverlayIcon(img, safeCount > 0 ? String(safeCount) : '');
+      mainWindow.setOverlayIcon(img, visibleCount > 0 ? String(visibleCount) : '');
     }
     syncTrayStatus();
   };
@@ -749,11 +925,26 @@ async function main(): Promise<void> {
     }
   });
 
+  // Persistent SSD cache for custom bot/user avatars and small images (zero-flicker cold start).
+  const assetCache = new DiskAssetCache(path.join(userDataDir, 'asset-cache'));
+
   // Register rokbot-host:// to stream authenticated Host media/avatars/VNC without exposing Bearer tokens.
   protocol.handle('rokbot-host', async (request) => {
     const resolved = await hostBridge.resolveAssetRequest(request.url);
     if (!resolved) {
       return new Response('Unauthorized', { status: 401 });
+    }
+    let targetParsed: URL | null = null;
+    try {
+      targetParsed = new URL(resolved.targetUrl);
+    } catch {
+      targetParsed = null;
+    }
+    let accountKey = 'active';
+    try {
+      accountKey = new URL(request.url).hostname || 'active';
+    } catch {
+      accountKey = 'active';
     }
     const headers = new Headers();
     headers.set('Authorization', `Bearer ${resolved.token}`);
@@ -763,10 +954,61 @@ async function main(): Promise<void> {
       if (val) headers.set(reqHeader, val);
     }
 
+    const canCache = Boolean(targetParsed && isCacheableAssetUrl(targetParsed, request.method));
+    const immutable = Boolean(targetParsed && isImmutableVersionedAvatarUrl(targetParsed));
+    if (canCache && targetParsed && !request.headers.get('range')) {
+      const hit = await assetCache.get(accountKey, targetParsed);
+      if (hit) {
+        if (!immutable && assetCache.shouldRevalidate(accountKey, targetParsed)) {
+          const bgHeaders = new Headers(headers);
+          if (hit.meta.etag) bgHeaders.set('If-None-Match', hit.meta.etag);
+          if (hit.meta.lastModified) bgHeaders.set('If-Modified-Since', hit.meta.lastModified);
+          void fetch(resolved.targetUrl, { method: 'GET', headers: bgHeaders })
+            .then(async (bgRes) => {
+              if (bgRes.status !== 200) return;
+              const ct = bgRes.headers.get('content-type') || '';
+              if (!ct.toLowerCase().startsWith('image/')) return;
+              const buf = Buffer.from(await bgRes.arrayBuffer());
+              await assetCache.put(accountKey, targetParsed!, buf, {
+                contentType: ct,
+                etag: bgRes.headers.get('etag') || undefined,
+                lastModified: bgRes.headers.get('last-modified') || undefined,
+                immutable: false,
+              });
+            })
+            .catch(() => undefined);
+        }
+        return assetCache.toResponse(hit, immutable);
+      }
+    }
+
     const upstream = await fetch(resolved.targetUrl, {
       method: request.method,
       headers,
     });
+
+    // Legacy Host fallback: older Hosts lack /local/attachments/stream (404/405/501)
+    // and only expose readAttachmentChunk RPC. Translate Range/HEAD/GET transparently.
+    if (upstream.status === 404 || upstream.status === 405 || upstream.status === 501) {
+      try {
+        if (targetParsed && targetParsed.pathname.endsWith('/local/attachments/stream')) {
+          const agentId = targetParsed.searchParams.get('agentId') ?? '';
+          const rawPath = targetParsed.searchParams.get('path') ?? '';
+          if (agentId && rawPath) {
+            return await serveAttachmentViaRpcChunks({
+              rpc: (m, a) => hostBridge.rpc(m, a),
+              cacheKey: targetParsed.origin,
+              agentId,
+              rawPath,
+              method: request.method,
+              rangeHeader: request.headers.get('range'),
+            });
+          }
+        }
+      } catch {
+        // fall through to original upstream response
+      }
+    }
 
     const respHeaders = new Headers();
     for (const resHeader of [
@@ -781,6 +1023,34 @@ async function main(): Promise<void> {
     ]) {
       const val = upstream.headers.get(resHeader);
       if (val) respHeaders.set(resHeader, val);
+    }
+
+    const resCt = (upstream.headers.get('content-type') || '').toLowerCase();
+    const resLen = Number(upstream.headers.get('content-length') || 0);
+    if (
+      canCache &&
+      targetParsed &&
+      upstream.status === 200 &&
+      !request.headers.get('range') &&
+      resCt.startsWith('image/') &&
+      (resLen === 0 || resLen <= 2 * 1024 * 1024)
+    ) {
+      const buf = Buffer.from(await upstream.arrayBuffer());
+      void assetCache.put(accountKey, targetParsed, buf, {
+        contentType: upstream.headers.get('content-type') || 'image/png',
+        etag: upstream.headers.get('etag') || undefined,
+        lastModified: upstream.headers.get('last-modified') || undefined,
+        immutable,
+      });
+      if (immutable) {
+        respHeaders.set('cache-control', 'public, max-age=31536000, immutable');
+      }
+      respHeaders.set('content-length', String(buf.length));
+      return new Response(new Uint8Array(buf), {
+        status: 200,
+        statusText: upstream.statusText,
+        headers: respHeaders,
+      });
     }
 
     return new Response(upstream.body, {
@@ -1066,7 +1336,9 @@ async function main(): Promise<void> {
       onToggleSpotlight: () => {
         void toggleSpotlight().catch(() => undefined);
       },
-      allowInspect: !app.isPackaged || process.env.ROKBOT_ENABLE_INSPECT === '1',
+      allowInspect: process.env.ROKBOT_ENABLE_INSPECT === '1',
+      suppressOnBlank: true,
+      getLanguage: () => currentLanguage,
     });
   });
 
@@ -1122,7 +1394,7 @@ async function main(): Promise<void> {
   }));
 
   secureIpc.handle(IPC.APP_CHECK_UPDATES, () => updater.checkForUpdates());
-  secureIpc.handle(IPC.APP_DOWNLOAD_UPDATE, () => updater.downloadUpdate());
+  secureIpc.handle(IPC.APP_DOWNLOAD_UPDATE, () => updater.downloadUpdate({ autoInstall: true }));
   secureIpc.handle(IPC.APP_INSTALL_UPDATE, () => updater.installUpdate());
   secureIpc.handle(IPC.APP_GET_UPDATE_STATE, () => updater.getState());
   secureIpc.handle(IPC.APP_GET_UPDATE_PREFS, () => updater.getPreferences());
@@ -1161,6 +1433,16 @@ async function main(): Promise<void> {
     IPC_ARG_SCHEMAS[IPC.APP_SET_OPEN_AT_LOGIN],
     (_event, enabled: boolean) => setOpenAtLogin(enabled),
   );
+  secureIpc.handleValidated(
+    IPC.APP_SET_LANGUAGE,
+    IPC_ARG_SCHEMAS[IPC.APP_SET_LANGUAGE],
+    async (_event, lang: 'zh' | 'en') => {
+      currentLanguage = await runtimeSettingsStore.setLanguage(lang);
+      currentAttentionBots = deriveTrayAttentionBots(trackedTrayAgents.values(), 3, currentLanguage);
+      syncTrayStatus();
+      return currentLanguage;
+    },
+  );
   secureIpc.handle(IPC.APP_RELAUNCH, () => {
     relaunchDesktop();
   });
@@ -1175,6 +1457,11 @@ async function main(): Promise<void> {
       await shell.openExternal(rawUrl);
     },
   );
+  secureIpc.handleValidated(
+    IPC.APP_FETCH_LINK_PREVIEW,
+    IPC_ARG_SCHEMAS[IPC.APP_FETCH_LINK_PREVIEW],
+    (_event, rawUrl: string) => fetchDesktopLinkPreview(rawUrl),
+  );
 
   secureIpc.onSync(IPC.ACCOUNTS_ACTIVE_ID_SYNC, () => credentialStore.getActiveAccountIdSync());
   secureIpc.handle(IPC.ACCOUNTS_LIST, () => credentialStore.listAccounts());
@@ -1186,7 +1473,7 @@ async function main(): Promise<void> {
     async (_event, req) => {
       try {
         const account = await hostBridge.pair(req);
-        if (!account.tailcatLink) {
+        if (!account.tailcatLink && account.preferTailcat !== false) {
           void hostBridge
             .discoverTailcatLink()
             .then(async (discovered) => {
@@ -1250,6 +1537,28 @@ async function main(): Promise<void> {
   secureIpc.handleValidatedTuple(IPC.HOST_RPC, IPC_ARG_SCHEMAS[IPC.HOST_RPC], async (_event, method, args) => {
     try {
       const value = await hostBridge.rpc(method, args);
+      if ((method === 'listAgents' || method === 'getAgent') && value) {
+        const list = Array.isArray(value)
+          ? value
+          : typeof value === 'object' && Array.isArray((value as { agents?: unknown[] }).agents)
+            ? (value as { agents: unknown[] }).agents
+            : typeof value === 'object'
+              ? [value]
+              : [];
+        const pairs: Array<{ id: string; name: string }> = [];
+        for (const raw of list) {
+          if (raw && typeof raw === 'object') {
+            const id = (raw as { id?: unknown }).id;
+            const name = (raw as { name?: unknown }).name;
+            if (typeof id === 'string' && typeof name === 'string') {
+              pairs.push({ id, name });
+            }
+          }
+        }
+        if (pairs.length > 0) {
+          notificationDecider.registerAgentNames(pairs);
+        }
+      }
       return { ok: true, value };
     } catch (err) {
       return serializeRpcFailure(err);
@@ -1313,6 +1622,22 @@ async function main(): Promise<void> {
   );
 
   secureIpc.handleValidated(IPC.NOTIFY_SHOW, IPC_ARG_SCHEMAS[IPC.NOTIFY_SHOW], async (_event, n) => {
+    if (n.force === true) {
+      const prefs = notificationDecider.getPreferences();
+      const shouldPlaySound = n.silent !== true && prefs.playSound;
+      await dispatchNativeNotification({
+        kind: 'notification',
+        agentId: n.agentId,
+        messageId: n.messageId ?? `test-${Date.now()}`,
+        title: n.title,
+        body: n.body ?? '',
+        urgency: 'normal',
+        sound: n.sound ?? prefs.sound,
+        playSound: shouldPlaySound,
+        silentOsNotification: true,
+      });
+      return;
+    }
     const decision = notificationDecider.decide({
       kind: 'notification',
       agentId: n.agentId,
@@ -1327,9 +1652,76 @@ async function main(): Promise<void> {
   });
 
   secureIpc.handleValidated(IPC.NOTIFY_PLAY_SOUND, IPC_ARG_SCHEMAS[IPC.NOTIFY_PLAY_SOUND], async (_event, name) => {
-    const playedNative = await playSoundNative(soundsDir, name, desktopPlatform()).catch(() => false);
+    const customPath = notificationPrefsStore.getSync().customSoundPath;
+    const playedNative = await playSoundNative(
+      soundsDir,
+      name,
+      desktopPlatform(),
+      undefined,
+      customPath,
+    ).catch(() => false);
     if (playedNative) return '';
-    return readSoundBase64(soundsDir, name);
+    return readSoundPayloadForRenderer(name);
+  });
+
+  secureIpc.handle(IPC.NOTIFY_PICK_CUSTOM_SOUND, async () => {
+    const targetWin = mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined;
+    const res = targetWin
+      ? await dialog.showOpenDialog(targetWin, {
+          properties: ['openFile'],
+          filters: [{ name: 'Audio', extensions: [...CUSTOM_SOUND_EXTENSIONS] }],
+        })
+      : await dialog.showOpenDialog({
+          properties: ['openFile'],
+          filters: [{ name: 'Audio', extensions: [...CUSTOM_SOUND_EXTENSIONS] }],
+        });
+    if (res.canceled || !res.filePaths[0]) return null;
+    const picked = res.filePaths[0];
+    const stat = await fs.stat(picked);
+    if (!stat.isFile() || stat.size <= 0) {
+      throw new Error('Selected audio file is empty or unreadable');
+    }
+    if (stat.size > 10 * 1024 * 1024) {
+      throw new Error('Custom notification sound must be 10 MB or smaller');
+    }
+    const ext = path.extname(picked).toLowerCase() || '.wav';
+    const customDir = path.join(userDataDir, 'custom-sounds');
+    await fs.mkdir(customDir, { recursive: true, mode: 0o700 });
+    const existing = await fs.readdir(customDir).catch(() => [] as string[]);
+    for (const f of existing) {
+      if (f.startsWith('custom-alert.')) {
+        await fs.unlink(path.join(customDir, f)).catch(() => {});
+      }
+    }
+    const destPath = path.join(customDir, `custom-alert${ext}`);
+    await fs.copyFile(picked, destPath);
+    const next = await notificationPrefsStore.update({
+      sound: 'custom',
+      customSoundPath: destPath,
+      customSoundName: path.basename(picked),
+    });
+    notificationDecider.setPreferences(next);
+    broadcastToAllRenderers(IPC.NOTIFY_PREFS_CHANGED, next);
+    return next;
+  });
+
+  secureIpc.handle(IPC.NOTIFY_CLEAR_CUSTOM_SOUND, async () => {
+    const customDir = path.join(userDataDir, 'custom-sounds');
+    const existing = await fs.readdir(customDir).catch(() => [] as string[]);
+    for (const f of existing) {
+      if (f.startsWith('custom-alert.')) {
+        await fs.unlink(path.join(customDir, f)).catch(() => {});
+      }
+    }
+    const cur = await notificationPrefsStore.load();
+    const next = await notificationPrefsStore.update({
+      sound: cur.sound === 'custom' ? 'ping-1-open-blip' : cur.sound,
+      customSoundPath: null,
+      customSoundName: null,
+    });
+    notificationDecider.setPreferences(next);
+    broadcastToAllRenderers(IPC.NOTIFY_PREFS_CHANGED, next);
+    return next;
   });
 
   secureIpc.handleValidated(IPC.NOTIFY_SET_BADGE, IPC_ARG_SCHEMAS[IPC.NOTIFY_SET_BADGE], (_event, count) => {
@@ -1343,6 +1735,7 @@ async function main(): Promise<void> {
     async (_event, patch: Partial<DesktopNotificationPreferences>) => {
       const next = await notificationPrefsStore.update(patch);
       notificationDecider.setPreferences(next);
+      applyBadgeCount(currentBadgeCount);
       broadcastToAllRenderers(IPC.NOTIFY_PREFS_CHANGED, next);
       return next;
     },
@@ -1428,6 +1821,16 @@ async function main(): Promise<void> {
     (_event, agentId) => {
       currentViewingAgentId = agentId;
       notificationDecider.setViewingAgent(agentId);
+      if (agentId) {
+        const tracked = trackedTrayAgents.get(agentId);
+        if (tracked) {
+          tracked.hasUnread = false;
+          tracked.unreadCount = 0;
+          if (tracked.name) toastManager.dismissByTitle(tracked.name);
+        }
+        toastManager.dismissByAgent(agentId);
+        syncTrackedAgentAttention();
+      }
     },
   );
   secureIpc.handleValidated(IPC.WINDOW_OPEN_POPOUT, IPC_ARG_SCHEMAS[IPC.WINDOW_OPEN_POPOUT], (_event, agentId) =>
@@ -1607,45 +2010,53 @@ async function main(): Promise<void> {
 
   mainWindow.webContents.session.setSpellCheckerEnabled(runtimeSettingsStore.get().spellCheckEnabled);
 
-  // Strip X-Frame-Options for active Host / Tailcat /vnc/* subFrames.
+  // Strip X-Frame-Options / CSP frame-ancestors and relax SameSite for active Host / Tailcat /vnc/*
+  // responses so Legacy Host noVNC cookies & sub-resources (CSS/JS/SVG/WS) load cleanly inside Electron iframes.
   mainWindow.webContents.session.webRequest.onHeadersReceived((details, callback) => {
     const responseHeaders = details.responseHeaders;
-    if (details.resourceType !== 'subFrame' || !responseHeaders) {
+    if (!responseHeaders) {
       callback({ responseHeaders });
       return;
     }
-    void credentialStore
-      .getActiveAccount()
-      .then((active) => {
-        if (!active) {
-          callback({ responseHeaders });
-          return;
-        }
-        try {
-          const target = new URL(details.url);
-          const gatewayOrigin = new URL(active.gatewayUrl).origin;
-          const tailcatLocal = tailcat.getLocalBaseUrl();
-          const tailcatOrigin = tailcatLocal ? new URL(tailcatLocal).origin : null;
-          const originAllowed = target.origin === gatewayOrigin || (tailcatOrigin !== null && target.origin === tailcatOrigin);
-          if (!originAllowed || !target.pathname.startsWith('/vnc/')) {
-            callback({ responseHeaders });
-            return;
-          }
-          const filtered: Record<string, string[]> = {};
-          for (const [k, v] of Object.entries(responseHeaders)) {
-            if (k.toLowerCase() === 'x-frame-options') continue;
-            filtered[k] = v;
-          }
-          callback({ responseHeaders: filtered });
-        } catch {
-          callback({ responseHeaders });
-        }
-      })
-      .catch(() => callback({ responseHeaders }));
+    const authHeaders = hostBridge.getVncRequestAuthHeaders(details.url);
+    if (!authHeaders) {
+      callback({ responseHeaders });
+      return;
+    }
+    const isHttps = details.url.startsWith('https://');
+    const filtered: Record<string, string[]> = {};
+    for (const [k, v] of Object.entries(responseHeaders)) {
+      const lower = k.toLowerCase();
+      if (lower === 'x-frame-options') continue;
+      if (lower === 'content-security-policy' && Array.isArray(v)) {
+        filtered[k] = v
+          .map((policy) =>
+            policy
+              .split(';')
+              .map((dir) => dir.trim())
+              .filter((dir) => dir && !/^frame-ancestors\b/i.test(dir))
+              .join('; '),
+          )
+          .filter(Boolean);
+        continue;
+      }
+      if (lower === 'set-cookie' && Array.isArray(v)) {
+        filtered[k] = v.map((cookie) => {
+          if (!/rokbot_vnc_/i.test(cookie)) return cookie;
+          const stripped = cookie.replace(/;\s*SameSite=[^;]*/gi, '');
+          return isHttps ? `${stripped}; SameSite=None` : stripped;
+        });
+        continue;
+      }
+      filtered[k] = v;
+    }
+    callback({ responseHeaders: filtered });
   });
 
-  // Rewrite Origin header for /local/voice/ WebSockets so Legacy Host accepts Electron desktop connections
-  // (host/server/voice.mjs allows `file://` or `null` for desktop platform, rejecting `rokbot-app://app` with 403).
+  // Rewrite Origin header for /local/voice/ WebSockets so Legacy Host accepts Electron desktop connections,
+  // and handle /vnc/* auth & Origin so Legacy Host accepts both HTTP assets and WebSocket upgrades:
+  // - When a ticket cookie exists, send ONLY Cookie and strip Authorization (otherwise Legacy Host ignores the ticket).
+  // - Rewrite Origin to the target Host/Tailcat HTTP origin so Legacy Host's origin check passes.
   mainWindow.webContents.session.webRequest.onBeforeSendHeaders(
     { urls: ['ws://*/*', 'wss://*/*', 'http://*/*', 'https://*/*'] },
     (details, callback) => {
@@ -1661,12 +2072,77 @@ async function main(): Promise<void> {
           callback({ requestHeaders });
           return;
         }
+        if (parsed.pathname.startsWith('/vnc/')) {
+          const vncAuth = hostBridge.getVncRequestAuthHeaders(details.url);
+          if (vncAuth) {
+            const requestHeaders = { ...details.requestHeaders };
+            if (vncAuth.cookie) {
+              const existingKey = Object.keys(requestHeaders).find((k) => k.toLowerCase() === 'cookie');
+              const existingVal = existingKey ? requestHeaders[existingKey] : '';
+              if (!existingVal || !/rokbot_vnc_/i.test(existingVal)) {
+                requestHeaders[existingKey ?? 'Cookie'] = existingVal
+                  ? `${existingVal}; ${vncAuth.cookie}`
+                  : vncAuth.cookie;
+              }
+            }
+            if (vncAuth.hasTicket) {
+              for (const key of Object.keys(requestHeaders)) {
+                if (key.toLowerCase() === 'authorization') {
+                  delete requestHeaders[key];
+                }
+              }
+            } else if (vncAuth.authorization) {
+              const hasAuth = Object.keys(requestHeaders).some((k) => k.toLowerCase() === 'authorization');
+              if (!hasAuth) {
+                requestHeaders.Authorization = vncAuth.authorization;
+              }
+            }
+            const isWs = parsed.protocol === 'ws:' || parsed.protocol === 'wss:';
+            const isLoopback =
+              parsed.hostname === '127.0.0.1' ||
+              parsed.hostname === 'localhost' ||
+              parsed.hostname === '[::1]';
+            const httpProto =
+              parsed.protocol === 'wss:' ? 'https:' : parsed.protocol === 'ws:' ? 'http:' : parsed.protocol;
+            const targetOrigin = `${httpProto}//${parsed.host}`;
+            for (const key of Object.keys(requestHeaders)) {
+              if (key.toLowerCase() === 'origin') {
+                if (isWs && isLoopback) {
+                  delete requestHeaders[key];
+                } else {
+                  requestHeaders[key] = targetOrigin;
+                }
+              }
+            }
+            callback({ requestHeaders });
+            return;
+          }
+        }
       } catch {
         // ignore invalid URL
       }
       callback({ requestHeaders: details.requestHeaders });
     },
   );
+
+  // Idempotently suppress scrollbars inside embedded noVNC iframes.
+  mainWindow.webContents.on('did-frame-finish-load', () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    const frames = mainWindow.webContents.mainFrame?.framesInSubtree ?? [];
+    for (const frame of frames) {
+      if (frame === mainWindow.webContents.mainFrame) continue;
+      if (!frame.url || !frame.url.includes('/vnc/')) continue;
+      void frame
+        .executeJavaScript(`(() => {
+          if (document.getElementById('rokbot-vnc-noscroll')) return;
+          const s = document.createElement('style');
+          s.id = 'rokbot-vnc-noscroll';
+          s.textContent = 'html,body,#noVNC_container,#noVNC_screen{overflow:hidden!important;margin:0!important;padding:0!important;width:100%!important;height:100%!important;}';
+          (document.head || document.documentElement)?.appendChild(s);
+        })()`)
+        .catch(() => undefined);
+    }
+  });
 
   nativeTheme.on('updated', () => {
     applyTitleBarOverlayTone(nativeTheme.shouldUseDarkColors ? 'dark' : 'light');
@@ -1693,20 +2169,40 @@ async function main(): Promise<void> {
   mainWindow.on('move', scheduleBoundsSave);
   attachWindowNavigationAndState(mainWindow);
 
-  mainWindow.on('focus', () => {
+  const clearActiveChatNotificationsOnShowOrFocus = () => {
     if (blurIdleTimer) {
       clearTimeout(blurIdleTimer);
       blurIdleTimer = null;
     }
     hostBridge.setForeground(true);
     notificationDecider.setWindowFocused(true);
+    if (currentViewingAgentId) {
+      const tracked = trackedTrayAgents.get(currentViewingAgentId);
+      if (tracked) {
+        tracked.hasUnread = false;
+        tracked.unreadCount = 0;
+        if (tracked.name) toastManager.dismissByTitle(tracked.name);
+      }
+      toastManager.dismissByAgent(currentViewingAgentId);
+      const anyOtherUnread = Array.from(trackedTrayAgents.values()).some(
+        (a) => !a.isHiddenFromSidebar && (a.hasUnread || (a.unreadCount ?? 0) > 0 || a.pendingApproval),
+      );
+      if (!anyOtherUnread) {
+        trayBadgeCoordinator.clearFromSseNotificationsRead();
+      }
+      syncTrackedAgentAttention();
+    }
     mainWindow?.webContents.send(IPC.WINDOW_FOCUS_CHANGED, true);
-  });
+  };
 
-  mainWindow.on('blur', () => {
+  mainWindow.on('focus', clearActiveChatNotificationsOnShowOrFocus);
+  mainWindow.on('show', clearActiveChatNotificationsOnShowOrFocus);
+
+  const handleWindowInactive = (startIdleTimer: boolean) => {
     hostBridge.setForeground(false);
     notificationDecider.setWindowFocused(false);
     mainWindow?.webContents.send(IPC.WINDOW_FOCUS_CHANGED, false);
+    if (!startIdleTimer) return;
     // Debounced idle guard: do not trigger update relaunch when switching to Spotlight/Popout/dialogs.
     if (blurIdleTimer) clearTimeout(blurIdleTimer);
     blurIdleTimer = setTimeout(() => {
@@ -1717,7 +2213,11 @@ async function main(): Promise<void> {
       }
     }, 1500);
     blurIdleTimer.unref?.();
-  });
+  };
+
+  mainWindow.on('blur', () => handleWindowInactive(true));
+  mainWindow.on('hide', () => handleWindowInactive(false));
+  mainWindow.on('minimize', () => handleWindowInactive(false));
 
   // Tray residency: closing the window hides to tray unless quitting (disabled in smoke mode).
   mainWindow.on('close', (event) => {
@@ -1749,8 +2249,8 @@ async function main(): Promise<void> {
     const state = updater.getState();
     if (state.status === 'downloaded') {
       void updater.quitAndInstall();
-    } else if (state.available && state.downloadUrl) {
-      void updater.downloadUpdate();
+    } else if (state.available) {
+      void updater.installUpdate();
     } else {
       void updater.checkForUpdates();
     }
@@ -1915,6 +2415,7 @@ async function main(): Promise<void> {
     cuaRelay.stop();
     hostBridge.stopAllStreams();
     void pluginHost.closeAll();
+    toastManager.destroy();
     void tailcat.stop();
   });
 

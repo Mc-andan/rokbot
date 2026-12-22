@@ -49,13 +49,12 @@ export const InlineBotChip: React.FC<{
       style={
         inUserBubble
           ? { backgroundColor: 'rgba(255, 255, 255, 0.16)' }
-          : {
-              backgroundColor: `color-mix(in srgb, ${hex} 10%, transparent)`,
-              color: hex,
-            }
+          : { color: hex }
       }
-      className={`inline-flex items-center gap-1 px-1.5 py-[1px] mx-0.5 rounded-full align-baseline text-[13.5px] font-medium cursor-pointer transition hover:opacity-85 active:opacity-60 ${
-        inUserBubble ? 'text-current' : ''
+      className={`inline-flex items-center gap-1 px-1 py-[1px] mx-0.5 rounded-full align-baseline text-[13.5px] font-medium cursor-pointer transition active:opacity-60 ${
+        inUserBubble
+          ? 'text-current hover:opacity-85'
+          : 'hover:bg-black/[0.05] dark:hover:bg-white/[0.08]'
       }`}
     >
       <RokBotLivingAvatar
@@ -127,8 +126,8 @@ function renderTextSegmentWithOptionalUrls(
         rel="noopener noreferrer"
         data-testid="bare-url-link"
         onClick={(e) => e.stopPropagation()}
-        className={`underline underline-offset-2 break-all transition-opacity hover:opacity-80 active:opacity-60 ${
-          inUserBubble ? 'text-current' : 'text-[var(--rok-blue-accent)]'
+        className={`underline underline-offset-[3px] decoration-current/35 hover:decoration-current/75 break-all transition-opacity hover:opacity-80 active:opacity-60 ${
+          inUserBubble ? 'text-current' : 'text-inherit font-medium'
         }`}
       >
         {renderHighlightedText(cleaned, query)}

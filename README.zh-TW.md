@@ -14,7 +14,7 @@
   </p>
 
   <p>
-    <a href="LICENSE"><img src="https://img.shields.io/badge/License-Noncommercial%201.0-111111?style=flat-square" alt="License" /></a>
+    <a href="LICENSE"><img src="https://img.shields.io/badge/License-PolyForm%20Noncommercial%201.0.0-111111?style=flat-square" alt="License" /></a>
     <img src="https://img.shields.io/badge/Node-%3E%3D24.22.1-339933?style=flat-square" alt="Node.js" />
     <img src="https://img.shields.io/badge/pnpm-%3E%3D12.16.1-F69220?style=flat-square" alt="pnpm" />
     <img src="https://img.shields.io/badge/Platforms-Web%20%7C%20macOS%20%7C%20Windows%20%7C%20Linux%20%7C%20iOS%20%7C%20Android-0A84FF?style=flat-square" alt="Platforms" />
@@ -26,13 +26,22 @@
 
 ---
 
-## 產品實機展示
+## 產品介紹影片
 
 <div align="center">
-  <img src="docs/assets/demo.webp" alt="RokBot 實機工作空間展示：多 Bot 協作清單、互動表單卡片、程式碼高亮、OAuth 模型路由與外掛市集" width="92%" />
+  <a href="docs/assets/rokbot-intro.mp4">
+    <img src="docs/assets/intro-poster.png" alt="觀看 RokBot 1080p 產品介紹影片（0:35）" width="90%" />
+  </a>
+  <p><sub>點擊封面觀看 <strong>1080p HD 產品介紹影片</strong>（0:35 · 含配樂）— <a href="docs/assets/rokbot-intro.mp4">直接開啟 rokbot-intro.mp4</a></sub></p>
 </div>
 
-*實機錄影展示：切換多個角色 Bot（`Nova`、`Atlas`、`Pixel`、`Scout`）、互動式部署表單卡片、語法高亮程式碼區塊、API/OAuth 模型即時熱重載路由與統一外掛市集。*
+## 實機動態展示
+
+| 桌面端工作台 | 行動端原生體驗 |
+| :---: | :---: |
+| <img src="docs/assets/demo.webp" alt="RokBot 桌面端展示：多 Bot 清單、互動表單卡片、程式碼高亮、OAuth 模型路由與外掛市集" width="540" /> | <img src="docs/assets/demo-mobile.webp" alt="RokBot 行動端展示：Bot 清單、互動部署表單、Bot 詳情與 OAuth 模型設定" width="215" /> |
+
+*基於實機環境錄製：展示多個角色 Bot（`Nova`、`Atlas`、`Pixel`、`Scout`）切換、互動式部署表單卡片、語法高亮程式碼區塊、API/OAuth 即時熱重載路由與統一外掛市集。*
 
 ---
 
@@ -61,6 +70,8 @@
 | **部署與資料自主** | 自託管（本機 / Docker / VPS） | 雲端 SaaS（僅託管） | 自託管（Docker）或官方雲 | 本機 / Docker / K8s 或雲端 | 自託管（本機 / VPS） |
 | **多 Bot 團隊與記憶** | 支援 — 獨立角色、群聊與 Markdown 記憶 | 支援 — 多 Bot 並行與任務委派 | 支援 — 角色範本與共享記憶 | 支援 — 結構化團隊與頻道 | 工作階段路由與 Markdown 工作流 |
 | **沙盒雲端電腦** | 支援 — `boxd` + GUI + **noVNC** 接管 | 支援 — 持久雲端虛擬機 | 支援 — Docker / E2B / Daytona | 支援 — 沙盒瀏覽器與 Shell | 主機 / 容器 Shell（自管安全） |
+| **互動打磨與流暢度** | **深度打磨，對齊 Grok Bot 一致體驗** — 靈動頭像、順滑手勢、零抖動捲動 | 消費級標竿體驗 | 偏開發者工具風格 | 偏企業儀表板風格 | CLI / 聊天軟體原生 |
+| **行動端成熟度** | **成熟原生 SwiftUI & Compose** — 全功能對齊、震動回饋、手勢、原生看圖 | 成熟原生行動端 | 行動端體驗仍較粗糙 | 行動端體驗仍較粗糙 | 依賴第三方聊天軟體 |
 | **原生客戶端支援** | Web、macOS、Win、Linux、**iOS & Android** | Web、桌面端、行動端、Slack/Teams/X | Web、桌面端、iOS & Android | Web、桌面端、iOS & Android | 聊天軟體（WhatsApp/Telegram/Discord 等）+ Web/CLI |
 | **即時語音與轉寫** | 支援 — 通話 + 氣泡內轉寫與連播 | 支援 — 原生端對端語音 | 支援 — 可插拔 TTS/STT | 多模態語音支援 | 依賴聊天通路 / 外掛 |
 | **模型彈性與 OAuth** | API Key + **OAuth 熱重載** + 單 Bot 路由 | 封閉（僅限 xAI 模型） | BYOM（API Key + Ollama / LM Studio） | BYOM + 現有 AI 訂閱 + AG-UI | BYOM（API Key + Ollama） |
@@ -69,7 +80,12 @@
 | **外掛 UI 擴充** | 支援 — 市集 + 宣告式 UI 插槽 | 閉源整合 | MCP 與應用連接器 | MCP、Composio 與 AG-UI | 20+ 訊息通路與技能 |
 | **增量 OTA 更新** | **支援 — `RBDELTA1` + Cloudflare CDN** | 廠商託管更新 | 一般發版 | 一般發版 | 手動 / 映像檔拉取 |
 | **定價模式** | 非商業自託管免費 | 付費訂閱 | 自託管免費 / 雲端 `$15–$199+/月` | 核心免費 / 雲端 `~$5/月` 起 + 企業版 | 自託管免費（僅付模型/伺服器費用） |
-| **授權條款** | Noncommercial 1.0（提供商業授權） | 閉源專有 | Apache-2.0 | MIT（核心範本） | 開源 |
+| **授權條款** | `PolyForm-Noncommercial-1.0.0`（提供商業授權） | 閉源專有 | Apache-2.0 | MIT（核心範本） | 開源 |
+
+### RokBot 的核心優勢
+
+- **與 Grok Bot 一致的深度打磨體驗，同時完全自託管**：靈動有機 Bot 動效、零抖動捲動、互動表單與 Canvas 畫布、即時語音通話 + 氣泡內轉寫連播與 Markdown 記憶一次到位，並完整保留資料主權與 OAuth 熱重載自由。
+- **真正打磨到位的原生行動端**：相較於 **Rakazo** 與 **OpenBot** 目前仍較粗糙的行動端體驗，RokBot 提供全功能對齊的原生 **iOS（SwiftUI）** 與 **Android（Kotlin + Jetpack Compose）** 客戶端，具備細膩震動回饋、流暢手勢、原生滑動看圖、背景即時同步、觸控友善的 noVNC 雲端電腦控制、內建 Tailcat 穿透與 `RBDELTA1` 增量 OTA。
 
 ---
 
@@ -142,4 +158,4 @@ docker compose -f docker-compose.native.yml up -d --build
 
 Copyright © 2026 RokBot contributors.
 
-本專案採用 **[RokBot Noncommercial License 1.0](LICENSE)**（`LicenseRef-RokBot-Noncommercial-1.0`）授權，允許個人使用、自託管、研究學習與非商業分享。任何商業用途須另行取得商業授權，請透過倉庫頁面聯繫著作權人。
+本專案採用 **[PolyForm Noncommercial License 1.0.0](LICENSE)**（`PolyForm-Noncommercial-1.0.0`，[官方全文](https://polyformproject.org/licenses/noncommercial/1.0.0)）授權，允許個人使用、自託管、研究學習與非商業分享。任何商業用途須另行取得商業授權，請透過倉庫頁面聯繫著作權人。

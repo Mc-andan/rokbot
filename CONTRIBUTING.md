@@ -4,7 +4,7 @@
 
 ## 许可协议
 
-本仓库采用 **[RokBot Noncommercial License 1.0](LICENSE)**（`LicenseRef-RokBot-Noncommercial-1.0`），**仅允许非商业用途**。提交贡献即表示你同意你的代码在相同许可证下发布。
+本仓库采用 **[PolyForm Noncommercial License 1.0.0](LICENSE)**（`PolyForm-Noncommercial-1.0.0`），**仅允许非商业用途**。提交贡献即表示你同意你的代码在相同许可证下发布。
 
 ## 开发环境
 

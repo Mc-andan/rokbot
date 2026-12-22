@@ -14,7 +14,7 @@
   </p>
 
   <p>
-    <a href="LICENSE"><img src="https://img.shields.io/badge/License-Noncommercial%201.0-111111?style=flat-square" alt="License" /></a>
+    <a href="LICENSE"><img src="https://img.shields.io/badge/License-PolyForm%20Noncommercial%201.0.0-111111?style=flat-square" alt="License" /></a>
     <img src="https://img.shields.io/badge/Node-%3E%3D24.22.1-339933?style=flat-square" alt="Node.js" />
     <img src="https://img.shields.io/badge/pnpm-%3E%3D12.16.1-F69220?style=flat-square" alt="pnpm" />
     <img src="https://img.shields.io/badge/Platforms-Web%20%7C%20macOS%20%7C%20Windows%20%7C%20Linux%20%7C%20iOS%20%7C%20Android-0A84FF?style=flat-square" alt="Platforms" />
@@ -26,13 +26,22 @@
 
 ---
 
-## 라이브 제품 데모
+## 제품 소개 영상
 
 <div align="center">
-  <img src="docs/assets/demo.webp" alt="RokBot 라이브 워크스페이스 데모: 멀티 Bot 사이드바, 인터랙티브 폼 카드, 코드 하이라이팅, OAuth 모델 라우팅 및 플러그인 마켓" width="92%" />
+  <a href="docs/assets/rokbot-intro.mp4">
+    <img src="docs/assets/intro-poster.png" alt="RokBot 1080p 제품 소개 영상 보기 (0:35)" width="90%" />
+  </a>
+  <p><sub>썸네일을 클릭해 <strong>1080p HD 소개 영상</strong>(0:35 · 배경음악 포함)을 재생하세요 — <a href="docs/assets/rokbot-intro.mp4">rokbot-intro.mp4 직접 열기</a></sub></p>
 </div>
 
-*실제 화면 녹화: 역할별 Bot(`Nova`, `Atlas`, `Pixel`, `Scout`) 전환, 인터랙티브 배포 폼 카드, 구문 강조 코드 블록, API/OAuth 실시간 모델 라우팅 및 통합 플러그인 마켓플레이스.*
+## 라이브 제품 데모
+
+| 데스크톱 워크스페이스 | 모바일 네이티브 경험 |
+| :---: | :---: |
+| <img src="docs/assets/demo.webp" alt="RokBot 데스크톱 데모: 멀티 Bot, 인터랙티브 폼 카드, 코드 하이라이팅, OAuth 라우팅, 플러그인 마켓" width="540" /> | <img src="docs/assets/demo-mobile.webp" alt="RokBot 모바일 데모: Bot 목록, 인터랙티브 폼, Bot 상세 및 OAuth 모델 설정" width="215" /> |
+
+*실제 환경 녹화: 역할별 Bot(`Nova`, `Atlas`, `Pixel`, `Scout`) 전환, 인터랙티브 배포 폼 카드, 구문 강조 코드 블록, API/OAuth 실시간 모델 라우팅 및 통합 플러그인 마켓플레이스.*
 
 ---
 
@@ -61,6 +70,8 @@
 | **호스팅 & 데이터 통제** | 셀프 호스팅 (로컬 / Docker / VPS) | 클라우드 SaaS 전용 | 셀프 호스팅 (Docker) 또는 Cloud | 로컬 / Docker / K8s 또는 Cloud | 셀프 호스팅 (로컬 / VPS) |
 | **멀티 Bot & 메모리** | 지원 — 역할·룸·Markdown 메모리 | 지원 — 병렬 Bot 및 위임 | 지원 — 역할 템플릿·공유 학습 | 지원 — 구조화된 팀·채널 | 세션 라우팅·Markdown 워크플로우 |
 | **샌드박스 컴퓨터** | 지원 — `boxd` + GUI + **noVNC** 제어 | 지원 — 영구 클라우드 VM | 지원 — Docker / E2B / Daytona | 지원 — 샌드박스 브라우저·Shell | 호스트 / 컨테이너 Shell |
+| **UX 완성도 & 부드러움** | **Grok Bot 수준의 정교한 UX** — 유기적 아바타, 부드러운 제스처, 끊김 없는 스크롤 | 소비자용 레퍼런스 UX | 개발자 도구 지향 | 엔터프라이즈 대시보드 지향 | CLI / 채팅 앱 기본 |
+| **모바일 앱 완성도** | **성숙한 네이티브 SwiftUI & Compose** — 풀 기능, 햅틱, 제스처, 미디어 뷰어 | 완성도 높은 네이티브 앱 | 아직 투박한 초기 동반 앱 | 아직 투박한 초기 동반 앱 | 서드파티 채팅 앱 의존 |
 | **네이티브 앱** | Web, macOS, Win, Linux, **iOS & Android** | Web, 데스크톱, 모바일, Slack/Teams/X | Web, 데스크톱, iOS & Android | Web, 데스크톱, iOS & Android | 채팅 앱 (WhatsApp/Telegram/Discord 등) + Web/CLI |
 | **실시간 음성** | 지원 — 통화 + 인라인 전사·연속 재생 | 지원 — 네이티브 음성 대화 | 지원 — 교체 가능한 TTS/STT | 멀티모달 음성 지원 | 채팅 채널 / 플러그인 경유 |
 | **모델 유연성 & OAuth** | API 키 + **OAuth 핫 리로드** + Bot별 라우팅 | 폐쇄형 (xAI 모델 전용) | BYOM (API 키 + Ollama / LM Studio) | BYOM + 기존 구독 연동 + AG-UI | BYOM (API 키 + Ollama) |
@@ -69,7 +80,12 @@
 | **플러그인 UI 확장** | 지원 — 마켓 + 선언적 UI 슬롯 | 비공개 통합 | MCP 및 커넥터 | MCP, Composio, AG-UI | 20+ 메시징 채널·스킬 |
 | **증분 OTA 업데이트** | **지원 — `RBDELTA1` + Cloudflare CDN** | 벤더 관리 | 일반 릴리스 | 일반 릴리스 | 수동 / 이미지 풀 |
 | **요금제** | 비상업 셀프 호스팅 무료 | 유료 구독 | 셀프 호스팅 무료 / Cloud `$15–$199+/월` | 코어 무료 / Cloud `~$5/월~` + Enterprise | 셀프 호스팅 무료 (API/VPS 실비) |
-| **라이선스** | Noncommercial 1.0 (상업 라이선스 별도) | 독점 | Apache-2.0 | MIT (코어 템플릿) | 오픈 소스 |
+| **라이선스** | `PolyForm-Noncommercial-1.0.0` (상업 라이선스 별도) | 독점 | Apache-2.0 | MIT (코어 템플릿) | 오픈 소스 |
+
+### RokBot의 차별점
+
+- **Grok Bot 수준의 완성도 높은 UX, 완전한 셀프 호스팅**: 유기적 애니메이션, 끊김 없는 스크롤, 인터랙티브 폼·Canvas, 인라인 전사 지원 실시간 음성, Markdown 메모리를 제공하면서 데이터 주권과 OAuth 핫 리로드를 온전히 유지합니다.
+- **진짜 네이티브 모바일 완성도**: **Rakazo**와 **OpenBot**의 모바일 앱이 아직 다소 투박한 수준인 것과 달리, RokBot은 햅틱 피드백, 부드러운 제스처, 네이티브 미디어 뷰어, 백그라운드 동기화, 터치 친화적 noVNC 제어, 내장 Tailcat, `RBDELTA1` 증분 OTA를 갖춘 **iOS(SwiftUI) / Android(Compose)** 앱을 제공합니다.
 
 ---
 
@@ -142,4 +158,4 @@ docker compose -f docker-compose.native.yml up -d --build
 
 Copyright © 2026 RokBot contributors.
 
-본 프로젝트는 **[RokBot Noncommercial License 1.0](LICENSE)**(`LicenseRef-RokBot-Noncommercial-1.0`)으로 배포됩니다. 개인 사용, 셀프 호스팅, 연구·학습 및 비상업적 공유가 허용되며, 상업적 이용에는 별도의 상업 라이선스가 필요합니다.
+본 프로젝트는 **[PolyForm Noncommercial License 1.0.0](LICENSE)**(`PolyForm-Noncommercial-1.0.0`, [공식 전문](https://polyformproject.org/licenses/noncommercial/1.0.0))으로 배포됩니다. 개인 사용, 셀프 호스팅, 연구·학습 및 비상업적 공유가 허용되며, 상업적 이용에는 별도의 상업 라이선스가 필요합니다.

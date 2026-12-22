@@ -4,7 +4,7 @@
   "version": "0.1.2",
   "private": true,
   "description": "Cleanroom RokBot desktop app (Electron) for macOS, Windows and Linux",
-  "license": "LicenseRef-RokBot-Noncommercial-1.0",
+  "license": "PolyForm-Noncommercial-1.0.0",
   "author": "RokBot Contributors",
   "homepage": "https://rokbot.dev",
   "main": "dist/main/index.cjs",

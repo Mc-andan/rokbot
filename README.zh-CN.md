@@ -14,7 +14,7 @@
   </p>
 
   <p>
-    <a href="LICENSE"><img src="https://img.shields.io/badge/License-Noncommercial%201.0-111111?style=flat-square" alt="License" /></a>
+    <a href="LICENSE"><img src="https://img.shields.io/badge/License-PolyForm%20Noncommercial%201.0.0-111111?style=flat-square" alt="License" /></a>
     <img src="https://img.shields.io/badge/Node-%3E%3D24.22.1-339933?style=flat-square" alt="Node.js" />
     <img src="https://img.shields.io/badge/pnpm-%3E%3D12.16.1-F69220?style=flat-square" alt="pnpm" />
     <img src="https://img.shields.io/badge/Platforms-Web%20%7C%20macOS%20%7C%20Windows%20%7C%20Linux%20%7C%20iOS%20%7C%20Android-0A84FF?style=flat-square" alt="Platforms" />
@@ -26,13 +26,22 @@
 
 ---
 
-## 产品实机演示
+## 产品介绍视频
 
 <div align="center">
-  <img src="docs/assets/demo.webp" alt="RokBot 实时工作空间演示：多 Bot 协作列表、交互表单卡片、代码高亮、OAuth 模型路由与插件市场" width="92%" />
+  <a href="docs/assets/rokbot-intro.mp4">
+    <img src="docs/assets/intro-poster.png" alt="观看 RokBot 1080p 产品介绍视频（0:35）" width="90%" />
+  </a>
+  <p><sub>点击封面观看 <strong>1080p HD 产品介绍视频</strong>（0:35 · 含配乐）— <a href="docs/assets/rokbot-intro.mp4">直接打开 rokbot-intro.mp4</a></sub></p>
 </div>
 
-*实机录屏展示：在多个角色 Bot（`Nova`、`Atlas`、`Pixel`、`Scout`）间切换、交互式部署表单卡片、语法高亮代码块、API/OAuth 模型实时热重载路由及统一插件市场。*
+## 实机动态演示
+
+| 桌面端工作台 | 移动端原生体验 |
+| :---: | :---: |
+| <img src="docs/assets/demo.webp" alt="RokBot 桌面端演示：多 Bot 列表、交互表单卡片、代码高亮、OAuth 模型路由与插件市场" width="540" /> | <img src="docs/assets/demo-mobile.webp" alt="RokBot 移动端演示：Bot 列表、交互部署表单、Bot 详情与 OAuth 模型设置" width="215" /> |
+
+*基于实机环境录制：展示多个角色 Bot（`Nova`、`Atlas`、`Pixel`、`Scout`）切换、交互式部署表单卡片、语法高亮代码块、API/OAuth 实时热重载路由及统一插件市场。*
 
 ---
 
@@ -61,6 +70,8 @@
 | **部署与数据主权** | 自托管（本机 / Docker / VPS） | 云端 SaaS（仅托管） | 自托管（Docker）或官方云 | 本机 / Docker / K8s 或云 | 自托管（本机 / VPS） |
 | **多 Bot 团队与记忆** | 支持 — 独立角色、群聊与 Markdown 记忆 | 支持 — 多 Bot 并行与任务委派 | 支持 — 角色模板与共享记忆 | 支持 — 结构化团队与频道 | 会话路由与 Markdown 工作流 |
 | **沙箱云电脑** | 支持 — `boxd` + GUI + **noVNC** 接管 | 支持 — 持久云端虚拟机 | 支持 — Docker / E2B / Daytona | 支持 — 沙箱浏览器与 Shell | 宿主机 / 容器 Shell（自管安全） |
+| **交互打磨与流畅度** | **深度打磨，对齐 Grok Bot 一致体验** — 灵动头像、顺滑手势、零抖动滚动 | 消费级标杆体验 | 偏开发者工具风格 | 偏企业看板风格 | CLI / 聊天软件原生 |
+| **移动端完成度** | **成熟原生 SwiftUI & Compose** — 全功能对齐、震动反馈、手势、原生看图 | 成熟原生移动端 | 移动端体验仍较粗糙 | 移动端体验仍较粗糙 | 依赖第三方聊天软件 |
 | **原生客户端覆盖** | Web、macOS、Win、Linux、**iOS & Android** | Web、桌面端、移动端、Slack/Teams/X | Web、桌面端、iOS & Android | Web、桌面端、iOS & Android | 聊天软件（WhatsApp/Telegram/Discord 等）+ Web/CLI |
 | **实时语音与转写** | 支持 — 通话 + 气泡内转写与连播 | 支持 — 原生端到端语音 | 支持 — 可插拔 TTS/STT | 多模态语音支持 | 依赖聊天渠道 / 插件 |
 | **模型灵活性与 OAuth** | API Key + **OAuth 热重载** + 单 Bot 路由 | 封闭（仅限 xAI 模型） | BYOM（API Key + Ollama / LM Studio） | BYOM + 现有 AI 订阅 + AG-UI | BYOM（API Key + Ollama） |
@@ -69,13 +80,18 @@
 | **插件 UI 扩展** | 支持 — 市场 + 声明式 UI 插槽 | 闭源集成 | MCP 与应用连接器 | MCP、Composio 与 AG-UI | 20+ 消息渠道与技能 |
 | **增量 OTA 更新** | **支持 — `RBDELTA1` + Cloudflare CDN** | 厂商托管更新 | 常规发版 | 常规发版 | 手动 / 镜像拉取 |
 | **定价模式** | 非商业自托管免费 | 付费订阅 | 自托管免费 / 云端 `$15–$199+/月` | 核心免费 / 云端 `~$5/月` 起 + 企业版 | 自托管免费（仅付模型/服务器费用） |
-| **许可证** | Noncommercial 1.0（支持商业授权） | 闭源专有 | Apache-2.0 | MIT（核心模板） | 开源 |
+| **许可证** | `PolyForm-Noncommercial-1.0.0`（支持商业授权） | 闭源专有 | Apache-2.0 | MIT（核心模板） | 开源 |
+
+### RokBot 的核心优势
+
+- **与 Grok Bot 一致的深度打磨体验，同时完全自托管**：灵动有机 Bot 动效、丝滑零抖动滚动、交互式表单与 Canvas 画布、实时语音通话 + 气泡内转写连播、Markdown 持久化记忆一应俱全，且数据主权、模型与 OAuth 热重载完全掌握在你自己手里。
+- **真正打磨到位的原生移动端**：相比之下，**Rakazo** 与 **OpenBot** 的移动端体验目前仍相对粗糙、偏早期伴侣应用；RokBot 提供了全功能对齐的原生 **iOS（SwiftUI）** 与 **Android（Kotlin + Jetpack Compose）** 客户端，具备细腻震动反馈、流畅手势、原生可滑动看图控件、后台秒同步、触控友好的 noVNC 云电脑控制、内置 Tailcat 免配置穿透与 `RBDELTA1` 增量 OTA。
 
 ### 如何选择？
 
-- **选择 RokBot**：需要**私有化自托管**、**OAuth + 单 Bot 免重启热切模型**、**内置 noVNC 云电脑**、**全端原生客户端（含 iOS/Android）**、**内置 Tailcat 穿透**与**增量 OTA 更新**的一体化工作空间。
+- **选择 RokBot**：想要**与 Grok Bot 一致的消费级体验**、**成熟好用的原生 iOS/Android 客户端**、**私有化自托管**、**OAuth + 单 Bot 免重启热切模型**、**内置 noVNC 云电脑**与**增量 OTA 更新**。
 - **选择 Grok Bot**：偏好零运维云端 SaaS，且完全依赖 xAI 生态、无需自托管或第三方模型。
-- **选择 Rakazo**：需要 Apache-2.0 许可，且希望同时使用官方托管云或 E2B/Daytona 沙箱。
+- **选择 Rakazo**：主要在桌面端办公、需要 Apache-2.0 许可，且希望同时使用官方托管云或 E2B/Daytona 沙箱。
 - **选择 OpenBot**：面向企业级 Kubernetes 部署，需要与 AG-UI 自定义 Agent 框架和 SSO 治理深度集成。
 - **选择 OpenClaw**：希望助手直接常驻 WhatsApp、Telegram、Discord 等现有聊天软件中。
 
@@ -171,4 +187,4 @@ pnpm --filter @rokbot/desktop-app build && pnpm --filter @rokbot/desktop-app tes
 
 Copyright © 2026 RokBot contributors.
 
-本项目基于 **[RokBot Noncommercial License 1.0](LICENSE)**（`LicenseRef-RokBot-Noncommercial-1.0`）发布，允许个人使用、自托管、学习研究与非商业分享。任何商业用途须另行获取商业授权，请通过仓库主页联系版权人。
+本项目基于 **[PolyForm Noncommercial License 1.0.0](LICENSE)**（`PolyForm-Noncommercial-1.0.0`，[官方文本](https://polyformproject.org/licenses/noncommercial/1.0.0)）发布，允许个人使用、自托管、学习研究与非商业分享。任何商业用途须另行获取商业授权，请通过仓库主页联系版权人。

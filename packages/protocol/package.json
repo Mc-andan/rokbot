@@ -2,7 +2,7 @@
   "name": "@rokbot/protocol",
   "version": "0.1.1",
   "description": "Cleanroom TypeScript types, Zod schemas, JSON Schemas, golden fixtures, and HTTP/SSE clients for RokBot",
-  "license": "LicenseRef-RokBot-Noncommercial-1.0",
+  "license": "PolyForm-Noncommercial-1.0.0",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",

@@ -14,7 +14,7 @@
   </p>
 
   <p>
-    <a href="LICENSE"><img src="https://img.shields.io/badge/License-Noncommercial%201.0-111111?style=flat-square" alt="License" /></a>
+    <a href="LICENSE"><img src="https://img.shields.io/badge/License-PolyForm%20Noncommercial%201.0.0-111111?style=flat-square" alt="License" /></a>
     <img src="https://img.shields.io/badge/Node-%3E%3D24.22.1-339933?style=flat-square" alt="Node.js" />
     <img src="https://img.shields.io/badge/pnpm-%3E%3D12.16.1-F69220?style=flat-square" alt="pnpm" />
     <img src="https://img.shields.io/badge/Platforms-Web%20%7C%20macOS%20%7C%20Windows%20%7C%20Linux%20%7C%20iOS%20%7C%20Android-0A84FF?style=flat-square" alt="Platforms" />
@@ -26,13 +26,22 @@
 
 ---
 
-## Live Product Demo
+## Product Intro Video
 
 <div align="center">
-  <img src="docs/assets/demo.webp" alt="RokBot live workspace walkthrough — multi-bot sidebar, interactive cards, code blocks, OAuth model routing, and plugin marketplace" width="92%" />
+  <a href="docs/assets/rokbot-intro.mp4">
+    <img src="docs/assets/intro-poster.png" alt="Watch the RokBot Product Intro Video (0:35 · 1080p HD)" width="90%" />
+  </a>
+  <p><sub>Click the poster to watch the <strong>1080p HD intro video</strong> (0:35 · MP4 with ambient soundtrack) — <a href="docs/assets/rokbot-intro.mp4">Direct link to rokbot-intro.mp4</a></sub></p>
 </div>
 
-*Walkthrough of the live Web workspace: switching across specialized bots (`Nova`, `Atlas`, `Pixel`, `Scout`), interactive deployment forms, syntax-highlighted code blocks, live OAuth/API model routing, and the unified plugin marketplace.*
+## Live Product Demos
+
+| Desktop Workspace | Mobile App Experience |
+| :---: | :---: |
+| <img src="docs/assets/demo.webp" alt="RokBot desktop demo — multi-bot sidebar, interactive cards, syntax-highlighted code, OAuth model routing, and plugin marketplace" width="540" /> | <img src="docs/assets/demo-mobile.webp" alt="RokBot mobile demo — organic bot roster, interactive deployment form card, Bot Detail, and OAuth model settings" width="215" /> |
+
+*Recorded from the live workspace: specialized bots (`Nova`, `Atlas`, `Pixel`, `Scout`), interactive deployment forms, syntax-highlighted code blocks, live OAuth/API model routing, and the unified plugin marketplace across both desktop and mobile.*
 
 ---
 
@@ -61,6 +70,8 @@ How does RokBot compare with leading AI agent workspaces? Below is an objective 
 | **Hosting & Data Control** | Self-hosted (local / Docker / VPS) | Hosted SaaS (cloud only) | Self-hosted (Docker) or Cloud | Local / Docker / K8s or Cloud | Self-hosted (local / VPS) |
 | **Multi-Bot Teams & Memory** | Yes — dedicated roles, rooms & Markdown memory | Yes — parallel bots & delegation | Yes — role templates & shared learning | Yes — structured teams & channels | Session routing & Markdown workflows |
 | **Sandboxed Bot Computers** | Yes — `boxd` + GUI + **noVNC** takeover | Yes — persistent cloud VMs | Yes — Docker / E2B / Daytona | Yes — sandboxed browser & shell | Host / container shell (user-managed) |
+| **UX Polish & Fluidity** | **Grok Bot–caliber polish** — living avatars, smooth motion, zero-jank scrolling | Consumer-grade flagship reference UX | Functional, developer-oriented UI | Structured dashboard / enterprise UI | CLI & chat-app native |
+| **Mobile App Maturity** | **Mature native SwiftUI & Compose** — full parity, haptics, gestures, media lightbox | Polished native mobile apps | Early/rough companion experience | Early/rough companion experience | Relies on 3rd-party chat apps |
 | **Native Clients** | Web, macOS, Win, Linux, **iOS & Android** | Web, Desktop, Mobile, Slack/Teams/X | Web, Desktop, iOS & Android | Web, Desktop, iOS & Android | Chat apps (WhatsApp/Telegram/Discord/etc.) + Web/CLI |
 | **Realtime Voice & Notes** | Yes — calls + inline transcript & auto-play | Yes — native speech-to-speech | Yes — pluggable TTS/STT providers | Multimodal voice support | Via chat channels / plugins |
 | **Model Flexibility & OAuth** | API keys + **OAuth hot-reload** + per-bot routing | Closed (xAI models only) | BYOM (API keys + Ollama / LM Studio) | BYOM + existing AI subscriptions + AG-UI | BYOM (API keys + Ollama) |
@@ -69,13 +80,18 @@ How does RokBot compare with leading AI agent workspaces? Below is an objective 
 | **Plugin UI Extensions** | Yes — marketplace + declarative UI slots | Proprietary integrations | MCP & app connectors | MCP, Composio & AG-UI | 20+ messaging channels & skills |
 | **Delta OTA Updates** | **Yes — `RBDELTA1` + Cloudflare CDN** | Managed by vendor | Standard releases | Standard releases | Manual / container pull |
 | **Pricing** | Free for non-commercial self-hosting | Paid subscription | Free self-host / Cloud `$15–$199+/mo` | Free core / Cloud from `~$5/mo` + Enterprise | Free self-host (pay LLM/VPS only) |
-| **License** | Noncommercial 1.0 (commercial available) | Proprietary | Apache-2.0 | MIT (core template) | Open source |
+| **License** | `PolyForm-Noncommercial-1.0.0` (commercial available) | Proprietary | Apache-2.0 | MIT (core template) | Open source |
+
+### What Sets RokBot Apart
+
+- **Grok Bot–level UX, fully self-hosted**: RokBot pairs the deeply polished, fluid consumer experience of **Grok Bot** — living organic bot animations, zero-jank scrolling, interactive forms & Canvas, realtime voice with inline transcription and continuous playback, and Markdown memory — with full data sovereignty, open model routing, and OAuth hot-reload.
+- **Best-in-class native mobile experience**: While **Rakazo** and **OpenBot** currently offer relatively rough/early mobile companions, RokBot ships deeply crafted native **iOS (SwiftUI)** and **Android (Kotlin + Jetpack Compose)** apps with haptics, fluid gesture navigation, a native swipeable media lightbox, instant background sync, touch-friendly noVNC computer control, built-in Tailcat traversal, and `RBDELTA1` delta OTA updates.
 
 ### Choosing the Right Tool
 
-- **Choose RokBot** if you want a **private, self-hosted** multi-bot workspace with **OAuth + per-bot live model switching**, **integrated noVNC bot computers**, **native iOS/Android/Desktop apps**, **built-in Tailcat traversal**, and **delta OTA updates** — all under one cohesive UX.
+- **Choose RokBot** if you want **Grok Bot–grade UX polish** and **mature native mobile apps** with **private self-hosting**, **OAuth + per-bot live model switching**, **noVNC bot computers**, **Tailcat traversal**, and **delta OTA updates**.
 - **Choose Grok Bot** if you prefer a zero-ops hosted SaaS tied to the xAI ecosystem and don't need self-hosting or custom models.
-- **Choose Rakazo** if you want an Apache-2.0 open-source alternative with hosted cloud tiers and managed E2B/Daytona sandboxes.
+- **Choose Rakazo** if you want an Apache-2.0 open-source option with hosted cloud tiers and managed E2B/Daytona sandboxes and primarily work on desktop.
 - **Choose OpenBot** if you are building enterprise workspaces on Kubernetes with AG-UI custom agent frameworks and SSO governance.
 - **Choose OpenClaw** if you want your assistant to live inside existing messaging apps like WhatsApp, Telegram, and Discord rather than a dedicated workspace UI.
 
@@ -171,4 +187,4 @@ Full packaging and code-signing instructions live in [docs/CLIENTS.md](docs/CLIE
 
 Copyright © 2026 RokBot contributors.
 
-Licensed under the **[RokBot Noncommercial License 1.0](LICENSE)** (`LicenseRef-RokBot-Noncommercial-1.0`). Personal use, self-hosting, research, and non-commercial sharing are permitted. Commercial use requires a separate commercial license — contact the copyright holder via the repository page.
+Licensed under the **[PolyForm Noncommercial License 1.0.0](LICENSE)** (`PolyForm-Noncommercial-1.0.0`, [official text](https://polyformproject.org/licenses/noncommercial/1.0.0)). Personal use, self-hosting, research, and non-commercial sharing are permitted. Commercial use requires a separate commercial license — contact the copyright holder via the repository page.

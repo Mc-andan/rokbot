@@ -11,4 +11,4 @@ docker compose -f docker-compose.native.yml up -d --build
 
 ## License
 
-[RokBot Noncommercial License 1.0](../LICENSE) (`LicenseRef-RokBot-Noncommercial-1.0`). Commercial use is prohibited.
+[PolyForm Noncommercial License 1.0.0](../LICENSE) (`PolyForm-Noncommercial-1.0.0`). Commercial use is prohibited.

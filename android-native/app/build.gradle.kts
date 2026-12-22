@@ -11,11 +11,11 @@ android {
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "com.cosfoc.rokbot"
+        applicationId = "dev.rokbot.app"
         minSdk = 28
         targetSdk = 36
-        versionCode = 47
-        versionName = "0.1.47"
+        versionCode = 48
+        versionName = "0.1.48"
         buildConfigField("String", "DEFAULT_DEV_HOST", "\"http://127.0.0.1:18990\"")
         ndk {
             // The bundled Tailcat tunnel library ships for arm64 only.

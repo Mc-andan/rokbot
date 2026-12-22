@@ -15,15 +15,14 @@ import { api, getDesktopBridge, type ActivityInboxItem } from '@/transport';
 import { playNotificationSound } from '@/lib/sounds';
 import { useRosterStore } from '@/stores/roster-store';
 import { useSessionStore } from '@/stores/session-store';
+import { resolveNotificationAgentId } from '@/stores/sse-coordinator';
 import { useUiStore } from '@/stores/ui-store';
 import { Modal } from '@/components/common/Modal';
 import { RokBotSwitch } from '@/components/common/RokBotSwitch';
 
-/** Resolve the chat a notification points at (explicit agentId, else a `…/agent/<id>` deep link). */
-export function notificationAgentId(n: { agentId?: string; deepLink?: string }): string | null {
-  if (n.agentId) return n.agentId;
-  const m = n.deepLink ? /agent\/([^/?#]+)/.exec(n.deepLink) : null;
-  return m ? decodeURIComponent(m[1]!) : null;
+/** Resolve the chat a notification points at (explicit agentId, deep link, or title fallback). */
+export function notificationAgentId(n: { agentId?: string; deepLink?: string; title?: string }): string | null {
+  return resolveNotificationAgentId(n);
 }
 
 function resolveActivityAgentId(item: ActivityInboxItem): string | null {
@@ -246,12 +245,19 @@ export const NotificationsDrawer: React.FC = () => {
                     } catch {
                       // ignore desktop bridge error
                     }
-                  } else if (!delivered) {
+                  } else {
                     try {
                       if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
-                        new Notification(bi('RokBot 测试通知', 'RokBot Test Notification', lang), {
+                        const webNotif = new Notification(bi('RokBot 测试通知', 'RokBot Test Notification', lang), {
                           body: bi('通知与提示音工作正常', 'Notifications and sound are working properly', lang),
                         });
+                        webNotif.onclick = () => {
+                          if (typeof window !== 'undefined') window.focus();
+                          if (selectedAgentId) {
+                            useRosterStore.getState().selectAgent(selectedAgentId);
+                          }
+                          webNotif.close();
+                        };
                       }
                       void playNotificationSound(soundId);
                       delivered = true;

@@ -1,4 +1,5 @@
-import { parseHostSseEnvelope, NotificationItemSchema, type HostSseEnvelope, type NotificationItem } from '@rokbot/protocol';
+import { parseHostSseEnvelope, type HostSseEnvelope, type NotificationItem } from '@rokbot/protocol';
+import { parseTolerantNotificationItem } from './tolerant-notification';
 import type { HostConnectionState, HostRpcError, RokBotDesktopBridge, Unsub } from './desktop-bridge';
 import {
   extractApiError,
@@ -193,9 +194,9 @@ export class DesktopTransport implements RokBotTransport {
 
     const unsubNotif = this.bridge.host.events('notifications', (e) => {
       if (!handlers.onNotification) return;
-      const parsed = NotificationItemSchema.safeParse(e.payload);
-      if (parsed.success) {
-        handlers.onNotification(parsed.data, e.id);
+      const parsed = parseTolerantNotificationItem(e.payload, e.event);
+      if (parsed) {
+        handlers.onNotification(parsed, e.id);
       }
     });
 

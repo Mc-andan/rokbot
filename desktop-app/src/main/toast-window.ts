@@ -261,6 +261,16 @@ function buildToastHtml(appIconDataUrl: string): string {
     document.documentElement.classList.toggle('dark', Boolean(isDark));
     document.documentElement.classList.toggle('light', !isDark);
   };
+  let __lang = 'zh';
+  window.__setLanguage = (lang) => {
+    __lang = lang === 'en' ? 'en' : 'zh';
+    for (const card of Array.from(stack.children)) {
+      const tag = card.querySelector('.brand-tag');
+      if (tag) tag.textContent = __lang === 'en' ? 'RokBot · Just now' : 'RokBot · 刚刚';
+      const btn = card.querySelector('.close-btn');
+      if (btn) btn.setAttribute('aria-label', __lang === 'en' ? 'Dismiss' : '关闭');
+    }
+  };
   window.__renderToasts = (items) => {
     const existing = new Map();
     for (const el of Array.from(stack.children)) {
@@ -284,11 +294,11 @@ function buildToastHtml(appIconDataUrl: string): string {
         '<div class="content">' +
           '<div class="meta-row">' +
             '<span class="title">' + esc(item.title) + '</span>' +
-            '<span class="brand-tag">RokBot · 刚刚</span>' +
+            '<span class="brand-tag">' + (__lang === 'en' ? 'RokBot · Just now' : 'RokBot · 刚刚') + '</span>' +
           '</div>' +
           '<div class="body">' + esc(item.body) + '</div>' +
         '</div>' +
-        '<button type="button" class="close-btn" aria-label="关闭">×</button>' +
+        '<button type="button" class="close-btn" aria-label="' + (__lang === 'en' ? 'Dismiss' : '关闭') + '">×</button>' +
         '<div class="progress"><div class="progress-fill"></div></div>';
       let acted = false;
       const fireClick = (e) => {
@@ -347,6 +357,7 @@ export class ToastWindowManager {
   private seq = 0;
   private appIconDataUrl = '';
   private appIconPath: string;
+  private language: 'zh' | 'en' = 'zh';
   private destroyed = false;
   private readonly onIpcAction = (
     event: Electron.IpcMainEvent,
@@ -390,12 +401,22 @@ export class ToastWindowManager {
     }
   }
 
+  setLanguage(lang: 'zh' | 'en'): void {
+    this.language = lang === 'en' ? 'en' : 'zh';
+    if (this.ready && this.win && !this.win.isDestroyed()) {
+      void this.win.webContents
+        .executeJavaScript(`window.__setLanguage(${JSON.stringify(this.language)});`)
+        .catch(() => undefined);
+    }
+  }
+
   private positionWindow(): void {
     if (!this.win || this.win.isDestroyed()) return;
     const workArea = screen.getPrimaryDisplay().workArea;
+    const dynamicH = Math.min(TOAST_WIN_HEIGHT, Math.max(96, this.items.length * 102 + 16));
     const x = Math.round(workArea.x + workArea.width - TOAST_WIN_WIDTH - MARGIN_RIGHT);
-    const y = Math.round(workArea.y + workArea.height - TOAST_WIN_HEIGHT - MARGIN_BOTTOM);
-    this.win.setBounds({ x, y, width: TOAST_WIN_WIDTH, height: TOAST_WIN_HEIGHT });
+    const y = Math.round(workArea.y + workArea.height - dynamicH - MARGIN_BOTTOM);
+    this.win.setBounds({ x, y, width: TOAST_WIN_WIDTH, height: dynamicH });
   }
 
   private ensureWindow(): BrowserWindow | null {
@@ -524,7 +545,7 @@ export class ToastWindowManager {
     }));
     void this.win.webContents
       .executeJavaScript(
-        `window.__setTheme(${JSON.stringify(isDark)});window.__renderToasts(${JSON.stringify(publicItems)});`,
+        `window.__setTheme(${JSON.stringify(isDark)});window.__setLanguage(${JSON.stringify(this.language)});window.__renderToasts(${JSON.stringify(publicItems)});`,
       )
       .catch(() => undefined);
     if (!this.win.isVisible()) {

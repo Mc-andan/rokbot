@@ -415,12 +415,17 @@ export class HostLocalCache {
     return null;
   }
 
-  writeCustomSound(val: { name: string; dataUrl: string } | null): void {
+  writeCustomSound(val: { name: string; dataUrl: string } | null): boolean {
     if (!val) {
       safeSetItem(this.k('customSound'), '');
-      return;
+      return true;
     }
-    safeSetItem(this.k('customSound'), JSON.stringify(val));
+    try {
+      localStorage.setItem(this.k('customSound'), JSON.stringify(val));
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   readPlayNotificationSound(): boolean {

@@ -40,7 +40,7 @@ import { useSessionStore } from '@/stores/session-store';
 import { isRealtimeSyncActive, startRealtimeSync } from '@/stores/sse-coordinator';
 import { useUiStore, type LightboxImageItem, type RightPanelTab } from '@/stores/ui-store';
 import { api, type SearchConversationItem } from '@/transport/api-client';
-import { getDesktopBridge, isWindowsDesktopOverlay } from '@/transport/desktop-bridge';
+import { getDesktopBridge, isMacDesktopFrameless, isWindowsDesktopOverlay } from '@/transport/desktop-bridge';
 import { RokBotLivingAvatar } from '@/components/common/LivingAvatar';
 import { Modal } from '@/components/common/Modal';
 import { PluginSlotRenderer } from '@/components/plugins/PluginSlotRenderer';
@@ -553,7 +553,9 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
       {multiSelectMode ? (
         <div
           data-testid="chat-multiselect-bar"
-          className="h-14 px-4 border-b border-[var(--rok-border)] bg-[var(--rok-bg-header)] flex items-center justify-between gap-2"
+          className={`h-14 pr-4 border-b border-[var(--rok-border)] bg-[var(--rok-bg-header)] flex items-center justify-between gap-2 ${
+            isCompact && isMacDesktopFrameless() ? 'pl-[78px]' : 'pl-4'
+          }`}
         >
           <div className="flex items-center gap-3">
             <button
@@ -592,8 +594,10 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
         </div>
       ) : (
         <header
-          className={`group/header absolute top-0 inset-x-0 h-[48px] pl-3.5 grid grid-cols-[1fr_auto_1fr] items-center gap-2 pointer-events-none z-[28] ${
-            !isCompact && getDesktopBridge() ? 'rok-titlebar-drag' : ''
+          className={`group/header absolute top-0 inset-x-0 h-[48px] ${
+            isCompact && isMacDesktopFrameless() ? 'pl-[78px]' : 'pl-3.5'
+          } grid grid-cols-[1fr_auto_1fr] items-center gap-2 pointer-events-none z-[28] ${
+            getDesktopBridge() ? 'rok-titlebar-drag' : ''
           } ${isWindowsDesktopOverlay() && !rightPanelOpen ? 'pr-[148px]' : 'pr-3.5'}`}
         >
           <div className="flex items-center gap-2 min-w-0">

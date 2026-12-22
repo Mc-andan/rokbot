@@ -42,6 +42,7 @@ export async function playNotificationSound(
     targetUrl =
       customDataUrl ??
       useSessionStore.getState().cache?.readCustomSound()?.dataUrl ??
+      SOUND_OPTIONS.find((s) => s.id === 'ping-1-open-blip')?.url ??
       null;
   } else {
     targetUrl = SOUND_OPTIONS.find((s) => s.id === soundId)?.url ?? null;
@@ -52,7 +53,18 @@ export async function playNotificationSound(
     audio.volume = 0.75;
     await audio.play();
   } catch {
-    // Autoplay blocked or unsupported in test jsdom
+    if (soundId === 'custom') {
+      const fallbackUrl = SOUND_OPTIONS.find((s) => s.id === 'ping-1-open-blip')?.url;
+      if (fallbackUrl && fallbackUrl !== targetUrl) {
+        try {
+          const fb = new Audio(fallbackUrl);
+          fb.volume = 0.75;
+          await fb.play();
+        } catch {
+          // ignore
+        }
+      }
+    }
   }
 }
 

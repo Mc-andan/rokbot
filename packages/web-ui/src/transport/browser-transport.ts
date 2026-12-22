@@ -1,11 +1,11 @@
 import {
   ConnectPairResponseSchema,
   HostSseEnvelopeSchema,
-  NotificationItemSchema,
   SseStreamClient,
   type HostSseEnvelope,
   type NotificationItem,
 } from '@rokbot/protocol';
+import { parseTolerantNotificationItem } from './tolerant-notification';
 import {
   computeHostId,
   generateAccountClientDeviceId,
@@ -38,6 +38,24 @@ function isSameOriginUrl(gatewayUrl: string): boolean {
   } catch {
     return false;
   }
+}
+
+function isLoopbackUrl(raw: string): boolean {
+  try {
+    const h = new URL(raw).hostname.toLowerCase();
+    return h === '127.0.0.1' || h === 'localhost' || h === '::1';
+  } catch {
+    return false;
+  }
+}
+
+function base64ToUint8(b64: string): Uint8Array {
+  const binary = atob(b64);
+  const out = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    out[i] = binary.charCodeAt(i);
+  }
+  return out;
 }
 
 function uint8ToBase64(bytes: Uint8Array): string {
@@ -77,7 +95,7 @@ export class BrowserTransport implements RokBotTransport {
     if (typeof window !== 'undefined' && window.location.origin.startsWith('http')) {
       return window.location.origin;
     }
-    return 'http://192.168.31.169:18990';
+    return 'http://127.0.0.1:18990';
   }
 
   private resolveUrl(path: string, baseOverride?: string): string {
@@ -93,47 +111,67 @@ export class BrowserTransport implements RokBotTransport {
     const matched = lastId ? this.accounts.find((a) => a.id === lastId) : undefined;
     this.activeAccount = matched ?? this.accounts[0] ?? null;
 
-    // Check cookie-authenticated same-origin session (`/web/api/session`) per host-native #23
-    try {
-      const res = await this.request<{
-        authenticated?: boolean;
-        deviceId?: string;
-        user?: { id: string; username: string; displayName: string; role: 'admin' | 'member' } | null;
-      }>({
-        method: 'GET',
-        path: '/web/api/session',
-        timeoutMs: 5000,
-      });
-      if (res.data?.authenticated && res.data.deviceId) {
-        const origin = this.getBaseUrl();
-        const hostId = computeHostId(origin, res.data.deviceId);
-        const existing = this.accounts.find((a) => a.id === hostId);
-        if (existing) {
-          existing.user = res.data.user ?? existing.user;
-          this.activeAccount = existing;
-          saveBrowserAccounts(this.accounts);
-          saveLastAccountId(existing.id);
-          return existing;
-        }
-        const created: StoredBrowserAccount = {
-          id: hostId,
-          gatewayUrl: origin,
-          deviceId: res.data.deviceId,
-          label: res.data.user?.displayName || new URL(origin).host || 'RokBot Host',
-          user: res.data.user ?? null,
-          pairedAt: Date.now(),
-        };
-        this.accounts = [created, ...this.accounts];
-        this.activeAccount = created;
-        saveBrowserAccounts(this.accounts);
-        saveLastAccountId(created.id);
-        return created;
-      }
-    } catch {
-      // Fall back to stored account list (supports offline cold start + bearer multi-account)
+    const origin = this.getBaseUrl();
+    const probeSameOrigin = isSameOriginUrl(origin);
+    if (!probeSameOrigin) {
+      return this.activeAccount;
     }
 
-    return this.activeAccount;
+    const syncSession = async (): Promise<TransportAccount | null> => {
+      // Check cookie-authenticated same-origin session (`/web/api/session`) per host-native #23
+      try {
+        const res = await this.request<{
+          authenticated?: boolean;
+          deviceId?: string;
+          user?: { id: string; username: string; displayName: string; role: 'admin' | 'member' } | null;
+        }>({
+          method: 'GET',
+          path: '/web/api/session',
+          timeoutMs: 5000,
+        });
+        if (res.data?.authenticated && res.data.deviceId) {
+          const hostId = computeHostId(origin, res.data.deviceId);
+          const existing = this.accounts.find(
+            (a) =>
+              a.id === hostId ||
+              (a.gatewayUrl === origin &&
+                (a.deviceId === res.data.deviceId ||
+                  (res.data.user?.id && a.user?.id === res.data.user.id))),
+          );
+          if (existing) {
+            existing.user = res.data.user ?? existing.user;
+            this.activeAccount = existing;
+            saveBrowserAccounts(this.accounts);
+            saveLastAccountId(existing.id);
+            return existing;
+          }
+          const created: StoredBrowserAccount = {
+            id: hostId,
+            gatewayUrl: origin,
+            deviceId: res.data.deviceId,
+            label: res.data.user?.displayName || new URL(origin).host || 'RokBot Host',
+            user: res.data.user ?? null,
+            pairedAt: Date.now(),
+          };
+          this.accounts = [created, ...this.accounts];
+          this.activeAccount = created;
+          saveBrowserAccounts(this.accounts);
+          saveLastAccountId(created.id);
+          return created;
+        }
+      } catch {
+        // Fall back to stored account list (supports offline cold start + bearer multi-account)
+      }
+      return this.activeAccount;
+    };
+
+    // If we already have a cached account, return immediately for instant cold start and refresh in background.
+    if (this.activeAccount) {
+      void syncSession();
+      return this.activeAccount;
+    }
+
+    return syncSession();
   }
 
   async listAccounts(): Promise<TransportAccount[]> {
@@ -179,7 +217,7 @@ export class BrowserTransport implements RokBotTransport {
       'Content-Type': 'application/json',
       Accept: 'application/json',
       'x-rokbot-web': '1',
-      'x-rokbot-client': 'rokbot-web/0.1.0',
+      'x-rokbot-client': 'rokbot-web/0.1.7',
     };
 
     const primaryPath = isPairingKey ? '/connect/pair' : '/connect/login';
@@ -213,7 +251,11 @@ export class BrowserTransport implements RokBotTransport {
     }
 
     const paired = ConnectPairResponseSchema.parse(parsed);
-    const canonicalGateway = stripTrailingSlash(paired.gatewayUrl || gatewayUrl);
+    const pairedGateway = paired.gatewayUrl ? stripTrailingSlash(paired.gatewayUrl) : '';
+    const canonicalGateway =
+      pairedGateway && !(isLoopbackUrl(pairedGateway) && !isLoopbackUrl(gatewayUrl))
+        ? pairedGateway
+        : gatewayUrl;
     const identityKey = paired.user?.id || paired.user?.username || paired.deviceId;
     const id = computeHostId(canonicalGateway, `${identityKey}:${paired.deviceId}`);
     let hostname = canonicalGateway;
@@ -281,7 +323,7 @@ export class BrowserTransport implements RokBotTransport {
     const headers: Record<string, string> = {
       Accept: opts.responseType === 'text' ? 'text/plain' : 'application/json',
       'x-rokbot-web': '1',
-      'x-rokbot-client': 'rokbot-web/0.1.0',
+      'x-rokbot-client': 'rokbot-web/0.1.7',
       'x-sand-slim-avatars': '1',
       ...(opts.headers ?? {}),
     };
@@ -293,10 +335,26 @@ export class BrowserTransport implements RokBotTransport {
       headers['x-rokbot-admin-password'] = this.adminPassword;
     }
 
-    let body: string | undefined;
+    let bodyEncoding: string | undefined;
+    for (const key of Object.keys(headers)) {
+      if (key.toLowerCase() === 'x-rokbot-body-encoding') {
+        bodyEncoding = headers[key]?.toLowerCase();
+        delete headers[key];
+      }
+    }
+    const hasContentType = Object.keys(headers).some((k) => k.toLowerCase() === 'content-type');
+
+    let body: BodyInit | undefined;
     if (opts.body !== undefined) {
-      headers['Content-Type'] = 'application/json';
-      body = typeof opts.body === 'string' ? opts.body : JSON.stringify(opts.body);
+      if (bodyEncoding === 'base64' && typeof opts.body === 'string') {
+        body = base64ToUint8(opts.body) as BodyInit;
+      } else if (typeof opts.body === 'string') {
+        if (!hasContentType) headers['Content-Type'] = 'application/json';
+        body = opts.body;
+      } else {
+        if (!hasContentType) headers['Content-Type'] = 'application/json';
+        body = JSON.stringify(opts.body);
+      }
     }
 
     const timeoutMs = opts.timeoutMs ?? 30_000;
@@ -382,7 +440,7 @@ export class BrowserTransport implements RokBotTransport {
 
     const commonHeaders: Record<string, string> = {
       'x-rokbot-web': '1',
-      'x-rokbot-client': 'rokbot-web/0.1.0',
+      'x-rokbot-client': 'rokbot-web/0.1.7',
       'x-sand-slim-avatars': '1',
     };
 
@@ -422,12 +480,17 @@ export class BrowserTransport implements RokBotTransport {
       },
     });
 
+    const isTabForeground = () =>
+      opts?.foreground !== false &&
+      (typeof document === 'undefined' || document.visibilityState !== 'hidden');
+    let lastForeground = isTabForeground();
+
     const notifClient = new SseStreamClient({
       url: `${base}/notifications/events`,
       token,
       headers: {
         ...commonHeaders,
-        ...(opts?.foreground !== false ? { 'x-rokbot-foreground': '1' } : {}),
+        'x-rokbot-foreground': lastForeground ? '1' : '0',
       },
       fetchImpl: cookieFetch,
       stopOnAuthError: true,
@@ -437,9 +500,9 @@ export class BrowserTransport implements RokBotTransport {
       onFrame: (frame) => {
         if (!handlers.onNotification) return;
         try {
-          const parsed = NotificationItemSchema.safeParse(JSON.parse(frame.data));
-          if (parsed.success) {
-            handlers.onNotification(parsed.data, frame.id);
+          const parsed = parseTolerantNotificationItem(JSON.parse(frame.data), frame.event);
+          if (parsed) {
+            handlers.onNotification(parsed, frame.id);
           }
         } catch {
           // ignore malformed notification frame
@@ -466,8 +529,22 @@ export class BrowserTransport implements RokBotTransport {
       eventsClient.triggerReconnect();
       notifClient.triggerReconnect();
     };
+    const onVisibilityChange = () => {
+      const nextFg = isTabForeground();
+      if (nextFg === lastForeground) return;
+      lastForeground = nextFg;
+      // Update foreground header on reconnect
+      (notifClient as unknown as { headers?: Record<string, string> }).headers = {
+        ...commonHeaders,
+        'x-rokbot-foreground': nextFg ? '1' : '0',
+      };
+      notifClient.triggerReconnect();
+    };
     if (typeof window !== 'undefined') {
       window.addEventListener('online', onOnline);
+    }
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisibilityChange);
     }
 
     void eventsClient.start();
@@ -476,6 +553,9 @@ export class BrowserTransport implements RokBotTransport {
     return () => {
       if (typeof window !== 'undefined') {
         window.removeEventListener('online', onOnline);
+      }
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibilityChange);
       }
       eventsClient.stop();
       notifClient.stop();
@@ -492,6 +572,15 @@ export class BrowserTransport implements RokBotTransport {
   }
 
   resolveVncUrl(path: string): Promise<string> {
+    if (!path) return Promise.resolve('');
+    try {
+      const parsed = new URL(path);
+      if (parsed.pathname.startsWith('/vnc/')) {
+        return Promise.resolve(this.assetUrl(`${parsed.pathname}${parsed.search}${parsed.hash}`));
+      }
+    } catch {
+      // relative path
+    }
     return Promise.resolve(this.assetUrl(path));
   }
 

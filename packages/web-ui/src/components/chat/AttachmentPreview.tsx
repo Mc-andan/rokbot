@@ -30,6 +30,7 @@ import {
   Volume2,
 } from 'lucide-react';
 import { bi, formatBytes } from '@/lib/i18n';
+import { loadAttachmentBlobUrlViaChunks } from '@/lib/legacy-media-fallback';
 import { resolveEffectiveTheme } from '@/lib/theme';
 import { useSessionStore } from '@/stores/session-store';
 import { api } from '@/transport';
@@ -713,7 +714,20 @@ export const DocumentPreviewModal: React.FC<{
               return;
             }
           } catch {
-            // fall through to streamUrl directly
+            // fall through to chunk fallback or streamUrl directly
+          }
+          if (path) {
+            try {
+              const chunkUrl = await loadAttachmentBlobUrlViaChunks(agentId, path, 'application/pdf');
+              if (chunkUrl && !cancelled) {
+                createdBlobUrl = chunkUrl;
+                setPdfBlobUrl(chunkUrl);
+                setLoading(false);
+                return;
+              }
+            } catch {
+              // fall through to raw streamUrl
+            }
           }
           if (!cancelled) {
             setPdfBlobUrl(streamUrl);
@@ -723,15 +737,25 @@ export const DocumentPreviewModal: React.FC<{
         }
         if (path) {
           try {
-            const chunk = await api.readAttachmentChunk(agentId, path, 0, 4 * 1024 * 1024);
-            const url = makePdfBlobUrl(base64ToUint8Array(chunk.bytesBase64));
-            if (!cancelled) {
-              setPdfBlobUrl(url);
+            const chunkUrl = await loadAttachmentBlobUrlViaChunks(agentId, path, 'application/pdf');
+            if (chunkUrl && !cancelled) {
+              createdBlobUrl = chunkUrl;
+              setPdfBlobUrl(chunkUrl);
               setLoading(false);
+              return;
             }
-            return;
           } catch {
-            // fall through
+            try {
+              const chunk = await api.readAttachmentChunk(agentId, path, 0, 4 * 1024 * 1024);
+              const url = makePdfBlobUrl(base64ToUint8Array(chunk.bytesBase64));
+              if (!cancelled) {
+                setPdfBlobUrl(url);
+                setLoading(false);
+              }
+              return;
+            } catch {
+              // fall through
+            }
           }
         }
         if (!cancelled) setLoading(false);

@@ -511,7 +511,7 @@ export const ConnectorsModal: React.FC = () => {
   return (
     <div
       data-testid="connectors-modal"
-      className="rok-modal-backdrop fixed inset-0 z-50 bg-black/45 backdrop-blur-[2px] flex items-end sm:items-center justify-center sm:p-4"
+      className="rok-modal-backdrop rok-titlebar-no-drag fixed inset-0 z-50 bg-black/45 backdrop-blur-[2px] flex items-end sm:items-center justify-center sm:p-4"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) closeConnectors();
       }}

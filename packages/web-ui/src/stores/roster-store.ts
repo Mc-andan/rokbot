@@ -317,7 +317,10 @@ export function isAgentActivelyViewed(
   const s = state ?? useRosterStore.getState();
   if (s.selectedAgentId !== agentId) return false;
   if (s.manualUnreadAgentIds?.[agentId]) return false;
-  if (typeof document !== 'undefined' && document.hidden) return false;
+  if (typeof document !== 'undefined') {
+    if (document.hidden) return false;
+    if (typeof document.hasFocus === 'function' && !document.hasFocus()) return false;
+  }
   if (typeof window !== 'undefined' && window.innerWidth < 768) {
     if (useUiStore.getState().mobileView !== 'chat') return false;
   }

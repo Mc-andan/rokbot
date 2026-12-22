@@ -21,7 +21,7 @@ function markViewedAgentReadDebounced(agentId: string): void {
   void api.markAgentRead?.(agentId)?.catch?.(() => undefined);
 }
 
-function resolveNotificationAgentId(n: { agentId?: string; deepLink?: string; title?: string }): string | null {
+export function resolveNotificationAgentId(n: { agentId?: string; deepLink?: string; title?: string }): string | null {
   if (n.agentId) return n.agentId;
   const m = n.deepLink ? /agent\/([^/?#]+)/.exec(n.deepLink) : null;
   if (m) return decodeURIComponent(m[1]!);
@@ -116,20 +116,25 @@ export function startRealtimeSync(): Unsub {
         session.playNotificationSound && session.hostSettings.playNotificationSound !== false;
       const notifAgentId = resolveNotificationAgentId(notif);
       const selectedAgentId = useRosterStore.getState().selectedAgentId;
-      const isDocHidden = typeof document !== 'undefined' && document.hidden;
       const isDocFocused =
         typeof document !== 'undefined' &&
         !document.hidden &&
         (typeof document.hasFocus !== 'function' || document.hasFocus());
       const isViewingTarget =
-        Boolean(notifAgentId) && selectedAgentId === notifAgentId && isDocFocused;
+        notif.type !== 'test' &&
+        Boolean(notifAgentId) &&
+        selectedAgentId === notifAgentId &&
+        isDocFocused;
 
       if (isViewingTarget || !notificationsEnabled) {
         if (isViewingTarget) {
-          void fetch(api.transport.assetUrl(`/notifications/${encodeURIComponent(notif.id)}/read`), {
-            method: 'POST',
-            credentials: 'include',
-          }).catch(() => undefined);
+          void api.transport
+            .request({
+              method: 'POST',
+              path: `/notifications/${encodeURIComponent(notif.id)}/read`,
+              body: {},
+            })
+            .catch(() => undefined);
         }
         return;
       }
@@ -198,7 +203,7 @@ export function startRealtimeSync(): Unsub {
           void playNotificationSound(session.soundId);
         }
         if (
-          isDocHidden &&
+          (!isDocFocused || notif.type === 'test') &&
           typeof Notification !== 'undefined' &&
           Notification.permission === 'granted'
         ) {

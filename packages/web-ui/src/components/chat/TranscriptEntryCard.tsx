@@ -1916,10 +1916,11 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
         try {
           const resp = await fetch(streamUrl, { credentials: 'include' });
           if (resp.status === 404 || resp.status === 410) {
-            setTranscriptModal({ open: true, state: 'gone', transcript: '', att });
-            return;
-          }
-          if (resp.ok) {
+            if (!att.path) {
+              setTranscriptModal({ open: true, state: 'gone', transcript: '', att });
+              return;
+            }
+          } else if (resp.ok) {
             bytes = new Uint8Array(await resp.arrayBuffer());
             resolvedMime = resp.headers.get('content-type') || resolvedMime;
           } else if (!att.path) {
@@ -3161,10 +3162,29 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
                           void (async () => {
                             try {
                               const resp = await fetch(mediaMenu.src, { credentials: 'include' });
-                              const blob = await resp.blob();
+                              if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+                              const rawBlob = await resp.blob();
+                              let blob = rawBlob;
+                              if (rawBlob.type !== 'image/png' && typeof createImageBitmap === 'function') {
+                                try {
+                                  const bmp = await createImageBitmap(rawBlob);
+                                  const c = document.createElement('canvas');
+                                  c.width = bmp.width;
+                                  c.height = bmp.height;
+                                  const ctx = c.getContext('2d');
+                                  if (ctx) {
+                                    ctx.drawImage(bmp, 0, 0);
+                                    bmp.close?.();
+                                    const png = await new Promise<Blob | null>((r) => c.toBlob(r, 'image/png'));
+                                    if (png) blob = png;
+                                  }
+                                } catch {
+                                  // keep rawBlob
+                                }
+                              }
                               if (typeof ClipboardItem !== 'undefined' && navigator.clipboard?.write) {
                                 await navigator.clipboard.write([
-                                  new ClipboardItem({ [blob.type || 'image/png']: blob }),
+                                  new ClipboardItem({ 'image/png': blob }),
                                 ]);
                                 pushToast(bi('已复制图片', 'Image copied', lang), 'success');
                               }

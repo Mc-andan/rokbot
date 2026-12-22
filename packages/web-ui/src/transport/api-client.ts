@@ -3079,8 +3079,15 @@ export class RokBotApi {
   // Speedtest, Migrate, Updates
   async speedtestPing(): Promise<{ ok: boolean; at: number; rttMs: number }> {
     const start = performance.now();
-    const r = await this.transport.request<{ ok: boolean; at: number }>({ method: 'GET', path: '/local/speedtest/ping' });
-    return { ...r.data, rttMs: Math.round(performance.now() - start) };
+    try {
+      const r = await this.transport.request<{ ok: boolean; at: number }>({ method: 'GET', path: '/local/speedtest/ping' });
+      return { ...r.data, rttMs: Math.round(performance.now() - start) };
+    } catch (err) {
+      const status = (err as { status?: number })?.status;
+      if (status !== 404 && status !== 405) throw err;
+      const r = await this.transport.request<{ ok?: boolean }>({ method: 'GET', path: '/health', auth: false });
+      return { ok: r.data?.ok !== false, at: Date.now(), rttMs: Math.round(performance.now() - start) };
+    }
   }
 
   async speedtestBandwidth(opts?: {

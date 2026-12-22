@@ -94,11 +94,18 @@ export const BotScreenPreviewCard: React.FC<BotScreenPreviewCardProps> = ({
 
   const previewVncSrc = useMemo(() => {
     if (!resolvedBaseUrl) return '';
+    let isTls = resolvedBaseUrl.startsWith('https:');
+    try {
+      const baseHref = typeof window !== 'undefined' ? window.location.href : 'http://127.0.0.1';
+      isTls = new URL(resolvedBaseUrl, baseHref).protocol === 'https:';
+    } catch {
+      // keep startsWith fallback
+    }
     return withVncQueryParams(resolvedBaseUrl, {
       resize: 'scale',
       autoconnect: 'true',
       view_only: 'true',
-      encrypt: resolvedBaseUrl.startsWith('https:') ? '1' : '0',
+      encrypt: isTls ? '1' : '0',
     });
   }, [resolvedBaseUrl]);
 

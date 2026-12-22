@@ -92,7 +92,7 @@ export const ToolDetailDrawer: React.FC<ToolDetailDrawerProps> = ({
   return (
     <div
       data-testid="tool-detail-drawer"
-      className="rok-modal-backdrop fixed inset-0 z-50 bg-black/40 flex justify-end"
+      className="rok-modal-backdrop rok-titlebar-no-drag fixed inset-0 z-50 bg-black/40 flex justify-end"
       onClick={onClose}
     >
       <div

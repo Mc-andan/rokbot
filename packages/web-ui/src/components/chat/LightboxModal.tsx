@@ -31,7 +31,7 @@ import { useRosterStore } from '@/stores/roster-store';
 import { useSessionStore } from '@/stores/session-store';
 import { useUiStore } from '@/stores/ui-store';
 import { api } from '@/transport';
-import { isMacDesktopFrameless, isWindowsDesktopOverlay } from '@/transport/desktop-bridge';
+import { getDesktopBridge, isMacDesktopFrameless, isWindowsDesktopOverlay } from '@/transport/desktop-bridge';
 import { MediaContextMenu, type MediaContextMenuItem } from './MediaContextMenu';
 
 const MIN_SCALE = 1;
@@ -83,6 +83,25 @@ function uint8ToBase64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
+export async function convertImageBlobToPng(blob: Blob): Promise<Blob> {
+  if (blob.type === 'image/png') return blob;
+  if (typeof document === 'undefined' || typeof createImageBitmap !== 'function') return blob;
+  try {
+    const bmp = await createImageBitmap(blob);
+    const canvas = document.createElement('canvas');
+    canvas.width = bmp.width;
+    canvas.height = bmp.height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return blob;
+    ctx.drawImage(bmp, 0, 0);
+    bmp.close?.();
+    const pngBlob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'));
+    return pngBlob ?? blob;
+  } catch {
+    return blob;
+  }
+}
+
 export async function downloadImagesAsZip(
   images: Array<{ src: string; name: string; path?: string; agentId?: string }>,
   zipFilename = 'rokbot-images.zip',
@@ -104,6 +123,7 @@ export async function downloadImagesAsZip(
       bytes = decodeDataUrlBytes(src);
     } else {
       const resp = await fetch(src, { credentials: 'include' });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       bytes = new Uint8Array(await resp.arrayBuffer());
     }
     const safeName = img.name || `image-${i + 1}.png`;
@@ -361,6 +381,15 @@ export const LightboxModal: React.FC = () => {
     return () => cancelAnimationFrame(raf);
   }, [slideEnterOffsetX]);
 
+  const [isMacFrameless, setIsMacFrameless] = useState(() => isMacDesktopFrameless());
+  useEffect(() => {
+    const bridge = getDesktopBridge();
+    if (!bridge?.window?.onWindowStateChanged) return;
+    return bridge.window.onWindowStateChanged((s) => {
+      setIsMacFrameless(isMacDesktopFrameless(s));
+    });
+  }, []);
+
   // Center active thumbnail in filmstrip
   useEffect(() => {
     activeThumbRef.current?.scrollIntoView?.({
@@ -573,8 +602,12 @@ export const LightboxModal: React.FC = () => {
         })
         .catch(() => {
           if (!cancelled && item.path) {
+            const aid = item.agentId || selectedAgentId || '';
+            const streamPath = aid
+              ? `/local/attachments/stream?agentId=${encodeURIComponent(aid)}&path=${encodeURIComponent(item.path)}`
+              : item.path;
             setResolvedMap((prev) =>
-              prev[key] ? prev : { ...prev, [key]: api.transport.assetUrl(item.path!) },
+              prev[key] ? prev : { ...prev, [key]: api.transport.assetUrl(streamPath) },
             );
           }
         });
@@ -612,10 +645,12 @@ export const LightboxModal: React.FC = () => {
         blob = new Blob([new Uint8Array(bytes)], { type: mime });
       } else {
         const resp = await fetch(currentResolvedSrc, { credentials: 'include' });
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
         blob = await resp.blob();
       }
       if (typeof ClipboardItem !== 'undefined' && navigator.clipboard?.write) {
-        await navigator.clipboard.write([new ClipboardItem({ [blob.type || 'image/png']: blob })]);
+        const pngBlob = await convertImageBlobToPng(blob);
+        await navigator.clipboard.write([new ClipboardItem({ 'image/png': pngBlob })]);
       } else {
         await navigator.clipboard?.writeText(currentResolvedSrc);
       }
@@ -644,10 +679,33 @@ export const LightboxModal: React.FC = () => {
         const mime = inferImageMime(current.name, src);
         await api.transport.saveFile(current.name, decodeDataUrlBytes(src), mime);
       } else if (src) {
-        const resp = await fetch(src, { credentials: 'include' });
-        const buf = new Uint8Array(await resp.arrayBuffer());
-        const mime = inferImageMime(current.name, undefined, resp.headers.get('content-type'));
-        await api.transport.saveFile(current.name, buf, mime);
+        let resp: Response | null = null;
+        try {
+          resp = await fetch(src, { credentials: 'include' });
+        } catch {
+          resp = null;
+        }
+        if (resp && resp.ok) {
+          const buf = new Uint8Array(await resp.arrayBuffer());
+          const ct = resp.headers.get('content-type');
+          const mime = isVideo
+            ? (ct?.startsWith('video/') ? ct : /\.mov$/i.test(current.name) ? 'video/quicktime' : /\.webm$/i.test(current.name) ? 'video/webm' : 'video/mp4')
+            : inferImageMime(current.name, undefined, ct);
+          await api.transport.saveFile(current.name, buf, mime);
+        } else if (isVideo && current.path && (current.agentId || selectedAgentId)) {
+          const blobUrl = await loadAttachmentBlobUrlViaChunks(
+            current.agentId || selectedAgentId!,
+            current.path,
+            /\.mov$/i.test(current.name) ? 'video/quicktime' : /\.webm$/i.test(current.name) ? 'video/webm' : 'video/mp4',
+          );
+          if (!blobUrl) throw new Error(`HTTP ${resp?.status ?? 0}`);
+          const br = await fetch(blobUrl);
+          const buf = new Uint8Array(await br.arrayBuffer());
+          await api.transport.saveFile(current.name, buf, 'video/mp4');
+          URL.revokeObjectURL(blobUrl);
+        } else {
+          throw new Error(`HTTP ${resp?.status ?? 0}`);
+        }
       }
     } catch {
       pushToast(bi('下载失败', 'Download failed', lang), 'danger');
@@ -671,6 +729,7 @@ export const LightboxModal: React.FC = () => {
         bytes = decodeDataUrlBytes(src);
       } else if (src) {
         const resp = await fetch(src, { credentials: 'include' });
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
         bytes = new Uint8Array(await resp.arrayBuffer());
       } else {
         throw new Error(bi('无法读取图片数据', 'Unable to read image bytes', lang));
@@ -932,7 +991,7 @@ export const LightboxModal: React.FC = () => {
         <div
           data-testid="lightbox-header"
           className={`rok-titlebar-no-drag absolute top-3 z-30 pointer-events-none flex items-center justify-between gap-3 ${
-            isMacDesktopFrameless() ? 'left-[84px]' : 'left-4'
+            isMacFrameless ? 'left-[84px]' : 'left-4'
           } ${isWindowsDesktopOverlay() ? 'right-[152px]' : 'right-4'}`}
           onClick={(e) => e.stopPropagation()}
         >

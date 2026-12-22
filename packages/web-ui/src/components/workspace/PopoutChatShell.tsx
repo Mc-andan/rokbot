@@ -66,7 +66,7 @@ export const PopoutChatShell: React.FC<{ agentId: string }> = ({ agentId }) => {
           </span>
           <div className="rok-titlebar-no-drag flex items-center gap-1.5">
             <HiddenCallButton />
-            {bridge?.window && (
+            {bridge?.window && !framelessMac && (
               <>
                 <button
                   type="button"

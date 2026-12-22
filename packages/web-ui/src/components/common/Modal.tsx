@@ -38,7 +38,7 @@ export const Modal: React.FC<ModalProps> = ({
   const content = (
     <div
       data-testid={testId}
-      className="rok-modal-backdrop rok-titlebar-no-drag fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/40 backdrop-blur-[1px] sm:p-4"
+      className="rok-modal-backdrop rok-titlebar-no-drag fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/40 backdrop-blur-[1px] sm:pt-11 sm:pb-4 sm:px-4"
       onMouseDown={(e) => {
         if (!closeDisabled && e.target === e.currentTarget) onClose();
       }}

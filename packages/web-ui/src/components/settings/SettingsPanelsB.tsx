@@ -258,9 +258,11 @@ export const ConnectorsSettingsPanel: React.FC = () => {
             <div className="text-sm font-bold flex items-center gap-2">
               <Plug className="w-4 h-4 text-[var(--rok-text-primary)]" />
               <span>{bi('连接应用与 CUA 桌面操控', 'Connected Apps (MCP / OAuth) & CUA', lang)}</span>
-              <span className="text-[11px] px-2 py-0.5 rounded-full bg-[var(--rok-success)]/12 text-[var(--rok-success)] font-semibold">
-                {bi('CUA 默认已开启', 'CUA Default On', lang)}
-              </span>
+              {Boolean(bridge?.cua) && (
+                <span className="text-[11px] px-2 py-0.5 rounded-full bg-[var(--rok-success)]/12 text-[var(--rok-success)] font-semibold">
+                  {bi('CUA 默认已开启', 'CUA Default On', lang)}
+                </span>
+              )}
             </div>
             <div className="text-xs text-[var(--rok-text-muted)] mt-0.5">
               {bi(
@@ -270,14 +272,16 @@ export const ConnectorsSettingsPanel: React.FC = () => {
               )}
             </div>
           </div>
-          <RokBotSwitch
-            checked={cuaStatus ? cuaStatus.enabled : true}
-            onChange={(checked) => {
-              if (bridge?.cua) {
-                void bridge.cua.setEnabled(checked).then(setCuaStatus);
-              }
-            }}
-          />
+          {Boolean(bridge?.cua) && (
+            <RokBotSwitch
+              checked={cuaStatus ? cuaStatus.enabled : true}
+              onChange={(checked) => {
+                if (bridge?.cua) {
+                  void bridge.cua.setEnabled(checked).then(setCuaStatus);
+                }
+              }}
+            />
+          )}
         </div>
         <div className="flex flex-wrap gap-2">
           <button
@@ -1864,26 +1868,54 @@ export const DiagnosticsSettingsPanel: React.FC = () => {
         setDiagReport(rep);
         return;
       }
-      const t0 = performance.now();
-      const ping = await api.speedtestPing();
-      const dt = Math.round(performance.now() - t0);
+      const samples: number[] = [];
+      let lastPing = { ok: false, rttMs: 0 };
+      for (let i = 0; i < 3; i += 1) {
+        lastPing = await api.speedtestPing();
+        samples.push(lastPing.rttMs);
+      }
+      const minMs = Math.min(...samples);
+      const maxMs = Math.max(...samples);
+      const avgMs = Math.round(samples.reduce((a, b) => a + b, 0) / samples.length);
+      const jitterMs = maxMs - minMs;
+      let voiceOk = false;
+      let voiceDetail = bi('未检测到语音服务', 'Voice service unavailable', lang);
+      try {
+        const vs = await api.getVoiceStatus();
+        voiceOk = Boolean(vs?.enabled ?? vs?.configured);
+        voiceDetail = voiceOk ? bi('语音服务可用', 'Voice service available', lang) : bi('语音服务未启用', 'Voice service disabled', lang);
+      } catch {
+        voiceOk = false;
+        voiceDetail = bi('当前 Host 暂不支持语音状态探测', 'Voice status unsupported on this Host', lang);
+      }
+      let downloadMbps: number | null = null;
+      let uploadMbps: number | null = null;
+      try {
+        const bw = await api.speedtestBandwidth({ downloadBytes: 512 * 1024, uploadBytes: 256 * 1024 });
+        downloadMbps = bw.downloadMbps;
+        uploadMbps = bw.uploadMbps;
+      } catch {
+        // Legacy Host may omit bandwidth endpoints
+      }
       setDiagReport({
-        ok: ping.ok,
+        ok: lastPing.ok,
         timestampMs: Date.now(),
         gatewayUrl: null,
         categories: {
-          api: { ok: ping.ok, status: 200, latencyMs: dt, detail: 'REST API reachable' },
-          sse: { ok: connectionState === 'open', latencyMs: dt, detail: `SSE ${connectionState}` },
-          voiceWs: { ok: true, latencyMs: dt, detail: 'Voice WebSocket check ready' },
+          api: { ok: lastPing.ok, status: 200, latencyMs: avgMs, detail: 'REST API reachable' },
+          sse: { ok: connectionState === 'open', latencyMs: avgMs, detail: `SSE ${connectionState}` },
+          voiceWs: { ok: voiceOk, latencyMs: avgMs, detail: voiceDetail },
           latency: {
-            ok: true,
-            latencyMs: ping.rttMs,
-            detail: `Avg ${ping.rttMs} ms`,
-            samplesMs: [ping.rttMs],
-            minMs: ping.rttMs,
-            avgMs: ping.rttMs,
-            maxMs: ping.rttMs,
-            jitterMs: 0,
+            ok: lastPing.ok,
+            latencyMs: avgMs,
+            detail: `Avg ${avgMs} ms · Jitter ${jitterMs} ms`,
+            samplesMs: samples,
+            minMs,
+            avgMs,
+            maxMs,
+            jitterMs,
+            downloadMbps: downloadMbps ?? undefined,
+            uploadMbps: uploadMbps ?? undefined,
             route: routeType === 'relay' ? 'tailcat' : 'direct',
           },
         },
@@ -2079,6 +2111,7 @@ export const UpdatesAboutSettingsPanel: React.FC = () => {
     autoUpdateWhenIdle: bridge?.bootSnapshot?.preferences?.update?.autoUpdateWhenIdle ?? true,
   }));
   const [updateInfo, setUpdateInfo] = useState<string | null>(null);
+  const [webUpdateAvailable, setWebUpdateAvailable] = useState<{ version: string; notes?: string } | null>(null);
 
   // Host update backend config state
   const [hostCfgLoading, setHostCfgLoading] = useState(true);
@@ -2214,11 +2247,40 @@ export const UpdatesAboutSettingsPanel: React.FC = () => {
       return;
     }
     const manifest = await api.getUpdatesManifest('web');
-    setUpdateInfo(
-      manifest
-        ? JSON.stringify(manifest)
-        : bi('当前为最新 Web 版本', 'Web UI is up to date', lang),
-    );
+    const remoteVerRaw =
+      manifest && typeof manifest.versionName === 'string'
+        ? manifest.versionName.trim()
+        : manifest && typeof manifest.version === 'string'
+          ? manifest.version.trim()
+          : '';
+    const isLegacyUpstream = /^v?1\./i.test(remoteVerRaw);
+    if (remoteVerRaw && !isLegacyUpstream) {
+      const parse = (v: string) =>
+        v
+          .replace(/^v/i, '')
+          .split('-')[0]!
+          .split('.')
+          .map((n) => Number.parseInt(n, 10) || 0);
+      const cur = parse('0.1.7');
+      const next = parse(remoteVerRaw);
+      const newer =
+        next[0]! > cur[0]! ||
+        (next[0] === cur[0] && next[1]! > cur[1]!) ||
+        (next[0] === cur[0] && next[1] === cur[1] && next[2]! > cur[2]!);
+      if (newer) {
+        const notes =
+          typeof manifest?.releaseNotes === 'string'
+            ? manifest.releaseNotes
+            : typeof manifest?.notes === 'string'
+              ? manifest.notes
+              : undefined;
+        setWebUpdateAvailable({ version: remoteVerRaw, notes });
+        setUpdateInfo(bi(`发现新版本 v${remoteVerRaw}`, `Update available: v${remoteVerRaw}`, lang));
+        return;
+      }
+    }
+    setWebUpdateAvailable(null);
+    setUpdateInfo(bi('当前为最新 Web 版本 (0.1.7)', 'Web UI is up to date (0.1.7)', lang));
   };
 
   const downloadUpdate = async () => {
@@ -2257,6 +2319,8 @@ export const UpdatesAboutSettingsPanel: React.FC = () => {
     updateState?.status === 'installing';
   const statusPillText = hasNewerDesktopUpdate
     ? bi(`有新版本 v${updateState?.latestVersion}`, `Update v${updateState?.latestVersion}`, lang)
+    : !bridge && webUpdateAvailable
+      ? bi(`有新版本 v${webUpdateAvailable.version}`, `Update v${webUpdateAvailable.version}`, lang)
     : updateState?.status === 'installing'
       ? bi('正在安装并重启…', 'Installing…', lang)
       : updateState?.status === 'verifying'
@@ -2295,7 +2359,7 @@ export const UpdatesAboutSettingsPanel: React.FC = () => {
               </span>
             </div>
             <div className="text-[12px] text-[var(--rok-text-muted)] font-mono tabular-nums">
-              Web UI 0.1.6{desktopVersion ? ` · Desktop ${desktopVersion}` : ''}
+              Web UI 0.1.7{desktopVersion ? ` · Desktop ${desktopVersion}` : ''}
               {hostVersion ? ` · Host ${hostVersion}` : ''}
             </div>
             <div className="text-[11.5px] text-[var(--rok-text-muted)]">
@@ -2317,6 +2381,17 @@ export const UpdatesAboutSettingsPanel: React.FC = () => {
               <Download className="w-3.5 h-3.5" />
               <span>{bi('检查更新', 'Check for updates', lang)}</span>
             </button>
+
+            {!bridge && webUpdateAvailable && (
+              <button
+                type="button"
+                data-testid="settings-reload-web-update-btn"
+                onClick={() => window.location.reload()}
+                className="h-8 px-3.5 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-xs font-medium cursor-pointer hover:opacity-90 transition"
+              >
+                {bi('刷新更新', 'Reload to Update', lang)}
+              </button>
+            )}
 
             {hasNewerDesktopUpdate && updateState?.status !== 'downloaded' && (
               <button

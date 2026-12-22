@@ -69,7 +69,7 @@ import { useChatStore } from '@/stores/chat-store';
 import { useRosterStore } from '@/stores/roster-store';
 import { useSessionStore } from '@/stores/session-store';
 import { useUiStore, type RightPanelTab } from '@/stores/ui-store';
-import { api, getDesktopBridge, isWindowsDesktopOverlay, type ContextOverviewItem } from '@/transport';
+import { api, getDesktopBridge, isMacDesktopFrameless, isWindowsDesktopOverlay, type ContextOverviewItem } from '@/transport';
 import {
   RokBotLivingAvatar,
   resolveAvatarStyle,
@@ -984,8 +984,10 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
     >
       {/* Top bar matching 48px chat header height */}
       <div
-        className={`h-[48px] pl-3.5 flex items-center justify-between shrink-0 ${
-          !isCompact && getDesktopBridge() ? 'rok-titlebar-drag' : ''
+        className={`h-[48px] ${
+          isCompact && isMacDesktopFrameless() ? 'pl-[78px]' : 'pl-3.5'
+        } flex items-center justify-between shrink-0 ${
+          getDesktopBridge() ? 'rok-titlebar-drag' : ''
         } ${isWindowsDesktopOverlay() ? 'pr-[148px]' : 'pr-3.5'}`}
       >
         <div className="flex items-center gap-1.5 min-w-0">

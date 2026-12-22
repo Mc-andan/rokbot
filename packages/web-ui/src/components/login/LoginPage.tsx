@@ -133,7 +133,8 @@ export const LoginPage: React.FC = () => {
   const [hostUrl, setHostUrl] = useState(defaultHostUrl);
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
-  const [preferTailcat, setPreferTailcat] = useState(true);
+  const isDesktop = Boolean(getDesktopBridge());
+  const [preferTailcat, setPreferTailcat] = useState(isDesktop);
   const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [succeeded, setSucceeded] = useState(false);
@@ -364,6 +365,12 @@ export const LoginPage: React.FC = () => {
           : `min-h-full rok-login-backdrop text-[var(--rok-text-primary)] flex flex-col items-center justify-center px-4 pb-8 relative ${framelessMac ? 'pt-12' : 'pt-8'}`
       }
     >
+      {framelessMac && (
+        <div
+          aria-hidden="true"
+          className="fixed top-0 inset-x-0 h-11 rok-titlebar-drag z-10 pointer-events-auto"
+        />
+      )}
       {stage === 'welcome' && (
         <>
           <style>{`
@@ -766,36 +773,36 @@ export const LoginPage: React.FC = () => {
               </div>
             </div>
 
-            <label
-              data-testid="login-tailcat-option"
-              className="flex items-start gap-2.5 px-3 py-2.5 rounded-[12px] bg-[var(--rok-bg-surface-2)]/70 border border-[var(--rok-border-subtle)] cursor-pointer select-none hover:bg-[var(--rok-bg-surface-2)] transition"
-            >
-              <input
-                type="checkbox"
-                data-testid="login-tailcat-checkbox"
-                checked={looksLikeTailcatAddress(hostUrl) || preferTailcat}
-                disabled={looksLikeTailcatAddress(hostUrl)}
-                onChange={(e) => setPreferTailcat(e.target.checked)}
-                className="mt-0.5 w-4 h-4 rounded accent-[var(--rok-accent)] cursor-pointer shrink-0"
-              />
-              <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-1.5 text-[13px] font-semibold text-[var(--rok-text-primary)]">
-                  <span>{bi('尝试 Tailcat 连接', 'Try Tailcat connection', lang)}</span>
-                  {Boolean(getDesktopBridge()) && (
+            {isDesktop && (
+              <label
+                data-testid="login-tailcat-option"
+                className="flex items-start gap-2.5 px-3 py-2.5 rounded-[12px] bg-[var(--rok-bg-surface-2)]/70 border border-[var(--rok-border-subtle)] cursor-pointer select-none hover:bg-[var(--rok-bg-surface-2)] transition"
+              >
+                <input
+                  type="checkbox"
+                  data-testid="login-tailcat-checkbox"
+                  checked={looksLikeTailcatAddress(hostUrl) || preferTailcat}
+                  disabled={looksLikeTailcatAddress(hostUrl)}
+                  onChange={(e) => setPreferTailcat(e.target.checked)}
+                  className="mt-0.5 w-4 h-4 rounded accent-[var(--rok-accent)] cursor-pointer shrink-0"
+                />
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-1.5 text-[13px] font-semibold text-[var(--rok-text-primary)]">
+                    <span>{bi('尝试 Tailcat 连接', 'Try Tailcat connection', lang)}</span>
                     <span className="text-[10.5px] font-medium px-1.5 py-0 rounded-full bg-emerald-500/12 text-emerald-600 dark:text-emerald-400">
                       {bi('内置隧道', 'Built-in', lang)}
                     </span>
-                  )}
+                  </div>
+                  <p className="text-[11.5px] text-[var(--rok-text-muted)] mt-0.5 leading-snug m-0">
+                    {bi(
+                      '支持 tailcat:// 链接或常规 Host 地址，优先加密直连，不可用时自动回退',
+                      'Supports tailcat:// links or standard Host URLs; prefers encrypted direct tunnel with auto-fallback',
+                      lang,
+                    )}
+                  </p>
                 </div>
-                <p className="text-[11.5px] text-[var(--rok-text-muted)] mt-0.5 leading-snug m-0">
-                  {bi(
-                    '支持 tailcat:// 链接或常规 Host 地址，优先加密直连，不可用时自动回退',
-                    'Supports tailcat:// links or standard Host URLs; prefers encrypted direct tunnel with auto-fallback',
-                    lang,
-                  )}
-                </p>
-              </div>
-            </label>
+              </label>
+            )}
           </div>
 
           {error && (

@@ -25,7 +25,7 @@ import {
 } from 'lucide-react';
 import type { ForeverBoxStatusResponse } from '@rokbot/protocol';
 import { bi } from '@/lib/i18n';
-import { isMacDesktopFrameless, isWindowsDesktopOverlay } from '@/transport/desktop-bridge';
+import { getDesktopBridge, isMacDesktopFrameless, isWindowsDesktopOverlay } from '@/transport/desktop-bridge';
 import { useRosterStore } from '@/stores/roster-store';
 import { useSessionStore } from '@/stores/session-store';
 import { useUiStore } from '@/stores/ui-store';
@@ -227,7 +227,14 @@ export const CloudComputerModal: React.FC = () => {
   const watchHintTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const focusProbeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const isMacDesktop = isMacDesktopFrameless();
+  const [isMacDesktop, setIsMacDesktop] = useState(() => isMacDesktopFrameless());
+  useEffect(() => {
+    const bridge = getDesktopBridge();
+    if (!bridge?.window?.onWindowStateChanged) return;
+    return bridge.window.onWindowStateChanged((s) => {
+      setIsMacDesktop(isMacDesktopFrameless(s));
+    });
+  }, []);
   const isWinDesktopOverlay = isWindowsDesktopOverlay();
 
   const postVncCmd = useCallback((payload: Record<string, unknown>) => {
@@ -422,11 +429,18 @@ export const CloudComputerModal: React.FC = () => {
 
   const stageVncSrc = useMemo(() => {
     if (!resolvedBaseUrl) return '';
+    let isTls = resolvedBaseUrl.startsWith('https:');
+    try {
+      const baseHref = typeof window !== 'undefined' ? window.location.href : 'http://127.0.0.1';
+      isTls = new URL(resolvedBaseUrl, baseHref).protocol === 'https:';
+    } catch {
+      // keep startsWith fallback
+    }
     return withVncQueryParams(resolvedBaseUrl, {
       resize: 'scale',
       autoconnect: 'true',
       reconnect: 'true',
-      encrypt: resolvedBaseUrl.startsWith('https:') ? '1' : '0',
+      encrypt: isTls ? '1' : '0',
       view_only: initialViewOnlyRef.current ? 'true' : 'false',
       pointer_mode: initialPointerModeRef.current,
       ...(initialViewOnlyRef.current ? {} : { sandInteractive: '1' }),

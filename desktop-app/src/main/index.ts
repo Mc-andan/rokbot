@@ -318,6 +318,9 @@ async function main(): Promise<void> {
         }
       }, 120);
     } else {
+      if (process.platform === 'darwin') {
+        app.show();
+      }
       app.focus({ steal: true });
       mainWindow.show();
       mainWindow.focus();
@@ -381,7 +384,12 @@ async function main(): Promise<void> {
   const notificationDecider = new NotificationDecider({
     prefs: initialNotifPrefs,
     isWindowFocusedFn: () =>
-      Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isFocused() && mainWindow.isVisible()),
+      Boolean(
+        (mainWindow && !mainWindow.isDestroyed() && mainWindow.isFocused() && mainWindow.isVisible()) ||
+          Array.from(popoutWindows.values()).some(
+            (w) => !w.isDestroyed() && w.isVisible() && w.isFocused(),
+          ),
+      ),
   });
 
   const windowStateStore = new WindowStateStore(path.join(userDataDir, 'window-state.json'));
@@ -401,6 +409,7 @@ async function main(): Promise<void> {
   const toastManager = new ToastWindowManager({
     appIconPath: resolveIconAsset(assetsDir, 'rokbot-icon-128.png'),
   });
+  toastManager.setLanguage(currentLanguage);
 
   const openAgentInMainWindow = (agentId: string) => {
     showAndFocusMainWindow();
@@ -737,6 +746,16 @@ async function main(): Promise<void> {
     },
     onExitForUpdate: () => {
       isQuitting = true;
+      try {
+        updater.stopPeriodicChecks();
+        cuaRelay.stop();
+        hostBridge.stopAllStreams();
+        void pluginHost.closeAll();
+        toastManager.destroy();
+        void tailcat.stop();
+      } catch {
+        // ensure app exits for swap even if cleanup throws
+      }
       app.exit(0);
     },
     onRelaunch: relaunchDesktop,
@@ -793,6 +812,13 @@ async function main(): Promise<void> {
     }
     try {
       app.setLoginItemSettings({ openAtLogin: next });
+      const actual = app.getLoginItemSettings();
+      if (typeof actual?.openAtLogin === 'boolean') {
+        if (actual.openAtLogin !== next) {
+          await runtimeSettingsStore.setOpenAtLogin(actual.openAtLogin);
+        }
+        return actual.openAtLogin;
+      }
     } catch {
       // ignore on unsupported platforms/headless environments
     }
@@ -1438,8 +1464,22 @@ async function main(): Promise<void> {
     IPC_ARG_SCHEMAS[IPC.APP_SET_LANGUAGE],
     async (_event, lang: 'zh' | 'en') => {
       currentLanguage = await runtimeSettingsStore.setLanguage(lang);
+      toastManager.setLanguage(currentLanguage);
       currentAttentionBots = deriveTrayAttentionBots(trackedTrayAgents.values(), 3, currentLanguage);
       syncTrayStatus();
+      installApplicationMenu(
+        emitMenuCommand,
+        quitApp,
+        triggerCuaEmergencyStop,
+        () => {
+          void openHostAdminConsole().catch(() => undefined);
+        },
+        () => {
+          void toggleSpotlight().catch(() => undefined);
+        },
+        triggerCheckForUpdates,
+        currentLanguage,
+      );
       return currentLanguage;
     },
   );
@@ -1844,6 +1884,7 @@ async function main(): Promise<void> {
     (event, req) =>
       showProgrammaticContextMenu(event.sender, req, {
         getActiveAgentId: () => currentViewingAgentId,
+        getLanguage: () => currentLanguage,
         onOpenPopout: (agentId) => {
           void openPopoutWindow(agentId).catch(() => undefined);
         },
@@ -2289,6 +2330,7 @@ async function main(): Promise<void> {
                 void openHostAdminConsole().catch(() => undefined);
               },
               attentionBots: currentAttentionBots,
+              language: currentLanguage,
             }),
           ),
         );
@@ -2325,6 +2367,7 @@ async function main(): Promise<void> {
       void toggleSpotlight().catch(() => undefined);
     },
     triggerCheckForUpdates,
+    currentLanguage,
   );
 
   // Wake SSE/daemon connections immediately on system resume or screen unlock.

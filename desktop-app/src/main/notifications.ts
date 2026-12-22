@@ -351,7 +351,8 @@ export class NotificationDecider {
     if (this.isSuppressedOnScreen(candidate.agentId, candidate.title)) {
       return null;
     }
-    if (this.windowFocused && candidate.readAtLatestActivity && !isNeedsInput) {
+    const currentlyFocused = this.isWindowFocusedFn ? this.isWindowFocusedFn() : this.windowFocused;
+    if (currentlyFocused && candidate.readAtLatestActivity && !isNeedsInput) {
       return null;
     }
     if (this.prefs.frequency === 'task-complete' && candidate.kind === 'reply') {

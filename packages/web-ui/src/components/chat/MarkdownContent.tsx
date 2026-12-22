@@ -1463,6 +1463,7 @@ const WebLinkWithHoverCard: React.FC<{
         {isHttpUrl && isRawUrlLabel ? compactLabel : children}
       </a>
       {open &&
+        (loading || Boolean(preview)) &&
         typeof document !== 'undefined' &&
         createPortal(
           <a

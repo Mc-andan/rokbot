@@ -3208,15 +3208,19 @@ export const AppearanceSettingsPanel: React.FC = () => {
 
   const handleBrowserCustomSoundFile = (file: File | undefined) => {
     if (!file) return;
-    if (file.size > 3 * 1024 * 1024) {
-      pushToast(bi('网页版自定义提示音请控制在 3MB 以内', 'Browser custom sound must be 3 MB or smaller', lang), 'warning');
+    if (file.size > 1.2 * 1024 * 1024) {
+      pushToast(bi('网页版自定义提示音请控制在 1.2MB 以内', 'Browser custom sound must be 1.2 MB or smaller', lang), 'warning');
       return;
     }
     const reader = new FileReader();
     reader.onload = () => {
       const dataUrl = typeof reader.result === 'string' ? reader.result : '';
       if (!dataUrl.startsWith('data:')) return;
-      useSessionStore.getState().cache?.writeCustomSound({ name: file.name, dataUrl });
+      const saved = useSessionStore.getState().cache?.writeCustomSound({ name: file.name, dataUrl }) ?? false;
+      if (!saved) {
+        pushToast(bi('浏览器存储空间不足，无法保存该提示音', 'Browser storage quota exceeded for custom sound', lang), 'warning');
+        return;
+      }
       setCustomSoundName(file.name);
       setSoundId('custom');
       void playNotificationSound('custom', dataUrl);
@@ -3303,24 +3307,26 @@ export const AppearanceSettingsPanel: React.FC = () => {
             </select>
           </div>
 
-          <div className="pt-3 border-t border-[var(--rok-border-subtle)] flex items-center justify-between gap-3">
-            <div>
-              <div className="text-[13.5px] font-medium">
-                {bi('任务栏 / 图标未读角标', 'Taskbar & Dock unread badge', lang)}
+          {isDesktop && (
+            <div className="pt-3 border-t border-[var(--rok-border-subtle)] flex items-center justify-between gap-3">
+              <div>
+                <div className="text-[13.5px] font-medium">
+                  {bi('任务栏 / 图标未读角标', 'Taskbar & Dock unread badge', lang)}
+                </div>
+                <div className="text-[12px] text-[var(--rok-text-muted)]">
+                  {bi('在应用图标右上角实时显示未读消息数', 'Show live unread count on the app icon', lang)}
+                </div>
               </div>
-              <div className="text-[12px] text-[var(--rok-text-muted)]">
-                {bi('在应用图标右上角实时显示未读消息数', 'Show live unread count on the app icon', lang)}
-              </div>
+              <RokBotSwitch
+                testId="settings-notify-badge-switch"
+                checked={showBadge}
+                onChange={(checked) => {
+                  setShowBadge(checked);
+                  void bridge?.notify?.setPreferences?.({ showBadge: checked });
+                }}
+              />
             </div>
-            <RokBotSwitch
-              testId="settings-notify-badge-switch"
-              checked={showBadge}
-              onChange={(checked) => {
-                setShowBadge(checked);
-                void bridge?.notify?.setPreferences?.({ showBadge: checked });
-              }}
-            />
-          </div>
+          )}
 
           {!isDesktop && (
             <div className="pt-3 border-t border-[var(--rok-border-subtle)] flex items-center justify-between">
@@ -3395,24 +3401,23 @@ export const AppearanceSettingsPanel: React.FC = () => {
                   }
                   try {
                     await api.testPush();
+                  } catch {
+                    await api.sendTestNotification().catch(() => undefined);
+                  }
+                  try {
+                    if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+                      const webNotif = new Notification(bi('RokBot 测试通知', 'RokBot Test Notification', lang), {
+                        body: bi('通知与提示音运行正常', 'Notifications and sound are working', lang),
+                      });
+                      webNotif.onclick = () => {
+                        if (typeof window !== 'undefined') window.focus();
+                        webNotif.close();
+                      };
+                    }
+                    void playNotificationSound(soundId);
                     pushToast(bi('已发送测试通知', 'Test notification sent', lang), 'success');
                   } catch {
-                    try {
-                      await api.sendTestNotification();
-                      pushToast(bi('已发送测试通知', 'Test notification sent', lang), 'success');
-                    } catch {
-                      try {
-                        if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
-                          new Notification(bi('RokBot 测试通知', 'RokBot Test Notification', lang), {
-                            body: bi('通知与提示音运行正常', 'Notifications and sound are working', lang),
-                          });
-                        }
-                        void playNotificationSound(soundId);
-                        pushToast(bi('已发送测试通知', 'Test notification sent', lang), 'success');
-                      } catch {
-                        pushToast(bi('推送测试失败', 'Push test failed', lang), 'danger');
-                      }
-                    }
+                    pushToast(bi('推送测试失败', 'Push test failed', lang), 'danger');
                   }
                 })();
               }}

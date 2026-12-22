@@ -106,7 +106,7 @@ describe('UI components', () => {
     expect(screen.queryByTestId('login-mode-pairing-key')).not.toBeInTheDocument();
     expect(screen.queryByTestId('login-pairing-key-input')).not.toBeInTheDocument();
     expect(screen.queryByTestId('login-health-pill')).not.toBeInTheDocument();
-    expect((screen.getByTestId('login-tailcat-checkbox') as HTMLInputElement).checked).toBe(true);
+    expect(screen.queryByTestId('login-tailcat-checkbox')).not.toBeInTheDocument();
 
     const userInput = screen.getByTestId('login-username-input') as HTMLInputElement;
     const passInput = screen.getByTestId('login-password-input') as HTMLInputElement;
@@ -122,7 +122,7 @@ describe('UI components', () => {
       gatewayUrl: window.location.origin,
       username: 'alice',
       password: 'secret123',
-      preferTailcat: true,
+      preferTailcat: false,
     });
 
     await userEvent.click(screen.getByTestId('login-theme-btn'));

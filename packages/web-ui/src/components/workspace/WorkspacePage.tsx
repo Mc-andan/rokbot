@@ -8,7 +8,7 @@ import { useSessionStore } from '@/stores/session-store';
 import { startRealtimeSync, stopRealtimeSync, syncUnreadBadge } from '@/stores/sse-coordinator';
 import { useUiStore, type SettingsAnchor } from '@/stores/ui-store';
 import { api } from '@/transport';
-import { getDesktopBridge, openHostAdminUrl } from '@/transport/desktop-bridge';
+import { getDesktopBridge, isMacDesktopFrameless, openHostAdminUrl } from '@/transport/desktop-bridge';
 import { ChatPane } from '@/components/chat/ChatPane';
 import { LightboxModal } from '@/components/chat/LightboxModal';
 import {
@@ -264,14 +264,14 @@ export const WorkspacePage: React.FC = () => {
                 : manifest && typeof manifest.versionName === 'string'
                   ? manifest.versionName.trim()
                   : '';
-            if (!ver) return;
+            if (!ver || /^v?1\./i.test(ver)) return;
             const parse = (v: string) =>
               v
                 .replace(/^v/i, '')
                 .split('-')[0]!
                 .split('.')
                 .map((n) => Number.parseInt(n, 10) || 0);
-            const cur = parse('0.1.6');
+            const cur = parse('0.1.7');
             const next = parse(ver);
             const newer =
               next[0]! > cur[0]! ||
@@ -282,7 +282,11 @@ export const WorkspacePage: React.FC = () => {
                 platform: 'web',
                 versionName: ver,
                 releaseNotes:
-                  typeof manifest?.notes === 'string' ? manifest.notes : undefined,
+                  typeof manifest?.releaseNotes === 'string'
+                    ? manifest.releaseNotes
+                    : typeof manifest?.notes === 'string'
+                      ? manifest.notes
+                      : undefined,
                 downloadUrl:
                   typeof manifest?.downloadUrl === 'string'
                     ? manifest.downloadUrl
@@ -498,7 +502,9 @@ export const WorkspacePage: React.FC = () => {
       {boxDiskPressure && ((boxDiskPressure.totalBytes ?? 0) > 0 || (boxDiskPressure.freeBytes ?? 0) > 0) && (
         <div
           data-testid="disk-pressure-banner"
-          className="px-4 py-1.5 bg-[var(--rok-warning)]/15 border-b border-[var(--rok-warning)]/30 text-xs flex items-center justify-center gap-2 text-[var(--rok-warning)] font-medium"
+          className={`px-4 py-1.5 bg-[var(--rok-warning)]/15 border-b border-[var(--rok-warning)]/30 text-xs flex items-center justify-center gap-2 text-[var(--rok-warning)] font-medium ${
+            isMacDesktopFrameless() ? 'pl-[82px]' : ''
+          }`}
         >
           <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
           <span>
@@ -520,7 +526,9 @@ export const WorkspacePage: React.FC = () => {
           <div
             key={trayRecord.id}
             data-testid="top-tray-banner"
-            className="px-4 py-1.5 bg-[var(--rok-bg-header)] border-b border-[var(--rok-border)] text-xs flex items-center justify-between gap-2"
+            className={`px-4 py-1.5 bg-[var(--rok-bg-header)] border-b border-[var(--rok-border)] text-xs flex items-center justify-between gap-2 ${
+              isMacDesktopFrameless() ? 'pl-[82px]' : ''
+            }`}
           >
             <span className="truncate font-medium">{line}</span>
             <button

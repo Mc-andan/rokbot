@@ -55,7 +55,7 @@ export const ShortcutsDialog: React.FC = () => {
   return (
     <div
       data-testid="shortcuts-dialog-backdrop"
-      className="rok-modal-backdrop fixed inset-0 z-50 bg-black/45 backdrop-blur-xs flex items-center justify-center p-4"
+      className="rok-modal-backdrop rok-titlebar-no-drag fixed inset-0 z-50 bg-black/45 backdrop-blur-xs flex items-center justify-center p-4"
       onClick={() => setOpen(false)}
     >
       <div

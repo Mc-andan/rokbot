@@ -4,6 +4,7 @@ import { bi } from '@/lib/i18n';
 import { useRosterStore } from '@/stores/roster-store';
 import { useSessionStore } from '@/stores/session-store';
 import { useUiStore } from '@/stores/ui-store';
+import { getDesktopBridge } from '@/transport/desktop-bridge';
 import { Avatar } from './Avatar';
 import { Modal } from './Modal';
 
@@ -35,7 +36,8 @@ export const AccountSwitcherModal: React.FC = () => {
   const [hostUrl, setHostUrl] = useState(() => activeAccount?.gatewayUrl || defaultHostUrl());
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
-  const [preferTailcat, setPreferTailcat] = useState(true);
+  const isDesktop = Boolean(getDesktopBridge());
+  const [preferTailcat, setPreferTailcat] = useState(isDesktop);
   const [submitting, setSubmitting] = useState(false);
   const [switchingId, setSwitchingId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -154,7 +156,11 @@ export const AccountSwitcherModal: React.FC = () => {
                   setPreferTailcat(true);
                 }
               }}
-              placeholder={bi('https://host.example.com 或 tailcat://...', 'https://host.example.com or tailcat://...', lang)}
+              placeholder={
+                isDesktop
+                  ? bi('https://host.example.com 或 tailcat://...', 'https://host.example.com or tailcat://...', lang)
+                  : bi('https://host.example.com', 'https://host.example.com', lang)
+              }
               className="w-full h-9 px-3 rounded-[10px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] text-sm outline-none"
             />
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
@@ -176,16 +182,18 @@ export const AccountSwitcherModal: React.FC = () => {
                 className="h-9 px-3 rounded-[10px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] text-sm outline-none"
               />
             </div>
-            <label className="flex items-center gap-2 text-[12px] text-[var(--rok-text-secondary)] cursor-pointer select-none pt-0.5">
-              <input
-                type="checkbox"
-                data-testid="switcher-add-tailcat-checkbox"
-                checked={preferTailcat || /^tailcat:\/\/connect\//i.test(hostUrl.trim()) || /^tc[A-Za-z0-9_-]{30,16384}$/.test(hostUrl.trim())}
-                onChange={(e) => setPreferTailcat(e.target.checked)}
-                className="w-3.5 h-3.5 rounded accent-[var(--rok-accent)] cursor-pointer"
-              />
-              <span>{bi('尝试 Tailcat 连接（不可用时自动回退）', 'Try Tailcat connection (auto-fallback if unavailable)', lang)}</span>
-            </label>
+            {isDesktop && (
+              <label className="flex items-center gap-2 text-[12px] text-[var(--rok-text-secondary)] cursor-pointer select-none pt-0.5">
+                <input
+                  type="checkbox"
+                  data-testid="switcher-add-tailcat-checkbox"
+                  checked={preferTailcat || /^tailcat:\/\/connect\//i.test(hostUrl.trim()) || /^tc[A-Za-z0-9_-]{30,16384}$/.test(hostUrl.trim())}
+                  onChange={(e) => setPreferTailcat(e.target.checked)}
+                  className="w-3.5 h-3.5 rounded accent-[var(--rok-accent)] cursor-pointer"
+                />
+                <span>{bi('尝试 Tailcat 连接（不可用时自动回退）', 'Try Tailcat connection (auto-fallback if unavailable)', lang)}</span>
+              </label>
+            )}
             <div className="flex items-center justify-between gap-2 pt-1">
               <button
                 type="button"

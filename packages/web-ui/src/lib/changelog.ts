@@ -7,6 +7,20 @@ export interface ChangelogRelease {
 
 export const BUILTIN_CHANGELOG: ChangelogRelease[] = [
   {
+    version: '0.1.7',
+    date: '2026-12-23',
+    highlightsZh: [
+      'macOS 桌面端对齐修复：修复未聚焦窗口误清未读/Dock 角标、App Translocation 场景自动更新失败、空闲自动更新未安装、透明 Toast 遮挡点击、Cmd+H 唤醒与菜单本地化。',
+      'macOS 窗口交互优化：修复紧凑宽度及顶部横幅与交通灯重叠、弹窗全屏状态动态同步、独立窗口重复按钮与拖拽遮罩。',
+      'Web 浏览器端修复：修复重载丢 Token 与重复账号、CORS 预检拦截二进制上传（迁移包/测速）、HTTPS 下 VNC 混合内容拦截、旧版 Host SSE 通知/PDF/语音/测速/更新检查兼容。',
+    ],
+    highlightsEn: [
+      'macOS desktop parity: fixed unfocused window clearing unread/Dock badges, App Translocation auto-update swap safety, idle auto-update install, click-blocking toast overlay, Cmd+H wake, and localized Dock/app menus.',
+      'macOS window polish: fixed traffic-light clearance in compact mode and top banners, dynamic fullscreen padding, duplicate popout controls, and modal no-drag backdrops.',
+      'Browser Web fixes: fixed reload token loss and duplicate accounts, base64 upload CORS preflight (migrate/speedtest), HTTPS VNC mixed content, and Legacy Host SSE notifications/PDF/audio/diagnostics/update checks.',
+    ],
+  },
+  {
     version: '0.1.6',
     date: '2026-12-23',
     highlightsZh: [

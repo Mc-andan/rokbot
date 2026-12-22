@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
+import { constants as fsConstants } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -328,15 +329,31 @@ export async function stageDesktopUpdatePackage(options: {
   }
 
   // 4) Full ZIP / package download
+  const isZipUrl = (u?: string): boolean => {
+    if (!u) return false;
+    try {
+      return new URL(u).pathname.toLowerCase().endsWith('.zip');
+    } catch {
+      return u.toLowerCase().split('?')[0]!.endsWith('.zip');
+    }
+  };
   const fullUrl =
-    options.manifest.zipUrl ??
-    options.manifest.dmgUrl ??
-    options.manifest.installerUrl ??
-    options.manifest.exeUrl ??
-    options.manifest.portableUrl ??
-    options.manifest.downloadUrl ??
-    options.manifest.url;
-  if (!fullUrl) throw new Error('Update manifest has no download URL');
+    options.platform === 'darwin'
+      ? options.manifest.zipUrl ?? (isZipUrl(options.manifest.downloadUrl) ? options.manifest.downloadUrl : undefined) ?? (isZipUrl(options.manifest.url) ? options.manifest.url : undefined)
+      : options.manifest.zipUrl ??
+        options.manifest.dmgUrl ??
+        options.manifest.installerUrl ??
+        options.manifest.exeUrl ??
+        options.manifest.portableUrl ??
+        options.manifest.downloadUrl ??
+        options.manifest.url;
+  if (!fullUrl) {
+    throw new Error(
+      options.platform === 'darwin'
+        ? 'macOS auto-update requires a ZIP bundle; please download the DMG manually'
+        : 'Update manifest has no download URL',
+    );
+  }
   const fullBuf = await downloadToBufferWithProgress(
     fullUrl,
     f,
@@ -501,13 +518,18 @@ export function buildMacAppUpdateScript(params: {
     'mkdir -p "$EXTRACT"',
     'if ditto -xk "$STAGED" "$EXTRACT" && [ -d "$EXTRACT/RokBot.app" ]; then',
     '  if [ -d "$TARGET" ]; then',
-    '    mv "$TARGET" "$PREV" || exit 1',
-    '  fi',
-    '  if mv "$EXTRACT/RokBot.app" "$TARGET"; then',
-    '    rm -rf "$PREV"',
-    '    cp -f "$STAGED" "$BASELINE" 2>/dev/null || true',
-    '  else',
-    '    [ -d "$PREV" ] && mv "$PREV" "$TARGET"',
+    '    if mv "$TARGET" "$PREV"; then',
+    '      if mv "$EXTRACT/RokBot.app" "$TARGET"; then',
+    '        xattr -dr com.apple.quarantine "$TARGET" 2>/dev/null || true',
+    '        rm -rf "$PREV"',
+    '        mv -f "$STAGED" "$BASELINE" 2>/dev/null || cp -f "$STAGED" "$BASELINE" 2>/dev/null || true',
+    '      else',
+    '        [ -d "$PREV" ] && mv "$PREV" "$TARGET"',
+    '      fi',
+    '    fi',
+    '  elif mv "$EXTRACT/RokBot.app" "$TARGET"; then',
+    '    xattr -dr com.apple.quarantine "$TARGET" 2>/dev/null || true',
+    '    mv -f "$STAGED" "$BASELINE" 2>/dev/null || cp -f "$STAGED" "$BASELINE" 2>/dev/null || true',
     '  fi',
     'fi',
     'rm -rf "$EXTRACT" "$STAGED"',
@@ -562,9 +584,18 @@ export async function applyStagedDesktopUpdate(params: {
   if (params.platform === 'darwin') {
     const rawTarget = path.resolve(params.execPath, '../../..');
     const targetAppPath =
-      rawTarget.endsWith('.app') && !rawTarget.startsWith('/Volumes/')
+      rawTarget.endsWith('.app') &&
+      !rawTarget.startsWith('/Volumes/') &&
+      !rawTarget.includes('/AppTranslocation/')
         ? rawTarget
         : '/Applications/RokBot.app';
+    try {
+      await fs.access(path.dirname(targetAppPath), fsConstants.W_OK);
+    } catch {
+      throw new Error(
+        `No write permission for ${path.dirname(targetAppPath)}. Please move RokBot to a writable Applications folder or install the DMG manually.`,
+      );
+    }
     const scriptPath = path.join(os.tmpdir(), `rokbot-update-${ts}.sh`);
     const script = buildMacAppUpdateScript({
       parentPid: params.parentPid,
@@ -779,7 +810,13 @@ async function fetchUpdateManifestResult(options: {
     };
   }
 
-  const newer = compareSemver(resolvedVersion, options.currentVersion) > 0;
+  const archMismatch =
+    options.platform === process.platform &&
+    (options.platform === 'darwin' || options.platform === 'win32') &&
+    typeof (manifest as { arch?: unknown }).arch === 'string' &&
+    Boolean((manifest as { arch: string }).arch.trim()) &&
+    (manifest as { arch: string }).arch.trim().toLowerCase() !== process.arch;
+  const newer = !archMismatch && compareSemver(resolvedVersion, options.currentVersion) > 0;
   return {
     info: {
       available: newer,
@@ -1142,7 +1179,7 @@ export class UpdaterController {
     const prefs = await this.prefsStore.load();
     if (!prefs.autoUpdateWhenIdle || this.restartDismissed) return false;
     if (this.status === 'downloaded') {
-      this.onRelaunch?.();
+      await this.quitAndInstall();
       return true;
     }
     return false;

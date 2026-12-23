@@ -116,7 +116,7 @@ export function normaliseTranscriptEntry(
     const approvalType = msgType as ApprovalType;
     const box = approvalContainer(send, approvalType);
     const expiresAtMs = readNumber(box, 'expiresAtMs') ?? readNumber(box, 'expiresAt');
-    const requestId = readString(box, 'requestId') ?? send.requestId ?? send.id;
+    const requestId = readString(box, 'requestId') ?? readString(send.message, 'requestId') ?? send.requestId ?? send.id;
     const status = mapApprovalStatus(
       readString(box, 'status'),
       expiresAtMs,
@@ -125,6 +125,7 @@ export function normaliseTranscriptEntry(
     );
     const title =
       readString(box, 'title') ??
+      readString(box, 'summary') ??
       readString(send.message, 'title') ??
       readString(box, 'toolName') ??
       approvalType;

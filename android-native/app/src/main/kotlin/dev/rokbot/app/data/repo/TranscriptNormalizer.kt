@@ -216,7 +216,8 @@ interface NormalizedChatItem {
         val isCredentialRequest: Boolean = false,
         val resolvedDecision: String? = null,
         val handoffRequestId: String? = null,
-        val rulePreview: String? = null
+        val rulePreview: String? = null,
+        val requestId: String? = null
     ) : NormalizedChatItem {
         override val key: String get() = "appr:$entryId"
     }
@@ -1174,7 +1175,8 @@ object TranscriptNormalizer {
                             actions = defaultApprovalActions(),
                             reason = entry.reason,
                             isCredentialRequest = apprType == "credential-request",
-                            handoffRequestId = reqId
+                            handoffRequestId = reqId,
+                            requestId = reqId ?: entry.id
                         )
                     )
                 }
@@ -1417,9 +1419,15 @@ object TranscriptNormalizer {
         } else {
             rawStatus
         }
-        val title = stateObj?.get("title")?.str
-            ?: msg?.get("title")?.str
-            ?: msg?.get("content")?.str
+        val reqId = stateObj?.get("requestId")?.str?.takeIf { it.isNotBlank() }
+            ?: msg?.get("requestId")?.str?.takeIf { it.isNotBlank() }
+            ?: entry.requestId?.takeIf { it.isNotBlank() }
+            ?: entry.id
+        val title = stateObj?.get("title")?.str?.takeIf { it.isNotBlank() }
+            ?: stateObj?.get("summary")?.str?.takeIf { it.isNotBlank() }
+            ?: msg?.get("title")?.str?.takeIf { it.isNotBlank() }
+            ?: msg?.get("content")?.str?.takeIf { it.isNotBlank() }
+            ?: stateObj?.get("toolName")?.str?.takeIf { it.isNotBlank() }
             ?: msgType
         val subtitle = stateObj?.get("subtitle")?.str
             ?: stateObj?.get("reason")?.str
@@ -1468,7 +1476,8 @@ object TranscriptNormalizer {
             secretFieldLabel = secretFieldLabel,
             isCredentialRequest = msgType == "credential-request",
             resolvedDecision = resolvedDecision,
-            rulePreview = rulePreview
+            rulePreview = rulePreview,
+            requestId = reqId
         )
     }
 

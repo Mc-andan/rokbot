@@ -47,6 +47,84 @@ class HostHttpException(
         get() = statusCode == 401
 }
 
+internal fun buildResolveApprovalRpc(
+    agentId: String,
+    entryId: String,
+    approvalType: String,
+    decision: String,
+    requestId: String? = null,
+    extraPayload: JsonObject? = null
+): Pair<String, JsonObject> {
+    val effectiveRequestId = requestId?.takeIf { it.isNotBlank() }
+        ?: extraPayload?.get("requestId")?.str?.takeIf { it.isNotBlank() }
+        ?: entryId
+    val method = when (approvalType) {
+        "credential-request" -> "resolveCredentialRequest"
+        "local-tool-permission" -> "resolveLocalToolPermission"
+        "connector-grant" -> "resolveConnectorGrant"
+        "virtual-card-approval" -> "resolveVirtualCardApproval"
+        "x-money-challenge" -> "resolveXMoneyChallenge"
+        else -> "resolveAutoReviewApproval"
+    }
+    val mappedDecision = when (method) {
+        "resolveAutoReviewApproval" -> when (decision) {
+            "allow-once" -> "allow"
+            else -> decision
+        }
+        "resolveLocalToolPermission",
+        "resolveConnectorGrant",
+        "resolveVirtualCardApproval" -> when (decision) {
+            "allow" -> "allow-once"
+            else -> decision
+        }
+        else -> decision
+    }
+    val legacyResolution = when (method) {
+        "resolveAutoReviewApproval" -> when (decision) {
+            "deny", "denied" -> "denied"
+            "always" -> "always"
+            else -> "approved"
+        }
+        "resolveLocalToolPermission" -> when (decision) {
+            "allow", "allow-once" -> "allow-once"
+            "deny", "denied" -> "deny"
+            "always" -> "always"
+            "never" -> "never"
+            else -> "allow-once"
+        }
+        "resolveConnectorGrant" -> when (decision) {
+            "deny", "denied", "skipped" -> "skipped"
+            "always", "always_this_bot" -> "always_this_bot"
+            "always_all_team_bots" -> "always_all_team_bots"
+            else -> "allowed"
+        }
+        "resolveVirtualCardApproval" -> when (decision) {
+            "deny", "denied" -> "denied"
+            "failed" -> "failed"
+            "expired" -> "expired"
+            else -> "approved"
+        }
+        "resolveCredentialRequest" -> when (decision) {
+            "deny", "denied" -> "denied"
+            else -> "approved"
+        }
+        else -> if (decision == "deny" || decision == "denied") "denied" else "approved"
+    }
+    val payload = buildJsonObject {
+        put("agentId", agentId)
+        put("entryId", entryId)
+        put("requestId", effectiveRequestId)
+        put("decision", mappedDecision)
+        put("resolution", legacyResolution)
+        extraPayload?.forEach { (k, v) ->
+            if (k != "agentId" && k != "entryId" && k != "requestId" && k != "decision" && k != "resolution") {
+                put(k, v)
+            }
+        }
+    }
+    return method to payload
+}
+
 internal fun synthesizeModelSummaryFromLegacy(
     rawResp: JsonObject,
     json: Json = Json { ignoreUnknownKeys = true; isLenient = true; coerceInputValues = true }
@@ -990,7 +1068,8 @@ class HostApiService(
         entryId: String,
         approvalType: String,
         decision: String,
-        extraPayload: JsonObject? = null
+        extraPayload: JsonObject? = null,
+        requestId: String? = null
     ) {
         if (approvalType == "credential-request") {
             val secretVal = extraPayload?.get("value")?.str
@@ -998,40 +1077,16 @@ class HostApiService(
                 submitSecret(agentId, entryId, secretVal)
                 return
             }
-            rpcUnit("resolveCredentialRequest", buildJsonObject {
-                put("agentId", agentId)
-                put("entryId", entryId)
-                put("decision", decision)
-                extraPayload?.forEach { (k, v) ->
-                    if (k != "agentId" && k != "entryId" && k != "decision") put(k, v)
-                }
-            })
-            return
         }
-        val method = when (approvalType) {
-            "local-tool-permission" -> "resolveLocalToolPermission"
-            "connector-grant" -> "resolveConnectorGrant"
-            "virtual-card-approval" -> "resolveVirtualCardApproval"
-            "x-money-challenge" -> "resolveXMoneyChallenge"
-            "cookie-origin-approval" -> "resolveCookieOriginApproval"
-            "publish-approval" -> "resolvePublishApproval"
-            else -> "resolveAutoReviewApproval"
-        }
-        val mappedDecision = when (method) {
-            "resolveAutoReviewApproval" -> when (decision) {
-                "allow-once" -> "allow"
-                else -> decision
-            }
-            else -> decision
-        }
-        rpcUnit(method, buildJsonObject {
-            put("agentId", agentId)
-            put("entryId", entryId)
-            put("decision", mappedDecision)
-            extraPayload?.forEach { (k, v) ->
-                if (k != "agentId" && k != "entryId" && k != "decision") put(k, v)
-            }
-        })
+        val (method, payload) = buildResolveApprovalRpc(
+            agentId = agentId,
+            entryId = entryId,
+            approvalType = approvalType,
+            decision = decision,
+            requestId = requestId,
+            extraPayload = extraPayload
+        )
+        rpcUnit(method, payload)
     }
 
     suspend fun respondToWidget(agentId: String, entryId: String, value: JsonElement) {

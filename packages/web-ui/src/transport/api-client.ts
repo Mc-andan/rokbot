@@ -1168,6 +1168,7 @@ export class RokBotApi {
     entryId: string;
     approvalType: ApprovalType;
     decision: 'allow' | 'allow-once' | 'deny' | 'always';
+    requestId?: string;
   }): Promise<unknown> {
     const map: Record<ApprovalType, string> = {
       'auto-review-approval': 'resolveAutoReviewApproval',
@@ -1181,22 +1182,38 @@ export class RokBotApi {
       'credential-request': 'submitSecret',
     };
     const method = map[params.approvalType] ?? 'resolveAutoReviewApproval';
-    let decision: string = params.decision;
-    if (method === 'resolveAutoReviewApproval' && decision === 'allow-once') {
-      decision = 'allow';
+    const rawDecision = params.decision;
+    let decision: string = rawDecision;
+    let resolution: string;
+    if (method === 'resolveAutoReviewApproval') {
+      if (decision === 'allow-once') decision = 'allow';
+      resolution = rawDecision === 'deny' ? 'denied' : rawDecision === 'always' ? 'always' : 'approved';
+    } else if (method === 'resolveLocalToolPermission') {
+      if (decision === 'allow') decision = 'allow-once';
+      resolution =
+        rawDecision === 'deny' ? 'deny' : rawDecision === 'always' ? 'always' : 'allow-once';
+    } else if (method === 'resolveConnectorGrant') {
+      if (decision === 'allow') decision = 'allow-once';
+      resolution =
+        rawDecision === 'deny'
+          ? 'skipped'
+          : rawDecision === 'always'
+            ? 'always_this_bot'
+            : 'allowed';
+    } else if (method === 'resolveVirtualCardApproval') {
+      if (decision === 'allow') decision = 'allow-once';
+      resolution = rawDecision === 'deny' ? 'denied' : 'approved';
+    } else {
+      resolution = rawDecision === 'deny' ? 'denied' : 'approved';
     }
-    if (method === 'resolveLocalToolPermission' && decision === 'allow') {
-      decision = 'allow-once';
-    }
+    const requestId = params.requestId?.trim() || params.entryId;
     const payload: Record<string, unknown> = {
       agentId: params.agentId,
       entryId: params.entryId,
+      requestId,
       decision,
+      resolution,
     };
-    if (method === 'resolveAutoReviewApproval' || method === 'resolveLocalToolPermission') {
-      payload.requestId = params.entryId;
-      payload.resolution = decision === 'deny' ? 'denied' : 'approved';
-    }
     return this.transport.rpc(method, payload);
   }
 

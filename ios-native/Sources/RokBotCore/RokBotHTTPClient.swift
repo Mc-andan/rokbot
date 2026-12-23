@@ -701,29 +701,91 @@ public actor RokBotHTTPClient {
 
     // MARK: - Approvals & Forms (§2.3)
 
-    /// Dispatches on `approvalType` to the exact wire RPC method.
-    public func resolveApproval(agentId: String, entryId: String, approvalType: String, decision: String) async throws {
+    /// Builds the wire RPC method and dual-compatible payload (both legacy Host `requestId`/`resolution`
+    /// and native Host `decision`) for any approval card type.
+    public static func buildResolveApprovalRPC(
+        agentId: String,
+        entryId: String,
+        approvalType: String,
+        decision: String,
+        requestId: String? = nil
+    ) -> (method: String, args: JSONValue) {
+        let trimmedReq = requestId?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveRequestId = (trimmedReq?.isEmpty == false ? trimmedReq! : entryId)
+
         let method: String
         let mappedDecision: String
+        let legacyResolution: String
+
         switch approvalType {
         case "local-tool-permission":
             method = "resolveLocalToolPermission"
             mappedDecision = decision == "allow" ? "allow-once" : decision
+            switch decision {
+            case "allow", "allow-once": legacyResolution = "allow-once"
+            case "deny", "denied": legacyResolution = "deny"
+            case "always": legacyResolution = "always"
+            case "never": legacyResolution = "never"
+            default: legacyResolution = "allow-once"
+            }
         case "connector-grant":
             method = "resolveConnectorGrant"
-            mappedDecision = decision
+            mappedDecision = decision == "allow" ? "allow-once" : decision
+            switch decision {
+            case "deny", "denied", "skipped": legacyResolution = "skipped"
+            case "always", "always_this_bot": legacyResolution = "always_this_bot"
+            case "always_all_team_bots": legacyResolution = "always_all_team_bots"
+            default: legacyResolution = "allowed"
+            }
         case "virtual-card-approval":
             method = "resolveVirtualCardApproval"
+            mappedDecision = decision == "allow" ? "allow-once" : decision
+            switch decision {
+            case "deny", "denied": legacyResolution = "denied"
+            case "failed": legacyResolution = "failed"
+            case "expired": legacyResolution = "expired"
+            default: legacyResolution = "approved"
+            }
+        case "credential-request":
+            method = "resolveCredentialRequest"
             mappedDecision = decision
+            legacyResolution = (decision == "deny" || decision == "denied") ? "denied" : "approved"
         default:
             method = "resolveAutoReviewApproval"
             mappedDecision = decision == "allow-once" ? "allow" : decision
+            switch decision {
+            case "deny", "denied": legacyResolution = "denied"
+            case "always": legacyResolution = "always"
+            default: legacyResolution = "approved"
+            }
         }
-        _ = try await rpc(method, args: .object([
+
+        let args: JSONValue = .object([
             "agentId": .string(agentId),
             "entryId": .string(entryId),
+            "requestId": .string(effectiveRequestId),
             "decision": .string(mappedDecision),
-        ]))
+            "resolution": .string(legacyResolution),
+        ])
+        return (method, args)
+    }
+
+    /// Dispatches on `approvalType` to the exact wire RPC method.
+    public func resolveApproval(
+        agentId: String,
+        entryId: String,
+        approvalType: String,
+        decision: String,
+        requestId: String? = nil
+    ) async throws {
+        let built = Self.buildResolveApprovalRPC(
+            agentId: agentId,
+            entryId: entryId,
+            approvalType: approvalType,
+            decision: decision,
+            requestId: requestId
+        )
+        _ = try await rpc(built.method, args: built.args)
     }
 
     public func respondToWidget(agentId: String, entryId: String, value: JSONValue) async throws {

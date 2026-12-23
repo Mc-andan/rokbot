@@ -1136,7 +1136,8 @@ public final class ChatViewModel {
                 agentId: agentId,
                 entryId: entry.id,
                 approvalType: apr.approvalType,
-                decision: decision
+                decision: decision,
+                requestId: apr.requestId
             )
             if let idx = entries.firstIndex(where: { $0.id == entry.id }) {
                 switch decision {

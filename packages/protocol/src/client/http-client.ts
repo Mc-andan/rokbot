@@ -713,21 +713,59 @@ export class HostHttpClient {
     body: Omit<ResolveApprovalRequest, 'approvalType'>,
     options?: RequestOptions,
   ): Promise<unknown> {
+    const requestId = body.requestId?.trim() || body.entryId;
+    const decision = body.decision === 'allow-once' ? 'allow' : body.decision;
+    const resolution =
+      body.decision === 'deny' ? 'denied' : body.decision === 'always' ? 'always' : 'approved';
     return this.request('POST', '/api/resolveAutoReviewApproval', {
       ...options,
-      body,
+      body: {
+        agentId: body.agentId,
+        entryId: body.entryId,
+        requestId,
+        decision,
+        resolution,
+      },
     });
   }
 
   resolveApproval(body: ResolveApprovalRequest, options?: RequestOptions): Promise<unknown> {
-    const rpcMethod = APPROVAL_RPC_MAP[body.approvalType];
+    const rpcMethod = APPROVAL_RPC_MAP[body.approvalType] ?? 'resolveAutoReviewApproval';
+    const requestId = body.requestId?.trim() || body.entryId;
+    const rawDecision = body.decision;
+    let decision: string = rawDecision;
+    let resolution: string;
+    if (rpcMethod === 'resolveAutoReviewApproval') {
+      if (decision === 'allow-once') decision = 'allow';
+      resolution = rawDecision === 'deny' ? 'denied' : rawDecision === 'always' ? 'always' : 'approved';
+    } else if (rpcMethod === 'resolveLocalToolPermission') {
+      if (decision === 'allow') decision = 'allow-once';
+      resolution =
+        rawDecision === 'deny' ? 'deny' : rawDecision === 'always' ? 'always' : 'allow-once';
+    } else if (rpcMethod === 'resolveConnectorGrant') {
+      if (decision === 'allow') decision = 'allow-once';
+      resolution =
+        rawDecision === 'deny'
+          ? 'skipped'
+          : rawDecision === 'always'
+            ? 'always_this_bot'
+            : 'allowed';
+    } else if (rpcMethod === 'resolveVirtualCardApproval') {
+      if (decision === 'allow') decision = 'allow-once';
+      resolution = rawDecision === 'deny' ? 'denied' : 'approved';
+    } else if (rpcMethod === 'resolveCredentialRequest') {
+      resolution = rawDecision === 'deny' ? 'denied' : 'approved';
+    } else {
+      resolution = rawDecision === 'deny' ? 'denied' : 'approved';
+    }
     return this.request('POST', `/api/${rpcMethod}`, {
       ...options,
       body: {
         agentId: body.agentId,
         entryId: body.entryId,
-        ...(body.requestId ? { requestId: body.requestId } : {}),
-        decision: body.decision,
+        requestId,
+        decision,
+        resolution,
       },
     });
   }

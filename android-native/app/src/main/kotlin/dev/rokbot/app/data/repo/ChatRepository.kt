@@ -2042,6 +2042,7 @@ class ChatRepository(
             }
             return existing.copy(
                 message = updatedMsg,
+                status = nextStatus,
                 resolved = true,
                 credentialResolution = if (approvalType == "credential-request") {
                     buildJsonObject {

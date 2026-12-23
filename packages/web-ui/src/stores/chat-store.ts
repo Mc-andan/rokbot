@@ -893,6 +893,7 @@ interface ChatState {
     entryId: string,
     approvalType: ApprovalType,
     decision: 'allow' | 'allow-once' | 'deny' | 'always',
+    requestId?: string,
   ) => Promise<void>;
   respondToWidget: (agentId: string, entryId: string, value: unknown) => Promise<void>;
   dismissWidget: (agentId: string, entryId: string) => Promise<void>;
@@ -1570,7 +1571,16 @@ export const useChatStore = create<ChatState>((set, get) => ({
     void api.setAgentUnread(agentId, true).catch(() => undefined);
   },
 
-  resolveApproval: async (agentId, entryId, approvalType, decision) => {
+  resolveApproval: async (agentId, entryId, approvalType, decision, requestId) => {
+    const existingList = get().entriesByAgent[agentId] ?? [];
+    const existingEntry = existingList.find((e) => e.id === entryId && e.kind === 'approval');
+    const prevStatus = existingEntry && existingEntry.kind === 'approval' ? existingEntry.status : undefined;
+    const resolvedRequestId =
+      requestId?.trim() ||
+      (existingEntry && existingEntry.kind === 'approval' && typeof existingEntry.requestId === 'string'
+        ? existingEntry.requestId
+        : undefined) ||
+      entryId;
     // Optimistically update status
     const mappedStatus =
       decision === 'deny' ? 'denied' : decision === 'always' ? 'always-allowed' : 'approved';
@@ -1582,7 +1592,27 @@ export const useChatStore = create<ChatState>((set, get) => ({
         ),
       },
     }));
-    await api.resolveApproval({ agentId, entryId, approvalType, decision });
+    try {
+      await api.resolveApproval({
+        agentId,
+        entryId,
+        approvalType,
+        decision,
+        requestId: resolvedRequestId,
+      });
+    } catch (err) {
+      if (prevStatus !== undefined) {
+        set((s) => ({
+          entriesByAgent: {
+            ...s.entriesByAgent,
+            [agentId]: (s.entriesByAgent[agentId] ?? []).map((e) =>
+              e.id === entryId && e.kind === 'approval' ? { ...e, status: prevStatus } : e,
+            ),
+          },
+        }));
+      }
+      throw err;
+    }
   },
 
   respondToWidget: async (agentId, entryId, value) => {

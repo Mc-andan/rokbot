@@ -873,13 +873,17 @@ public enum TranscriptNormaliser {
         let rawStatus = box?["status"]?.string
         let credResolved = json["credentialResolution"].map { !$0.isNull } ?? false
         let status = mapApprovalStatus(raw: rawStatus, expiresAtMs: expiresAtMs, nowMs: nowMs, credentialResolved: credResolved)
-        let title = box?["title"]?.text ?? msg["title"]?.text ?? box?["toolName"]?.text ?? approvalType
+        let title = box?["title"]?.text
+            ?? box?["summary"]?.text
+            ?? msg["title"]?.text
+            ?? box?["toolName"]?.text
+            ?? approvalType
         let detail = box?["detail"]?.text ?? box?["command"]?.text
 
         return NormalisedApproval(
             approvalType: approvalType,
             status: status,
-            requestId: box?["requestId"]?.text ?? json["requestId"]?.text ?? id,
+            requestId: box?["requestId"]?.text ?? msg["requestId"]?.text ?? json["requestId"]?.text ?? id,
             toolName: box?["toolName"]?.text,
             title: title,
             subtitle: box?["subtitle"]?.text ?? msg["content"]?.text,

@@ -237,7 +237,7 @@ describe('UI components', () => {
     expect(screen.getByTestId('approval-countdown-apr-1')).toBeInTheDocument();
 
     await userEvent.click(screen.getByTestId('approval-allow-apr-1'));
-    expect(resolveSpy).toHaveBeenCalledWith('bot-1', 'apr-1', 'auto-review-approval', 'allow-once');
+    expect(resolveSpy).toHaveBeenCalledWith('bot-1', 'apr-1', 'auto-review-approval', 'allow-once', 'req-1');
     resolveSpy.mockRestore();
   });
 

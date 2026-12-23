@@ -135,6 +135,7 @@ const MEMBER_ALLOWED_METHODS = new Set([
   'resolveLocalToolPermission',
   'resolveConnectorGrant',
   'resolveVirtualCardApproval',
+  'resolveCredentialRequest',
   'resolveApproval',
   'submitUserForm',
   'submitForm',
@@ -1465,28 +1466,57 @@ export class RpcRouter {
         const agentId = str(args, 'agentId', method, { min: 1 });
         this.deps.auth.assertAgentAccess(auth, agentId);
         const entryId = str(args, 'entryId', method, { min: 1 });
-        const decision = str(args, 'decision', method, { min: 1 });
-        if (!['allow', 'deny', 'always'].includes(decision)) {
+        const rawVal =
+          typeof args.decision === 'string' && args.decision.trim()
+            ? args.decision.trim()
+            : typeof args.resolution === 'string' && args.resolution.trim()
+              ? args.resolution.trim()
+              : '';
+        const decision =
+          rawVal === 'approved' || rawVal === 'allowed' || rawVal === 'allow-once' || rawVal === 'allow'
+            ? 'allow'
+            : rawVal === 'denied' || rawVal === 'skipped' || rawVal === 'never' || rawVal === 'deny'
+              ? 'deny'
+              : rawVal === 'always' || rawVal === 'always_this_bot' || rawVal === 'always_all_team_bots'
+                ? 'always'
+                : '';
+        if (!decision) {
           throw badRequest(`${method}: args.decision: must be allow|deny|always`);
         }
-        await this.deps.kernel.resolveApproval({ agentId, entryId, decision: decision as 'allow' | 'deny' | 'always' });
+        await this.deps.kernel.resolveApproval({ agentId, entryId, decision });
         return null;
       }
 
       case 'resolveLocalToolPermission':
       case 'resolveConnectorGrant':
-      case 'resolveVirtualCardApproval': {
+      case 'resolveVirtualCardApproval':
+      case 'resolveCredentialRequest': {
         const agentId = str(args, 'agentId', method, { min: 1 });
         this.deps.auth.assertAgentAccess(auth, agentId);
         const entryId = str(args, 'entryId', method, { min: 1 });
-        const decision = str(args, 'decision', method, { min: 1 });
-        if (!['allow-once', 'allow', 'deny', 'always'].includes(decision)) {
+        const rawVal =
+          typeof args.decision === 'string' && args.decision.trim()
+            ? args.decision.trim()
+            : typeof args.resolution === 'string' && args.resolution.trim()
+              ? args.resolution.trim()
+              : '';
+        const decision =
+          rawVal === 'allow-once' || rawVal === 'approved' || rawVal === 'allowed'
+            ? 'allow-once'
+            : rawVal === 'allow'
+              ? 'allow'
+              : rawVal === 'denied' || rawVal === 'skipped' || rawVal === 'never' || rawVal === 'deny'
+                ? 'deny'
+                : rawVal === 'always' || rawVal === 'always_this_bot' || rawVal === 'always_all_team_bots'
+                  ? 'always'
+                  : '';
+        if (!decision) {
           throw badRequest(`${method}: args.decision: must be allow-once|deny|always`);
         }
         await this.deps.kernel.resolveApproval({
           agentId,
           entryId,
-          decision: decision as 'allow-once' | 'allow' | 'deny' | 'always',
+          decision,
         });
         return null;
       }

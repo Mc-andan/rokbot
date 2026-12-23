@@ -3778,11 +3778,12 @@ fun ChatScreen(
                                                                 withContext(Dispatchers.IO) {
                                                                     runCatching {
                                                                         repository.api.resolveApproval(
-                                                                            agentId,
-                                                                            card.entryId,
-                                                                            card.approvalType,
-                                                                            decision,
-                                                                            extra
+                                                                            agentId = agentId,
+                                                                            entryId = card.entryId,
+                                                                            approvalType = card.approvalType,
+                                                                            decision = decision,
+                                                                            extraPayload = extra,
+                                                                            requestId = card.requestId
                                                                         )
                                                                         repository.markApprovalResolvedLocally(
                                                                             agentId = agentId,
@@ -7124,7 +7125,15 @@ private fun TranscriptItemBody(
             item = item,
             onResolve = { decision ->
                 scope.launch {
-                    runCatching { repository.api.resolveApproval(agentId, item.entryId, item.approvalType, decision) }
+                    runCatching {
+                        repository.api.resolveApproval(
+                            agentId = agentId,
+                            entryId = item.entryId,
+                            approvalType = item.approvalType,
+                            decision = decision,
+                            requestId = item.requestId
+                        )
+                    }
                         .onSuccess {
                             repository.markApprovalResolvedLocally(agentId, item.entryId, item.approvalType, decision)
                         }
@@ -7134,7 +7143,14 @@ private fun TranscriptItemBody(
             onResolveAsync = { decision, extra ->
                 withContext(Dispatchers.IO) {
                     runCatching {
-                        repository.api.resolveApproval(agentId, item.entryId, item.approvalType, decision, extra)
+                        repository.api.resolveApproval(
+                            agentId = agentId,
+                            entryId = item.entryId,
+                            approvalType = item.approvalType,
+                            decision = decision,
+                            extraPayload = extra,
+                            requestId = item.requestId
+                        )
                         repository.markApprovalResolvedLocally(agentId, item.entryId, item.approvalType, decision)
                         Unit
                     }

@@ -287,7 +287,7 @@ const ApprovalCardInner: React.FC<{
     lastDecisionRef.current = decision;
     setPendingDecision(decision);
     try {
-      await resolveApproval(agentId, entry.id, entry.approvalType, decision);
+      await resolveApproval(agentId, entry.id, entry.approvalType, decision, entry.requestId);
     } catch (err) {
       const msg = err instanceof Error ? err.message : bi('审批请求失败', 'Approval failed', lang);
       setActionError(msg);
@@ -686,7 +686,7 @@ export const ApprovalStackCard: React.FC<{
     try {
       for (const apr of approvals) {
         if (apr.status === 'pending') {
-          await resolveApproval(agentId, apr.id, apr.approvalType, 'allow-once');
+          await resolveApproval(agentId, apr.id, apr.approvalType, 'allow-once', apr.requestId);
           count += 1;
         }
       }

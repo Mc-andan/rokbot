@@ -1,8 +1,8 @@
 <div align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/banner-dark.png" />
-    <source media="(prefers-color-scheme: light)" srcset="docs/assets/banner-light.png" />
-    <img src="docs/assets/banner-light.png" alt="RokBot — Your Private Multi-Bot AI Workspace" width="100%" />
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/en/banner-dark.png" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/screenshots/en/banner-light.png" />
+    <img src="docs/assets/screenshots/en/banner-light.png" alt="RokBot — Your Private Multi-Bot AI Workspace" width="100%" />
   </picture>
 
   <p>
@@ -14,6 +14,8 @@
   </p>
 
   <p>
+    <a href="https://rokbot.cosfoc.com"><img src="https://img.shields.io/badge/Website-rokbot.cosfoc.com-0A84FF?style=flat-square" alt="Official Website" /></a>
+    <a href="https://github.com/hongfaqiu/rokbot/releases/latest"><img src="https://img.shields.io/badge/Releases-Full%20Installers-111111?style=flat-square" alt="GitHub Releases" /></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-PolyForm%20Noncommercial%201.0.0-111111?style=flat-square" alt="License" /></a>
     <img src="https://img.shields.io/badge/Node-%3E%3D24.22.1-339933?style=flat-square" alt="Node.js" />
     <img src="https://img.shields.io/badge/pnpm-%3E%3D12.16.1-F69220?style=flat-square" alt="pnpm" />
@@ -99,13 +101,13 @@ How does RokBot compare with leading AI agent workspaces? Below is an objective 
 
 ## Screenshots
 
-| Desktop Workspace | Android Native | iOS Native |
+| Desktop Workspace | Mobile Chat | Mobile Bot Roster |
 | :---: | :---: | :---: |
-| <img src="scripts/site-assets/desktop-chat.png" width="380" alt="Desktop Chat" /> | <img src="scripts/site-assets/android-chat.png" width="175" alt="Android Chat" /> | <img src="scripts/site-assets/ios-chat.png" width="175" alt="iOS Chat" /> |
+| <img src="docs/assets/screenshots/en/desktop-chat.webp" width="380" alt="Desktop Chat (English)" /> | <img src="docs/assets/screenshots/en/mobile-chat.webp" width="175" alt="Mobile Chat (English)" /> | <img src="docs/assets/screenshots/en/mobile-workspace.webp" width="175" alt="Mobile Bot Roster (English)" /> |
 
-| Interactive Canvas & Share | Token & Cost Analytics | Plugin Marketplace |
+| Interactive Canvas | Token & Cost Analytics | Plugin Marketplace |
 | :---: | :---: | :---: |
-| <img src="scripts/site-assets/canvas-share.png" width="260" alt="Canvas Share" /> | <img src="scripts/site-assets/usage-analytics.png" width="260" alt="Usage Analytics" /> | <img src="scripts/site-assets/web-plugins.png" width="260" alt="Plugin Marketplace" /> |
+| <img src="docs/assets/screenshots/en/canvas-share.webp" width="260" alt="Interactive Canvas (English)" /> | <img src="docs/assets/screenshots/en/usage-analytics.webp" width="260" alt="Usage Analytics (English)" /> | <img src="docs/assets/screenshots/en/plugins-marketplace.webp" width="260" alt="Plugin Marketplace (English)" /> |
 
 ---
 
@@ -135,6 +137,11 @@ flowchart LR
 ---
 
 ## Quick Start
+
+> **Prebuilt Installers & Downloads**
+> - **Official Website**: [https://rokbot.cosfoc.com](https://rokbot.cosfoc.com)
+> - **Full Multi-Platform Installers (GitHub Releases)**: [https://github.com/hongfaqiu/rokbot/releases/latest](https://github.com/hongfaqiu/rokbot/releases/latest)
+> - **Cloudflare R2 CDN & Delta OTA Hub**: [https://updates.rokbot.cosfoc.com/](https://updates.rokbot.cosfoc.com/)
 
 ### 1. Docker Compose (Host + Box)
 

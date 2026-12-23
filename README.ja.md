@@ -1,8 +1,8 @@
 <div align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/banner-dark.png" />
-    <source media="(prefers-color-scheme: light)" srcset="docs/assets/banner-light.png" />
-    <img src="docs/assets/banner-light.png" alt="RokBot — プライベート マルチ Bot AI ワークスペース" width="100%" />
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/ja/banner-dark.png" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/screenshots/ja/banner-light.png" />
+    <img src="docs/assets/screenshots/ja/banner-light.png" alt="RokBot — プライベート マルチ Bot AI ワークスペース" width="100%" />
   </picture>
 
   <p>
@@ -14,6 +14,8 @@
   </p>
 
   <p>
+    <a href="https://rokbot.cosfoc.com"><img src="https://img.shields.io/badge/Website-rokbot.cosfoc.com-0A84FF?style=flat-square" alt="公式サイト" /></a>
+    <a href="https://github.com/hongfaqiu/rokbot/releases/latest"><img src="https://img.shields.io/badge/Releases-フルインストーラー-111111?style=flat-square" alt="GitHub Releases" /></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-PolyForm%20Noncommercial%201.0.0-111111?style=flat-square" alt="License" /></a>
     <img src="https://img.shields.io/badge/Node-%3E%3D24.22.1-339933?style=flat-square" alt="Node.js" />
     <img src="https://img.shields.io/badge/pnpm-%3E%3D12.16.1-F69220?style=flat-square" alt="pnpm" />
@@ -91,13 +93,13 @@
 
 ## スクリーンショット
 
-| デスクトップ | Android ネイティブ | iOS ネイティブ |
+| デスクトップ | モバイルチャット | モバイル Bot 一覧 |
 | :---: | :---: | :---: |
-| <img src="scripts/site-assets/desktop-chat.png" width="380" alt="Desktop Chat" /> | <img src="scripts/site-assets/android-chat.png" width="175" alt="Android Chat" /> | <img src="scripts/site-assets/ios-chat.png" width="175" alt="iOS Chat" /> |
+| <img src="docs/assets/screenshots/ja/desktop-chat.webp" width="380" alt="デスクトップ画面（日本語）" /> | <img src="docs/assets/screenshots/ja/mobile-chat.webp" width="175" alt="モバイルチャット（日本語）" /> | <img src="docs/assets/screenshots/ja/mobile-workspace.webp" width="175" alt="モバイル Bot 一覧（日本語）" /> |
 
 | インタラクティブ Canvas | トークン使用量分析 | プラグインマーケット |
 | :---: | :---: | :---: |
-| <img src="scripts/site-assets/canvas-share.png" width="260" alt="Canvas Share" /> | <img src="scripts/site-assets/usage-analytics.png" width="260" alt="Usage Analytics" /> | <img src="scripts/site-assets/web-plugins.png" width="260" alt="Plugin Marketplace" /> |
+| <img src="docs/assets/screenshots/ja/canvas-share.webp" width="260" alt="インタラクティブ Canvas（日本語）" /> | <img src="docs/assets/screenshots/ja/usage-analytics.webp" width="260" alt="トークン使用量分析（日本語）" /> | <img src="docs/assets/screenshots/ja/plugins-marketplace.webp" width="260" alt="プラグインマーケット（日本語）" /> |
 
 ---
 
@@ -127,6 +129,11 @@ flowchart LR
 ---
 
 ## クイックスタート
+
+> **インストーラー・ダウンロード**
+> - **公式サイト**：[https://rokbot.cosfoc.com](https://rokbot.cosfoc.com)
+> - **全プラットフォーム フルインストーラー（GitHub Releases）**：[https://github.com/hongfaqiu/rokbot/releases/latest](https://github.com/hongfaqiu/rokbot/releases/latest)
+> - **Cloudflare R2 CDN & 差分 OTA ハブ**：[https://updates.rokbot.cosfoc.com/](https://updates.rokbot.cosfoc.com/)
 
 ```bash
 # Docker Compose で Host + Box を一括起動

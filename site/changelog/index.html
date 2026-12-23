@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="zh-CN" data-page="zh-changelog">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>更新日志 · RokBot</title>
+  <meta name="description" content="RokBot 全新自研版本更新日志：覆盖 Android v0.1.53、iOS v0.1.41、Desktop/Web v0.1.12、v0.1.11、v0.1.10 与 Host v0.1.6。" />
+  <link rel="canonical" href="https://rokbot.cosfoc.com/changelog/" />
+  <link rel="alternate" hreflang="zh-CN" href="https://rokbot.cosfoc.com/changelog/" />
+  <link rel="alternate" hreflang="en" href="https://rokbot.cosfoc.com/en/changelog/" />
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  <script src="/theme.js"></script>
+  <script src="/lang.js"></script>
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <header class="site-header">
+    <div class="container nav-inner">
+      <a class="brand" href="/"><img src="/img/icon.png" alt="RokBot Logo" /><span>RokBot</span></a>
+      <nav class="nav-links">
+        <a href="/">首页</a>
+        <a href="/#downloads">下载安装</a>
+        <a href="/#quickstart">快速部署</a>
+      </nav>
+      <div class="nav-actions">
+        <a class="icon-btn" href="/en/changelog/" data-lang-switch="en">EN</a>
+        <button class="icon-btn" type="button" data-theme-toggle aria-label="切换主题">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 0 0 18z" fill="currentColor" stroke="none"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main class="section">
+    <div class="container">
+      <div class="section-head">
+        <h2>更新日志</h2>
+        <p>全新自研版本（Android / iOS / Desktop / Web / Host）迭代记录。</p>
+      </div>
+      <div class="cl-list">
+        <article class="cl-card">
+          <div class="cl-head">
+            <span class="cl-ver">Desktop / Web v0.1.13 · Android v0.1.54 · iOS v0.1.42 · Host v0.1.7</span>
+            <span class="cl-date">2026-12-24</span>
+          </div>
+          <ul>
+            <li>彻底修复全端电脑权限审批无法批准的问题（<code>resolveAutoReviewApproval</code> 等全部 5 类审批 RPC 补齐真实 <code>requestId</code> 与旧版 Host <code>resolution</code> 映射，失败自动回滚乐观状态）。</li>
+            <li>审批卡片标题优先读取 <code>approval.summary</code>，避免显示原始 <code>auto-review-approval</code>；<code>host-native</code> 同步兼容纯旧版 <code>resolution</code> 载荷与 <code>resolveCredentialRequest</code>。</li>
+            <li>上线 5 语 README 本土化实机截图与明暗双色横幅、全新自研版静态官网及多端完整安装包 GitHub Actions 发布工作流。</li>
+          </ul>
+        </article>
+        <article class="cl-card">
+          <div class="cl-head">
+            <span class="cl-ver">Android v0.1.53 · iOS v0.1.41</span>
+            <span class="cl-date">2026-12-23</span>
+          </div>
+          <ul>
+            <li>彻底修复移动端图片合集查看器仅显示当前图、切换黑屏与缩略图空白的问题。</li>
+            <li>统一复用聊天页内存与磁盘缓存，自动合并同组全部已加载图片并按当前页优先后台预加载。</li>
+            <li>修复「保存全部」与多选保存仅保存当前一张的问题，支持旧 Host RPC 自动回退、重名防覆盖与实时进度提示。</li>
+          </ul>
+        </article>
+        <article class="cl-card">
+          <div class="cl-head">
+            <span class="cl-ver">Desktop / Web / Linux v0.1.12</span>
+            <span class="cl-date">2026-12-23</span>
+          </div>
+          <ul>
+            <li>修复桌面端与 Web 端切换到已读/未读状态分组模式时，顶部置顶 Bot 宫格消失的回归问题。</li>
+            <li>Windows 与 macOS Apple Silicon（公证）增量更新已上线 Cloudflare R2 CDN（<code>app.asar</code> 差分最高节省 90%）。</li>
+          </ul>
+        </article>
+        <article class="cl-card">
+          <div class="cl-head">
+            <span class="cl-ver">Desktop / Web v0.1.11</span>
+            <span class="cl-date">2026-12-23</span>
+          </div>
+          <ul>
+            <li>彻底修复桌面端右下角提醒弹窗点击无法跳转对应会话的问题（窗口激活聚焦顺序、HiDPI 命中区、双向 Preload IPC 与冷启动深链缓冲）。</li>
+          </ul>
+        </article>
+        <article class="cl-card">
+          <div class="cl-head">
+            <span class="cl-ver">v0.1.10 · Android v0.1.52 · iOS v0.1.40 · Host v0.1.6</span>
+            <span class="cl-date">2026-12-23</span>
+          </div>
+          <ul>
+            <li>优化移动端长后台切回前台后的重连与聊天秒刷体验。</li>
+            <li>全端新增多图直接批量下载与多选保存（不再局限于压缩包）。</li>
+            <li>修复桌面端发单图重复弹出与滚动抽搐；Windows 自动更新改为静默 VBScript 零终端弹窗。</li>
+            <li>AGY Remote v1.1.0 支持自动发现本机端口并经 Tailcat 转发；新增编码工作台与精简插件市场。</li>
+          </ul>
+        </article>
+        <article class="cl-card">
+          <div class="cl-head">
+            <span class="cl-ver">全新自研架构与 38 语言国际版</span>
+            <span class="cl-date">2026-12-22</span>
+          </div>
+          <ul>
+            <li>全面切换到纯自研 <code>host-native</code> / <code>box-native</code> / 原生六端架构，许可证升级为 <code>PolyForm-Noncommercial-1.0.0</code>。</li>
+            <li>完成 60fps 滚动渲染性能优化、内置 Tailcat 连接、自定义图形化 Windows 安装向导与 <code>RBDELTA1</code> 增量更新体系。</li>
+          </ul>
+        </article>
+      </div>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div>© 2026 RokBot Contributors</div>
+      <div class="footer-links">
+        <a href="/">返回首页</a>
+        <a href="https://github.com/hongfaqiu/rokbot/releases/latest" target="_blank" rel="noopener">GitHub Releases</a>
+      </div>
+    </div>
+  </footer>
+  <script src="/site.js"></script>
+</body>
+</html>

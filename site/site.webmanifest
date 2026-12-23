@@ -1,0 +1,14 @@
+{
+  "name": "RokBot",
+  "short_name": "RokBot",
+  "description": "Private, self-hosted multi-bot AI workspace with native apps across Web, macOS, Windows, Linux, iOS, and Android.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#FAF9F6",
+  "theme_color": "#0A84FF",
+  "icons": [
+    { "src": "/favicon.png", "sizes": "32x32", "type": "image/png" },
+    { "src": "/apple-touch-icon.png", "sizes": "180x180", "type": "image/png" },
+    { "src": "/img/icon.png", "sizes": "512x512", "type": "image/png" }
+  ]
+}

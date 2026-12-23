@@ -1,0 +1,524 @@
+<!doctype html>
+<html lang="zh-CN" data-page="zh">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>RokBot · 私有化多 Bot 协作 AI 工作空间与六端原生客户端</title>
+  <meta name="description" content="RokBot 是全新自研、可自托管的私有化多 Bot AI 工作空间：Docker 一键部署 Host 与隔离 Linux 云电脑（boxd），支持 OAuth 与多模型热重载、实时语音通话、交互画布、Tailcat 穿透与 RBDELTA1 增量 OTA，提供 Web、macOS、Windows、Linux、iOS 与 Android 六端原生体验。" />
+  <meta name="keywords" content="RokBot, 自托管 AI 工作空间, 多 Bot 协作, boxd 云电脑, noVNC, OAuth 热重载, Tailcat, RBDELTA1, iOS SwiftUI, Android Compose, Electron" />
+  <meta name="color-scheme" content="light dark" />
+  <link rel="canonical" href="https://rokbot.cosfoc.com/" />
+  <link rel="alternate" hreflang="zh-CN" href="https://rokbot.cosfoc.com/" />
+  <link rel="alternate" hreflang="en" href="https://rokbot.cosfoc.com/en/" />
+  <link rel="alternate" hreflang="x-default" href="https://rokbot.cosfoc.com/" />
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  <link rel="icon" type="image/png" href="/favicon.png" />
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+  <link rel="manifest" href="/site.webmanifest" />
+  <meta property="og:type" content="website" />
+  <meta property="og:site_name" content="RokBot" />
+  <meta property="og:title" content="RokBot · 私有化多 Bot 协作 AI 工作空间" />
+  <meta property="og:description" content="全自研多端原生架构：Host + boxd 沙箱云电脑、OAuth 热切模型、交互画布、Tailcat 穿透与增量 OTA 更新。" />
+  <meta property="og:image" content="https://rokbot.cosfoc.com/og.png" />
+  <meta property="og:url" content="https://rokbot.cosfoc.com/" />
+  <meta property="og:locale" content="zh_CN" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="RokBot · 私有化多 Bot 协作 AI 工作空间" />
+  <meta name="twitter:image" content="https://rokbot.cosfoc.com/og.png" />
+  <script type="application/ld+json">{
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@type": "WebSite",
+        "name": "RokBot",
+        "url": "https://rokbot.cosfoc.com/",
+        "inLanguage": ["zh-CN", "en"]
+      },
+      {
+        "@type": "SoftwareApplication",
+        "name": "RokBot",
+        "applicationCategory": "ProductivityApplication",
+        "operatingSystem": "Web, macOS, Windows, Linux, iOS, Android",
+        "license": "https://polyformproject.org/licenses/noncommercial/1.0.0",
+        "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" },
+        "downloadUrl": "https://github.com/hongfaqiu/rokbot/releases/latest",
+        "url": "https://rokbot.cosfoc.com/"
+      },
+      {
+        "@type": "VideoObject",
+        "name": "RokBot 1080p 产品介绍片（中文版）",
+        "description": "十幕中文宣传片，演示智能输入建议、主动提醒、群聊、交互画布、boxd 云电脑、模型路由、多端联动、实时语音与 Tailcat。",
+        "thumbnailUrl": "https://rokbot.cosfoc.com/img/intro-poster-zh.png",
+        "contentUrl": "https://rokbot.cosfoc.com/media/rokbot-intro-zh.mp4",
+        "duration": "PT2M9S",
+        "inLanguage": "zh-CN"
+      }
+    ]
+  }</script>
+  <script src="/theme.js"></script>
+  <script src="/lang.js"></script>
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <header class="site-header">
+    <div class="container nav-inner">
+      <a class="brand" href="/">
+        <img src="/img/icon.png" alt="RokBot Logo" />
+        <span>RokBot</span>
+      </a>
+      <nav class="nav-links" aria-label="主导航">
+        <a href="#features">核心功能</a>
+        <a href="#showcase">界面体验</a>
+        <a href="#downloads">下载安装</a>
+        <a href="#quickstart">快速部署</a>
+        <a href="#compare">产品对比</a>
+        <a href="/changelog/">更新日志</a>
+      </nav>
+      <div class="nav-actions">
+        <a class="icon-btn" href="/en/" data-lang-switch="en" aria-label="Switch to English">EN</a>
+        <button class="icon-btn" type="button" data-theme-toggle aria-label="切换主题">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 0 0 18z" fill="currentColor" stroke="none"/></svg>
+        </button>
+        <a class="nav-cta" href="#downloads">立即下载</a>
+        <button class="icon-btn mobile-toggle" id="mobileMenuBtn" type="button" aria-expanded="false" aria-label="菜单">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+      </div>
+    </div>
+    <div class="mobile-drawer" id="mobileDrawer">
+      <a href="#features">核心功能</a>
+      <a href="#showcase">界面体验</a>
+      <a href="#downloads">下载安装</a>
+      <a href="#quickstart">快速部署</a>
+      <a href="#compare">产品对比</a>
+      <a href="/changelog/">更新日志</a>
+      <a href="https://github.com/hongfaqiu/rokbot" target="_blank" rel="noopener">GitHub 仓库</a>
+    </div>
+  </header>
+
+  <main>
+    <section class="hero">
+      <div class="hero-grid-bg" aria-hidden="true"></div>
+      <div class="container">
+        <div class="hero-copy">
+          <div class="eyebrow">
+            <span class="eyebrow-dot"></span>
+            <span id="heroVersionLabel">Desktop v0.1.13 · Android v0.1.54 · iOS v0.1.42</span>
+          </div>
+          <h1>你的私有化多 Bot AI 工作空间</h1>
+          <p class="hero-lead">
+            全新自研六端原生架构。为每个 Bot 赋予独立角色、持久化 Markdown 记忆、专属模型路由与沙箱 Linux 云电脑（<code>boxd</code>），在 Web、macOS、Windows、Linux、iOS 与 Android 之间实时同步。
+          </p>
+          <div class="hero-ctas">
+            <a class="btn btn-primary" href="#downloads">下载完整安装包</a>
+            <a class="btn btn-secondary" href="#quickstart">Docker 一键部署</a>
+            <a class="btn btn-secondary" href="https://github.com/hongfaqiu/rokbot" target="_blank" rel="noopener">GitHub 源码</a>
+          </div>
+          <div class="hero-meta">
+            <span>PolyForm Noncommercial 1.0.0</span>
+            <a href="https://github.com/hongfaqiu/rokbot/releases/latest" target="_blank" rel="noopener">GitHub Releases 完整包</a>
+            <a href="https://updates.rokbot.cosfoc.com/" target="_blank" rel="noopener">Cloudflare R2 增量更新站</a>
+          </div>
+        </div>
+
+        <div class="hero-stage reveal">
+          <div class="device-desktop">
+            <div class="device-bar">
+              <span class="device-dot r"></span>
+              <span class="device-dot y"></span>
+              <span class="device-dot g"></span>
+              <span class="device-url">rokbot://workspace · Nova</span>
+            </div>
+            <img src="/img/zh/desktop-chat.webp" alt="RokBot 桌面端工作台（简体中文）" />
+          </div>
+          <div class="device-phone">
+            <img src="/img/zh/mobile-chat.webp" alt="RokBot 移动端对话（简体中文）" />
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="stats-strip">
+      <div class="container stats-grid reveal">
+        <div class="stat-card">
+          <div class="stat-val">6 端原生</div>
+          <div class="stat-label">Web · macOS · Win · Linux · iOS · Android</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-val">73%+</div>
+          <div class="stat-label">RBDELTA1 二进制增量更新流量节省</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-val">38 种语言</div>
+          <div class="stat-label">全端内置多语言与自动跟随系统切换</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-val">100% 私有</div>
+          <div class="stat-label">记忆、凭据、模型密钥与会话全部自托管</div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="showcase">
+      <div class="container">
+        <div class="section-head reveal">
+          <h2>统一协议，极致打磨的交互体验</h2>
+          <p>切换下方视图，浏览全新的 RokBot 实机界面。点击任意截图可放大查看高清细节。</p>
+        </div>
+
+        <div class="showcase-tabs" role="tablist" aria-label="功能视图切换">
+          <button class="showcase-tab is-active" role="tab" aria-selected="true"
+            data-showcase-tab
+            data-img="/img/zh/desktop-chat.webp"
+            data-title="多 Bot 团队工作台"
+            data-desc="每个 Bot 拥有独立有机轮廓动效头像、持久化 Markdown 记忆与专属上下文窗口，支持富文本表格、代码高亮与跨 Bot 协作记录。"
+            data-bullets="支持置顶宫格与已读/未读分组双模式||原生 60fps 流畅滚动与智能输入建议||消息引用回复、全文检索与多端草稿同步">
+            多 Bot 对话
+          </button>
+          <button class="showcase-tab" role="tab" aria-selected="false"
+            data-showcase-tab
+            data-img="/img/zh/canvas-share.webp"
+            data-title="交互式画布 (Canvas)"
+            data-desc="在对话中直接生成、预览可交互的 HTML/JS 看板与微应用，并可一键控制可见范围（仅自己可见或生成公开链接）。"
+            data-bullets="内置安全沙箱 iframe 隔离渲染||支持版本快照、下载 HTML 与一键分享||移动端与桌面端无缝打开同一份画布">
+            交互式画布
+          </button>
+          <button class="showcase-tab" role="tab" aria-selected="false"
+            data-showcase-tab
+            data-img="/img/zh/usage-analytics.webp"
+            data-title="精细化模型用量分析"
+            data-desc="完整统计 Token 构成（未命中输入、缓存命中、输出、推理）、请求耗时 P50/P95、首字延迟 TTFT 与预估成本。"
+            data-bullets="支持按 Bot、模型、提供商、调用场景多维筛选||内置今天 / 7 天 / 30 天 / 全部与 CSV 导出||按 Bot 独立路由并实时热重载无需重启 Host">
+            用量与模型
+          </button>
+          <button class="showcase-tab" role="tab" aria-selected="false"
+            data-showcase-tab
+            data-img="/img/zh/plugins-marketplace.webp"
+            data-title="插件市场与远程桥接"
+            data-desc="统一管理主题扩展、声明式 UI 插槽、斜杠命令、CUA 图形驱动、编码工作台以及自动发现本机端口的 AGY Remote。"
+            data-bullets="内置 CUA 图形操作与 Coding Workbench（Git Diff / 终端）||AGY Remote 自动发现本机端口并经 Tailcat 转发||支持发现、管理与自定义扩展清单">
+            插件与连接器
+          </button>
+        </div>
+
+        <div class="showcase-panel reveal">
+          <div class="showcase-media" data-zoom data-caption="RokBot 实机工作台截图">
+            <img id="showcaseImg" src="/img/zh/desktop-chat.webp" alt="多 Bot 团队工作台" />
+          </div>
+          <div class="showcase-info">
+            <h3 id="showcaseTitle">多 Bot 团队工作台</h3>
+            <p id="showcaseDesc">每个 Bot 拥有独立有机轮廓动效头像、持久化 Markdown 记忆与专属上下文窗口，支持富文本表格、代码高亮与跨 Bot 协作记录。</p>
+            <ul class="showcase-bullets" id="showcaseBullets">
+              <li>支持置顶宫格与已读/未读分组双模式</li>
+              <li>原生 60fps 流畅滚动与智能输入建议</li>
+              <li>消息引用回复、全文检索与多端草稿同步</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section section-alt" id="features">
+      <div class="container">
+        <div class="section-head reveal">
+          <h2>为长期运行与全端协同而生</h2>
+          <p>全新自研 <code>@rokbot/host-native</code> + <code>box-native</code> + 原生多端体系，无任何遗留补丁依赖。</p>
+        </div>
+        <div class="bento-grid reveal">
+          <article class="bento-card">
+            <div class="bento-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg></div>
+            <h3>沙箱云电脑 (<code>boxd</code>)</h3>
+            <p>隔离 Linux 桌面容器提供 <code>rokbot-box/v1</code> 执行与窗口接口，支持 noVNC 实时画面预览、键鼠接管与多开 Fork。</p>
+          </article>
+          <article class="bento-card">
+            <div class="bento-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4"/></svg></div>
+            <h3>OAuth + 单 Bot 热重载路由</h3>
+            <p>兼容 API Key 与 OpenAI / Claude / Gemini / Copilot / Qwen OAuth 登录，单 Bot 与分场景切换模型即时生效。</p>
+          </article>
+          <article class="bento-card">
+            <div class="bento-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2M12 19v3"/></svg></div>
+            <h3>实时语音通话与转写</h3>
+            <p>低延迟 VAD 语音通话、语音气泡就地展开转写与复制、连续自动播放以及可自定义音色的 TTS 播报。</p>
+          </article>
+          <article class="bento-card">
+            <div class="bento-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="7" y="2" width="10" height="20" rx="2"/><path d="M11 18h2"/></svg></div>
+            <h3>真正成熟的原生移动端</h3>
+            <p>SwiftUI 与 Jetpack Compose 深度打磨：触感反馈、丝滑手势、缓存共享多图灯箱、批量保存与后台秒同步。</p>
+          </article>
+          <article class="bento-card">
+            <div class="bento-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg></div>
+            <h3>内置 Tailcat 内网穿透</h3>
+            <p>无需暴露公网端口或自建复杂 VPN，手机与桌面客户端即可安全直连家里的 Host 与本机 AGY Remote 服务。</p>
+          </article>
+          <article class="bento-card">
+            <div class="bento-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/></svg></div>
+            <h3>RBDELTA1 增量更新</h3>
+            <p>Cloudflare R2 + CDN 与 GitHub Releases 双通道发布，桌面端与 Android 仅下载数 MB 差分补丁即可无感升级。</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="video">
+      <div class="container">
+        <div class="section-head reveal">
+          <h2>1080p 产品宣传片</h2>
+          <p>2 分 09 秒十幕中文介绍片，完整演示智能建议、主动提醒、群聊、画布、云电脑与多端联动。</p>
+        </div>
+        <div class="video-box reveal" id="videoBox">
+          <img src="/img/intro-poster-zh.png" alt="RokBot 中文 1080p 产品宣传片封面" />
+          <button class="video-play-btn" id="videoPlayBtn" type="button"
+            data-video-src="/media/rokbot-intro-zh.mp4"
+            data-video-poster="/img/intro-poster-zh.png"
+            aria-label="播放宣传片">
+            <span class="play-circle">
+              <svg width="26" height="26" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
+            </span>
+            <span class="play-label">播放 1080p 中文宣传片 (2:09)</span>
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <section class="section section-alt" id="downloads">
+      <div class="container">
+        <div class="section-head reveal">
+          <h2>下载全平台完整安装包</h2>
+          <p>所有完整安装包同时提供 Cloudflare R2 CDN 极速下载与 GitHub Releases 归档下载，并附带完整 SHA-256 校验清单。</p>
+        </div>
+        <div class="dl-grid reveal">
+          <article class="dl-card" data-dl-card="mac">
+            <span class="dl-badge">当前系统推荐</span>
+            <div class="dl-top">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M2 20h20"/></svg>
+              <div><h3>macOS</h3><div class="dl-ver" data-dl-ver="mac">v0.1.13 · Apple Silicon</div></div>
+            </div>
+            <p class="dl-desc">已签名并公证的 Retina DMG 与 ZIP，内置 Tailcat 远程连接支持。</p>
+            <div class="dl-actions">
+              <a class="btn btn-primary btn-sm" data-dl-link="mac" href="https://updates.rokbot.cosfoc.com/releases/mac/v0.1.13/RokBot-mac-arm64-v0.1.13-signed.dmg">下载 DMG</a>
+              <a class="btn btn-secondary btn-sm" href="https://github.com/hongfaqiu/rokbot/releases/latest" target="_blank" rel="noopener">GitHub Releases</a>
+            </div>
+          </article>
+
+          <article class="dl-card" data-dl-card="win">
+            <span class="dl-badge">当前系统推荐</span>
+            <div class="dl-top">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="3" width="8" height="8" rx="1"/><rect x="13" y="3" width="8" height="8" rx="1"/><rect x="3" y="13" width="8" height="8" rx="1"/><rect x="13" y="13" width="8" height="8" rx="1"/></svg>
+              <div><h3>Windows x64</h3><div class="dl-ver" data-dl-ver="win">v0.1.13 · NSIS + ZIP</div></div>
+            </div>
+            <p class="dl-desc">定制图形化安装向导与免安装便携 ZIP，支持静默无弹窗增量自动更新。</p>
+            <div class="dl-actions">
+              <a class="btn btn-primary btn-sm" data-dl-link="win" href="https://updates.rokbot.cosfoc.com/releases/win/v0.1.13/RokBot-win-x64-v0.1.13-setup.exe">下载安装器</a>
+              <a class="btn btn-secondary btn-sm" href="https://github.com/hongfaqiu/rokbot/releases/latest" target="_blank" rel="noopener">便携 ZIP</a>
+            </div>
+          </article>
+
+          <article class="dl-card" data-dl-card="linux">
+            <span class="dl-badge">当前系统推荐</span>
+            <div class="dl-top">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9l3 3-3 3M13 15h4"/></svg>
+              <div><h3>Linux</h3><div class="dl-ver" data-dl-ver="linux">v0.1.13 · x64 / arm64</div></div>
+            </div>
+            <p class="dl-desc">由 GitHub Actions 自动构建的完整 AppImage 与 Debian <code>.deb</code> 安装包。</p>
+            <div class="dl-actions">
+              <a class="btn btn-primary btn-sm" data-dl-link="linux" href="https://github.com/hongfaqiu/rokbot/releases/latest" target="_blank" rel="noopener">下载 AppImage / DEB</a>
+            </div>
+          </article>
+
+          <article class="dl-card" data-dl-card="android">
+            <span class="dl-badge">当前系统推荐</span>
+            <div class="dl-top">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="6" y="3" width="12" height="18" rx="2"/><path d="M10 18h4"/></svg>
+              <div><h3>Android</h3><div class="dl-ver" data-dl-ver="android">v0.1.54 · 18.4 MB</div></div>
+            </div>
+            <p class="dl-desc">原生 Kotlin + Jetpack Compose 客户端，支持覆盖升级与 <span data-delta-badge="android">RBDELTA1 增量更新</span>。</p>
+            <div class="dl-actions">
+              <a class="btn btn-primary btn-sm" data-dl-link="android" href="https://updates.rokbot.cosfoc.com/releases/android/v0.1.54/RokBot-android-v0.1.54-release-signed.apk">下载 APK</a>
+              <a class="btn btn-secondary btn-sm" href="https://github.com/hongfaqiu/rokbot/releases/latest" target="_blank" rel="noopener">校验与历史包</a>
+            </div>
+          </article>
+
+          <article class="dl-card" data-dl-card="ios">
+            <span class="dl-badge">当前系统推荐</span>
+            <div class="dl-top">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="7" y="2" width="10" height="20" rx="2.5"/><path d="M11 18h2"/></svg>
+              <div><h3>iOS</h3><div class="dl-ver" data-dl-ver="ios">v0.1.42 · 8.4 MB</div></div>
+            </div>
+            <p class="dl-desc">原生 SwiftUI 客户端（<code>dev.rokbot.app</code>），可通过 AltStore、Sideloadly 或自签证书安装。</p>
+            <div class="dl-actions">
+              <a class="btn btn-primary btn-sm" data-dl-link="ios" href="https://updates.rokbot.cosfoc.com/releases/ios/v0.1.42/RokBot-ios-v0.1.42-devsigned.ipa">下载 IPA</a>
+            </div>
+          </article>
+
+          <article class="dl-card" data-dl-card="host">
+            <div class="dl-top">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="2" y="3" width="20" height="8" rx="2"/><rect x="2" y="13" width="20" height="8" rx="2"/><path d="M6 7h.01M6 17h.01"/></svg>
+              <div><h3>Host &amp; Web UI</h3><div class="dl-ver" data-dl-ver="host">v0.1.7 / Web v0.1.13</div></div>
+            </div>
+            <p class="dl-desc">自托管服务端与网页前端归档包，可独立运行或通过 Docker Compose 一键部署。</p>
+            <div class="dl-actions">
+              <a class="btn btn-primary btn-sm" data-dl-link="host" href="https://updates.rokbot.cosfoc.com/releases/host/v0.1.6/rokbot-host-v0.1.6.tar.gz">下载 Host</a>
+              <a class="btn btn-secondary btn-sm" data-dl-link="web" href="https://updates.rokbot.cosfoc.com/releases/web/v0.1.13/rokbot-web-v0.1.13.tar.gz">Web UI 包</a>
+            </div>
+          </article>
+        </div>
+
+        <div class="dl-note-bar reveal">
+          <span>所有完整安装包与 <code>SHA256SUMS.txt</code> 校验清单均同步归档至 GitHub Releases 与 Cloudflare R2 CDN。</span>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <a class="btn btn-secondary btn-sm" href="https://github.com/hongfaqiu/rokbot/releases/latest" target="_blank" rel="noopener">查看 GitHub Releases</a>
+            <a class="btn btn-secondary btn-sm" href="https://updates.rokbot.cosfoc.com/" target="_blank" rel="noopener">打开 CDN 更新中心</a>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="gallery">
+      <div class="container">
+        <div class="section-head reveal">
+          <h2>实机界面图集</h2>
+          <p>全部来自全新自研版本（简体中文界面）实机截图，点击任意图片查看大图。</p>
+        </div>
+        <div class="gallery-grid reveal">
+          <figure class="gallery-item" data-zoom data-caption="桌面端工作台 — 多 Bot 列表、表格与交互画布卡片">
+            <img src="/img/zh/desktop-chat.webp" alt="桌面端工作台" loading="lazy" />
+            <figcaption class="gallery-cap">桌面端工作台</figcaption>
+          </figure>
+          <figure class="gallery-item is-mobile" data-zoom data-caption="移动端对话 — 原生流畅排版与富文本渲染">
+            <img src="/img/zh/mobile-chat.webp" alt="移动端对话" loading="lazy" />
+            <figcaption class="gallery-cap">移动端对话</figcaption>
+          </figure>
+          <figure class="gallery-item is-mobile" data-zoom data-caption="移动端 Bot 列表 — 有机头像与状态预览">
+            <img src="/img/zh/mobile-workspace.webp" alt="移动端 Bot 列表" loading="lazy" />
+            <figcaption class="gallery-cap">移动端 Bot 列表</figcaption>
+          </figure>
+          <figure class="gallery-item" data-zoom data-caption="交互式画布 — 沙箱预览与可见性权限分享">
+            <img src="/img/zh/canvas-share.webp" alt="交互式画布" loading="lazy" />
+            <figcaption class="gallery-cap">交互式画布与分享</figcaption>
+          </figure>
+          <figure class="gallery-item" data-zoom data-caption="模型用量分析 — Token 构成、TTFT 与耗时统计">
+            <img src="/img/zh/usage-analytics.webp" alt="模型用量分析" loading="lazy" />
+            <figcaption class="gallery-cap">模型用量分析</figcaption>
+          </figure>
+          <figure class="gallery-item" data-zoom data-caption="插件市场 — AGY Remote、CUA 与编码工作台">
+            <img src="/img/zh/plugins-marketplace.webp" alt="插件市场" loading="lazy" />
+            <figcaption class="gallery-cap">插件与连接器市场</figcaption>
+          </figure>
+        </div>
+      </div>
+    </section>
+
+    <section class="section section-alt" id="quickstart">
+      <div class="container">
+        <div class="section-head reveal">
+          <h2>三分钟启动你的私有 Host</h2>
+          <p>支持 Docker Compose 一键部署 Host + 云电脑，也支持本地源码运行与调试。</p>
+        </div>
+        <div class="qs-grid reveal">
+          <div class="code-card">
+            <div class="code-head">
+              <span>Docker Compose（推荐：Host + boxd）</span>
+              <button class="copy-btn" type="button" data-copy-target="#codeDocker">复制</button>
+            </div>
+            <pre><code id="codeDocker">git clone https://github.com/hongfaqiu/rokbot.git
+cd rokbot/box-native
+docker compose -f docker-compose.native.yml up -d --build</code></pre>
+          </div>
+          <div class="code-card">
+            <div class="code-head">
+              <span>本地开发（Node ≥ 24 · pnpm ≥ 12）</span>
+              <button class="copy-btn" type="button" data-copy-target="#codeDev">复制</button>
+            </div>
+            <pre><code id="codeDev">pnpm install
+pnpm --filter @rokbot/protocol build
+pnpm --filter @rokbot/host-native build
+pnpm --filter @rokbot/web-ui build
+pnpm --filter @rokbot/desktop-app build</code></pre>
+          </div>
+        </div>
+        <div class="endpoints-row reveal">
+          <div class="endpoint-pill"><strong>Web 工作台与管理后台</strong><code>http://127.0.0.1:18990/web/ · /admin/</code></div>
+          <div class="endpoint-pill"><strong>Box Exec / Window API</strong><code>127.0.0.1:13370 · 127.0.0.1:13390</code></div>
+          <div class="endpoint-pill"><strong>Box noVNC 远程桌面</strong><code>127.0.0.1:16080 · 127.0.0.1:16081</code></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="compare">
+      <div class="container">
+        <div class="section-head reveal">
+          <h2>与同类产品对比</h2>
+          <p>既拥有消费级标杆的丝滑体验与成熟原生移动端，又把数据、模型与部署权彻底留在自己手中。</p>
+        </div>
+        <div class="table-wrap reveal">
+          <table class="cmp">
+            <thead>
+              <tr>
+                <th>能力维度</th>
+                <th class="col-rok">RokBot（全新自研）</th>
+                <th>Grok Bot</th>
+                <th>Rakazo</th>
+                <th>OpenBot</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr><td>部署与数据主权</td><td class="col-rok">完全自托管（本地 / Docker / VPS）</td><td>仅云端 SaaS</td><td>自托管或云</td><td>自托管或云</td></tr>
+              <tr><td>多 Bot 与持久记忆</td><td class="col-rok">独立角色、群聊与 Markdown 记忆</td><td>支持</td><td>支持</td><td>支持</td></tr>
+              <tr><td>沙箱云电脑</td><td class="col-rok">boxd + GUI + noVNC 接管</td><td>云端虚拟机</td><td>Docker / E2B / Daytona</td><td>沙箱浏览器与 Shell</td></tr>
+              <tr><td>原生移动端完成度</td><td class="col-rok">成熟 SwiftUI &amp; Compose 全功能对齐</td><td>成熟原生端</td><td>较粗糙</td><td>较粗糙</td></tr>
+              <tr><td>模型与 OAuth 路由</td><td class="col-rok">API Key + OAuth 免重启热切</td><td>封闭（仅 xAI）</td><td>BYOM（API Key）</td><td>BYOM + AG-UI</td></tr>
+              <tr><td>内置内网穿透</td><td class="col-rok">内置 Tailcat</td><td>不适用</td><td>自配 / 云</td><td>自配 / 云</td></tr>
+              <tr><td>增量 OTA 更新</td><td class="col-rok">RBDELTA1 + Cloudflare R2 CDN</td><td>厂商托管</td><td>常规发版</td><td>常规发版</td></tr>
+              <tr><td>许可证</td><td class="col-rok">PolyForm Noncommercial 1.0.0</td><td>闭源专有</td><td>Apache-2.0</td><td>MIT（核心）</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section class="section section-alt" id="faq">
+      <div class="container">
+        <div class="section-head reveal">
+          <h2>常见问题</h2>
+        </div>
+        <div class="faq-list reveal">
+          <details class="faq-item" open>
+            <summary>全新自研版本和早期版本有什么区别？</summary>
+            <p>当前仓库已完全移除所有旧版补丁代码，由 <code>@rokbot/protocol</code>、<code>@rokbot/host-native</code>、<code>box-native</code>、<code>@rokbot/web-ui</code>、<code>@rokbot/desktop-app</code>、<code>android-native</code> 与 <code>ios-native</code> 全新构建，可合法直接分发完整安装包至 GitHub Releases 与 Cloudflare R2 CDN。</p>
+          </details>
+          <details class="faq-item">
+            <summary>没有公网 IP 如何从手机远程连接家里电脑？</summary>
+            <p>桌面端、Android 与 iOS 均已内置 Tailcat 远程连接能力。登录时默认启用 Tailcat 连接尝试，无需端口映射或自建复杂 VPN 即可加密直连私有 Host。</p>
+          </details>
+          <details class="faq-item">
+            <summary>支持哪些开源许可与商用方式？</summary>
+            <p>本项目采用 <strong>PolyForm Noncommercial License 1.0.0</strong>。个人使用、自托管、学习研究与非商业分享完全免费；如需商业使用请通过 GitHub 仓库主页联系作者获取商业授权。</p>
+          </details>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div>© 2026 RokBot Contributors · PolyForm Noncommercial 1.0.0</div>
+      <div class="footer-links">
+        <a href="/changelog/">更新日志</a>
+        <a href="/en/">English</a>
+        <a href="https://github.com/hongfaqiu/rokbot" target="_blank" rel="noopener">GitHub</a>
+        <a href="https://github.com/hongfaqiu/rokbot/releases/latest" target="_blank" rel="noopener">Releases</a>
+        <a href="https://updates.rokbot.cosfoc.com/" target="_blank" rel="noopener">CDN 更新站</a>
+        <a href="/LICENSE">License</a>
+      </div>
+    </div>
+  </footer>
+
+  <div class="lightbox" id="lightbox" role="dialog" aria-modal="true" aria-label="图片预览">
+    <button class="lightbox-close" id="lightboxClose" type="button" aria-label="关闭">×</button>
+    <img id="lightboxImg" src="" alt="" />
+    <div class="lightbox-caption" id="lightboxCaption"></div>
+  </div>
+
+  <script src="/site.js"></script>
+</body>
+</html>

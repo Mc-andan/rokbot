@@ -24,6 +24,19 @@ jobs:
       - run: pnpm --filter @rokbot/web-ui build && pnpm --filter @rokbot/web-ui test
       - run: pnpm --filter @rokbot/desktop-app build && pnpm --filter @rokbot/desktop-app test
 
+  scripts-and-site-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Test release notes & checksum generator
+        run: node --test scripts/generate-gh-release-notes.test.mjs
+      - name: Verify official website & localized READMEs
+        run: node scripts/verify-site.mjs
+
   android-unit-tests:
     runs-on: ubuntu-latest
     steps:
@@ -36,3 +49,11 @@ jobs:
       - name: Run Android unit tests
         working-directory: android-native
         run: ./gradlew :app:testDebugUnitTest --no-daemon
+
+  ios-swift-tests:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run iOS Swift core tests
+        working-directory: ios-native
+        run: swift test

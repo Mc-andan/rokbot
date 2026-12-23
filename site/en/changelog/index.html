@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en" data-page="en-changelog">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Changelog · RokBot</title>
+  <meta name="description" content="Release history for native RokBot covering Android v0.1.53, iOS v0.1.41, Desktop/Web v0.1.12, v0.1.11, v0.1.10, and Host v0.1.6." />
+  <link rel="canonical" href="https://rokbot.cosfoc.com/en/changelog/" />
+  <link rel="alternate" hreflang="zh-CN" href="https://rokbot.cosfoc.com/changelog/" />
+  <link rel="alternate" hreflang="en" href="https://rokbot.cosfoc.com/en/changelog/" />
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  <script src="/theme.js"></script>
+  <script src="/lang.js"></script>
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <header class="site-header">
+    <div class="container nav-inner">
+      <a class="brand" href="/en/"><img src="/img/icon.png" alt="RokBot Logo" /><span>RokBot</span></a>
+      <nav class="nav-links">
+        <a href="/en/">Home</a>
+        <a href="/en/#downloads">Downloads</a>
+        <a href="/en/#quickstart">Quick Start</a>
+      </nav>
+      <div class="nav-actions">
+        <a class="icon-btn" href="/changelog/" data-lang-switch="zh">中文</a>
+        <button class="icon-btn" type="button" data-theme-toggle aria-label="Toggle theme">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 0 0 18z" fill="currentColor" stroke="none"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main class="section">
+    <div class="container">
+      <div class="section-head">
+        <h2>Changelog</h2>
+        <p>Release timeline for native RokBot across Android, iOS, Desktop, Web, and Host.</p>
+      </div>
+      <div class="cl-list">
+        <article class="cl-card">
+          <div class="cl-head">
+            <span class="cl-ver">Desktop / Web v0.1.13 · Android v0.1.54 · iOS v0.1.42 · Host v0.1.7</span>
+            <span class="cl-date">2026-12-24</span>
+          </div>
+          <ul>
+            <li>Fixed approval cards failing on legacy hosts across all clients (<code>resolveAutoReviewApproval</code> and 4 sibling RPCs now send the real card <code>requestId</code> and exact legacy <code>resolution</code>; optimistic UI rolls back on failure).</li>
+            <li>Approval card titles now fall back to <code>approval.summary</code> instead of raw <code>auto-review-approval</code>; <code>host-native</code> also accepts pure legacy <code>resolution</code> payloads and <code>resolveCredentialRequest</code>.</li>
+            <li>Shipped localized 5-language README screenshots &amp; banners, rewritten native official website, and full multi-platform GitHub Actions release workflow.</li>
+          </ul>
+        </article>
+        <article class="cl-card">
+          <div class="cl-head">
+            <span class="cl-ver">Android v0.1.53 · iOS v0.1.41</span>
+            <span class="cl-date">2026-12-23</span>
+          </div>
+          <ul>
+            <li>Fixed mobile image gallery lightbox showing only the tapped image, black screens on swipe, and blank thumbnails.</li>
+            <li>Shared chat in-memory and disk caches across gallery pages with prioritized background preloading and automatic legacy-host RPC fallback.</li>
+            <li>Fixed Save All / multi-select save exporting only the active image; added duplicate-safe filenames and live progress indicators.</li>
+          </ul>
+        </article>
+        <article class="cl-card">
+          <div class="cl-head">
+            <span class="cl-ver">Desktop / Web / Linux v0.1.12</span>
+            <span class="cl-date">2026-12-23</span>
+          </div>
+          <ul>
+            <li>Fixed pinned bots disappearing in read/unread sidebar grouping mode on Desktop and Web.</li>
+            <li>Published Windows x64 and notarized macOS arm64 builds with <code>app.asar</code> delta patches saving up to 90%.</li>
+          </ul>
+        </article>
+        <article class="cl-card">
+          <div class="cl-head">
+            <span class="cl-ver">Desktop / Web v0.1.11</span>
+            <span class="cl-date">2026-12-23</span>
+          </div>
+          <ul>
+            <li>Fixed bottom-right desktop toast notifications failing to navigate to the target chat (focus ordering, HiDPI bounds, bidirectional preload IPC, and cold-start deep-link buffering).</li>
+          </ul>
+        </article>
+        <article class="cl-card">
+          <div class="cl-head">
+            <span class="cl-ver">v0.1.10 · Android v0.1.52 · iOS v0.1.40 · Host v0.1.6</span>
+            <span class="cl-date">2026-12-23</span>
+          </div>
+          <ul>
+            <li>Accelerated mobile reconnect and chat refresh after long backgrounding.</li>
+            <li>Added direct multi-image batch download &amp; selection save across all clients.</li>
+            <li>Fixed duplicate single-image rendering and scroll jitter on desktop; silent zero-console VBScript updater on Windows.</li>
+            <li>AGY Remote v1.1.0 auto-discovers local ports over Tailcat; introduced native Coding Workbench and streamlined plugin marketplace.</li>
+          </ul>
+        </article>
+        <article class="cl-card">
+          <div class="cl-head">
+            <span class="cl-ver">Native Foundation &amp; 38-Locale Launch</span>
+            <span class="cl-date">2026-12-22</span>
+          </div>
+          <ul>
+            <li>Completed transition to pure native <code>host-native</code> / <code>box-native</code> / 6-client architecture under <code>PolyForm-Noncommercial-1.0.0</code>.</li>
+            <li>Shipped 60fps UI polish, integrated Tailcat networking, custom Windows setup wizard, and <code>RBDELTA1</code> delta OTA pipeline.</li>
+          </ul>
+        </article>
+      </div>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div>© 2026 RokBot Contributors</div>
+      <div class="footer-links">
+        <a href="/en/">Back Home</a>
+        <a href="https://github.com/hongfaqiu/rokbot/releases/latest" target="_blank" rel="noopener">GitHub Releases</a>
+      </div>
+    </div>
+  </footer>
+  <script src="/site.js"></script>
+</body>
+</html>

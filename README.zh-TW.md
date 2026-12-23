@@ -1,8 +1,8 @@
 <div align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/banner-dark.png" />
-    <source media="(prefers-color-scheme: light)" srcset="docs/assets/banner-light.png" />
-    <img src="docs/assets/banner-light.png" alt="RokBot — 私有化多 Bot 協作 AI 工作空間" width="100%" />
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/zh-TW/banner-dark.png" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/screenshots/zh-TW/banner-light.png" />
+    <img src="docs/assets/screenshots/zh-TW/banner-light.png" alt="RokBot — 私有化多 Bot 協作 AI 工作空間" width="100%" />
   </picture>
 
   <p>
@@ -14,6 +14,8 @@
   </p>
 
   <p>
+    <a href="https://rokbot.cosfoc.com"><img src="https://img.shields.io/badge/Website-rokbot.cosfoc.com-0A84FF?style=flat-square" alt="官方網站" /></a>
+    <a href="https://github.com/hongfaqiu/rokbot/releases/latest"><img src="https://img.shields.io/badge/Releases-完整安裝檔-111111?style=flat-square" alt="GitHub Releases" /></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-PolyForm%20Noncommercial%201.0.0-111111?style=flat-square" alt="License" /></a>
     <img src="https://img.shields.io/badge/Node-%3E%3D24.22.1-339933?style=flat-square" alt="Node.js" />
     <img src="https://img.shields.io/badge/pnpm-%3E%3D12.16.1-F69220?style=flat-square" alt="pnpm" />
@@ -91,13 +93,13 @@
 
 ## 介面預覽
 
-| 桌面端工作台 | Android 原生客戶端 | iOS 原生客戶端 |
+| 桌面端工作台 | 行動端對話 | 行動端 Bot 清單 |
 | :---: | :---: | :---: |
-| <img src="scripts/site-assets/desktop-chat.png" width="380" alt="Desktop Chat" /> | <img src="scripts/site-assets/android-chat.png" width="175" alt="Android Chat" /> | <img src="scripts/site-assets/ios-chat.png" width="175" alt="iOS Chat" /> |
+| <img src="docs/assets/screenshots/zh-TW/desktop-chat.webp" width="380" alt="桌面端工作台（繁體中文）" /> | <img src="docs/assets/screenshots/zh-TW/mobile-chat.webp" width="175" alt="行動端對話（繁體中文）" /> | <img src="docs/assets/screenshots/zh-TW/mobile-workspace.webp" width="175" alt="行動端 Bot 清單（繁體中文）" /> |
 
-| 互動式畫布與分享 | 模型用量分析 | 外掛市集 |
+| 互動式畫布 | 模型用量分析 | 外掛市集 |
 | :---: | :---: | :---: |
-| <img src="scripts/site-assets/canvas-share.png" width="260" alt="Canvas Share" /> | <img src="scripts/site-assets/usage-analytics.png" width="260" alt="Usage Analytics" /> | <img src="scripts/site-assets/web-plugins.png" width="260" alt="Plugin Marketplace" /> |
+| <img src="docs/assets/screenshots/zh-TW/canvas-share.webp" width="260" alt="互動式畫布（繁體中文）" /> | <img src="docs/assets/screenshots/zh-TW/usage-analytics.webp" width="260" alt="模型用量分析（繁體中文）" /> | <img src="docs/assets/screenshots/zh-TW/plugins-marketplace.webp" width="260" alt="外掛市集（繁體中文）" /> |
 
 ---
 
@@ -127,6 +129,11 @@ flowchart LR
 ---
 
 ## 快速開始
+
+> **安裝檔與下載**
+> - **官方網站**：[https://rokbot.cosfoc.com](https://rokbot.cosfoc.com)
+> - **全平台完整安裝檔（GitHub Releases）**：[https://github.com/hongfaqiu/rokbot/releases/latest](https://github.com/hongfaqiu/rokbot/releases/latest)
+> - **Cloudflare R2 CDN 與增量更新站**：[https://updates.rokbot.cosfoc.com/](https://updates.rokbot.cosfoc.com/)
 
 ```bash
 # 1. Docker Compose 一鍵部署（Host + Box）

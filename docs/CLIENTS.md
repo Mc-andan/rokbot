@@ -53,3 +53,33 @@ node scripts/publish-cf-release.mjs \
 cd ios-native
 swift test
 ```
+
+## Linux 桌面端 (`desktop-app/scripts/build-linux.sh`)
+
+```bash
+bash desktop-app/scripts/build-linux.sh --arch x64     # 生成 AppImage 与 .deb -> dist/
+bash desktop-app/scripts/build-linux.sh --arch arm64
+```
+
+## GitHub Actions 多端完整安装包发版 (`.github/workflows/release.yml`)
+
+推送任意 `v*` 标签或手动触发 `workflow_dispatch`，即可并行构建并向 **GitHub Releases** 上传**各平台完整安装包与 `SHA256SUMS.txt`**：
+
+- **macOS (`arm64` / `x64`)**：`.dmg` + `.zip`
+- **Windows (`x64`)**：`*-setup.exe` 安装向导 + 便携 `.zip` + `app.asar.gz`
+- **Linux (`x64` / `arm64`)**：`.AppImage` + `.deb`
+- **Android**：`.apk`（有密钥时签名，否则附未签名 Release APK 与 Debug APK）
+- **iOS**：`.ipa`（有密钥时签名，否则附未签名 IPA）
+- **Web & Host**：`rokbot-web-*.tar.gz`、`rokbot-host-*.tar.gz`、`rokbot-box-native-*.tar.gz`
+
+### 可选签名与 CDN 发布 Secrets
+
+未配置签名 Secrets 时工作流仍会正常构建并上传未签名/调试包；配置后自动启用正式签名与公证：
+
+| Secret | 用途 |
+| :--- | :--- |
+| `APPLE_CERTIFICATE` / `APPLE_CERTIFICATE_PASSWORD` | macOS Developer ID 证书（Base64 `.p12` 与密码） |
+| `APPLE_API_PRIVATE_KEY` / `APPLE_API_KEY` / `APPLE_API_ISSUER` / `APPLE_TEAM_ID` | macOS 公证与 iOS 自动签名 |
+| `WIN_CSC_LINK` / `WIN_CSC_KEY_PASSWORD` | Windows 代码签名证书 |
+| `ANDROID_SIGNING_JSON` | Android V1/V2/V3 签名配置 JSON |
+| `CLOUDFLARE_API_TOKEN` / `CLOUDFLARE_ACCOUNT_ID` | 在 `workflow_dispatch` 勾选 `publish_cf_r2` 时同步发布至 R2 CDN |

@@ -170,13 +170,32 @@ public enum GhostCompletionHelper {
 @Observable
 public final class ChatViewModel {
     public let agentId: String
-    public private(set) var entries: [TranscriptEntry] = []
+    public private(set) var entries: [TranscriptEntry] = [] {
+        didSet {
+            recomputeDerivedEntryCaches()
+        }
+    }
+    private var cachedVisibleEntries: [TranscriptEntry] = []
+    private var entriesById: [String: TranscriptEntry] = [:]
+    private var cachedIsStreamingAssistantText: Bool = false
+    private var cachedBottomStreamingLength: Int = 0
+    private var cachedTailUserMessageFailed: Bool = false
+    private var cachedQueuedDividerEntryId: String? = nil
+    public private(set) var pendingApprovalsCount: Int = 0
+    private var tailSaveTask: Task<Void, Never>?
+    private var isTailDirty: Bool = false
     public private(set) var nextBeforeSeq: Double?
     public private(set) var windowReachesBoundary: Bool = true
     public private(set) var isLoadingInitial: Bool = false
     public private(set) var isRefreshingInitial: Bool = false
     public private(set) var isLoadingOlder: Bool = false
-    public private(set) var isRunning: Bool = false
+    public private(set) var isRunning: Bool = false {
+        didSet {
+            if oldValue != isRunning {
+                recomputeQueuedDividerCache()
+            }
+        }
+    }
     public private(set) var firstNewEntryId: String?
     public private(set) var unreadBelowCount: Int = 0
     public private(set) var firstArrivalEntryId: String?
@@ -301,6 +320,7 @@ public final class ChatViewModel {
     private let store: PersistenceStore
     private var hostId: String = ""
     private var lastViewedAtOnOpen: Double = 0
+    private var explicitManualUnreadEntryId: String? = nil
     private var draftSaveTask: Task<Void, Never>?
     private var remoteDraftSyncTask: Task<Void, Never>?
     private var isHydratingRemoteDraft = false
@@ -481,24 +501,67 @@ public final class ChatViewModel {
     }
 
     public var visibleEntries: [TranscriptEntry] {
-        entries.filter { TranscriptNormaliser.isVisibleInChat($0) }
+        cachedVisibleEntries
     }
 
     public var isStreamingAssistantText: Bool {
-        visibleEntries.contains { entry in
-            entry.isStreaming
-                && entry.role != "user"
-                && (entry.kind == "message" || entry.kind == "send-message" || entry.kind == "agent-message")
-        }
+        cachedIsStreamingAssistantText
     }
 
     public var bottomStreamingLength: Int {
-        guard let last = visibleEntries.last else { return 0 }
-        return (last.content ?? "").count + (last.isStreaming ? 1 : 0)
+        cachedBottomStreamingLength
     }
 
     public var tailUserMessageFailed: Bool {
-        visibleEntries.last(where: { $0.role == "user" || $0.kind == "user-attachment" })?.localSendStatus == .failed
+        cachedTailUserMessageFailed
+    }
+
+    private func recomputeDerivedEntryCaches() {
+        var visible: [TranscriptEntry] = []
+        visible.reserveCapacity(entries.count)
+        var byId: [String: TranscriptEntry] = Dictionary(minimumCapacity: entries.count)
+        var streamingAssistant = false
+        var tailUserFailed = false
+        var queuedDividerId: String? = nil
+        var pendingApprovals = 0
+
+        for entry in entries {
+            byId[entry.id] = entry
+            guard TranscriptNormaliser.isVisibleInChat(entry) else { continue }
+            visible.append(entry)
+            if !streamingAssistant && entry.isStreaming && entry.role != "user"
+                && (entry.kind == "message" || entry.kind == "send-message" || entry.kind == "agent-message") {
+                streamingAssistant = true
+            }
+            if entry.role == "user" || entry.kind == "user-attachment" {
+                tailUserFailed = (entry.localSendStatus == .failed)
+            }
+            if queuedDividerId == nil && (entry.isQueued || (entry.localSendStatus == .sending && isRunning)) {
+                queuedDividerId = entry.id
+            }
+            if entry.approval?.status == .pending {
+                pendingApprovals += 1
+            }
+        }
+
+        let bottomLen: Int
+        if let last = visible.last {
+            bottomLen = (last.content ?? "").count + (last.isStreaming ? 1 : 0)
+        } else {
+            bottomLen = 0
+        }
+
+        cachedVisibleEntries = visible
+        entriesById = byId
+        cachedIsStreamingAssistantText = streamingAssistant
+        cachedBottomStreamingLength = bottomLen
+        cachedTailUserMessageFailed = tailUserFailed
+        cachedQueuedDividerEntryId = queuedDividerId
+        pendingApprovalsCount = pendingApprovals
+    }
+
+    private func recomputeQueuedDividerCache() {
+        cachedQueuedDividerEntryId = cachedVisibleEntries.first(where: { isQueuedEntry($0) })?.id
     }
 
     public var canSend: Bool {
@@ -511,6 +574,8 @@ public final class ChatViewModel {
     public func onAppear() async {
         hostId = session.hostProfile?.hostId ?? ""
         voiceCall.configure(hostId: hostId)
+        explicitManualUnreadEntryId = nil
+        firstNewEntryId = nil
         // Drain both session and home pending jump slots together so neither stays stale
         // when switching to a different Bot (session.consumePendingJumpEntryId short-circuits `??`).
         let sessionPending = session.pendingJumpEntryId
@@ -524,24 +589,34 @@ public final class ChatViewModel {
         }
         if let agent = session.home.agent(for: agentId) {
             isRunning = agent.isRunning || agent.isComposingMessage
-            let hasRealLastMessage = (agent.lastMessageAt ?? 0) > 0
-            let explicitlyRead = !agent.hasUnread && agent.unreadCount == 0 && hasRealLastMessage
-            lastViewedAtOnOpen = explicitlyRead ? 0 : agent.lastViewedAt
+            if agent.lastMessageAuthorId == "user" && !agent.hasUnread && agent.unreadCount == 0 {
+                lastViewedAtOnOpen = 0
+            } else if agent.hasUnread || agent.unreadCount > 0 {
+                lastViewedAtOnOpen = agent.lastViewedAt
+            } else if (agent.lastMessageAt ?? 0) > 0 {
+                lastViewedAtOnOpen = 0
+            } else {
+                lastViewedAtOnOpen = agent.lastViewedAt
+            }
             activeProgress = agent.activeProgress
             taskProgressText = agent.progressText ?? agent.activeProgress?.headline
             recomputeBackgroundTasks()
         }
 
         if !hostId.isEmpty {
-            let cached = await store.loadTail(hostId: hostId, agentId: agentId)
+            async let cachedTask = store.loadTail(hostId: hostId, agentId: agentId)
+            async let draftTask = store.loadDraft(hostId: hostId, agentId: agentId)
+            async let outboxTask = store.loadOutbox(hostId: hostId)
+            let (cached, draft, loadedOutbox) = await (cachedTask, draftTask, outboxTask)
             if !cached.isEmpty {
                 applyTranscriptList(cached, replace: true)
+                computeFirstNewDivider()
             }
             if let hit = Self.readSuggestionCache(currentSuggestionCacheKey()) {
                 self.suggestions = hit.chips
                 self.completionCandidates = hit.completionCandidates
             }
-            if let draft = await store.loadDraft(hostId: hostId, agentId: agentId) {
+            if let draft {
                 composerText = draft.text
                 quote = draft.quote
                 attachments = draft.attachments.map {
@@ -558,26 +633,11 @@ public final class ChatViewModel {
                     )
                 }
             }
-            outboxEntries = (await store.loadOutbox(hostId: hostId)).filter { $0.agentId == agentId }
+            outboxEntries = loadedOutbox.filter { $0.agentId == agentId }
             mergeOutboxIntoEntries()
         }
 
-        if composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && quote == nil && attachments.isEmpty {
-            if let remote = try? await http.getAgentDraft(agentId: agentId),
-               !remote.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-               composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                isHydratingRemoteDraft = true
-                composerText = remote.text
-                if let replyId = remote.replyTo, !replyId.isEmpty {
-                    let excerpt = entries.first(where: { $0.id == replyId })?.content ?? ""
-                    quote = DraftQuote(entryId: replyId, excerpt: String(excerpt.prefix(120)))
-                }
-                isHydratingRemoteDraft = false
-                if !hostId.isEmpty {
-                    try? await store.saveDraft(AgentDraft(text: composerText, quote: quote, attachments: []), hostId: hostId, agentId: agentId)
-                }
-            }
-        }
+        let shouldCheckRemoteDraft = composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && quote == nil && attachments.isEmpty
 
         session.registerChatListeners(
             transcript: { [weak self] event in
@@ -590,19 +650,50 @@ public final class ChatViewModel {
             self.appendOptimisticVoiceCallReceipt(receipt)
         }
 
-        await loadInitialWindow()
+        let shouldPrefetch = !isRunning
+        async let initialWindowTask: Void = loadInitialWindow()
+        async let remoteDraftTask: RokBotHTTPClient.RemoteAgentDraft? = shouldCheckRemoteDraft ? (try? http.getAgentDraft(agentId: agentId)) : nil
+        async let pluginRuntimeTask: Void = session.refreshPluginRuntime(agentId: agentId)
+        async let prefetchSugTask: Void = { @MainActor in
+            if shouldPrefetch {
+                await self.prefetchSuggestions()
+            }
+        }()
+
+        let (_, remoteDraft, _, _) = await (initialWindowTask, remoteDraftTask, pluginRuntimeTask, prefetchSugTask)
+
+        if let remote = remoteDraft,
+           !remote.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+           composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            isHydratingRemoteDraft = true
+            composerText = remote.text
+            if let replyId = remote.replyTo, !replyId.isEmpty {
+                let excerpt = entriesById[replyId]?.content ?? ""
+                quote = DraftQuote(entryId: replyId, excerpt: String(excerpt.prefix(120)))
+            }
+            isHydratingRemoteDraft = false
+            if !hostId.isEmpty {
+                let draftToSave = AgentDraft(text: composerText, quote: quote, attachments: [])
+                let hid = hostId
+                let aid = agentId
+                let storeRef = store
+                Task.detached(priority: .utility) {
+                    try? await storeRef.saveDraft(draftToSave, hostId: hid, agentId: aid)
+                }
+            }
+        }
+
         for receipt in session.consumeOptimisticVoiceReceipts(for: agentId) {
             appendOptimisticVoiceCallReceipt(receipt)
-        }
-        if !isRunning {
-            await prefetchSuggestions()
         }
     }
 
     public func onDisappear() {
         pendingJumpEntryId = nil
         pendingJumpAgentId = nil
+        explicitManualUnreadEntryId = nil
         flushDraftSaveSync()
+        flushTailSaveNow()
         session.clearChatListeners()
         session.onOptimisticVoiceReceiptCreated = nil
         completionTask?.cancel()
@@ -729,6 +820,10 @@ public final class ChatViewModel {
             localSendStatus: .sending
         )
         entries.append(optimistic)
+        explicitManualUnreadEntryId = nil
+        lastViewedAtOnOpen = 0
+        firstNewEntryId = nil
+        session.home.markAgentReadLocally(id: agentId, nowMs: optimistic.timestampMs)
 
         // Reset composer immediately (keep keyboard open per UX_SPEC §4.4)
         let prevQuote = quote
@@ -801,7 +896,7 @@ public final class ChatViewModel {
     }
 
     public var queuedDividerEntryId: String? {
-        visibleEntries.first(where: { isQueuedEntry($0) })?.id
+        cachedQueuedDividerEntryId
     }
 
     public func retryFailedEntry(_ entry: TranscriptEntry) async {
@@ -910,7 +1005,10 @@ public final class ChatViewModel {
         }
 
         let tempURL = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString)-\(safeName)")
-        try? data.write(to: tempURL)
+        let dataCopy = data
+        let writeTask = Task.detached(priority: .userInitiated) {
+            try? dataCopy.write(to: tempURL)
+        }
 
         let id = UUID().uuidString
         let uploadId = UUID().uuidString
@@ -929,6 +1027,7 @@ public final class ChatViewModel {
         scheduleDraftSave()
 
         uploadTasks[id] = Task { [weak self] in
+            await writeTask.value
             guard let self else { return }
             await self.performUpload(id: id, uploadId: uploadId, safeName: safeName, data: data)
         }
@@ -1158,7 +1257,7 @@ public final class ChatViewModel {
     }
 
     public func entry(withId id: String) -> TranscriptEntry? {
-        entries.first(where: { $0.id == id })
+        entriesById[id]
     }
 
     /// Toggles `emoji` on the entry immediately, then confirms with the Host.
@@ -1294,6 +1393,7 @@ public final class ChatViewModel {
     }
 
     public func markAsUnread(from entry: TranscriptEntry) async {
+        explicitManualUnreadEntryId = entry.id
         firstNewEntryId = entry.id
         do {
             try await http.setAgentUnread(id: agentId, unread: true)
@@ -1947,27 +2047,36 @@ public final class ChatViewModel {
 
         let startNs = DispatchTime.now().uptimeNanoseconds
 
-        if !pendingReasoningDeltas.isEmpty {
-            for entryId in pendingReasoningOrder {
-                guard let delta = pendingReasoningDeltas[entryId], !delta.isEmpty else { continue }
-                if let idx = entries.firstIndex(where: { $0.id == entryId }) {
-                    entries[idx].content = (entries[idx].content ?? "") + delta
-                    entries[idx].isStreaming = true
-                } else {
-                    var e = TranscriptEntry(id: entryId, kind: "reasoning", content: delta, isStreaming: true)
-                    e.timestampMs = Date().timeIntervalSince1970 * 1000
-                    entries.append(e)
+        if !pendingReasoningDeltas.isEmpty || !pendingStreamingEntries.isEmpty {
+            if !pendingReasoningDeltas.isEmpty {
+                var nextEntries = entries
+                var indexMap: [String: Int] = Dictionary(minimumCapacity: nextEntries.count)
+                for (i, e) in nextEntries.enumerated() {
+                    indexMap[e.id] = i
                 }
+                for entryId in pendingReasoningOrder {
+                    guard let delta = pendingReasoningDeltas[entryId], !delta.isEmpty else { continue }
+                    if let idx = indexMap[entryId] {
+                        nextEntries[idx].content = (nextEntries[idx].content ?? "") + delta
+                        nextEntries[idx].isStreaming = true
+                    } else {
+                        var e = TranscriptEntry(id: entryId, kind: "reasoning", content: delta, isStreaming: true)
+                        e.timestampMs = Date().timeIntervalSince1970 * 1000
+                        indexMap[entryId] = nextEntries.count
+                        nextEntries.append(e)
+                    }
+                }
+                entries = nextEntries
+                pendingReasoningDeltas.removeAll()
+                pendingReasoningOrder.removeAll()
             }
-            pendingReasoningDeltas.removeAll()
-            pendingReasoningOrder.removeAll()
-        }
 
-        if !pendingStreamingEntries.isEmpty {
-            let batched = pendingStreamingEntries.values
-            pendingStreamingEntries.removeAll()
-            for entry in batched {
-                upsertTranscriptEntry(entry)
+            if !pendingStreamingEntries.isEmpty {
+                let batched = pendingStreamingEntries.values
+                pendingStreamingEntries.removeAll()
+                for entry in batched {
+                    upsertTranscriptEntry(entry)
+                }
             }
         }
 
@@ -2102,8 +2211,35 @@ public final class ChatViewModel {
         recomputeBackgroundTasks()
 
         if !hostId.isEmpty {
-            let toSave = entries.filter { $0.localSendStatus == nil }
-            Task { try? await store.saveTail(toSave, hostId: hostId, agentId: agentId) }
+            if entry.kind == "turn-ended" {
+                flushTailSaveNow()
+            } else if !entry.isStreaming {
+                scheduleTailSave()
+            }
+        }
+    }
+
+    private func scheduleTailSave() {
+        isTailDirty = true
+        tailSaveTask?.cancel()
+        tailSaveTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            guard !Task.isCancelled else { return }
+            self?.flushTailSaveNow()
+        }
+    }
+
+    private func flushTailSaveNow() {
+        tailSaveTask?.cancel()
+        tailSaveTask = nil
+        guard !hostId.isEmpty, isTailDirty else { return }
+        isTailDirty = false
+        let toSave = entries.filter { $0.localSendStatus == nil }
+        let hid = hostId
+        let aid = agentId
+        let storeRef = store
+        Task.detached(priority: .utility) {
+            try? await storeRef.saveTail(toSave, hostId: hid, agentId: aid)
         }
     }
 
@@ -2145,14 +2281,34 @@ public final class ChatViewModel {
         recomputeBackgroundTasks()
     }
 
-    private func computeFirstNewDivider() {
+    func computeFirstNewDivider() {
+        if let manualId = explicitManualUnreadEntryId {
+            firstNewEntryId = visibleEntries.contains(where: { $0.id == manualId }) ? manualId : nil
+            return
+        }
         guard lastViewedAtOnOpen > 0 else {
             firstNewEntryId = nil
             return
         }
-        firstNewEntryId = visibleEntries.first(where: { entry in
-            entry.role != "user" && entry.kind != "user-attachment" && entry.timestampMs > lastViewedAtOnOpen
+        let latestUserIdx = visibleEntries.lastIndex(where: { $0.role == "user" || $0.kind == "user-attachment" })
+        let latestUserTs = latestUserIdx.map { visibleEntries[$0].timestampMs } ?? 0
+        let effectiveCutoffTs = max(lastViewedAtOnOpen, latestUserTs)
+        let startIndex = (latestUserIdx ?? -1) + 1
+        guard startIndex < visibleEntries.count else {
+            firstNewEntryId = nil
+            return
+        }
+        firstNewEntryId = visibleEntries[startIndex...].first(where: { entry in
+            entry.role != "user" && entry.kind != "user-attachment" && entry.timestampMs > effectiveCutoffTs
         })?.id
+    }
+
+    func setLastViewedAtOnOpenForTesting(_ ts: Double) {
+        lastViewedAtOnOpen = ts
+    }
+
+    func applyTranscriptListForTesting(_ list: [TranscriptEntry]) {
+        applyTranscriptList(list, replace: true)
     }
 
     private func mergeOutboxIntoEntries() {

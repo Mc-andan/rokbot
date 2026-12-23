@@ -288,12 +288,21 @@ internal fun findComposerHighlightRanges(
     text: String,
     validMentionNames: Set<String>
 ): List<ComposerChipRange> {
-    if (text.isEmpty()) return emptyList()
-    val ranges = mutableListOf<ComposerChipRange>()
+    if (text.isEmpty() || (text.indexOf('@') < 0 && text.indexOf('/') < 0)) return emptyList()
     val sortedNames = validMentionNames
         .map { it.trim() }
         .filter { it.isNotEmpty() }
         .sortedByDescending { it.length }
+    return findComposerHighlightRangesSorted(text, sortedNames)
+}
+
+internal fun findComposerHighlightRangesSorted(
+    text: String,
+    sortedMentionNames: List<String>
+): List<ComposerChipRange> {
+    if (text.isEmpty() || (text.indexOf('@') < 0 && text.indexOf('/') < 0)) return emptyList()
+    val ranges = mutableListOf<ComposerChipRange>()
+    val hasAt = text.indexOf('@') >= 0
 
     var i = 0
     while (i < text.length) {
@@ -301,9 +310,9 @@ internal fun findComposerHighlightRanges(
         val prev = if (i > 0) text[i - 1] else null
         val atBoundary = prev == null || prev.isWhitespace()
         val emailSafe = prev == null || !(prev in 'a'..'z' || prev in 'A'..'Z' || prev in '0'..'9')
-        if (ch == '@' && emailSafe && sortedNames.isNotEmpty()) {
+        if (hasAt && ch == '@' && emailSafe && sortedMentionNames.isNotEmpty()) {
             var matchedLen = -1
-            for (name in sortedNames) {
+            for (name in sortedMentionNames) {
                 if (text.regionMatches(i + 1, name, 0, name.length, ignoreCase = true)) {
                     val afterIdx = i + 1 + name.length
                     val after = if (afterIdx < text.length) text[afterIdx] else null
@@ -355,14 +364,17 @@ internal fun tryAtomicChipBackspace(
 }
 
 internal class ComposerSyntaxVisualTransformation(
-    private val validMentionNames: Set<String>,
+    private val sortedMentionNames: List<String>,
     private val caretEnd: Int,
     private val mentionColor: Color,
     private val skillColor: Color
 ) : VisualTransformation {
     override fun filter(text: AnnotatedString): TransformedText {
         val raw = text.text
-        val ranges = findComposerHighlightRanges(raw, validMentionNames)
+        if (raw.indexOf('@') < 0 && raw.indexOf('/') < 0) {
+            return TransformedText(text, OffsetMapping.Identity)
+        }
+        val ranges = findComposerHighlightRangesSorted(raw, sortedMentionNames)
         if (ranges.isEmpty()) {
             return TransformedText(text, OffsetMapping.Identity)
         }
@@ -392,6 +404,23 @@ internal class ComposerSyntaxVisualTransformation(
             }
         }
         return TransformedText(styled, OffsetMapping.Identity)
+    }
+
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is ComposerSyntaxVisualTransformation) return false
+        return caretEnd == other.caretEnd &&
+            mentionColor == other.mentionColor &&
+            skillColor == other.skillColor &&
+            sortedMentionNames == other.sortedMentionNames
+    }
+
+    override fun hashCode(): Int {
+        var result = sortedMentionNames.hashCode()
+        result = 31 * result + caretEnd
+        result = 31 * result + mentionColor.hashCode()
+        result = 31 * result + skillColor.hashCode()
+        return result
     }
 }
 
@@ -1158,6 +1187,9 @@ fun ComposerBar(
             }
         }
     }
+    val sortedMentionNames = remember(validMentionNames) {
+        validMentionNames.sortedByDescending { it.length }
+    }
 
     // Build focus-gated suggestions (empty-draft Quick Phrases + AI/Frequent OR typing Local-Match chips)
     val effectiveQuickPhrases = remember(suggestions, suggestionSettings) {
@@ -1458,8 +1490,19 @@ fun ComposerBar(
 
     if (floatingOverlayState != null) {
         SideEffect {
-            floatingOverlayState.content = overlayComposable
-            floatingOverlayState.hasVisibleOverlay = hasFloatingOverlay
+            if (hasFloatingOverlay) {
+                floatingOverlayState.content = overlayComposable
+                if (!floatingOverlayState.hasVisibleOverlay) {
+                    floatingOverlayState.hasVisibleOverlay = true
+                }
+            } else {
+                if (floatingOverlayState.hasVisibleOverlay) {
+                    floatingOverlayState.hasVisibleOverlay = false
+                }
+                if (floatingOverlayState.content != null) {
+                    floatingOverlayState.content = null
+                }
+            }
         }
         DisposableEffect(floatingOverlayState) {
             onDispose {
@@ -1591,16 +1634,21 @@ fun ComposerBar(
             hasContent && attachments.all { it.error == null }
         }
         val showSendButton = editingState != null || hasContent
-        var textLayoutResult by remember { mutableStateOf<TextLayoutResult?>(null) }
+        val textLayoutResultRef = remember { arrayOfNulls<TextLayoutResult>(1) }
+        var showExpandEditorButton by remember { mutableStateOf(false) }
         var fieldContainerWidthPx by remember { mutableIntStateOf(0) }
         val lineHeightPx = with(density) { 24.sp.toPx() }
         val wrapHysteresisPx = with(density) { 12.dp.toPx() }
         val minGhostSpacePx = with(density) { 20.dp.toPx() }
-        val showExpandEditorButton = (textLayoutResult?.lineCount ?: 1) >= 4
-        val syntaxVisualTransformation = remember(validMentionNames, textValue.selection.end, colors.blueAccent) {
+        val effectiveCaretEndForSyntax = if (textValue.text.indexOf('@') >= 0 && textValue.selection.collapsed) {
+            textValue.selection.end
+        } else {
+            -1
+        }
+        val syntaxVisualTransformation = remember(sortedMentionNames, effectiveCaretEndForSyntax, colors.blueAccent) {
             ComposerSyntaxVisualTransformation(
-                validMentionNames = validMentionNames,
-                caretEnd = if (textValue.selection.collapsed) textValue.selection.end else -1,
+                sortedMentionNames = sortedMentionNames,
+                caretEnd = effectiveCaretEndForSyntax,
                 mentionColor = colors.blueAccent,
                 skillColor = Color(0xFFFF9800)
             )
@@ -1865,7 +1913,13 @@ fun ComposerBar(
                                 visualTransformation = syntaxVisualTransformation,
                                 cursorBrush = SolidColor(cursorColor),
                                 maxLines = 12,
-                                onTextLayout = { textLayoutResult = it },
+                                onTextLayout = {
+                                    textLayoutResultRef[0] = it
+                                    val shouldShow = it.lineCount >= 4
+                                    if (showExpandEditorButton != shouldShow) {
+                                        showExpandEditorButton = shouldShow
+                                    }
+                                },
                                 decorationBox = { innerTextField ->
                                     Box(
                                         modifier = Modifier
@@ -1896,7 +1950,7 @@ fun ComposerBar(
                                         // Full-width single-line ghost suffix overlay measured from trailing caret (caretX);
                                         // padding(start = caretXDp) precedes clickable so taps on gray ghost text accept
                                         // immediately while taps on typed text still pass through to BasicTextField.
-                                        val layout = textLayoutResult
+                                        val layout = textLayoutResultRef[0]
                                         val canDrawGhost = layout != null &&
                                             inlineCompletion.isNotBlank() &&
                                             editingState == null &&

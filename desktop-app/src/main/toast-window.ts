@@ -1,5 +1,6 @@
 import { app, BrowserWindow, ipcMain, nativeTheme, screen } from 'electron';
 import fsSync from 'node:fs';
+import fs from 'node:fs/promises';
 import { getDesktopBcp47, isDesktopRtl, normalizeDesktopLang, tMain, type DesktopLang } from './i18n.js';
 import path from 'node:path';
 
@@ -119,8 +120,8 @@ function buildToastHtml(appIconDataUrl: string): string {
     position: relative;
     overflow: hidden;
     background: var(--card-bg);
-    backdrop-filter: blur(22px) saturate(1.4);
-    -webkit-backdrop-filter: blur(22px) saturate(1.4);
+    backdrop-filter: blur(12px) saturate(1.25);
+    -webkit-backdrop-filter: blur(12px) saturate(1.25);
     border: 1px solid var(--card-border);
     border-radius: 18px;
     box-shadow: var(--card-shadow);
@@ -408,14 +409,16 @@ export class ToastWindowManager {
   }
 
   private loadIconDataUrl(): void {
-    try {
-      if (this.appIconPath && fsSync.existsSync(this.appIconPath)) {
-        const buf = fsSync.readFileSync(this.appIconPath);
+    if (!this.appIconPath) return;
+    const iconPath = this.appIconPath;
+    void fs
+      .readFile(iconPath)
+      .then((buf) => {
         this.appIconDataUrl = `data:image/png;base64,${buf.toString('base64')}`;
-      }
-    } catch {
-      this.appIconDataUrl = '';
-    }
+      })
+      .catch(() => {
+        this.appIconDataUrl = '';
+      });
   }
 
   private buildLocaleMeta() {
@@ -509,20 +512,23 @@ export class ToastWindowManager {
     this.win = win;
     this.positionWindow();
     const html = buildToastHtml(this.appIconDataUrl);
-    let loadedFile = false;
-    try {
-      const userDataDir = typeof app?.getPath === 'function' ? app.getPath('userData') : '';
-      if (userDataDir) {
-        const htmlFilePath = path.join(userDataDir, 'toast-overlay.html');
-        fsSync.mkdirSync(userDataDir, { recursive: true });
-        fsSync.writeFileSync(htmlFilePath, html, 'utf8');
-        void win.loadFile(htmlFilePath);
-        loadedFile = true;
-      }
-    } catch {
-      loadedFile = false;
-    }
-    if (!loadedFile) {
+    const userDataDir = typeof app?.getPath === 'function' ? app.getPath('userData') : '';
+    if (userDataDir) {
+      const htmlFilePath = path.join(userDataDir, 'toast-overlay.html');
+      void fs
+        .mkdir(userDataDir, { recursive: true })
+        .then(() => fs.writeFile(htmlFilePath, html, 'utf8'))
+        .then(() => {
+          if (!win.isDestroyed()) {
+            void win.loadFile(htmlFilePath);
+          }
+        })
+        .catch(() => {
+          if (!win.isDestroyed()) {
+            void win.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
+          }
+        });
+    } else {
       void win.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
     }
     return win;

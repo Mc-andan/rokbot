@@ -11,7 +11,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.width
@@ -20,6 +19,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -37,6 +37,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
@@ -224,7 +225,7 @@ fun RokBotBackSwipeContainer(
     val commitDistancePx = with(density) { BackSwipeCommitDistance.toPx() }
     val velocityCommitPxPerSec = with(density) { BackSwipeCommitVelocityDpPerSec.dp.toPx() }
     var dragOffsetPx by remember { mutableFloatStateOf(0f) }
-    var containerWidthPx by remember { mutableFloatStateOf(0f) }
+    val containerWidthRef = remember { floatArrayOf(1f) }
     val settleAnim = remember { Animatable(0f, visibilityThreshold = 2f) }
     var settleJob by remember { mutableStateOf<Job?>(null) }
     var isCompleting by remember { mutableStateOf(false) }
@@ -237,7 +238,7 @@ fun RokBotBackSwipeContainer(
     fun commitInteractiveBack(initialVelocityPx: Float) {
         if (isCompleting) return
         isCompleting = true
-        val widthPx = containerWidthPx.coerceAtLeast(1f)
+        val widthPx = containerWidthRef[0].coerceAtLeast(1f)
         val startOffset = dragOffsetPx
         settleJob?.cancel()
         settleJob = scope.launch {
@@ -283,7 +284,7 @@ fun RokBotBackSwipeContainer(
     }
 
     fun cancelInteractiveBack(initialVelocityPx: Float = 0f) {
-        val widthPx = containerWidthPx.coerceAtLeast(1f)
+        val widthPx = containerWidthRef[0].coerceAtLeast(1f)
         val startOffset = dragOffsetPx
         settleJob?.cancel()
         settleJob = scope.launch {
@@ -311,7 +312,7 @@ fun RokBotBackSwipeContainer(
             progressFlow.collect { /* drain without restarting */ }
             return@PredictiveBackHandler
         }
-        val widthPx = containerWidthPx.coerceAtLeast(1f)
+        val widthPx = containerWidthRef[0].coerceAtLeast(1f)
         var receivedPredictiveEvent = false
         try {
             progressFlow.collect { backEvent ->
@@ -341,10 +342,20 @@ fun RokBotBackSwipeContainer(
         LocalBackSwipeLock provides lockState,
         LocalTableHorizontalDragLock provides tableDragLock
     ) {
-        BoxWithConstraints(
+        val showUnderlyingLayers by remember {
+            derivedStateOf { dragOffsetPx > 0.5f }
+        }
+        val shadowWidthPx = with(density) { 14.dp.toPx() }
+        val edgeShadowBrush = remember {
+            Brush.horizontalGradient(
+                colors = listOf(Color.Transparent, Color.Black)
+            )
+        }
+        Box(
             modifier = modifier
                 .fillMaxSize()
                 .clipToBounds()
+                .onSizeChanged { containerWidthRef[0] = it.width.toFloat().coerceAtLeast(1f) }
                 .pointerInput(
                     handlerEnabled,
                     edgeHitSlopPx,
@@ -435,29 +446,35 @@ fun RokBotBackSwipeContainer(
                     }
                 }
         ) {
-            val measuredWidthPx = constraints.maxWidth.toFloat().coerceAtLeast(1f)
-            containerWidthPx = measuredWidthPx
-            val progress = (dragOffsetPx / measuredWidthPx).coerceIn(0f, 1f)
-            val parallaxPx = computeBackSwipeParallaxFraction(progress) * measuredWidthPx
-
-            if (dragOffsetPx > 0.5f) {
+            if (showUnderlyingLayers) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .background(colors.bgPaper)
-                        .graphicsLayer { translationX = parallaxPx }
+                        .graphicsLayer {
+                            val widthPx = containerWidthRef[0].coerceAtLeast(1f)
+                            val progress = (dragOffsetPx / widthPx).coerceIn(0f, 1f)
+                            translationX = computeBackSwipeParallaxFraction(progress) * widthPx
+                        }
                 ) {
+                    val currentProgress = (dragOffsetPx / containerWidthRef[0].coerceAtLeast(1f)).coerceIn(0f, 1f)
+                    val currentParallaxPx = computeBackSwipeParallaxFraction(currentProgress) * containerWidthRef[0].coerceAtLeast(1f)
                     CompositionLocalProvider(
                         LocalIsBackSwipePreview provides true,
                         LocalBackSwipeCompleting provides isCompleting
                     ) {
-                        underlyingContent?.invoke(parallaxPx, progress)
+                        underlyingContent?.invoke(currentParallaxPx, currentProgress)
                     }
                 }
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(Color.Black.copy(alpha = 0.22f * (1f - progress)))
+                        .graphicsLayer {
+                            val widthPx = containerWidthRef[0].coerceAtLeast(1f)
+                            val progress = (dragOffsetPx / widthPx).coerceIn(0f, 1f)
+                            alpha = 0.22f * (1f - progress)
+                        }
+                        .background(Color.Black)
                 )
             }
 
@@ -469,21 +486,18 @@ fun RokBotBackSwipeContainer(
                 content()
             }
 
-            if (dragOffsetPx > 0.5f) {
-                val shadowWidthPx = with(density) { 14.dp.toPx() }
+            if (showUnderlyingLayers) {
                 Box(
                     modifier = Modifier
-                        .graphicsLayer { translationX = dragOffsetPx - shadowWidthPx }
+                        .graphicsLayer {
+                            val widthPx = containerWidthRef[0].coerceAtLeast(1f)
+                            val progress = (dragOffsetPx / widthPx).coerceIn(0f, 1f)
+                            translationX = dragOffsetPx - shadowWidthPx
+                            alpha = 0.16f * (1f - progress)
+                        }
                         .width(14.dp)
                         .fillMaxHeight()
-                        .background(
-                            Brush.horizontalGradient(
-                                colors = listOf(
-                                    Color.Transparent,
-                                    Color.Black.copy(alpha = 0.16f * (1f - progress))
-                                )
-                            )
-                        )
+                        .background(edgeShadowBrush)
                 )
             }
         }

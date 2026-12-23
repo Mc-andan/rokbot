@@ -15,17 +15,20 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -139,6 +142,7 @@ fun RokBotLivingAvatar(
     isActive: Boolean = false,
     livingState: BotLivingState? = null,
     pokeTrigger: Int = 0,
+    idleAnimated: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val colors = RokBotPalette
@@ -146,6 +150,7 @@ fun RokBotLivingAvatar(
     val isDark = colors.isDark
     val effectiveState = livingState ?: if (isActive) BotLivingState.WORKING else BotLivingState.IDLE
     val activeFlag = effectiveState != BotLivingState.IDLE && effectiveState != BotLivingState.DROWSY
+    val shouldRunLoop = !reducedMotion && (effectiveState != BotLivingState.IDLE || idleAnimated)
 
     val cycleMs = when (effectiveState) {
         BotLivingState.IDLE -> 7200
@@ -154,11 +159,9 @@ fun RokBotLivingAvatar(
         else -> 2200
     }
 
-    val cycleNorm = if (reducedMotion) {
-        0.15f
-    } else {
+    val progressState: State<Float>? = if (shouldRunLoop) {
         val transition = rememberInfiniteTransition(label = "living_avatar_$id")
-        val p by transition.animateFloat(
+        transition.animateFloat(
             initialValue = 0f,
             targetValue = 1f,
             animationSpec = infiniteRepeatable(
@@ -167,45 +170,38 @@ fun RokBotLivingAvatar(
             ),
             label = "norm"
         )
-        p
-    }
-    val phase = cycleNorm * (2f * PI).toFloat()
-
-    val blink = if (reducedMotion || (effectiveState != BotLivingState.IDLE && effectiveState != BotLivingState.LISTENING && effectiveState != BotLivingState.STREAMING)) {
-        0f
     } else {
-        computeIrregularBlink(id, cycleNorm)
+        null
     }
 
-    val pokeScale = remember { Animatable(1f) }
-    val pokeRotation = remember { Animatable(0f) }
-    val pokeOffsetY = remember { Animatable(0f) }
-    LaunchedEffect(pokeTrigger) {
-        if (pokeTrigger > 0 && !reducedMotion) {
-            when (pokeTrigger % 3) {
-                0 -> {
-                    // Spin
-                    pokeRotation.snapTo(0f)
-                    launch {
-                        pokeScale.snapTo(0.88f)
-                        pokeScale.animateTo(1f, spring(dampingRatio = 0.62f, stiffness = 460f))
+    val pokeScale = if (pokeTrigger > 0) remember { Animatable(1f) } else null
+    val pokeRotation = if (pokeTrigger > 0) remember { Animatable(0f) } else null
+    val pokeOffsetY = if (pokeTrigger > 0) remember { Animatable(0f) } else null
+    if (pokeTrigger > 0 && pokeScale != null && pokeRotation != null && pokeOffsetY != null) {
+        LaunchedEffect(pokeTrigger) {
+            if (!reducedMotion) {
+                when (pokeTrigger % 3) {
+                    0 -> {
+                        pokeRotation.snapTo(0f)
+                        launch {
+                            pokeScale.snapTo(0.88f)
+                            pokeScale.animateTo(1f, spring(dampingRatio = 0.62f, stiffness = 460f))
+                        }
+                        pokeRotation.animateTo(360f, spring(dampingRatio = 0.72f, stiffness = 340f))
+                        pokeRotation.snapTo(0f)
                     }
-                    pokeRotation.animateTo(360f, spring(dampingRatio = 0.72f, stiffness = 340f))
-                    pokeRotation.snapTo(0f)
-                }
-                1 -> {
-                    // Bounce
-                    pokeScale.snapTo(0.84f)
-                    pokeOffsetY.snapTo(-0.16f)
-                    launch { pokeScale.animateTo(1f, spring(dampingRatio = 0.50f, stiffness = 440f)) }
-                    pokeOffsetY.animateTo(0f, spring(dampingRatio = 0.52f, stiffness = 420f))
-                }
-                else -> {
-                    // Nod
-                    pokeOffsetY.snapTo(0.10f)
-                    pokeRotation.snapTo(-8f)
-                    launch { pokeOffsetY.animateTo(0f, spring(dampingRatio = 0.58f, stiffness = 460f)) }
-                    pokeRotation.animateTo(0f, spring(dampingRatio = 0.60f, stiffness = 440f))
+                    1 -> {
+                        pokeScale.snapTo(0.84f)
+                        pokeOffsetY.snapTo(-0.16f)
+                        launch { pokeScale.animateTo(1f, spring(dampingRatio = 0.50f, stiffness = 440f)) }
+                        pokeOffsetY.animateTo(0f, spring(dampingRatio = 0.52f, stiffness = 420f))
+                    }
+                    else -> {
+                        pokeOffsetY.snapTo(0.10f)
+                        pokeRotation.snapTo(-8f)
+                        launch { pokeOffsetY.animateTo(0f, spring(dampingRatio = 0.58f, stiffness = 460f)) }
+                        pokeRotation.animateTo(0f, spring(dampingRatio = 0.60f, stiffness = 440f))
+                    }
                 }
             }
         }
@@ -217,42 +213,70 @@ fun RokBotLivingAvatar(
         if (baseColor.luminance() > 0.62f) Color(0xFF141414) else Color(0xFFFCFCFC)
     }
 
-    Canvas(modifier = modifier.size(size)) {
-        val s = this.size.minDimension
-        if (s <= 0f) return@Canvas
-        val t = phase.toDouble()
-        withTransform({
-            translate(left = 0f, top = pokeOffsetY.value * s)
-            rotate(degrees = pokeRotation.value, pivot = Offset(s / 2f, s / 2f))
-            scale(scaleX = pokeScale.value, scaleY = pokeScale.value, pivot = Offset(s / 2f, s / 2f))
-        }) {
-            when (style) {
-                BotAvatarStyle.orb -> drawOrbStyle(
-                    s = s,
-                    shapeKey = normalizedShape,
-                    t = t,
-                    blink = blink,
-                    livingState = effectiveState,
-                    pal = palette,
-                    eyeColor = eyeColor
-                )
-                BotAvatarStyle.chassis -> drawChassisStyle(
-                    s = s,
-                    shapeKey = normalizedShape,
-                    t = t,
-                    blink = blink,
-                    isActive = activeFlag,
-                    livingState = effectiveState,
-                    pal = palette,
-                    isDark = isDark,
-                    eyeColor = eyeColor
-                )
-                BotAvatarStyle.antenna -> drawAntennaStyle(s, normalizedShape, t, blink, activeFlag, palette, isDark)
-                BotAvatarStyle.visor -> drawVisorStyle(s, normalizedShape, t, blink, activeFlag, palette, isDark)
-                BotAvatarStyle.pixel -> drawPixelStyle(s, normalizedShape, t, blink, activeFlag, palette, isDark)
+    Spacer(
+        modifier = modifier
+            .size(size)
+            .drawWithCache {
+                val s = this.size.minDimension
+                val cachedOrbPath = if (s > 0f && style == BotAvatarStyle.orb) {
+                    buildShapePath(normalizedShape, s)
+                } else null
+                val cachedOrbBrush = if (s > 0f && style == BotAvatarStyle.orb) {
+                    Brush.linearGradient(
+                        colors = listOf(palette.top, palette.mid),
+                        start = Offset(0f, 0f),
+                        end = Offset(s, s)
+                    )
+                } else null
+                onDrawBehind {
+                    if (s <= 0f) return@onDrawBehind
+                    val cycleNorm = progressState?.value ?: 0.15f
+                    val phase = cycleNorm * (2f * PI).toFloat()
+                    val t = phase.toDouble()
+                    val blink = if (!shouldRunLoop || (effectiveState != BotLivingState.IDLE && effectiveState != BotLivingState.LISTENING && effectiveState != BotLivingState.STREAMING)) {
+                        0f
+                    } else {
+                        computeIrregularBlink(id, cycleNorm)
+                    }
+                    val py = pokeOffsetY?.value ?: 0f
+                    val pr = pokeRotation?.value ?: 0f
+                    val ps = pokeScale?.value ?: 1f
+                    withTransform({
+                        if (py != 0f) translate(left = 0f, top = py * s)
+                        if (pr != 0f) rotate(degrees = pr, pivot = Offset(s / 2f, s / 2f))
+                        if (ps != 1f) scale(scaleX = ps, scaleY = ps, pivot = Offset(s / 2f, s / 2f))
+                    }) {
+                        when (style) {
+                            BotAvatarStyle.orb -> drawOrbStyle(
+                                s = s,
+                                shapeKey = normalizedShape,
+                                t = t,
+                                blink = blink,
+                                livingState = effectiveState,
+                                pal = palette,
+                                eyeColor = eyeColor,
+                                cachedPath = cachedOrbPath,
+                                cachedBrush = cachedOrbBrush
+                            )
+                            BotAvatarStyle.chassis -> drawChassisStyle(
+                                s = s,
+                                shapeKey = normalizedShape,
+                                t = t,
+                                blink = blink,
+                                isActive = activeFlag,
+                                livingState = effectiveState,
+                                pal = palette,
+                                isDark = isDark,
+                                eyeColor = eyeColor
+                            )
+                            BotAvatarStyle.antenna -> drawAntennaStyle(s, normalizedShape, t, blink, activeFlag, palette, isDark)
+                            BotAvatarStyle.visor -> drawVisorStyle(s, normalizedShape, t, blink, activeFlag, palette, isDark)
+                            BotAvatarStyle.pixel -> drawPixelStyle(s, normalizedShape, t, blink, activeFlag, palette, isDark)
+                        }
+                    }
+                }
             }
-        }
-    }
+    )
 }
 
 @Composable
@@ -560,10 +584,17 @@ private fun DrawScope.drawOrbStyle(
     blink: Float,
     livingState: BotLivingState,
     pal: AvatarShaderPalette,
-    eyeColor: Color
+    eyeColor: Color,
+    cachedPath: Path? = null,
+    cachedBrush: Brush? = null
 ) {
     val u = s / 100f
-    val path = buildShapePath(shapeKey, s)
+    val path = cachedPath ?: buildShapePath(shapeKey, s)
+    val brush = cachedBrush ?: Brush.linearGradient(
+        colors = listOf(pal.top, pal.mid),
+        start = Offset(0f, 0f),
+        end = Offset(s, s)
+    )
 
     val (sx, sy, tilt) = when (livingState) {
         BotLivingState.IDLE -> Triple(1f, 1f, 0f)
@@ -589,16 +620,8 @@ private fun DrawScope.drawOrbStyle(
         if (tilt != 0f) rotate(degrees = tilt, pivot = Offset(s / 2f, s / 2f))
         if (sx != 1f || sy != 1f) scale(scaleX = sx, scaleY = sy, pivot = Offset(s / 2f, s / 2f))
     }) {
-        // Clean luminous 2-stop 135 deg fluid gradient (no dark bottom shadow, no drifting core, no harsh specular, no inner stroke, no orbiting dot)
-        clipPath(path) {
-            drawRect(
-                brush = Brush.linearGradient(
-                    colors = listOf(pal.top, pal.mid),
-                    start = Offset(0f, 0f),
-                    end = Offset(s, s)
-                )
-            )
-        }
+        // Clean luminous 2-stop 135 deg fluid gradient via single hardware-friendly drawPath
+        drawPath(path = path, brush = brush)
 
         drawLivingFace(
             u = u,

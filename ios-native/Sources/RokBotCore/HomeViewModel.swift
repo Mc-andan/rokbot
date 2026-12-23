@@ -9,10 +9,38 @@ public final class HomeViewModel {
     private static let localMainClearedSentinel = "__cleared__"
 
     public private(set) var agents: [AgentSummary] = []
+    private var agentsById: [String: AgentSummary] = [:]
     public private(set) var settings: HostSettings = HostSettings()
-    public private(set) var groups: [HomeSectionGroup] = []
-    public private(set) var officialSections: [HomeOfficialSection] = []
+    private var arrangementRevision: Int = 0
+    @ObservationIgnored private var cachedGroups: [HomeSectionGroup] = []
+    @ObservationIgnored private var cachedOfficialSections: [HomeOfficialSection] = []
+    public var groups: [HomeSectionGroup] {
+        _ = arrangementRevision
+        if groupsDirty {
+            let filtered = currentFilteredAgents()
+            let pinnedSet = Set(settings.pinnedAgentIds)
+            let unpinnedForGroups = filtered.filter { !pinnedSet.contains($0.id) }
+            cachedGroups = HomeArrangement.arrange(agents: unpinnedForGroups, pinnedIds: [])
+            groupsDirty = false
+        }
+        return cachedGroups
+    }
+    public var officialSections: [HomeOfficialSection] {
+        _ = arrangementRevision
+        if officialSectionsDirty {
+            let filtered = currentFilteredAgents()
+            cachedOfficialSections = HomeArrangement.arrangeOfficial(
+                agents: filtered,
+                pinnedIds: settings.pinnedAgentIds,
+                sidebarSections: settings.sidebarSections
+            )
+            officialSectionsDirty = false
+        }
+        return cachedOfficialSections
+    }
     public private(set) var flatAgents: [AgentSummary] = []
+    @ObservationIgnored private var groupsDirty: Bool = false
+    @ObservationIgnored private var officialSectionsDirty: Bool = false
     /// Persisted session list arrangement: `"official"` (Default BOT grouping: 置顶 + custom sections + 其他 Bot) or `"lastMessage"` (4-status grouping).
     public private(set) var listArrangement: String = HomeListArrangement.official.rawValue
     public private(set) var draftsByAgentId: [String: AgentDraft] = [:]
@@ -88,10 +116,14 @@ public final class HomeViewModel {
     public func reset() {
         hostId = ""
         agents = []
+        agentsById = [:]
         settings = HostSettings()
-        groups = []
-        officialSections = []
+        cachedGroups = []
+        cachedOfficialSections = []
         flatAgents = []
+        groupsDirty = false
+        officialSectionsDirty = false
+        arrangementRevision &+= 1
         draftsByAgentId = [:]
         mainAgentId = nil
         collapseState = SectionCollapseState()
@@ -121,7 +153,13 @@ public final class HomeViewModel {
         let normalized = HomeListArrangement.normalized(value).rawValue
         listArrangement = normalized
         userDefaults.set(normalized, forKey: Self.listArrangementDefaultsKey)
-        rebuildGroups()
+        if isGroupedArrangement {
+            if groupsDirty || groups.isEmpty {
+                rebuildGroups()
+            }
+        } else if officialSectionsDirty || officialSections.isEmpty {
+            rebuildGroups()
+        }
     }
 
     @discardableResult
@@ -135,6 +173,7 @@ public final class HomeViewModel {
 
     public func applyCachedSnapshot(_ snap: HomeSnapshot) async {
         agents = snap.agents
+        rebuildAgentsIndex()
         let encodedSections: [JSONValue] = snap.sidebarSections.map { sec in
             .object([
                 "id": .string(sec.id),
@@ -176,6 +215,7 @@ public final class HomeViewModel {
         } else {
             self.agents = agents
         }
+        rebuildAgentsIndex()
         self.settings = settings
         self.collapsedSectionIds = Set(settings.collapsedSectionIds.map(Self.canonicalSectionKey))
         syncCustomCollapseState()
@@ -187,22 +227,36 @@ public final class HomeViewModel {
 
     public func replaceRoster(_ newAgents: [AgentSummary]) {
         agents = newAgents
+        rebuildAgentsIndex()
         rebuildGroups()
     }
 
     public func upsertAgent(_ agent: AgentSummary) {
+        if let existing = agentsById[agent.id], existing == agent {
+            return
+        }
         if let idx = agents.firstIndex(where: { $0.id == agent.id }) {
             agents[idx] = agent
         } else {
             agents.append(agent)
         }
+        agentsById[agent.id] = agent
         rebuildGroups()
     }
 
     public func removeAgent(id: String) {
         agents.removeAll { $0.id == id }
+        agentsById.removeValue(forKey: id)
         draftsByAgentId.removeValue(forKey: id)
         rebuildGroups()
+    }
+
+    private func rebuildAgentsIndex() {
+        var map: [String: AgentSummary] = Dictionary(minimumCapacity: agents.count)
+        for ag in agents {
+            map[ag.id] = ag
+        }
+        agentsById = map
     }
 
     public func updateSettings(_ newSettings: HostSettings) {
@@ -440,6 +494,16 @@ public final class HomeViewModel {
         for idx in agents.indices {
             agents[idx].isMainAgentFlag = (resolved != nil && agents[idx].id == resolved)
         }
+        rebuildAgentsIndex()
+        rebuildGroups()
+    }
+
+    public func markAgentReadLocally(id agentId: String, nowMs: Double = Date().timeIntervalSince1970 * 1000) {
+        guard let idx = agents.firstIndex(where: { $0.id == agentId }) else { return }
+        agents[idx].hasUnread = false
+        agents[idx].unreadCount = 0
+        agents[idx].lastViewedAt = max(agents[idx].lastViewedAt, nowMs)
+        agentsById[agentId] = agents[idx]
         rebuildGroups()
     }
 
@@ -451,6 +515,7 @@ public final class HomeViewModel {
                 agents[idx].hasUnread = false
                 agents[idx].unreadCount = 0
                 agents[idx].lastViewedAt = Date().timeIntervalSince1970 * 1000
+                agentsById[agent.id] = agents[idx]
                 rebuildGroups()
             }
         } else {
@@ -458,6 +523,7 @@ public final class HomeViewModel {
             if let idx = agents.firstIndex(where: { $0.id == agent.id }) {
                 agents[idx].hasUnread = true
                 agents[idx].unreadCount = max(1, agents[idx].unreadCount)
+                agentsById[agent.id] = agents[idx]
                 rebuildGroups()
             }
         }
@@ -471,6 +537,7 @@ public final class HomeViewModel {
                 agents[idx].hasUnread = false
                 agents[idx].unreadCount = 0
                 agents[idx].lastViewedAt = now
+                agentsById[agents[idx].id] = agents[idx]
             }
         }
         rebuildGroups()
@@ -481,6 +548,7 @@ public final class HomeViewModel {
         try await http.setAgentNotifyOnUpdates(id: agent.id, enabled: next)
         if let idx = agents.firstIndex(where: { $0.id == agent.id }) {
             agents[idx].notifyOnUpdatesEnabled = next
+            agentsById[agent.id] = agents[idx]
         }
     }
 
@@ -489,6 +557,7 @@ public final class HomeViewModel {
         let prevHidden = idx.map { agents[$0].isHiddenFromSidebar }
         if let idx {
             agents[idx].isHiddenFromSidebar = hidden
+            agentsById[agentId] = agents[idx]
             rebuildGroups()
         }
         do {
@@ -496,6 +565,7 @@ public final class HomeViewModel {
         } catch {
             if let idx = agents.firstIndex(where: { $0.id == agentId }), let prevHidden {
                 agents[idx].isHiddenFromSidebar = prevHidden
+                agentsById[agentId] = agents[idx]
                 rebuildGroups()
             }
             throw error
@@ -557,6 +627,7 @@ public final class HomeViewModel {
                 return
             }
             agents = previousAgents
+            rebuildAgentsIndex()
             rebuildGroups()
             throw error
         }
@@ -654,32 +725,42 @@ public final class HomeViewModel {
     }
 
     public func agent(for id: String) -> AgentSummary? {
-        agents.first(where: { $0.id == id })
+        agentsById[id]
     }
 
     public func memberAvatars(for group: AgentSummary) -> [AgentSummary] {
-        group.memberIds.prefix(4).compactMap { agent(for: $0) }
+        group.memberIds.prefix(4).compactMap { agentsById[$0] }
     }
 
     public func groupMembers(for group: AgentSummary) -> [AgentSummary] {
-        group.memberIds.compactMap { agent(for: $0) }
+        group.memberIds.compactMap { agentsById[$0] }
+    }
+
+    private func currentFilteredAgents() -> [AgentSummary] {
+        if unreadFilter == .all {
+            return agents
+        }
+        return agents.filter { HomeArrangement.matchesUnreadFilter($0, filter: unreadFilter) }
     }
 
     private func rebuildGroups() {
-        let filteredAgents: [AgentSummary]
-        if unreadFilter == .all {
-            filteredAgents = agents
+        let filteredAgents = currentFilteredAgents()
+        if isGroupedArrangement {
+            let pinnedSet = Set(settings.pinnedAgentIds)
+            let unpinnedForGroups = filteredAgents.filter { !pinnedSet.contains($0.id) }
+            cachedGroups = HomeArrangement.arrange(agents: unpinnedForGroups, pinnedIds: [])
+            groupsDirty = false
+            officialSectionsDirty = true
         } else {
-            filteredAgents = agents.filter { HomeArrangement.matchesUnreadFilter($0, filter: unreadFilter) }
+            cachedOfficialSections = HomeArrangement.arrangeOfficial(
+                agents: filteredAgents,
+                pinnedIds: settings.pinnedAgentIds,
+                sidebarSections: settings.sidebarSections
+            )
+            officialSectionsDirty = false
+            groupsDirty = true
         }
-        let pinnedSet = Set(settings.pinnedAgentIds)
-        let unpinnedForGroups = filteredAgents.filter { !pinnedSet.contains($0.id) }
-        groups = HomeArrangement.arrange(agents: unpinnedForGroups, pinnedIds: [])
-        officialSections = HomeArrangement.arrangeOfficial(
-            agents: filteredAgents,
-            pinnedIds: settings.pinnedAgentIds,
-            sidebarSections: settings.sidebarSections
-        )
         flatAgents = HomeArrangement.arrangeFlat(agents: filteredAgents, pinnedIds: settings.pinnedAgentIds)
+        arrangementRevision &+= 1
     }
 }

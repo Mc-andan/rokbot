@@ -692,12 +692,8 @@ public enum TranscriptNormaliser {
         return entry.kind == "send-message" || entry.kind == "agent-message" || entry.kind == "user-attachment"
     }
 
-    /// Strips raw Markdown syntax for clean single-line previews in Home rows and Search snippets.
-    public static func stripMarkdownForPreview(_ raw: String) -> String {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return "" }
-        var out = trimmed
-        let replacements: [(String, String)] = [
+    private static let stripMarkdownRegexes: [(NSRegularExpression, String)] = {
+        let specs: [(String, String)] = [
             (#"```[a-zA-Z0-9_-]*\s*"#, " "),
             (#"```"#, " "),
             (#"!\[([^\]]*)\]\([^)]*\)"#, "$1"),
@@ -713,11 +709,20 @@ public enum TranscriptNormaliser {
             (#"(?<!\w)_([^_\n]+)_(?!\w)"#, "$1"),
             (#"\s+"#, " "),
         ]
-        for (pattern, template) in replacements {
-            if let regex = try? NSRegularExpression(pattern: pattern) {
-                let range = NSRange(out.startIndex..., in: out)
-                out = regex.stringByReplacingMatches(in: out, options: [], range: range, withTemplate: template)
-            }
+        return specs.compactMap { pattern, template in
+            guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
+            return (regex, template)
+        }
+    }()
+
+    /// Strips raw Markdown syntax for clean single-line previews in Home rows and Search snippets.
+    public static func stripMarkdownForPreview(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        var out = trimmed
+        for (regex, template) in Self.stripMarkdownRegexes {
+            let range = NSRange(out.startIndex..., in: out)
+            out = regex.stringByReplacingMatches(in: out, options: [], range: range, withTemplate: template)
         }
         return out.trimmingCharacters(in: .whitespacesAndNewlines)
     }
@@ -1157,6 +1162,19 @@ public enum CanvasLinkExtractor: Sendable {
         return nil
     }
 
+    private static let appLinkRegex = try? NSRegularExpression(
+        pattern: #"(?:https?://[^\s<>()\[\]"']+)?/canvas/app/([A-Za-z0-9._-]+)"#,
+        options: [.caseInsensitive]
+    )
+    private static let pubLinkRegex = try? NSRegularExpression(
+        pattern: #"(?:https?://[^\s<>()\[\]"']+)?/canvas/([A-Za-z0-9_-]{32,64})"#,
+        options: [.caseInsensitive]
+    )
+    private static let deepLinkRegex = try? NSRegularExpression(
+        pattern: #"(?:(?:rokbot|rokbot-local)://(?:app/v\d+/)?canvas/|rokbot-canvas://(?:[^/\s]+/)?|canvas://)([A-Za-z0-9._-]+)"#,
+        options: [.caseInsensitive]
+    )
+
     public static func extractRefs(from text: String, raw: JSONValue) -> [CanvasRef] {
         var refs: [CanvasRef] = []
         var seen = Set<String>()
@@ -1183,27 +1201,25 @@ public enum CanvasLinkExtractor: Sendable {
 
         if text.localizedCaseInsensitiveContains("canvas") {
             let ns = text as NSString
-            let appPattern = #"(?:https?://[^\s<>()\[\]"']+)?/canvas/app/([A-Za-z0-9._-]+)"#
-            if let rx = try? NSRegularExpression(pattern: appPattern, options: [.caseInsensitive]) {
-                for m in rx.matches(in: text, range: NSRange(location: 0, length: ns.length)) where m.numberOfRanges >= 2 {
+            let fullRange = NSRange(location: 0, length: ns.length)
+            if let rx = Self.appLinkRegex {
+                for m in rx.matches(in: text, range: fullRange) where m.numberOfRanges >= 2 {
                     let cid = ns.substring(with: m.range(at: 1))
                     if !cid.isEmpty && seen.insert("id:\(cid)").inserted {
                         refs.append(CanvasRef(id: "id:\(cid)", canvasId: cid, publicToken: nil, title: "Canvas", inlineHTML: nil))
                     }
                 }
             }
-            let pubPattern = #"(?:https?://[^\s<>()\[\]"']+)?/canvas/([A-Za-z0-9_-]{32,64})"#
-            if let rx = try? NSRegularExpression(pattern: pubPattern, options: [.caseInsensitive]) {
-                for m in rx.matches(in: text, range: NSRange(location: 0, length: ns.length)) where m.numberOfRanges >= 2 {
+            if let rx = Self.pubLinkRegex {
+                for m in rx.matches(in: text, range: fullRange) where m.numberOfRanges >= 2 {
                     let tok = ns.substring(with: m.range(at: 1))
                     if tok.lowercased() != "app" && seen.insert("tok:\(tok)").inserted {
                         refs.append(CanvasRef(id: "tok:\(tok)", canvasId: nil, publicToken: tok, title: "Canvas", inlineHTML: nil))
                     }
                 }
             }
-            let deepPattern = #"(?:(?:rokbot|rokbot-local)://(?:app/v\d+/)?canvas/|rokbot-canvas://(?:[^/\s]+/)?|canvas://)([A-Za-z0-9._-]+)"#
-            if let rx = try? NSRegularExpression(pattern: deepPattern, options: [.caseInsensitive]) {
-                for m in rx.matches(in: text, range: NSRange(location: 0, length: ns.length)) where m.numberOfRanges >= 2 {
+            if let rx = Self.deepLinkRegex {
+                for m in rx.matches(in: text, range: fullRange) where m.numberOfRanges >= 2 {
                     let cid = ns.substring(with: m.range(at: 1))
                     if !cid.isEmpty && seen.insert("id:\(cid)").inserted {
                         refs.append(CanvasRef(id: "id:\(cid)", canvasId: cid, publicToken: nil, title: "Canvas", inlineHTML: nil))

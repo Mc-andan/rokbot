@@ -217,7 +217,7 @@ export class BrowserTransport implements RokBotTransport {
       'Content-Type': 'application/json',
       Accept: 'application/json',
       'x-rokbot-web': '1',
-      'x-rokbot-client': 'rokbot-web/0.1.8',
+      'x-rokbot-client': 'rokbot-web/0.1.9',
     };
 
     const primaryPath = isPairingKey ? '/connect/pair' : '/connect/login';
@@ -323,7 +323,7 @@ export class BrowserTransport implements RokBotTransport {
     const headers: Record<string, string> = {
       Accept: opts.responseType === 'text' ? 'text/plain' : 'application/json',
       'x-rokbot-web': '1',
-      'x-rokbot-client': 'rokbot-web/0.1.8',
+      'x-rokbot-client': 'rokbot-web/0.1.9',
       'x-sand-slim-avatars': '1',
       ...(opts.headers ?? {}),
     };
@@ -440,7 +440,7 @@ export class BrowserTransport implements RokBotTransport {
 
     const commonHeaders: Record<string, string> = {
       'x-rokbot-web': '1',
-      'x-rokbot-client': 'rokbot-web/0.1.8',
+      'x-rokbot-client': 'rokbot-web/0.1.9',
       'x-sand-slim-avatars': '1',
     };
 

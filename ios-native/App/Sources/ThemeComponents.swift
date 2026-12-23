@@ -353,15 +353,35 @@ struct ChevronGlyph: View {
 
 // MARK: - Agent & Group Avatar (Reactive Living Brand)
 
-actor AvatarImageCache {
+final class AvatarImageCache: @unchecked Sendable {
     static let shared = AvatarImageCache()
-    private var cache: [String: UIImage] = [:]
+    private let cache: NSCache<NSString, UIImage> = {
+        let c = NSCache<NSString, UIImage>()
+        c.countLimit = 128
+        c.totalCostLimit = 24 * 1024 * 1024
+        return c
+    }()
+    private let lock = NSLock()
+    private var trackedKeys: Set<String> = []
 
-    func image(for key: String) -> UIImage? { cache[key] }
-    func store(_ img: UIImage, for key: String) { cache[key] = img }
+    func image(for key: String) -> UIImage? {
+        cache.object(forKey: key as NSString)
+    }
+
+    func store(_ img: UIImage, for key: String, cost: Int? = nil) {
+        let byteCost = cost ?? max(1, Int(img.size.width * img.size.height * img.scale * img.scale * 4))
+        cache.setObject(img, forKey: key as NSString, cost: byteCost)
+        lock.lock()
+        trackedKeys.insert(key)
+        lock.unlock()
+    }
+
     func clear(for agentId: String) {
-        let keys = cache.keys.filter { $0.contains(agentId) }
-        for k in keys { cache.removeValue(forKey: k) }
+        lock.lock()
+        let keys = trackedKeys.filter { $0.contains(agentId) }
+        trackedKeys.subtract(keys)
+        lock.unlock()
+        for k in keys { cache.removeObject(forKey: k as NSString) }
     }
 }
 
@@ -410,10 +430,10 @@ struct AgentAvatarView: View {
         return nil
     }
 
-    private var dataUrlImage: UIImage? {
+    private var cachedDataUrlImage: UIImage? {
         guard let dataUrl = agent.avatarDataUrl?.trimmingCharacters(in: .whitespacesAndNewlines),
               !dataUrl.isEmpty else { return nil }
-        return DataURLImageDecoder.decode(dataUrl)
+        return DataURLImageDecoder.cached(dataUrl)
     }
 
     private var hasCustomAvatarSource: Bool {
@@ -421,51 +441,51 @@ struct AgentAvatarView: View {
         return hasDataUrl || resolvedRemoteAvatarPath != nil
     }
 
-    private var isWorking: Bool {
-        agent.isRunning || agent.isComposingMessage || livingState == .spawning || livingState == .thinking || livingState == .searching || livingState == .streaming
-    }
-
     private var avatarTaskId: String {
-        "\(agent.id)-\(normalizedAvatarVersion ?? "")-\(agent.avatarUrl ?? "")-\(agent.avatarDataUrl?.count ?? 0)"
+        "\(agent.id)-\(normalizedAvatarVersion ?? "")-\(agent.avatarUrl ?? "")-\(agent.avatarDataUrl?.count ?? 0)-\(Int(size))"
     }
 
     var body: some View {
         let p = RokBotPalette.forScheme(scheme)
-        let customImage = hasCustomAvatarSource ? (dataUrlImage ?? loadedImage) : nil
+        let customImage = hasCustomAvatarSource ? (cachedDataUrlImage ?? loadedImage) : nil
 
-        Group {
-            if isWorking && !reduceMotion {
-                TimelineView(.animation) { context in
-                    let phase = context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1.15) / 1.15 * (.pi * 2.0)
-                    let s = sin(phase)
-                    let s2 = sin(phase * 2.0)
-                    avatarContent(p: p, customImage: customImage)
-                        .rotationEffect(.degrees(s * 6.5))
-                        .offset(y: -abs(s) * size * 0.045)
-                        .scaleEffect(x: 1.0 + s2 * 0.035, y: 1.0 - s2 * 0.035)
-                }
-            } else {
-                avatarContent(p: p, customImage: customImage)
-            }
-        }
+        avatarContent(p: p, customImage: customImage)
         .task(id: avatarTaskId) {
-            if agent.avatarDataUrl?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false {
-                loadedImage = nil
+            if let rawDataUrl = agent.avatarDataUrl?.trimmingCharacters(in: .whitespacesAndNewlines), !rawDataUrl.isEmpty {
+                if let hit = DataURLImageDecoder.cached(rawDataUrl) {
+                    loadedImage = hit
+                    return
+                }
+                let maxPx = max(64, size * 3)
+                let decoded = await Task.detached(priority: .userInitiated) {
+                    DataURLImageDecoder.decodeDownsampled(rawDataUrl, maxPixelSize: maxPx)
+                }.value
+                if let decoded {
+                    DataURLImageDecoder.store(decoded, for: rawDataUrl)
+                }
+                loadedImage = decoded
                 return
             }
             guard let fetchPath = resolvedRemoteAvatarPath, let http else {
                 loadedImage = nil
                 return
             }
-            let key = "\(agent.id)|\(fetchPath)#\(normalizedAvatarVersion ?? "")"
-            if let cached = await AvatarImageCache.shared.image(for: key) {
+            let key = "\(agent.id)|\(fetchPath)#\(normalizedAvatarVersion ?? "")|\(Int(size))"
+            if let cached = AvatarImageCache.shared.image(for: key) {
                 loadedImage = cached
                 return
             }
-            if let data = try? await http.fetchAuthenticatedBytes(pathOrUrl: fetchPath),
-               let img = UIImage(data: data) {
-                await AvatarImageCache.shared.store(img, for: key)
-                loadedImage = img
+            if let data = try? await http.fetchAuthenticatedBytes(pathOrUrl: fetchPath) {
+                let maxPx = max(64, size * 3)
+                let img = await Task.detached(priority: .userInitiated) {
+                    DataURLImageDecoder.decodeImageDataDownsampled(data, maxPixelSize: maxPx)
+                }.value
+                if let img {
+                    AvatarImageCache.shared.store(img, for: key, cost: max(1, data.count))
+                    loadedImage = img
+                } else {
+                    loadedImage = nil
+                }
             } else {
                 loadedImage = nil
             }
@@ -521,9 +541,12 @@ struct UserProfileAvatarView: View {
     let dataUrl: String?
     var size: CGFloat = RokBotSize.circleButton
 
+    @State private var decodedImage: UIImage?
+
     var body: some View {
+        let displayImg = dataUrl.flatMap { DataURLImageDecoder.cached($0) } ?? decodedImage
         Group {
-            if let dataUrl, let img = DataURLImageDecoder.decode(dataUrl) {
+            if let img = displayImg {
                 Image(uiImage: img)
                     .resizable()
                     .scaledToFill()
@@ -542,6 +565,24 @@ struct UserProfileAvatarView: View {
         }
         .frame(width: size, height: size)
         .clipShape(Circle())
+        .task(id: dataUrl) {
+            guard let dataUrl, !dataUrl.isEmpty else {
+                decodedImage = nil
+                return
+            }
+            if let hit = DataURLImageDecoder.cached(dataUrl) {
+                decodedImage = hit
+                return
+            }
+            let maxPx = max(64, size * 3)
+            let img = await Task.detached(priority: .userInitiated) {
+                DataURLImageDecoder.decodeDownsampled(dataUrl, maxPixelSize: maxPx)
+            }.value
+            if let img {
+                DataURLImageDecoder.store(img, for: dataUrl)
+            }
+            decodedImage = img
+        }
     }
 }
 
@@ -554,8 +595,22 @@ enum DataURLImageDecoder {
         return c
     }()
 
+    private static func cacheKey(for dataUrl: String) -> NSString {
+        NSString(string: "\(dataUrl.count):\(dataUrl.prefix(64)):\(dataUrl.suffix(32))")
+    }
+
+    static func cached(_ dataUrl: String) -> UIImage? {
+        cache.object(forKey: cacheKey(for: dataUrl))
+    }
+
+    static func store(_ img: UIImage, for dataUrl: String) {
+        let key = cacheKey(for: dataUrl)
+        let cost = max(1, Int(img.size.width * img.size.height * img.scale * img.scale * 4))
+        cache.setObject(img, forKey: key, cost: cost)
+    }
+
     static func decode(_ dataUrl: String) -> UIImage? {
-        let key = NSString(string: "\(dataUrl.count):\(dataUrl.prefix(64)):\(dataUrl.suffix(32))")
+        let key = cacheKey(for: dataUrl)
         if let hit = cache.object(forKey: key) { return hit }
         guard let comma = dataUrl.firstIndex(of: ",") else { return nil }
         let b64 = String(dataUrl[dataUrl.index(after: comma)...])
@@ -564,10 +619,7 @@ enum DataURLImageDecoder {
         return img
     }
 
-    static func decodeDownsampled(_ dataUrl: String, maxPixelSize: CGFloat = 960) -> UIImage? {
-        guard let comma = dataUrl.firstIndex(of: ",") else { return nil }
-        let b64 = String(dataUrl[dataUrl.index(after: comma)...])
-        guard let data = Data(base64Encoded: b64) else { return nil }
+    static func decodeImageDataDownsampled(_ data: Data, maxPixelSize: CGFloat = 960) -> UIImage? {
         let srcOpts = [kCGImageSourceShouldCache: false] as CFDictionary
         guard let source = CGImageSourceCreateWithData(data as CFData, srcOpts) else {
             return UIImage(data: data)
@@ -583,11 +635,31 @@ enum DataURLImageDecoder {
         }
         return UIImage(data: data)
     }
+
+    static func decodeDownsampled(_ dataUrl: String, maxPixelSize: CGFloat = 960) -> UIImage? {
+        guard let comma = dataUrl.firstIndex(of: ",") else { return nil }
+        let b64 = String(dataUrl[dataUrl.index(after: comma)...])
+        guard let data = Data(base64Encoded: b64) else { return nil }
+        return decodeImageDataDownsampled(data, maxPixelSize: maxPixelSize)
+    }
 }
 
 // MARK: - Formatting Helpers (UX_SPEC §3.3, §4.2, §10)
 
+@MainActor
 enum RokBotDateFormatter {
+    private static var cachedFormatters: [String: DateFormatter] = [:]
+
+    private static func formatter(format: String, timeZone: TimeZone) -> DateFormatter {
+        let key = "\(format)|\(timeZone.identifier)"
+        if let hit = cachedFormatters[key] { return hit }
+        let f = DateFormatter()
+        f.timeZone = timeZone
+        f.dateFormat = format
+        cachedFormatters[key] = f
+        return f
+    }
+
     static func listTime(_ ms: Double, timeZone: TimeZone = .current) -> String {
         guard ms > 0 else { return "" }
         let date = Date(timeIntervalSince1970: ms / 1000)
@@ -595,35 +667,24 @@ enum RokBotDateFormatter {
         cal.timeZone = timeZone
 
         if cal.isDateInToday(date) {
-            let f = DateFormatter()
-            f.timeZone = timeZone
-            f.dateFormat = "HH:mm"
-            return f.string(from: date)
+            return formatter(format: "HH:mm", timeZone: timeZone).string(from: date)
         }
         if cal.isDateInYesterday(date) {
             return L10n.t("昨天", "Yesterday")
         }
         let now = Date()
         if let days = cal.dateComponents([.day], from: date, to: now).day, days >= 0 && days < 7 {
-            let f = DateFormatter()
-            f.timeZone = timeZone
-            f.dateFormat = "EEEE"
-            return f.string(from: date)
+            return formatter(format: "EEEE", timeZone: timeZone).string(from: date)
         }
-        let f = DateFormatter()
-        f.timeZone = timeZone
-        f.dateFormat = cal.component(.year, from: date) == cal.component(.year, from: now) ? "M/d" : "yyyy/M/d"
-        return f.string(from: date)
+        let fmt = cal.component(.year, from: date) == cal.component(.year, from: now) ? "M/d" : "yyyy/M/d"
+        return formatter(format: fmt, timeZone: timeZone).string(from: date)
     }
 
     static func chatSeparator(_ ms: Double, timeZone: TimeZone = .current) -> String {
         let date = Date(timeIntervalSince1970: ms / 1000)
         var cal = Calendar.current
         cal.timeZone = timeZone
-        let tf = DateFormatter()
-        tf.timeZone = timeZone
-        tf.dateFormat = "HH:mm"
-        let timeStr = tf.string(from: date)
+        let timeStr = formatter(format: "HH:mm", timeZone: timeZone).string(from: date)
 
         if cal.isDateInToday(date) {
             return "\(L10n.t("今天", "Today")) \(timeStr)"
@@ -631,17 +692,11 @@ enum RokBotDateFormatter {
         if cal.isDateInYesterday(date) {
             return "\(L10n.t("昨天", "Yesterday")) \(timeStr)"
         }
-        let df = DateFormatter()
-        df.timeZone = timeZone
-        df.dateFormat = "M/d HH:mm"
-        return df.string(from: date)
+        return formatter(format: "M/d HH:mm", timeZone: timeZone).string(from: date)
     }
 
     static func exactHourMinute(_ ms: Double, timeZone: TimeZone = .current) -> String {
-        let f = DateFormatter()
-        f.timeZone = timeZone
-        f.dateFormat = "HH:mm"
-        return f.string(from: Date(timeIntervalSince1970: ms / 1000))
+        formatter(format: "HH:mm", timeZone: timeZone).string(from: Date(timeIntervalSince1970: ms / 1000))
     }
 }
 

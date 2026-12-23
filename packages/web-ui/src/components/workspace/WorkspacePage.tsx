@@ -69,9 +69,20 @@ function useWindowWidth(): number {
     typeof window !== 'undefined' ? window.innerWidth : 1280,
   );
   useEffect(() => {
-    const onResize = () => setW(window.innerWidth);
-    window.addEventListener('resize', onResize);
-    return () => window.removeEventListener('resize', onResize);
+    let rafId = 0;
+    const onResize = () => {
+      if (rafId) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = 0;
+        const next = window.innerWidth;
+        setW((prev) => (prev === next ? prev : next));
+      });
+    };
+    window.addEventListener('resize', onResize, { passive: true });
+    return () => {
+      window.removeEventListener('resize', onResize);
+      if (rafId) cancelAnimationFrame(rafId);
+    };
   }, []);
   return w;
 }
@@ -87,7 +98,6 @@ export const WorkspacePage: React.FC = () => {
     (s) => Boolean(s.hostSettings.botColorInChatEnabled),
   );
 
-  const agents = useRosterStore((s) => s.agents);
   const selectedAgentId = useRosterStore((s) => s.selectedAgentId);
   const selectAgent = useRosterStore((s) => s.selectAgent);
   const hydrateFromCache = useRosterStore((s) => s.hydrateFromCache);
@@ -119,6 +129,17 @@ export const WorkspacePage: React.FC = () => {
   const setNewBotOpen = useUiStore((s) => s.setNewBotOpen);
   const setNewGroupOpen = useUiStore((s) => s.setNewGroupOpen);
   const setSearchOpen = useUiStore((s) => s.setSearchOpen);
+  const newBotOpen = useUiStore((s) => s.newBotOpen);
+  const newGroupOpen = useUiStore((s) => s.newGroupOpen);
+  const searchOpen = useUiStore((s) => s.searchOpen);
+  const shortcutsOpen = useUiStore((s) => s.shortcutsOpen);
+  const traysOpen = useUiStore((s) => s.traysOpen);
+  const tasksHubOpen = useUiStore((s) => s.tasksHubOpen);
+  const templatesOpen = useUiStore((s) => s.templatesOpen);
+  const notificationsOpen = useUiStore((s) => s.notificationsOpen);
+  const accountSwitcherOpen = useUiStore((s) => s.accountSwitcherOpen);
+  const onboardingOpen = useUiStore((s) => s.onboardingOpen);
+  const lightboxOpen = useUiStore((s) => Boolean(s.lightbox));
   const setOnboardingOpen = useUiStore((s) => s.setOnboardingOpen);
   const setAppUpdateNotice = useUiStore((s) => s.setAppUpdateNotice);
   const activeAccount = useSessionStore((s) => s.activeAccount);
@@ -271,7 +292,7 @@ export const WorkspacePage: React.FC = () => {
                 .split('-')[0]!
                 .split('.')
                 .map((n) => Number.parseInt(n, 10) || 0);
-            const cur = parse('0.1.8');
+            const cur = parse('0.1.9');
             const next = parse(ver);
             const newer =
               next[0]! > cur[0]! ||
@@ -417,7 +438,7 @@ export const WorkspacePage: React.FC = () => {
       }
       if (mod && (e.key === '[' || e.key === ']')) {
         e.preventDefault();
-        const visible = agents.filter((a) => !a.isHiddenFromSidebar);
+        const visible = useRosterStore.getState().agents.filter((a) => !a.isHiddenFromSidebar);
         if (visible.length === 0) return;
         const idx = visible.findIndex((a) => a.id === selectedAgentId);
         const step = e.key === '[' ? -1 : 1;
@@ -439,7 +460,7 @@ export const WorkspacePage: React.FC = () => {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [agents, openSettings, selectAgent, selectedAgentId, setNewBotOpen, setNewGroupOpen, setSearchOpen, setShortcutsOpen, toggleRightPanel, toggleSidebarCollapsed]);
+  }, [openSettings, selectAgent, selectedAgentId, setNewBotOpen, setNewGroupOpen, setSearchOpen, setShortcutsOpen, toggleRightPanel, toggleSidebarCollapsed]);
 
   // Sidebar resize handle & Right Stage resize handle (enforcing min chat width 424px)
   const effectiveSidebarWidth = sidebarCollapsed ? 88 : sidebarWidth;
@@ -453,8 +474,11 @@ export const WorkspacePage: React.FC = () => {
     const startX = e.clientX;
     let currentlyCollapsed = useUiStore.getState().sidebarCollapsed;
     const startW = currentlyCollapsed ? 88 : sidebarWidth;
-    const onMove = (ev: MouseEvent) => {
-      const candidate = startW + (ev.clientX - startX);
+    let latestX = startX;
+    let rafId = 0;
+    const flush = () => {
+      rafId = 0;
+      const candidate = startW + (latestX - startX);
       if (!currentlyCollapsed && candidate < COLLAPSE_THRESHOLD) {
         currentlyCollapsed = true;
         setSidebarCollapsed(true);
@@ -466,7 +490,27 @@ export const WorkspacePage: React.FC = () => {
         setSidebarWidth(candidate);
       }
     };
+    const onMove = (ev: MouseEvent) => {
+      latestX = ev.clientX;
+      const candidate = startW + (latestX - startX);
+      const crossesThreshold =
+        (!currentlyCollapsed && candidate < COLLAPSE_THRESHOLD) ||
+        (currentlyCollapsed && candidate >= COLLAPSE_THRESHOLD);
+      if (crossesThreshold) {
+        if (rafId) {
+          cancelAnimationFrame(rafId);
+          rafId = 0;
+        }
+        flush();
+      } else if (!rafId) {
+        rafId = requestAnimationFrame(flush);
+      }
+    };
     const onUp = () => {
+      if (rafId) {
+        cancelAnimationFrame(rafId);
+        flush();
+      }
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
     };
@@ -478,12 +522,23 @@ export const WorkspacePage: React.FC = () => {
     e.preventDefault();
     const startX = e.clientX;
     const startW = clampedRightPanelWidth;
-    const onMove = (ev: MouseEvent) => {
-      const candidate = startW - (ev.clientX - startX);
+    let latestX = startX;
+    let rafId = 0;
+    const flush = () => {
+      rafId = 0;
+      const candidate = startW - (latestX - startX);
       const maxAllowed = Math.max(300, window.innerWidth - effectiveSidebarWidth - 424);
       setRightPanelWidth(Math.min(candidate, maxAllowed));
     };
+    const onMove = (ev: MouseEvent) => {
+      latestX = ev.clientX;
+      if (!rafId) rafId = requestAnimationFrame(flush);
+    };
     const onUp = () => {
+      if (rafId) {
+        cancelAnimationFrame(rafId);
+        flush();
+      }
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
     };
@@ -848,19 +903,19 @@ export const WorkspacePage: React.FC = () => {
         </div>
       )}
       <VoiceCallFeedbackSheet />
-      <NewBotDialog />
-      <NewGroupDialog />
-      <SearchDialog />
-      <ShortcutsDialog />
-      <TraysDrawer />
-      <TasksThreadsHubModal />
-      <TemplatesModal />
-      <NotificationsDrawer />
-      <AccountSwitcherModal />
-      <OnboardingTour />
-      <ChangelogModal />
+      {newBotOpen && <NewBotDialog />}
+      {newGroupOpen && <NewGroupDialog />}
+      {searchOpen && <SearchDialog />}
+      {shortcutsOpen && <ShortcutsDialog />}
+      {traysOpen && <TraysDrawer />}
+      {tasksHubOpen && <TasksThreadsHubModal />}
+      {templatesOpen && <TemplatesModal />}
+      {notificationsOpen && <NotificationsDrawer />}
+      {accountSwitcherOpen && <AccountSwitcherModal />}
+      {onboardingOpen && <OnboardingTour />}
+      {changelogOpen && <ChangelogModal />}
       <PluginSandboxedDrawer />
-      <LightboxModal />
+      {lightboxOpen && <LightboxModal />}
       <Suspense fallback={null}>
         {settingsOpen && <LazySettingsModal />}
         {connectorsOpen && <LazyConnectorsModal />}

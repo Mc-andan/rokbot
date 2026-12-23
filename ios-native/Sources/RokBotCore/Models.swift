@@ -339,6 +339,47 @@ public func formatShortClock(_ seconds: Double) -> String {
     return String(format: "%d:%02d", total / 60, total % 60)
 }
 
+private enum PreviewMarkdownRegexCache {
+    static let richSpecs: [(NSRegularExpression, String)] = {
+        let patterns: [(String, String)] = [
+            (#"```[^\n]*\n?|```"#, " "),
+            (#"!\[([^\]]*)\]\([^)]*\)"#, "$1"),
+            (#"\[([^\]]+)\]\([^)]*\)"#, "$1"),
+            (#"(?m)^\s{0,3}(?:#{1,6}\s+|>\s?|[-*+]\s+|\d+[.)]\s+)"#, ""),
+            (#"\s+"#, " "),
+        ]
+        return patterns.compactMap { p, t in
+            guard let rx = try? NSRegularExpression(pattern: p) else { return nil }
+            return (rx, t)
+        }
+    }()
+
+    static let strippedSpecs: [(NSRegularExpression, String)] = {
+        let patterns: [(String, String)] = [
+            (#"```[^\n]*\n?|```"#, " "),
+            (#"`([^`]*)`"#, "$1"),
+            (#"!\[([^\]]*)\]\([^)]*\)"#, "$1"),
+            (#"\[([^\]]+)\]\([^)]*\)"#, "$1"),
+            (#"(?:^|\s)[>#*-]+(?=\s)"#, " "),
+            (#"(\*\*|__|\*|~~)"#, ""),
+            (#"\s+"#, " "),
+        ]
+        return patterns.compactMap { p, t in
+            guard let rx = try? NSRegularExpression(pattern: p) else { return nil }
+            return (rx, t)
+        }
+    }()
+
+    static func apply(_ specs: [(NSRegularExpression, String)], to input: String) -> String {
+        var out = input
+        for (rx, template) in specs {
+            let range = NSRange(out.startIndex..., in: out)
+            out = rx.stringByReplacingMatches(in: out, options: [], range: range, withTemplate: template)
+        }
+        return out.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
+
 extension String {
     public var singleLine: String {
         split(whereSeparator: { $0.isNewline }).joined(separator: " ")
@@ -347,13 +388,7 @@ extension String {
 
     public var normalizedRichPreviewMarkdown: String {
         if isEmpty { return "" }
-        var text = self
-        text = text.replacingOccurrences(of: #"```[^\n]*\n?|```"#, with: " ", options: .regularExpression)
-        text = text.replacingOccurrences(of: #"!\[([^\]]*)\]\([^)]*\)"#, with: "$1", options: .regularExpression)
-        text = text.replacingOccurrences(of: #"\[([^\]]+)\]\([^)]*\)"#, with: "$1", options: .regularExpression)
-        text = text.replacingOccurrences(of: #"(?m)^\s{0,3}(?:#{1,6}\s+|>\s?|[-*+]\s+|\d+[.)]\s+)"#, with: "", options: .regularExpression)
-        text = text.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        var text = PreviewMarkdownRegexCache.apply(PreviewMarkdownRegexCache.richSpecs, to: self)
 
         func balance(_ input: String, marker: String) -> String {
             var count = 0
@@ -378,15 +413,7 @@ extension String {
 
     public var strippedMarkdownPreview: String {
         if isEmpty { return "" }
-        var text = self
-        text = text.replacingOccurrences(of: #"```[^\n]*\n?|```"#, with: " ", options: .regularExpression)
-        text = text.replacingOccurrences(of: #"`([^`]*)`"#, with: "$1", options: .regularExpression)
-        text = text.replacingOccurrences(of: #"!\[([^\]]*)\]\([^)]*\)"#, with: "$1", options: .regularExpression)
-        text = text.replacingOccurrences(of: #"\[([^\]]+)\]\([^)]*\)"#, with: "$1", options: .regularExpression)
-        text = text.replacingOccurrences(of: #"(?:^|\s)[>#*-]+(?=\s)"#, with: " ", options: .regularExpression)
-        text = text.replacingOccurrences(of: #"(\*\*|__|\*|~~)"#, with: "", options: .regularExpression)
-        text = text.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
-        return text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return PreviewMarkdownRegexCache.apply(PreviewMarkdownRegexCache.strippedSpecs, to: self)
     }
 }
 
@@ -1163,13 +1190,7 @@ public struct HostNotification: Sendable, Hashable, Identifiable {
         if let numeric = Double(raw) {
             return numeric > 1_000_000_000_000 ? numeric : numeric * 1000
         }
-        let isoFrac = ISO8601DateFormatter()
-        isoFrac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let d = isoFrac.date(from: raw) { return d.timeIntervalSince1970 * 1000 }
-        let iso = ISO8601DateFormatter()
-        iso.formatOptions = [.withInternetDateTime]
-        if let d = iso.date(from: raw) { return d.timeIntervalSince1970 * 1000 }
-        return nil
+        return FlexibleTimestamp.parseEpochMsShared(from: raw)
     }
 
     public init(
@@ -1321,7 +1342,7 @@ public struct WeatherCardData: Sendable, Equatable {
         if let trimmed = Optional(text.trimmingCharacters(in: .whitespacesAndNewlines)),
            trimmed.hasPrefix("{"), trimmed.hasSuffix("}"),
            let data = trimmed.data(using: .utf8),
-           let parsed = try? JSONDecoder().decode(JSONValue.self, from: data),
+           let parsed = RichCardAliasHelper.decodeJSONValue(data),
            let decoded = fromJSON(parsed) {
             return decoded
         }
@@ -1332,6 +1353,14 @@ public struct WeatherCardData: Sendable, Equatable {
 // MARK: - Full Rich Domain Cards Suite (Round 3 Track D1)
 
 public enum RichCardAliasHelper {
+    private static let sharedJSONDecoder = JSONDecoder()
+    private static let sharedJSONDecoderLock = NSLock()
+
+    static func decodeJSONValue(_ data: Data) -> JSONValue? {
+        sharedJSONDecoderLock.lock()
+        defer { sharedJSONDecoderLock.unlock() }
+        return try? sharedJSONDecoder.decode(JSONValue.self, from: data)
+    }
     public static func canonicalType(_ rawType: String) -> String {
         let trimmed = rawType.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         switch trimmed {
@@ -1373,7 +1402,7 @@ public enum RichCardAliasHelper {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.hasPrefix("{"), trimmed.hasSuffix("}"),
            let data = trimmed.data(using: .utf8),
-           let parsed = try? JSONDecoder().decode(JSONValue.self, from: data) {
+           let parsed = Self.decodeJSONValue(data) {
             if let nested = parsed["renderedCard"], let resolved = inspectEnvelope(nested) {
                 return resolved
             }
@@ -3566,19 +3595,33 @@ public struct FlexibleTimestamp: Sendable, Hashable, Codable {
         try c.encode(rawString)
     }
 
-    private static func parseEpochMs(from raw: String) -> Double? {
-        if let numeric = Double(raw) { return numeric }
-        let isoFrac = ISO8601DateFormatter()
-        isoFrac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let date = isoFrac.date(from: raw) {
+    private nonisolated(unsafe) static let isoFracFormatter: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f
+    }()
+    private nonisolated(unsafe) static let isoPlainFormatter: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime]
+        return f
+    }()
+    private static let isoLock = NSLock()
+
+    static func parseEpochMsShared(from raw: String) -> Double? {
+        isoLock.lock()
+        defer { isoLock.unlock() }
+        if let date = isoFracFormatter.date(from: raw) {
             return date.timeIntervalSince1970 * 1000.0
         }
-        let isoPlain = ISO8601DateFormatter()
-        isoPlain.formatOptions = [.withInternetDateTime]
-        if let date = isoPlain.date(from: raw) {
+        if let date = isoPlainFormatter.date(from: raw) {
             return date.timeIntervalSince1970 * 1000.0
         }
         return nil
+    }
+
+    private static func parseEpochMs(from raw: String) -> Double? {
+        if let numeric = Double(raw) { return numeric }
+        return parseEpochMsShared(from: raw)
     }
 }
 

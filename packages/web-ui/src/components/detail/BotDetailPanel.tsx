@@ -317,15 +317,21 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
     useUiStore.setState((s) => (s.rightPanelTab === 'computer' ? { rightPanelTab: 'detail' } : s));
   }, [selectedAgentId]);
 
+  const agentName = agent?.name ?? '';
+  const agentTitle = agent?.title ?? '';
+  const agentDesc = agent?.description ?? '';
+  const agentVoiceProfile = agent ? resolveBotVoiceProfile(agent) : null;
+  const agentVoiceId = agentVoiceProfile?.voiceId ?? '';
+  const agentVoiceSpeed = agentVoiceProfile?.voiceSpeed ?? 1;
+
   useEffect(() => {
-    if (!agent) return;
-    setEditName(agent.name);
-    setEditTitle(agent.title ?? '');
-    setEditDesc(agent.description ?? '');
-    const vp = resolveBotVoiceProfile(agent);
-    setEditVoiceId(vp.voiceId);
-    setEditVoiceSpeed(vp.voiceSpeed);
-  }, [agent]);
+    if (!agentId) return;
+    setEditName(agentName);
+    setEditTitle(agentTitle);
+    setEditDesc(agentDesc);
+    setEditVoiceId(agentVoiceId);
+    setEditVoiceSpeed(agentVoiceSpeed);
+  }, [agentId, agentName, agentTitle, agentDesc, agentVoiceId, agentVoiceSpeed]);
 
   useEffect(() => {
     if (!editOpen || !agentId || isGroup) return;
@@ -418,19 +424,23 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
         .catch(() => undefined);
     });
     loadContext(false);
-    // Quietly warm Tools & Connectors cache so tapping "工具与权限" opens instantly.
-    if (typeof api.getBotToolPermissions === 'function') {
-      void fetchWithSwr(detailCacheKeys.toolPerms(agentId), () =>
-        api.getBotToolPermissions(agentId),
-      ).catch(() => undefined);
-    }
-    if (typeof api.listConnectors === 'function') {
-      void fetchWithSwr(detailCacheKeys.connectors(), () => api.listConnectors()).catch(
-        () => undefined,
-      );
-    }
+    // Defer secondary tab cache warm-up so switching bots paints the transcript at 60fps first.
+    const warmTimer = window.setTimeout(() => {
+      if (cancelled) return;
+      if (typeof api.getBotToolPermissions === 'function') {
+        void fetchWithSwr(detailCacheKeys.toolPerms(agentId), () =>
+          api.getBotToolPermissions(agentId),
+        ).catch(() => undefined);
+      }
+      if (typeof api.listConnectors === 'function') {
+        void fetchWithSwr(detailCacheKeys.connectors(), () => api.listConnectors()).catch(
+          () => undefined,
+        );
+      }
+    }, 180);
     return () => {
       cancelled = true;
+      window.clearTimeout(warmTimer);
     };
   }, [agentId, isGroup, loadContext, loadModelSummary]);
 
@@ -449,18 +459,22 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
       setUsageLoading(true);
     }
     let cancelled = false;
-    void fetchWithSwr(key, () => api.getUsageReport({ range: usageRange, agent: agentId, limit: 200 }))
-      .then((res) => {
-        if (!cancelled) setUsageReport(res);
-      })
-      .catch(() => {
-        if (!cancelled && cached === undefined) setUsageReport(null);
-      })
-      .finally(() => {
-        if (!cancelled) setUsageLoading(false);
-      });
+    const usageTimer = window.setTimeout(() => {
+      if (cancelled) return;
+      void fetchWithSwr(key, () => api.getUsageReport({ range: usageRange, agent: agentId, limit: 200 }))
+        .then((res) => {
+          if (!cancelled) setUsageReport(res);
+        })
+        .catch(() => {
+          if (!cancelled && cached === undefined) setUsageReport(null);
+        })
+        .finally(() => {
+          if (!cancelled) setUsageLoading(false);
+        });
+    }, 150);
     return () => {
       cancelled = true;
+      window.clearTimeout(usageTimer);
     };
   }, [agentId, isGroup, usageRange]);
 

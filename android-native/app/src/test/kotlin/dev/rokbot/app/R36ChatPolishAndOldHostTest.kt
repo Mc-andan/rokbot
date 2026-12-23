@@ -15,12 +15,20 @@ import org.robolectric.RobolectricTestRunner
 class R36ChatPolishAndOldHostTest {
 
     @Test
-    fun unreadDividerOffsetLiftsIntoLowerViewport() {
+    fun unreadDividerOffsetLiftsIntoUpperMiddleViewport() {
         val offset = computeUnreadDividerScrollOffset(viewportHeightPx = 1000, fallbackViewportHeightPx = 800)
-        assertEquals(-360, offset)
+        assertEquals(-640, offset)
 
         val fallback = computeUnreadDividerScrollOffset(viewportHeightPx = 0, fallbackViewportHeightPx = 900)
-        assertEquals(-324, fallback)
+        assertEquals(-576, fallback)
+
+        val insetAware = computeUnreadDividerScrollOffset(
+            viewportHeightPx = 1000,
+            fallbackViewportHeightPx = 800,
+            topInsetPx = 120,
+            bottomInsetPx = 130
+        )
+        assertEquals(-540, insetAware)
 
         assertEquals(0, computeUnreadDividerScrollOffset(viewportHeightPx = 0, fallbackViewportHeightPx = 0))
     }

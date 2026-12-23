@@ -698,11 +698,43 @@ public final class VoiceCallEngine {
         sendJSONPayload(["type": "response.create"])
     }
 
+    private static let levelThrottleNs: UInt64 = 50_000_000 // <=20Hz
+    private static let levelEpsilon: Float = 0.015
+    private var lastInputLevelUpdateNs: UInt64 = 0
+    private var lastOutputLevelUpdateNs: UInt64 = 0
+
+    private func setInputLevelThrottled(_ next: Float, force: Bool = false) {
+        let clamped = max(0, min(1, next))
+        let nowNs = DispatchTime.now().uptimeNanoseconds
+        if !force {
+            if nowNs &- lastInputLevelUpdateNs < Self.levelThrottleNs { return }
+            if abs(clamped - inputLevel) <= Self.levelEpsilon { return }
+        } else if clamped == inputLevel {
+            return
+        }
+        lastInputLevelUpdateNs = nowNs
+        inputLevel = clamped
+    }
+
+    private func setOutputLevelThrottled(_ next: Float, bins: [Float], force: Bool = false) {
+        let clamped = max(0, min(1, next))
+        let nowNs = DispatchTime.now().uptimeNanoseconds
+        if !force {
+            if nowNs &- lastOutputLevelUpdateNs < Self.levelThrottleNs { return }
+            if abs(clamped - outputLevel) <= Self.levelEpsilon { return }
+        } else if clamped == outputLevel && bins == speakerWaveformBins {
+            return
+        }
+        lastOutputLevelUpdateNs = nowNs
+        outputLevel = clamped
+        speakerWaveformBins = bins
+    }
+
     /// Testable entry point for feeding mic RMS levels into the client silence VAD state machine.
     @discardableResult
     func processInputAudioLevel(_ rms: Float, nowMs: Double = Date().timeIntervalSince1970 * 1000) -> ClientSilenceVADStateMachine.Action {
         let clampedRms = isMuted ? 0 : rms
-        inputLevel = clampedRms
+        setInputLevelThrottled(clampedRms, force: clampedRms == 0)
         let action = vad.process(
             rms: clampedRms,
             nowMs: nowMs,
@@ -843,11 +875,11 @@ public final class VoiceCallEngine {
                 try? await Task.sleep(nanoseconds: 120_000_000)
                 guard !Task.isCancelled, let self, self.callGeneration == generation else { break }
                 if self.isMuted || self.state == .botSpeaking || self.state == .ended || self.state == .idle {
-                    self.inputLevel = 0
+                    self.setInputLevelThrottled(0, force: true)
                 } else {
                     phase += 0.45
                     let pulse = 0.14 + 0.16 * abs(sin(phase)) + 0.06 * abs(sin(phase * 2.3))
-                    self.inputLevel = Float(pulse)
+                    self.setInputLevelThrottled(Float(pulse))
                 }
             }
         }
@@ -869,8 +901,7 @@ public final class VoiceCallEngine {
             Task { @MainActor in
                 guard engine.callGeneration == generation else { return }
                 if engine.state == .botSpeaking || rms > 0.01 {
-                    engine.outputLevel = rms
-                    engine.speakerWaveformBins = bins
+                    engine.setOutputLevelThrottled(rms, bins: bins)
                 }
             }
         }
@@ -1145,8 +1176,7 @@ public final class VoiceCallEngine {
                 p.updateMeters()
                 let db = p.averagePower(forChannel: 0)
                 let norm = max(0.0, min(1.0, (db + 50.0) / 46.0))
-                self.outputLevel = norm
-                self.speakerWaveformBins = Self.spreadScalarIntoBins(norm, count: 12, phase: p.currentTime * 9.0)
+                self.setOutputLevelThrottled(norm, bins: Self.spreadScalarIntoBins(norm, count: 12, phase: p.currentTime * 9.0))
             }
         }
     }
@@ -1210,8 +1240,7 @@ public final class VoiceCallEngine {
         guard let player = playerNode,
               let buffer = AVAudioPCMBuffer(pcmFormat: playbackFloatFormat, frameCapacity: AVAudioFrameCount(sampleCount)),
               let floatData = buffer.floatChannelData?[0] else {
-            outputLevel = rms
-            speakerWaveformBins = bins
+            setOutputLevelThrottled(rms, bins: bins)
             return
         }
         buffer.frameLength = AVAudioFrameCount(sampleCount)
@@ -1223,8 +1252,7 @@ public final class VoiceCallEngine {
             }
         }
         if speakerMixerNode == nil {
-            outputLevel = rms
-            speakerWaveformBins = bins
+            setOutputLevelThrottled(rms, bins: bins)
         }
         player.scheduleBuffer(buffer)
     }

@@ -208,7 +208,7 @@ struct VoiceCallView: View {
         if isThinkingAfterTurn {
             return .agentThinking
         }
-        if engine.state == .userSpeaking || (!engine.isMuted && engine.inputLevel > 0.20) {
+        if engine.state == .userSpeaking {
             return .callerSpeaking
         }
         return .quiet
@@ -389,20 +389,20 @@ struct VoiceCallView: View {
 
                             VStack(alignment: .leading, spacing: 3) {
                                 VoiceCallDottedWaveform(
+                                    engine: engine,
                                     phase: callPhase,
                                     activity: callActivity,
-                                    level: max(engine.inputLevel, engine.outputLevel),
-                                    bins: engine.speakerWaveformBins,
                                     isMuted: engine.isMuted,
                                     accentColor: accentColor,
                                     palette: p,
                                     dotCount: 12
                                 )
-                                Text("\(timerOrStateHeading) · \(stateSubtitle)")
-                                    .font(.system(size: 11, weight: .medium))
-                                    .monospacedDigit()
-                                    .foregroundStyle(callPhase == .failed ? p.danger : stateColor(palette: p))
-                                    .lineLimit(1)
+                                VoiceCallTimerSubtitleRow(
+                                    engine: engine,
+                                    phase: callPhase,
+                                    subtitle: stateSubtitle,
+                                    color: callPhase == .failed ? p.danger : stateColor(palette: p)
+                                )
                             }
                         }
                         .contentShape(Rectangle())
@@ -685,9 +685,9 @@ struct VoiceCallView: View {
                         agent: agent,
                         agentId: agentId,
                         session: session,
+                        engine: engine,
                         phase: callPhase,
                         activity: callActivity,
-                        level: max(engine.inputLevel, engine.outputLevel),
                         accentColor: accentColor,
                         palette: p
                     )
@@ -703,7 +703,7 @@ struct VoiceCallView: View {
                             .fill(callPhase == .live ? (callActivity == .agentSpeaking ? accentColor : p.success) : (callPhase == .failed ? p.danger : Color.orange))
                             .frame(width: 7, height: 7)
 
-                        Text(timerOrStateHeading)
+                        VoiceCallTimerHeadingText(engine: engine, phase: callPhase)
                             .font(.system(size: 13, weight: .semibold, design: .monospaced))
                             .monospacedDigit()
                             .foregroundStyle(inkPrimary)
@@ -1292,17 +1292,115 @@ private struct VoiceChipFlowLayout: Layout {
     }
 }
 
+private struct VoiceCallTimerHeadingText: View {
+    let engine: VoiceCallEngine
+    let phase: VoiceCallPhase
+
+    var body: some View {
+        Text(voiceCallPhaseHeading(phase: phase, durationSeconds: engine.durationSeconds))
+    }
+}
+
+private struct VoiceCallTimerSubtitleRow: View {
+    let engine: VoiceCallEngine
+    let phase: VoiceCallPhase
+    let subtitle: String
+    let color: Color
+
+    var body: some View {
+        Text("\(voiceCallPhaseHeading(phase: phase, durationSeconds: engine.durationSeconds)) · \(subtitle)")
+            .font(.system(size: 11, weight: .medium))
+            .monospacedDigit()
+            .foregroundStyle(color)
+            .lineLimit(1)
+    }
+}
+
+private func voiceCallPhaseHeading(phase: VoiceCallPhase, durationSeconds: Int) -> String {
+    switch phase {
+    case .connecting:
+        return L10n.t("连接中", "Connecting")
+    case .reconnecting:
+        return L10n.t("重连中", "Reconnecting")
+    case .failed:
+        return L10n.t("失败", "Error")
+    case .ending:
+        return L10n.t("已结束", "Ended")
+    case .live:
+        let m = durationSeconds / 60
+        let s = durationSeconds % 60
+        return String(format: "%02d:%02d", m, s)
+    }
+}
+
+private struct VoiceCallFluidOrbRingsLayer: View {
+    let engine: VoiceCallEngine
+    let phase: VoiceCallPhase
+    let activity: VoiceCallActivity
+    let ringColor: Color
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let level = max(engine.inputLevel, engine.outputLevel)
+        let energy = CGFloat(min(1.0, max(0.0, level)))
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: reduceMotion || phase == .ending || phase == .failed)) { timeline in
+            let t = reduceMotion ? 0.0 : timeline.date.timeIntervalSinceReferenceDate
+            let pulseRate = activity == .agentSpeaking ? 2.8 : (activity == .callerSpeaking ? 2.4 : 1.3)
+            let wave1 = (sin(t * pulseRate) + 1.0) * 0.5
+            let wave2 = (sin(t * pulseRate - 1.1) + 1.0) * 0.5
+            let wave3 = (sin(t * pulseRate - 2.2) + 1.0) * 0.5
+
+            ZStack {
+                Circle()
+                    .stroke(ringColor.opacity(0.10 + 0.14 * wave3), lineWidth: 1.2)
+                    .frame(width: 214 + energy * 18, height: 214 + energy * 18)
+                    .scaleEffect(0.96 + 0.05 * wave3)
+
+                Circle()
+                    .stroke(ringColor.opacity(0.18 + 0.18 * wave2), lineWidth: 1.5)
+                    .frame(width: 176 + energy * 14, height: 176 + energy * 14)
+                    .scaleEffect(0.97 + 0.04 * wave2)
+
+                Circle()
+                    .fill(ringColor.opacity(0.10 + 0.10 * wave1))
+                    .overlay(
+                        Circle()
+                            .stroke(ringColor.opacity(0.38 + 0.25 * wave1), lineWidth: 1.8)
+                    )
+                    .frame(width: 142 + energy * 10, height: 142 + energy * 10)
+                    .scaleEffect(0.98 + 0.035 * wave1)
+            }
+        }
+    }
+}
+
+private struct VoiceCallFluidOrbScaleHost<Content: View>: View {
+    let engine: VoiceCallEngine
+    let activity: VoiceCallActivity
+    let ringColor: Color
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        let energy = CGFloat(min(1.0, max(0.0, max(engine.inputLevel, engine.outputLevel))))
+        let orbScale: CGFloat = 1.0 + energy * 0.08 + (activity == .agentSpeaking ? 0.035 : 0.0)
+        content()
+            .frame(width: 116, height: 116)
+            .scaleEffect(orbScale)
+            .shadow(color: ringColor.opacity(0.42), radius: 22, y: 6)
+            .animation(.spring(response: 0.26, dampingFraction: 0.78), value: orbScale)
+    }
+}
+
 private struct VoiceCallFluidOrbStage: View {
     let agent: AgentSummary?
     let agentId: String
     let session: AppSessionViewModel
+    let engine: VoiceCallEngine
     let phase: VoiceCallPhase
     let activity: VoiceCallActivity
-    let level: Float
     let accentColor: Color
     let palette: RokBotPalette
-
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var ringColor: Color {
         if phase == .failed { return palette.danger }
@@ -1316,66 +1414,39 @@ private struct VoiceCallFluidOrbStage: View {
     }
 
     var body: some View {
-        let energy = CGFloat(min(1.0, max(0.0, level)))
-        let orbScale: CGFloat = 1.0 + energy * 0.08 + (activity == .agentSpeaking ? 0.035 : 0.0)
+        let color = ringColor
+        ZStack {
+            // Concentric acoustic rings isolated in a sibling layer so AgentAvatarView never re-renders inside TimelineView.
+            VoiceCallFluidOrbRingsLayer(
+                engine: engine,
+                phase: phase,
+                activity: activity,
+                ringColor: color
+            )
 
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: reduceMotion || phase == .ending || phase == .failed)) { timeline in
-            let t = reduceMotion ? 0.0 : timeline.date.timeIntervalSinceReferenceDate
-            let pulseRate = activity == .agentSpeaking ? 2.8 : (activity == .callerSpeaking ? 2.4 : 1.3)
-            let wave1 = (sin(t * pulseRate) + 1.0) * 0.5
-            let wave2 = (sin(t * pulseRate - 1.1) + 1.0) * 0.5
-            let wave3 = (sin(t * pulseRate - 2.2) + 1.0) * 0.5
-            let color = ringColor
-
-            ZStack {
-                // Concentric acoustic rings around the 116pt Fluid Bot Orb
-                Circle()
-                    .stroke(color.opacity(0.10 + 0.14 * wave3), lineWidth: 1.2)
-                    .frame(width: 214 + energy * 18, height: 214 + energy * 18)
-                    .scaleEffect(0.96 + 0.05 * wave3)
-
-                Circle()
-                    .stroke(color.opacity(0.18 + 0.18 * wave2), lineWidth: 1.5)
-                    .frame(width: 176 + energy * 14, height: 176 + energy * 14)
-                    .scaleEffect(0.97 + 0.04 * wave2)
-
-                Circle()
-                    .fill(color.opacity(0.10 + 0.10 * wave1))
-                    .overlay(
-                        Circle()
-                            .stroke(color.opacity(0.38 + 0.25 * wave1), lineWidth: 1.8)
+            // Exact 116pt Fluid Bot Orb / Avatar
+            VoiceCallFluidOrbScaleHost(engine: engine, activity: activity, ringColor: color) {
+                if let agent {
+                    AgentAvatarView(
+                        agent: agent,
+                        members: session.home.memberAvatars(for: agent),
+                        size: 116,
+                        showRunningDot: false,
+                        globalStyle: session.globalAvatarStyle,
+                        http: session.http
                     )
-                    .frame(width: 142 + energy * 10, height: 142 + energy * 10)
-                    .scaleEffect(0.98 + 0.035 * wave1)
-
-                // Exact 116pt Fluid Bot Orb / Avatar
-                Group {
-                    if let agent {
-                        AgentAvatarView(
-                            agent: agent,
-                            members: session.home.memberAvatars(for: agent),
-                            size: 116,
-                            showRunningDot: false,
-                            globalStyle: session.globalAvatarStyle,
-                            http: session.http
-                        )
-                    } else {
-                        RokBotLivingAvatar(
-                            style: .orb,
-                            seed: agentId,
-                            name: agentId,
-                            size: 116,
-                            isActive: activity == .agentSpeaking || activity == .agentThinking
-                        )
-                    }
+                } else {
+                    RokBotLivingAvatar(
+                        style: .orb,
+                        seed: agentId,
+                        name: agentId,
+                        size: 116,
+                        isActive: activity == .agentSpeaking || activity == .agentThinking
+                    )
                 }
-                .frame(width: 116, height: 116)
-                .scaleEffect(orbScale)
-                .shadow(color: color.opacity(0.42), radius: 22, y: 6)
-                .animation(.spring(response: 0.26, dampingFraction: 0.78), value: orbScale)
             }
-            .frame(width: 236, height: 236)
         }
+        .frame(width: 236, height: 236)
     }
 }
 
@@ -1413,20 +1484,19 @@ private struct VoiceCallAvatarPulse: View {
 }
 
 private struct VoiceCallDottedWaveform: View {
+    let engine: VoiceCallEngine
     let phase: VoiceCallPhase
     let activity: VoiceCallActivity
-    let level: Float
-    var bins: [Float] = []
     let isMuted: Bool
     let accentColor: Color
     let palette: RokBotPalette
     var dotCount: Int = 12
 
-    private func dotColor() -> Color {
+    private func dotColor(effectiveActivity: VoiceCallActivity) -> Color {
         if phase == .failed { return palette.danger }
         if phase == .reconnecting { return Color.orange }
-        if isMuted && activity != .agentSpeaking { return palette.textMuted.opacity(0.45) }
-        switch activity {
+        if isMuted && effectiveActivity != .agentSpeaking { return palette.textMuted.opacity(0.45) }
+        switch effectiveActivity {
         case .agentSpeaking: return accentColor
         case .callerSpeaking: return palette.success
         case .agentThinking: return accentColor.opacity(0.78)
@@ -1434,12 +1504,12 @@ private struct VoiceCallDottedWaveform: View {
         }
     }
 
-    private func dotHeight(index: Int, time t: TimeInterval) -> CGFloat {
-        if phase == .failed || (isMuted && activity != .agentSpeaking) {
+    private func dotHeight(index: Int, time t: TimeInterval, level: Float, bins: [Float], effectiveActivity: VoiceCallActivity) -> CGFloat {
+        if phase == .failed || (isMuted && effectiveActivity != .agentSpeaking) {
             return 3.5
         }
         let wave: Double = (sin(t * 5.2 + Double(index) * 0.65) + 1.0) * 0.5
-        switch activity {
+        switch effectiveActivity {
         case .agentSpeaking:
             // Drive waveform bars directly from real PCM speaker RMS bins + overall output level.
             let binVal: Float = bins.indices.contains(index) ? bins[index] : level
@@ -1461,15 +1531,18 @@ private struct VoiceCallDottedWaveform: View {
     }
 
     var body: some View {
+        let level = max(engine.inputLevel, engine.outputLevel)
+        let bins = engine.speakerWaveformBins
+        let effectiveActivity: VoiceCallActivity = (activity == .quiet && !isMuted && engine.inputLevel > 0.20) ? .callerSpeaking : activity
         TimelineView(.animation(minimumInterval: 0.09, paused: phase == .failed || phase == .ending)) { timeline in
             let t = timeline.date.timeIntervalSinceReferenceDate
-            let fill = dotColor()
+            let fill = dotColor(effectiveActivity: effectiveActivity)
 
             HStack(spacing: 3.5) {
                 ForEach(0..<dotCount, id: \.self) { idx in
                     Capsule()
                         .fill(fill)
-                        .frame(width: 3.5, height: dotHeight(index: idx, time: t))
+                        .frame(width: 3.5, height: dotHeight(index: idx, time: t, level: level, bins: bins, effectiveActivity: effectiveActivity))
                 }
             }
             .frame(height: 12)

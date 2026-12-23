@@ -148,22 +148,8 @@ private struct RootContentView: View {
                     .zIndex(50)
             }
 
-            if session.isPaired,
-               session.isVoiceCallPresented,
-               let callAgentId = session.voiceCallAgentId {
-                VoiceCallView(
-                    agent: session.home.agent(for: callAgentId),
-                    agentId: callAgentId,
-                    session: session,
-                    engine: session.voiceCall,
-                    isExpandedPage: $session.isVoiceCallExpanded,
-                    onEndCall: {
-                        session.endVoiceCall(ending: "hung-up", showFeedbackIfTurns: true)
-                    }
-                )
-                .botTintScope(agent: session.home.agent(for: callAgentId), enabled: session.botColorInChat)
+            VoiceCallOverlayHost(session: session)
                 .zIndex(40)
-            }
 
             if session.isAutoPairing {
                 ZStack {
@@ -281,6 +267,29 @@ private struct RootContentView: View {
                     }
                 }
             }
+        }
+    }
+}
+
+private struct VoiceCallOverlayHost: View {
+    @Bindable var session: AppSessionViewModel
+
+    var body: some View {
+        if session.isPaired,
+           session.isVoiceCallPresented,
+           let callAgentId = session.voiceCallAgentId {
+            let callAgent = session.home.agent(for: callAgentId)
+            VoiceCallView(
+                agent: callAgent,
+                agentId: callAgentId,
+                session: session,
+                engine: session.voiceCall,
+                isExpandedPage: $session.isVoiceCallExpanded,
+                onEndCall: {
+                    session.endVoiceCall(ending: "hung-up", showFeedbackIfTurns: true)
+                }
+            )
+            .botTintScope(agent: callAgent, enabled: session.botColorInChat)
         }
     }
 }

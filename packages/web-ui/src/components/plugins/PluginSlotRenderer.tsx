@@ -719,7 +719,7 @@ export const PluginSandboxedDrawer: React.FC = () => {
   return (
     <div
       data-testid="plugin-sandboxed-drawer"
-      className={`fixed inset-0 z-50 bg-black/45 backdrop-blur-[1px] flex ${
+      className={`fixed inset-0 z-50 bg-black/45 flex ${
         isInteractiveApp ? 'items-center justify-center p-2 sm:p-4' : 'justify-end'
       }`}
       onMouseDown={(e) => {

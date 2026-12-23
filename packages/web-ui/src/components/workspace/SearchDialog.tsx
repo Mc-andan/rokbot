@@ -788,7 +788,7 @@ export const SearchDialog: React.FC = () => {
   return (
     <div
       data-testid="search-dialog"
-      className="rok-modal-backdrop rok-titlebar-no-drag fixed inset-0 z-50 flex items-start justify-center bg-black/25 backdrop-blur-[1px] pt-[11vh] px-4"
+      className="rok-modal-backdrop rok-titlebar-no-drag fixed inset-0 z-50 flex items-start justify-center bg-black/28 pt-[11vh] px-4"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) setOpen(false);
       }}

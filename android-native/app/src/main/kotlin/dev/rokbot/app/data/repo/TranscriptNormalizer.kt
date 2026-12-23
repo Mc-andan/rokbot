@@ -1,5 +1,6 @@
 package dev.rokbot.app.data.repo
 
+import androidx.compose.runtime.Immutable
 import dev.rokbot.app.data.model.AgentSummary
 import dev.rokbot.app.data.model.AttachmentRef
 import dev.rokbot.app.data.model.EntryAgentRef
@@ -90,6 +91,7 @@ data class FormFieldSpec(
     val stepValue: Float? = null
 )
 
+@Immutable
 interface NormalizedChatItem {
     val key: String
     val entryId: String
@@ -97,6 +99,7 @@ interface NormalizedChatItem {
     val timestampMs: Long
     val isDeletable: Boolean
 
+    @Immutable
     data class MessageBubble(
         override val entryId: String,
         override val seq: Long,
@@ -125,6 +128,7 @@ interface NormalizedChatItem {
         override val key: String get() = "msg:$entryId"
     }
 
+    @Immutable
     data class UserAttachmentTile(
         override val entryId: String,
         override val seq: Long,
@@ -150,6 +154,7 @@ interface NormalizedChatItem {
         override val key: String get() = "uatt:$entryId"
     }
 
+    @Immutable
     data class ReasoningCard(
         override val entryId: String,
         override val seq: Long,
@@ -162,6 +167,7 @@ interface NormalizedChatItem {
         override val key: String get() = "reason:$entryId"
     }
 
+    @Immutable
     data class ToolCallItem(
         val entryId: String,
         val toolCallId: String,
@@ -172,6 +178,7 @@ interface NormalizedChatItem {
         val isError: Boolean
     )
 
+    @Immutable
     data class ToolGroup(
         override val entryId: String,
         override val seq: Long,
@@ -182,6 +189,7 @@ interface NormalizedChatItem {
         override val key: String get() = "tools:${items.firstOrNull()?.toolCallId ?: entryId}"
     }
 
+    @Immutable
     data class ApprovalCard(
         override val entryId: String,
         override val seq: Long,
@@ -213,6 +221,7 @@ interface NormalizedChatItem {
         override val key: String get() = "appr:$entryId"
     }
 
+    @Immutable
     data class FormCard(
         override val entryId: String,
         override val seq: Long,
@@ -236,6 +245,7 @@ interface NormalizedChatItem {
         override val key: String get() = "form:$entryId"
     }
 
+    @Immutable
     data class HandoffBanner(
         override val entryId: String,
         override val seq: Long,
@@ -250,6 +260,7 @@ interface NormalizedChatItem {
         override val key: String get() = "handoff:$entryId"
     }
 
+    @Immutable
     data class SubagentRow(
         override val entryId: String,
         override val seq: Long,
@@ -266,6 +277,7 @@ interface NormalizedChatItem {
         override val key: String get() = "subagent:$entryId"
     }
 
+    @Immutable
     data class CompactionDivider(
         override val entryId: String,
         override val seq: Long,
@@ -277,6 +289,7 @@ interface NormalizedChatItem {
         override val key: String get() = "compact:$entryId"
     }
 
+    @Immutable
     data class TurnErrorChip(
         override val entryId: String,
         override val seq: Long,
@@ -287,6 +300,7 @@ interface NormalizedChatItem {
         override val key: String get() = "turnerr:$entryId"
     }
 
+    @Immutable
     data class VoiceCallReceipt(
         override val entryId: String,
         override val seq: Long,
@@ -303,6 +317,7 @@ interface NormalizedChatItem {
         override val key: String get() = "vcall:$entryId"
     }
 
+    @Immutable
     data class RoutineSuggestionCard(
         override val entryId: String,
         override val seq: Long,
@@ -318,6 +333,7 @@ interface NormalizedChatItem {
         override val key: String get() = "rsug:$entryId"
     }
 
+    @Immutable
     data class RichCard(
         override val entryId: String,
         override val seq: Long,
@@ -409,6 +425,40 @@ object TranscriptNormalizer {
         val text: String
     )
 
+    private val PREVIEW_FENCED_BLOCK_REGEX = Regex("```[\\s\\S]*?```")
+    private val PREVIEW_FENCE_MARKER_REGEX = Regex("```[^\\n]*\\n?|```")
+    private val PREVIEW_FENCE_OPEN_REGEX = Regex("```[^\\n]*\\n?")
+    private val PREVIEW_FENCE_LANG_REGEX = Regex("```[a-zA-Z0-9_-]*\\s*")
+    private val PREVIEW_IMAGE_REGEX = Regex("!\\[([^\\]]*)]\\([^)]*\\)")
+    private val PREVIEW_LINK_REGEX = Regex("\\[([^\\]]+)]\\([^)]*\\)")
+    private val PREVIEW_BLOCK_PREFIX_REGEX = Regex("(?m)^\\s{0,3}(?:#{1,6}\\s+|>\\s?|[-*+]\\s+|\\d+[.)]\\s+)")
+    private val PREVIEW_HEADING_PREFIX_REGEX = Regex("(?m)^\\s{0,3}#{1,6}\\s+")
+    private val PREVIEW_QUOTE_PREFIX_REGEX = Regex("(?m)^\\s{0,3}>\\s?")
+    private val PREVIEW_LIST_PREFIX_REGEX = Regex("(?m)^\\s{0,3}[-*+]\\s+")
+    private val PREVIEW_INLINE_CODE_REGEX = Regex("`([^`]+)`")
+    private val PREVIEW_BOLD_STAR_REGEX = Regex("\\*\\*([^*]+)\\*\\*")
+    private val PREVIEW_BOLD_UNDER_REGEX = Regex("__([^_]+)__")
+    private val PREVIEW_STRIKE_REGEX = Regex("~~([^~]+)~~")
+    private val PREVIEW_ITALIC_STAR_REGEX = Regex("(?<!\\w)\\*([^*\\n]+)\\*(?!\\w)")
+    private val PREVIEW_ITALIC_UNDER_REGEX = Regex("(?<!\\w)_([^_\\n]+)_(?!\\w)")
+    private val PREVIEW_MULTI_SPACE_REGEX = Regex("\\s+")
+    private val PREVIEW_RICH_TOKEN_REGEX = Regex("(`[^`\\n]+`|\\*\\*[^*\\n]+?\\*\\*|__[^_\\n]+?__|~~[^~\\n]+?~~|\\*[^*\\n]+?\\*)")
+    private val CUA_IMAGE_PATH_REGEX = Regex("""(/[^"\s<>]+\.(?:png|jpg|jpeg|webp))""", RegexOption.IGNORE_CASE)
+    private val CUA_DATA_URL_REGEX = Regex("""(data:image/[a-zA-Z0-9+.-]+;base64,[A-Za-z0-9+/=]+)""")
+
+    private fun countOccurrences(input: String, token: String): Int {
+        if (token.isEmpty()) return 0
+        var count = 0
+        var idx = 0
+        while (true) {
+            val found = input.indexOf(token, idx)
+            if (found < 0) break
+            count++
+            idx = found + token.length
+        }
+        return count
+    }
+
     /**
      * Normalizes block-level Markdown & truncated trailing markers for single-line Bot previews
      * while preserving inline formatting (`**bold**`, `*italic*`, `` `code` ``, `~~strike~~`).
@@ -416,19 +466,18 @@ object TranscriptNormalizer {
     fun normalizeInlineRichPreview(raw: String): String {
         if (raw.isBlank()) return ""
         var text = raw
-            .replace(Regex("```[\\s\\S]*?```")) { match ->
-                match.value.replace(Regex("```[^\\n]*\\n?|```"), " ")
+            .replace(PREVIEW_FENCED_BLOCK_REGEX) { match ->
+                match.value.replace(PREVIEW_FENCE_MARKER_REGEX, " ")
             }
-            .replace(Regex("```[^\\n]*\\n?"), " ")
-            .replace(Regex("!\\[([^\\]]*)]\\([^)]*\\)"), "$1")
-            .replace(Regex("\\[([^\\]]+)]\\([^)]*\\)"), "$1")
-            .replace(Regex("(?m)^\\s{0,3}(?:#{1,6}\\s+|>\\s?|[-*+]\\s+|\\d+[.)]\\s+)"), "")
-            .replace(Regex("\\s+"), " ")
+            .replace(PREVIEW_FENCE_OPEN_REGEX, " ")
+            .replace(PREVIEW_IMAGE_REGEX, "$1")
+            .replace(PREVIEW_LINK_REGEX, "$1")
+            .replace(PREVIEW_BLOCK_PREFIX_REGEX, "")
+            .replace(PREVIEW_MULTI_SPACE_REGEX, " ")
             .trim()
 
         fun balanceToken(input: String, marker: String): String {
-            val escaped = Regex.escape(marker)
-            val count = Regex(escaped).findAll(input).count()
+            val count = countOccurrences(input, marker)
             if (count % 2 == 1) {
                 return if (input.endsWith(marker)) {
                     input.dropLast(marker.length).trimEnd()
@@ -446,13 +495,12 @@ object TranscriptNormalizer {
     }
 
     /** Parses normalized inline Markdown into styled tokens for Bot list previews. */
-    fun parseInlineRichTokens(raw: String): List<RichPreviewToken> {
-        val clean = normalizeInlineRichPreview(raw)
+    fun parseInlineRichTokens(raw: String, alreadyNormalized: Boolean = false): List<RichPreviewToken> {
+        val clean = if (alreadyNormalized) raw else normalizeInlineRichPreview(raw)
         if (clean.isEmpty()) return emptyList()
-        val regex = Regex("(`[^`\\n]+`|\\*\\*[^*\\n]+?\\*\\*|__[^_\\n]+?__|~~[^~\\n]+?~~|\\*[^*\\n]+?\\*)")
         val out = ArrayList<RichPreviewToken>()
         var last = 0
-        for (match in regex.findAll(clean)) {
+        for (match in PREVIEW_RICH_TOKEN_REGEX.findAll(clean)) {
             if (match.range.first > last) {
                 out.add(RichPreviewToken(RichPreviewSpanKind.TEXT, clean.substring(last, match.range.first)))
             }
@@ -481,20 +529,20 @@ object TranscriptNormalizer {
     fun stripMarkdownForPreview(raw: String): String {
         if (raw.isBlank()) return ""
         return raw
-            .replace(Regex("```[a-zA-Z0-9_-]*\\s*"), " ")
+            .replace(PREVIEW_FENCE_LANG_REGEX, " ")
             .replace("```", " ")
-            .replace(Regex("!\\[([^\\]]*)]\\([^)]*\\)"), "$1")
-            .replace(Regex("\\[([^\\]]+)]\\([^)]*\\)"), "$1")
-            .replace(Regex("(?m)^\\s{0,3}#{1,6}\\s+"), "")
-            .replace(Regex("(?m)^\\s{0,3}>\\s?"), "")
-            .replace(Regex("(?m)^\\s{0,3}[-*+]\\s+"), "")
-            .replace(Regex("`([^`]+)`"), "$1")
-            .replace(Regex("\\*\\*([^*]+)\\*\\*"), "$1")
-            .replace(Regex("__([^_]+)__"), "$1")
-            .replace(Regex("~~([^~]+)~~"), "$1")
-            .replace(Regex("(?<!\\w)\\*([^*\\n]+)\\*(?!\\w)"), "$1")
-            .replace(Regex("(?<!\\w)_([^_\\n]+)_(?!\\w)"), "$1")
-            .replace(Regex("\\s+"), " ")
+            .replace(PREVIEW_IMAGE_REGEX, "$1")
+            .replace(PREVIEW_LINK_REGEX, "$1")
+            .replace(PREVIEW_HEADING_PREFIX_REGEX, "")
+            .replace(PREVIEW_QUOTE_PREFIX_REGEX, "")
+            .replace(PREVIEW_LIST_PREFIX_REGEX, "")
+            .replace(PREVIEW_INLINE_CODE_REGEX, "$1")
+            .replace(PREVIEW_BOLD_STAR_REGEX, "$1")
+            .replace(PREVIEW_BOLD_UNDER_REGEX, "$1")
+            .replace(PREVIEW_STRIKE_REGEX, "$1")
+            .replace(PREVIEW_ITALIC_STAR_REGEX, "$1")
+            .replace(PREVIEW_ITALIC_UNDER_REGEX, "$1")
+            .replace(PREVIEW_MULTI_SPACE_REGEX, " ")
             .trim()
     }
 
@@ -1967,6 +2015,40 @@ object TranscriptNormalizer {
         return rendered.takeIf { it.isNotEmpty() }
     }
 
+    /**
+     * Reuses previous [NormalizedChatItem] instances by `key` whenever structurally equal so
+     * Compose keeps `===` identity and skips unchanged historical rows during streaming updates.
+     */
+    internal fun reuseUnchangedItems(
+        previous: List<NormalizedChatItem>,
+        next: List<NormalizedChatItem>
+    ): List<NormalizedChatItem> {
+        if (previous.isEmpty() || next.isEmpty()) return next
+        val byKey = HashMap<String, NormalizedChatItem>(previous.size * 2)
+        for (item in previous) {
+            byKey[item.key] = item
+        }
+        var reusedCount = 0
+        var anyChanged = previous.size != next.size
+        val result = ArrayList<NormalizedChatItem>(next.size)
+        for (idx in next.indices) {
+            val item = next[idx]
+            val prev = byKey[item.key]
+            val chosen = if (prev != null && prev == item) {
+                reusedCount++
+                prev
+            } else {
+                anyChanged = true
+                item
+            }
+            if (!anyChanged && (idx >= previous.size || previous[idx] !== chosen)) {
+                anyChanged = true
+            }
+            result.add(chosen)
+        }
+        return if (!anyChanged && reusedCount == previous.size) previous else result
+    }
+
     private fun JsonPrimitive.contentOrNullCompat(): String? = if (isString) content else toString()
 
     /**
@@ -1976,8 +2058,6 @@ object TranscriptNormalizer {
     fun extractCuaScreenshots(toolGroup: NormalizedChatItem.ToolGroup): List<AttachmentRef> {
         val seen = LinkedHashSet<String>()
         val out = mutableListOf<AttachmentRef>()
-        val pathRegex = Regex("""(/[^"\s<>]+\.(?:png|jpg|jpeg|webp))""", RegexOption.IGNORE_CASE)
-        val dataUrlRegex = Regex("""(data:image/[a-zA-Z0-9+.-]+;base64,[A-Za-z0-9+/=]+)""")
         for (tc in toolGroup.items) {
             val lowerName = tc.name.lowercase()
             if (
@@ -1998,14 +2078,14 @@ object TranscriptNormalizer {
             }
             val outputOnly = tc.outputJson.orEmpty()
             if (outputOnly.isBlank()) continue
-            for (m in dataUrlRegex.findAll(outputOnly)) {
+            for (m in CUA_DATA_URL_REGEX.findAll(outputOnly)) {
                 val url = m.groupValues[1]
                 if (seen.add(url)) {
                     out.add(AttachmentRef(kind = "image", dataUrl = url, fileName = "screenshot.png", mimeType = "image/png"))
                 }
             }
             val isExplicitScreenshotTool = lowerName.contains("screenshot") || lowerName.contains("cua")
-            for (m in pathRegex.findAll(outputOnly)) {
+            for (m in CUA_IMAGE_PATH_REGEX.findAll(outputOnly)) {
                 val path = m.groupValues[1]
                 if (!path.startsWith("/data/agents/") && !isExplicitScreenshotTool) continue
                 if (path.startsWith("/127.0.0.1:") || path.startsWith("/localhost:")) continue

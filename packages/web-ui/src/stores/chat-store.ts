@@ -517,7 +517,11 @@ export function syncRosterFromTranscriptEntry(
       if (opts?.isViewed) {
         patch.hasUnread = false;
         patch.unreadCount = 0;
-        patch.lastViewedAt = Math.max(Date.now(), cur.lastViewedAt ?? 0, patch.lastMessageAt);
+        const alreadyViewed =
+          cur.hasUnread === false && (cur.unreadCount ?? 0) === 0 && (cur.lastViewedAt ?? 0) >= patch.lastMessageAt;
+        if (!(eventType === 'updated' && alreadyViewed)) {
+          patch.lastViewedAt = Math.max(Date.now(), cur.lastViewedAt ?? 0, patch.lastMessageAt);
+        }
       } else if (eventType === 'appended' && !preview.isUser && entry.id !== cur.lastMessageId) {
         patch.hasUnread = true;
         patch.unreadCount = Math.max(1, (cur.unreadCount ?? 0) + 1);
@@ -525,7 +529,15 @@ export function syncRosterFromTranscriptEntry(
     }
   }
 
-  if (Object.keys(patch).length > 0) {
+  const hasDiff = (Object.entries(patch) as [keyof AgentSummary, unknown][]).some(([k, v]) => {
+    const prevVal = cur[k];
+    if (Object.is(prevVal, v)) return false;
+    if (k === 'lastEntry' && prevVal && v && typeof prevVal === 'object' && typeof v === 'object') {
+      return JSON.stringify(prevVal) !== JSON.stringify(v);
+    }
+    return true;
+  });
+  if (hasDiff) {
     roster.upsertAgent({ ...cur, ...patch });
   }
 }
@@ -544,15 +556,113 @@ export function syncRosterFromEntriesTail(
   }
 }
 
+const TAIL_PERSIST_DEBOUNCE_MS = 1500;
+const tailPersistTimers = new Map<string, ReturnType<typeof setTimeout>>();
+const pendingTailPersistAgents = new Set<string>();
+let tailPersistLifecycleBound = false;
+
+function writeTranscriptTailNow(agentId: string): void {
+  const cache = useSessionStore.getState().cache;
+  const entries = useChatStore.getState().entriesByAgent[agentId];
+  if (cache && entries) {
+    cache.writeTranscriptTail(agentId, entries);
+  }
+}
+
+export function flushPendingTranscriptTailPersist(agentId?: string): void {
+  if (agentId) {
+    const t = tailPersistTimers.get(agentId);
+    if (t) {
+      clearTimeout(t);
+      tailPersistTimers.delete(agentId);
+    }
+    if (pendingTailPersistAgents.delete(agentId)) {
+      writeTranscriptTailNow(agentId);
+    }
+    return;
+  }
+  for (const t of tailPersistTimers.values()) {
+    clearTimeout(t);
+  }
+  tailPersistTimers.clear();
+  for (const aid of pendingTailPersistAgents) {
+    writeTranscriptTailNow(aid);
+  }
+  pendingTailPersistAgents.clear();
+}
+
+function scheduleTranscriptTailPersist(agentId: string): void {
+  pendingTailPersistAgents.add(agentId);
+  if (!tailPersistLifecycleBound && typeof window !== 'undefined' && typeof document !== 'undefined') {
+    tailPersistLifecycleBound = true;
+    const flushAll = () => flushPendingTranscriptTailPersist();
+    window.addEventListener('beforeunload', flushAll);
+    window.addEventListener('pagehide', flushAll);
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden') {
+        flushAll();
+      }
+    });
+  }
+  const existing = tailPersistTimers.get(agentId);
+  if (existing) clearTimeout(existing);
+  tailPersistTimers.set(
+    agentId,
+    setTimeout(() => {
+      tailPersistTimers.delete(agentId);
+      if (pendingTailPersistAgents.delete(agentId)) {
+        writeTranscriptTailNow(agentId);
+      }
+    }, TAIL_PERSIST_DEBOUNCE_MS),
+  );
+}
+
 function flushDeltaBuffer(): void {
   if (deltaBuffer.length === 0) return;
-  const batch = deltaBuffer;
+  const rawBatch = deltaBuffer;
   deltaBuffer = [];
+
+  // Pre-coalesce consecutive updated/reasoning deltas per (agentId, entryId) to avoid O(K*N) copies.
+  const batch: BufferedDelta[] = [];
+  const lastIndexByKey = new Map<string, number>();
+  const flushImmediatelyAgents = new Set<string>();
+
+  for (const item of rawBatch) {
+    if (item.kind === 'transcript') {
+      if (item.entry.kind === 'turn-ended') {
+        flushImmediatelyAgents.add(item.agentId);
+      }
+      const entryId = item.entry.id;
+      if (item.type === 'updated' && entryId) {
+        const key = `t:${item.agentId}:${entryId}`;
+        const prevIdx = lastIndexByKey.get(key);
+        if (prevIdx !== undefined && batch[prevIdx]?.kind === 'transcript') {
+          batch[prevIdx] = item;
+          continue;
+        }
+        lastIndexByKey.set(key, batch.length);
+      }
+      batch.push(item);
+    } else {
+      const key = `r:${item.agentId}:${item.entryId}`;
+      const prevIdx = lastIndexByKey.get(key);
+      if (prevIdx !== undefined) {
+        const prev = batch[prevIdx];
+        if (prev && prev.kind === 'reasoning') {
+          batch[prevIdx] = { ...prev, delta: prev.delta + item.delta };
+          continue;
+        }
+      }
+      lastIndexByKey.set(key, batch.length);
+      batch.push(item);
+    }
+  }
+
+  const touched = new Set<string>();
 
   useChatStore.setState((state) => {
     const nextByAgent = { ...state.entriesByAgent };
-    const nextOptimistic = { ...state.optimisticByAgent };
-    const touched = new Set<string>();
+    let nextOptimistic: typeof state.optimisticByAgent | null = null;
 
     for (const item of batch) {
       touched.add(item.agentId);
@@ -561,10 +671,10 @@ function flushDeltaBuffer(): void {
       if (item.kind === 'transcript') {
         const norm = normaliseTranscriptEntry(item.entry);
         const nonce = (norm as { clientNonce?: string }).clientNonce;
-        if (nonce && nextOptimistic[item.agentId]) {
-          nextOptimistic[item.agentId] = nextOptimistic[item.agentId]!.filter(
-            (o) => o.clientNonce !== nonce,
-          );
+        const optList = (nextOptimistic ?? state.optimisticByAgent)[item.agentId];
+        if (nonce && optList && optList.some((o) => o.clientNonce === nonce)) {
+          if (!nextOptimistic) nextOptimistic = { ...state.optimisticByAgent };
+          nextOptimistic[item.agentId] = optList.filter((o) => o.clientNonce !== nonce);
         }
 
         const idx = norm.id ? current.findIndex((e) => e.id === norm.id) : -1;
@@ -584,14 +694,17 @@ function flushDeltaBuffer(): void {
             normRec.isStreaming !== true &&
             normRec.streaming !== true);
         if (shouldClearReasoningStream) {
-          nextList = nextList.map((e) => {
+          let anyCleared = false;
+          const cleared = nextList.map((e) => {
             if (e.kind !== 'reasoning') return e;
             const r = e as { isStreaming?: boolean; streaming?: boolean };
             if (r.isStreaming === true || r.streaming === true) {
+              anyCleared = true;
               return { ...e, isStreaming: false, streaming: false } as TolerantTranscriptEntry;
             }
             return e;
           });
+          if (anyCleared) nextList = cleared;
         }
         nextByAgent[item.agentId] = nextList;
       } else if (item.kind === 'reasoning') {
@@ -622,20 +735,20 @@ function flushDeltaBuffer(): void {
       }
     }
 
-    const cache = useSessionStore.getState().cache;
-    if (cache) {
-      for (const agentId of touched) {
-        if (nextByAgent[agentId]) {
-          cache.writeTranscriptTail(agentId, nextByAgent[agentId]!);
-        }
-      }
-    }
-
-    return {
-      entriesByAgent: nextByAgent,
-      optimisticByAgent: nextOptimistic,
-    };
+    return nextOptimistic
+      ? { entriesByAgent: nextByAgent, optimisticByAgent: nextOptimistic }
+      : { entriesByAgent: nextByAgent };
   });
+
+  // Persist outside setState: debounce active streaming writes, flush immediately on turn-ended.
+  for (const agentId of touched) {
+    if (flushImmediatelyAgents.has(agentId)) {
+      pendingTailPersistAgents.add(agentId);
+      flushPendingTranscriptTailPersist(agentId);
+    } else {
+      scheduleTranscriptTailPersist(agentId);
+    }
+  }
 }
 
 const openChatSeqByAgent = new Map<string, number>();
@@ -824,13 +937,16 @@ export const useChatStore = create<ChatState>((set, get) => ({
   openChat: async (agentId) => {
     const reqSeq = (openChatSeqByAgent.get(agentId) ?? 0) + 1;
     openChatSeqByAgent.set(agentId, reqSeq);
+    flushPendingTranscriptTailPersist();
 
     const cache = useSessionStore.getState().cache;
-    const cachedTail = cache?.readTranscriptTail(agentId);
-    const cachedDraft = cache?.readDraft(agentId);
+    const existingEntries = get().entriesByAgent[agentId];
+    const hasWarmDraft = agentId in get().draftByAgent;
+    const cachedTail =
+      existingEntries && existingEntries.length > 0 ? undefined : cache?.readTranscriptTail(agentId);
+    const cachedDraft = hasWarmDraft ? get().draftByAgent[agentId] : cache?.readDraft(agentId);
     const agent = useRosterStore.getState().agents.find((a) => a.id === agentId);
     const prevViewedAt = agent?.lastViewedAt ?? 0;
-    const existingEntries = get().entriesByAgent[agentId];
     const hasWarmEntries = Boolean(
       (existingEntries && existingEntries.length > 0) ||
         (cachedTail && cachedTail.length > 0),
@@ -1152,7 +1268,14 @@ export const useChatStore = create<ChatState>((set, get) => ({
     const draft = get().draftByAgent[agentId];
     if (draft) {
       useSessionStore.getState().cache?.writeDraft(agentId, draft);
-      useRosterStore.getState().refreshDraftPreviews();
+      const trimmed = draft.text.trim();
+      const preview = trimmed || (draft.attachments.length > 0 ? `[${draft.attachments.length}]` : null);
+      const roster = useRosterStore.getState();
+      if (typeof roster.setDraftPreview === 'function') {
+        roster.setDraftPreview(agentId, preview);
+      } else {
+        roster.refreshDraftPreviews();
+      }
     }
   },
 

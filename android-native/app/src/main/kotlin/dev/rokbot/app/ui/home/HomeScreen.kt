@@ -79,6 +79,7 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
@@ -598,7 +599,7 @@ fun HomeScreen(
         }
     }
 
-    val rosterAlpha by animateFloatAsState(
+    val rosterAlphaState = animateFloatAsState(
         targetValue = if (isSearchActive) 0f else 1f,
         animationSpec = tween(160),
         label = "roster_crossfade"
@@ -610,7 +611,7 @@ fun HomeScreen(
             containerColor = colors.bgPaper,
             contentWindowInsets = WindowInsets(0),
             snackbarHost = { SnackbarHost(snackbarHostState) },
-            modifier = Modifier.alpha(rosterAlpha)
+            modifier = Modifier.graphicsLayer { alpha = rosterAlphaState.value }
         ) { innerPadding ->
             val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
             val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
@@ -726,8 +727,6 @@ fun HomeScreen(
                             }
                         }
                 ) {
-                    val dy = overscrollOffset.value
-                    val elasticStretch = computeHomeElasticStretchScale(dy, maxOverscrollPx)
                     val topAnchorFraction = if (overscrollViewportHeightPx > 0) {
                         (headerTopContentPx / overscrollViewportHeightPx.toFloat()).coerceIn(0f, 0.35f)
                     } else {
@@ -737,7 +736,8 @@ fun HomeScreen(
                         modifier = Modifier
                             .fillMaxSize()
                             .graphicsLayer {
-                                scaleY = elasticStretch
+                                val dy = overscrollOffset.value
+                                scaleY = computeHomeElasticStretchScale(dy, maxOverscrollPx)
                                 transformOrigin = TransformOrigin(0.5f, if (dy >= 0f) topAnchorFraction else 1f)
                             }
                     ) {
@@ -806,7 +806,7 @@ fun HomeScreen(
                                     contentPadding = PaddingValues(top = headerTopInset + updateBannerTopSpace + 4.dp, bottom = bottomInset)
                                 ) {
                                     if (hasBanners) {
-                                        item(key = "home_banners") {
+                                        item(key = "home_banners", contentType = "home_banners") {
                                             Column(modifier = Modifier.fillMaxWidth()) {
                                                 renderHomeBanners()
                                             }
@@ -815,7 +815,7 @@ fun HomeScreen(
 
                                     val collapsedSections = state.sectionCollapsed
                                     if (pinnedAgents.isNotEmpty()) {
-                                        item(key = "pinned_strip") {
+                                        item(key = "pinned_strip", contentType = "pinned_strip") {
                                             PinnedStrip(
                                                 pinnedAgents = pinnedAgents,
                                                 allAgents = state.agents,
@@ -852,7 +852,7 @@ fun HomeScreen(
                                             if (itemsList.isEmpty()) continue
                                             val collapsed = collapsedSections[groupKey.name.lowercase()] == true
 
-                                            item(key = "hdr_${groupKey.name}") {
+                                            item(key = "hdr_${groupKey.name}", contentType = "section_header") {
                                                 SectionGroupHeader(
                                                     title = if (isZh) labels.first else labels.second,
                                                     count = itemsList.size,
@@ -864,7 +864,8 @@ fun HomeScreen(
                                             if (!collapsed) {
                                                 items(
                                                     items = itemsList,
-                                                    key = { "${groupKey.name}:${it.id}" }
+                                                    key = { "${groupKey.name}:${it.id}" },
+                                                    contentType = { "agent_row" }
                                                 ) { agent ->
                                                     val isPinned = agent.id in state.hostSettings.pinnedAgentIds
                                                     val draft = draftsByAgent[agent.id]
@@ -939,7 +940,7 @@ fun HomeScreen(
                                             val canMoveUp = customSec != null && customIdx > 0
                                             val canMoveDown = customSec != null && customIdx >= 0 && customIdx < allCustomSections.lastIndex
 
-                                            item(key = "bot_hdr_${group.id}") {
+                                            item(key = "bot_hdr_${group.id}", contentType = "section_header") {
                                                 SectionGroupHeader(
                                                     title = group.name,
                                                     count = group.agents.size,
@@ -976,7 +977,7 @@ fun HomeScreen(
 
                                             if (!collapsed) {
                                                 if (group.agents.isEmpty() && customSec != null) {
-                                                    item(key = "bot_empty_${group.id}") {
+                                                    item(key = "bot_empty_${group.id}", contentType = "section_empty") {
                                                         Row(
                                                             modifier = Modifier
                                                                 .fillMaxWidth()
@@ -994,7 +995,8 @@ fun HomeScreen(
                                                 } else {
                                                     items(
                                                         items = group.agents,
-                                                        key = { "bot:${group.id}:${it.id}" }
+                                                        key = { "bot:${group.id}:${it.id}" },
+                                                        contentType = { "agent_row" }
                                                     ) { agent ->
                                                         val groupKey = TranscriptNormalizer.classifyGroup(agent)
                                                         val isPinned = agent.id in state.hostSettings.pinnedAgentIds
@@ -1062,7 +1064,8 @@ fun HomeScreen(
                                     } else {
                                         items(
                                             items = flatAgents,
-                                            key = { "flat:${it.id}" }
+                                            key = { "flat:${it.id}" },
+                                            contentType = { "agent_row" }
                                         ) { agent ->
                                             val groupKey = TranscriptNormalizer.classifyGroup(agent)
                                             val isPinned = agent.id in state.hostSettings.pinnedAgentIds
@@ -1127,7 +1130,7 @@ fun HomeScreen(
                                     }
 
                                     if (hiddenAgents.isNotEmpty() && !isFiltered) {
-                                        item(key = "hidden_chats_row") {
+                                        item(key = "hidden_chats_row", contentType = "hidden_chats_row") {
                                             HiddenChatsSectionRow(
                                                 count = hiddenAgents.size,
                                                 onClick = { showHiddenBotsSheet = true }
@@ -2867,7 +2870,7 @@ private fun PinnedStrip(
                     val groupKey = TranscriptNormalizer.classifyGroup(agent)
                     val isUnread = groupKey == HomeGroupKey.UNREAD || agent.hasUnread || agent.unreadCount > 0
                     val mainBot = isMainBot(agent, mainAgentId ?: allAgents.firstOrNull { it.isMain }?.id)
-                    val anchorBounds = remember(agent.id) { object { var value: Rect = Rect.Zero } }
+                    val coordsRef = remember(agent.id) { arrayOfNulls<LayoutCoordinates>(1) }
                     val tileInteraction = remember(agent.id) { MutableInteractionSource() }
                     LaunchedEffect(tileInteraction, agent.id) {
                         tileInteraction.interactions.collect { interaction ->
@@ -2882,7 +2885,7 @@ private fun PinnedStrip(
                             .offset { animatedOffset }
                             .width(slotWidthDp)
                             .height(tileHeightDp)
-                            .onGloballyPositioned { anchorBounds.value = it.boundsInWindow() }
+                            .onGloballyPositioned { coordsRef[0] = it }
                             .rokBotPressScale(pressedScale = 0.96f, interactionSource = tileInteraction)
                             .clip(SquircleShape(18.dp))
                             .combinedClickable(
@@ -2892,7 +2895,10 @@ private fun PinnedStrip(
                                     onPrewarmAgent(agent)
                                     onClickAgent(agent)
                                 },
-                                onLongClick = { onLongPressAgent(agent, anchorBounds.value) }
+                                onLongClick = {
+                                    val bounds = coordsRef[0]?.takeIf { it.isAttached }?.boundsInWindow() ?: Rect.Zero
+                                    onLongPressAgent(agent, bounds)
+                                }
                             )
                             .padding(horizontal = 4.dp, vertical = 4.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
@@ -2980,6 +2986,21 @@ private fun TypingDots(
     val isTypingMode = mode == "typing"
     val staggerMs = if (isTypingMode) 150 else 220
     val pulseMs = if (isTypingMode) 300 else 520
+    val periodMs = (pulseMs * 2 + staggerMs * 2).coerceAtLeast(600)
+    val cycleState: State<Float>? = if (!reducedMotion) {
+        val transition = rememberInfiniteTransition(label = "typing_dots_$mode")
+        transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = periodMs, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "dot_cycle_$mode"
+        )
+    } else {
+        null
+    }
 
     Row(
         modifier = modifier,
@@ -2987,33 +3008,24 @@ private fun TypingDots(
         verticalAlignment = Alignment.CenterVertically
     ) {
         for (i in 0 until 3) {
-            val dotAlpha: Float
-            val dotScale: Float
-            if (reducedMotion) {
-                dotAlpha = 0.80f
-                dotScale = 1f
-            } else {
-                val transition = rememberInfiniteTransition(label = "typing_dots_$mode")
-                val progress by transition.animateFloat(
-                    initialValue = 0f,
-                    targetValue = 1f,
-                    animationSpec = infiniteRepeatable(
-                        animation = tween(durationMillis = pulseMs, easing = FastOutSlowInEasing),
-                        repeatMode = RepeatMode.Reverse,
-                        initialStartOffset = StartOffset(i * staggerMs)
-                    ),
-                    label = "dot_${mode}_$i"
-                )
-                dotAlpha = 0.34f + 0.66f * progress
-                dotScale = 0.80f + 0.22f * progress
-            }
+            val phaseOffset = (i * staggerMs).toFloat() / periodMs.toFloat()
             Box(
                 modifier = Modifier
                     .size(5.dp)
                     .graphicsLayer {
-                        scaleX = dotScale
-                        scaleY = dotScale
-                        alpha = dotAlpha
+                        if (cycleState == null) {
+                            scaleX = 1f
+                            scaleY = 1f
+                            alpha = 0.80f
+                        } else {
+                            val raw = ((cycleState.value - phaseOffset) % 1f + 1f) % 1f
+                            val wave = (kotlin.math.sin(raw * 2.0 * kotlin.math.PI) * 0.5 + 0.5).toFloat()
+                            val p = FastOutSlowInEasing.transform(wave)
+                            val dotScale = 0.80f + 0.22f * p
+                            scaleX = dotScale
+                            scaleY = dotScale
+                            alpha = 0.34f + 0.66f * p
+                        }
                     }
                     .clip(CircleShape)
                     .background(color)
@@ -3083,7 +3095,7 @@ private fun HomeAgentRow(
     val density = LocalDensity.current
     val hostView = LocalView.current
     val scope = rememberCoroutineScope()
-    val anchorBounds = remember(agent.id) { object { var value: Rect = Rect.Zero } }
+    val coordsRef = remember(agent.id) { arrayOfNulls<LayoutCoordinates>(1) }
     val rowInteraction = remember(agent.id) { MutableInteractionSource() }
     val isUnread = groupKey == HomeGroupKey.UNREAD || agent.hasUnread || agent.unreadCount > 0
 
@@ -3209,16 +3221,20 @@ private fun HomeAgentRow(
                 }
             }
     ) {
-        val currentOffset = offsetX.value
-        if (currentOffset > 0.5f) {
-            val leadingProgress = (currentOffset / leadingSnapPx).coerceIn(0f, 1f)
-            val iconScale = interpolateSwipeIconScale(leadingProgress)
+        val showLeadingSwipe by remember(offsetX) { derivedStateOf { offsetX.value > 0.5f } }
+        val showTrailingSwipe by remember(offsetX) { derivedStateOf { offsetX.value < -0.5f } }
+        if (showLeadingSwipe) {
             Box(
                 modifier = Modifier
                     .fillMaxHeight()
-                    .width(with(density) { currentOffset.toDp() }.coerceAtLeast(0.dp))
+                    .width(with(density) { leadingSnapPx.toDp() })
                     .align(Alignment.CenterStart)
                     .background(HOME_SWIPE_READ_BLUE)
+                    .graphicsLayer {
+                        val cur = offsetX.value.coerceAtLeast(0f)
+                        scaleX = (cur / leadingSnapPx).coerceIn(0f, 1.4f)
+                        transformOrigin = TransformOrigin(0f, 0.5f)
+                    }
                     .clickable {
                         RokBotHaptics.confirm(hostView)
                         onToggleRead()
@@ -3231,7 +3247,12 @@ private fun HomeAgentRow(
             ) {
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier.graphicsLayer { scaleX = iconScale; scaleY = iconScale }
+                    modifier = Modifier.graphicsLayer {
+                        val leadingProgress = (offsetX.value / leadingSnapPx).coerceIn(0f, 1f)
+                        val iconScale = interpolateSwipeIconScale(leadingProgress)
+                        scaleX = iconScale
+                        scaleY = iconScale
+                    }
                 ) {
                     Icon(
                         imageVector = if (isUnread) Icons.Rounded.MarkChatRead else Icons.Rounded.MarkChatUnread,
@@ -3250,15 +3271,16 @@ private fun HomeAgentRow(
                 }
             }
         }
-        if (currentOffset < -0.5f) {
-            val revealedPx = -currentOffset
-            val trailingProgress = (revealedPx / trailingSnapPx).coerceIn(0f, 1f)
-            val iconScale = interpolateSwipeIconScale(trailingProgress)
+        if (showTrailingSwipe) {
             Row(
                 modifier = Modifier
                     .fillMaxHeight()
-                    .width(with(density) { revealedPx.toDp() }.coerceAtLeast(0.dp))
+                    .width(with(density) { trailingSnapPx.toDp() })
                     .align(Alignment.CenterEnd)
+                    .graphicsLayer {
+                        val revealedPx = (-offsetX.value).coerceAtLeast(0f)
+                        translationX = (trailingSnapPx - revealedPx).coerceAtLeast(0f)
+                    }
             ) {
                 Box(
                     modifier = Modifier
@@ -3277,7 +3299,12 @@ private fun HomeAgentRow(
                 ) {
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        modifier = Modifier.graphicsLayer { scaleX = iconScale; scaleY = iconScale }
+                        modifier = Modifier.graphicsLayer {
+                            val trailingProgress = ((-offsetX.value) / trailingSnapPx).coerceIn(0f, 1f)
+                            val iconScale = interpolateSwipeIconScale(trailingProgress)
+                            scaleX = iconScale
+                            scaleY = iconScale
+                        }
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.PushPin,
@@ -3312,7 +3339,12 @@ private fun HomeAgentRow(
                 ) {
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        modifier = Modifier.graphicsLayer { scaleX = iconScale; scaleY = iconScale }
+                        modifier = Modifier.graphicsLayer {
+                            val trailingProgress = ((-offsetX.value) / trailingSnapPx).coerceIn(0f, 1f)
+                            val iconScale = interpolateSwipeIconScale(trailingProgress)
+                            scaleX = iconScale
+                            scaleY = iconScale
+                        }
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.VisibilityOff,
@@ -3345,8 +3377,8 @@ private fun HomeAgentRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(rowHeightDp)
-                .offset { IntOffset(currentOffset.roundToInt(), 0) }
-                .onGloballyPositioned { anchorBounds.value = it.boundsInWindow() }
+                .offset { IntOffset(offsetX.value.roundToInt(), 0) }
+                .onGloballyPositioned { coordsRef[0] = it }
                 .rokBotPressScale(pressedScale = 0.985f, interactionSource = rowInteraction)
                 .background(colors.bgPaper)
                 .combinedClickable(
@@ -3365,7 +3397,8 @@ private fun HomeAgentRow(
                     },
                     onLongClick = {
                         if (kotlin.math.abs(offsetX.value) <= 4f) {
-                            onLongPressWithBounds(anchorBounds.value)
+                            val bounds = coordsRef[0]?.takeIf { it.isAttached }?.boundsInWindow() ?: Rect.Zero
+                            onLongPressWithBounds(bounds)
                         }
                     }
                 )
@@ -3414,8 +3447,11 @@ private fun HomeAgentRow(
                         modifier = Modifier.weight(1f)
                     )
                     Spacer(Modifier.width(8.dp))
+                    val formattedTime = remember(agent.sortTimestamp, isZh, timeZone) {
+                        TimeFormatter.formatListTimestamp(agent.sortTimestamp, isZh, timeZone)
+                    }
                     Text(
-                        text = TimeFormatter.formatListTimestamp(agent.sortTimestamp, isZh, timeZone),
+                        text = formattedTime,
                         color = colors.textMuted,
                         fontSize = RokBotType.timestampSize
                     )
@@ -3424,19 +3460,22 @@ private fun HomeAgentRow(
                 Spacer(Modifier.height(3.dp))
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (draft != null && draft.text.isNotBlank()) {
-                        val draftAnnotated = buildAnnotatedString {
-                            withStyle(SpanStyle(color = colors.danger, fontWeight = FontWeight.Medium)) {
-                                append(if (isZh) "[草稿] " else "[Draft] ")
-                            }
-                            append(
-                                buildRichPreviewAnnotatedString(
-                                    raw = draft.text,
-                                    baseColor = colors.textSecondary,
-                                    strongColor = colors.textPrimary,
-                                    codeBg = colors.bgSurface2
+                    val draftText = draft?.text
+                    if (!draftText.isNullOrBlank()) {
+                        val draftAnnotated = remember(draftText, isZh, colors.danger, colors.textSecondary, colors.textPrimary, colors.bgSurface2) {
+                            buildAnnotatedString {
+                                withStyle(SpanStyle(color = colors.danger, fontWeight = FontWeight.Medium)) {
+                                    append(if (isZh) "[草稿] " else "[Draft] ")
+                                }
+                                append(
+                                    buildRichPreviewAnnotatedString(
+                                        raw = draftText,
+                                        baseColor = colors.textSecondary,
+                                        strongColor = colors.textPrimary,
+                                        codeBg = colors.bgSurface2
+                                    )
                                 )
-                            )
+                            }
                         }
                         Text(
                             text = draftAnnotated,
@@ -3446,7 +3485,11 @@ private fun HomeAgentRow(
                             modifier = Modifier.weight(1f)
                         )
                     } else if (groupKey == HomeGroupKey.RUNNING || agent.isRunning || agent.isComposingMessage) {
-                        val preview = buildAgentPreview(agent, HomeGroupKey.RUNNING, allAgents, isZh)
+                        val preview = remember(
+                            agent.id, agent.activeProgress, agent.lastMessagePreview, agent.isComposingMessage, isZh
+                        ) {
+                            buildAgentPreview(agent, HomeGroupKey.RUNNING, allAgents, isZh)
+                        }
                         ActivityLabel(
                             text = preview,
                             color = colors.textSecondary,
@@ -3454,14 +3497,24 @@ private fun HomeAgentRow(
                             modifier = Modifier.weight(1f)
                         )
                     } else {
-                        val rawPreview = buildAgentPreview(agent, groupKey, allAgents, isZh, preserveInlineMarkdown = true)
+                        val lastAuthorId = if (agent.isGroup) agent.lastMessageAuthorId else null
+                        val lastAuthorName = remember(lastAuthorId, allAgents) {
+                            if (lastAuthorId != null) allAgents.find { it.id == lastAuthorId }?.name else null
+                        }
+                        val rawPreview = remember(
+                            agent.id, groupKey, agent.pendingAction, agent.lastMessagePreview,
+                            agent.lastEntry, agent.title, agent.description, lastAuthorName, isZh
+                        ) {
+                            buildAgentPreview(agent, groupKey, allAgents, isZh, preserveInlineMarkdown = true)
+                        }
                         val baseColor = if (groupKey == HomeGroupKey.PENDING) colors.warning else colors.textSecondary
                         val richPreview = remember(rawPreview, baseColor, colors.textPrimary, colors.bgSurface2) {
                             buildRichPreviewAnnotatedString(
                                 raw = rawPreview,
                                 baseColor = baseColor,
                                 strongColor = colors.textPrimary,
-                                codeBg = colors.bgSurface2
+                                codeBg = colors.bgSurface2,
+                                alreadyNormalized = true
                             )
                         }
                         Text(
@@ -3501,9 +3554,10 @@ private fun buildRichPreviewAnnotatedString(
     raw: String,
     baseColor: Color,
     strongColor: Color,
-    codeBg: Color
+    codeBg: Color,
+    alreadyNormalized: Boolean = false
 ): AnnotatedString {
-    val tokens = TranscriptNormalizer.parseInlineRichTokens(raw)
+    val tokens = TranscriptNormalizer.parseInlineRichTokens(raw, alreadyNormalized = alreadyNormalized)
     if (tokens.isEmpty()) return AnnotatedString(raw.replace('\n', ' '))
     return buildAnnotatedString {
         tokens.forEach { tok ->

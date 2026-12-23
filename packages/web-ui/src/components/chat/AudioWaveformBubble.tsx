@@ -26,10 +26,7 @@ export function resampleWaveformBars(peaks: number[] | undefined, targetCount = 
   });
 }
 
-/** CJK-safe word/character segmentation for karaoke transcript highlighting. */
-export function segmentTranscriptWords(text: string): string[] {
-  const trimmed = text.trim();
-  if (!trimmed) return [];
+const AUDIO_WORD_SEGMENTER: { segment: (input: string) => Iterable<{ segment: string }> } | null = (() => {
   const IntlAny = Intl as unknown as {
     Segmenter?: new (
       locale?: string,
@@ -37,9 +34,22 @@ export function segmentTranscriptWords(text: string): string[] {
     ) => { segment: (input: string) => Iterable<{ segment: string }> };
   };
   if (typeof Intl !== 'undefined' && typeof IntlAny.Segmenter === 'function') {
-    const seg = new IntlAny.Segmenter(undefined, { granularity: 'word' });
+    try {
+      return new IntlAny.Segmenter(undefined, { granularity: 'word' });
+    } catch {
+      return null;
+    }
+  }
+  return null;
+})();
+
+/** CJK-safe word/character segmentation for karaoke transcript highlighting. */
+export function segmentTranscriptWords(text: string): string[] {
+  const trimmed = text.trim();
+  if (!trimmed) return [];
+  if (AUDIO_WORD_SEGMENTER) {
     const tokens: string[] = [];
-    for (const part of seg.segment(trimmed)) {
+    for (const part of AUDIO_WORD_SEGMENTER.segment(trimmed)) {
       if (part.segment) tokens.push(part.segment);
     }
     return tokens;

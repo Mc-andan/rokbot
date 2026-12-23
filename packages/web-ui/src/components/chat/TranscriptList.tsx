@@ -280,7 +280,10 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
 
   const [scrollMode, setScrollMode] = useState<'pinned-bottom' | 'free'>('pinned-bottom');
   const [scrolledFarFromBottom, setScrolledFarFromBottom] = useState(false);
-  const [visibleRange, setVisibleRange] = useState<{ startIndex: number; endIndex: number } | null>(null);
+  const visibleRangeRef = useRef<{ startIndex: number; endIndex: number } | null>(null);
+  const [showJumpToUnread, setShowJumpToUnread] = useState(false);
+  const renderItemsRef = useRef<VirtuosoRowItem[]>([]);
+  const allImagesRef = useRef<LightboxImageItem[]>([]);
   const scrollModeRef = useRef<'pinned-bottom' | 'free'>('pinned-bottom');
   const updateScrollMode = useCallback((next: 'pinned-bottom' | 'free') => {
     scrollModeRef.current = next;
@@ -543,6 +546,16 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
   }, [transcriptRows, optimistic, agentOutbox, showActivityRow]);
 
   renderItemsLengthRef.current = renderItems.length;
+  renderItemsRef.current = renderItems;
+  allImagesRef.current = allImages;
+
+  const entryById = useMemo(() => {
+    const map = new Map<string, TolerantTranscriptEntry>();
+    for (const e of entries) {
+      if (e.id) map.set(e.id, e);
+    }
+    return map;
+  }, [entries]);
 
   const unreadDividerIdx = useMemo(() => {
     if (!unreadDividerEntryId) return -1;
@@ -551,12 +564,21 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
     );
   }, [renderItems, unreadDividerEntryId]);
 
-  const showJumpToUnread = Boolean(
-    unreadDividerEntryId &&
-      unreadDividerIdx >= 0 &&
-      visibleRange !== null &&
-      unreadDividerIdx < visibleRange.startIndex,
-  );
+  const unreadDividerIdxRef = useRef(unreadDividerIdx);
+  unreadDividerIdxRef.current = unreadDividerIdx;
+  const unreadDividerEntryIdRef = useRef(unreadDividerEntryId);
+  unreadDividerEntryIdRef.current = unreadDividerEntryId;
+
+  useEffect(() => {
+    const range = visibleRangeRef.current;
+    const next = Boolean(
+      unreadDividerEntryId &&
+        unreadDividerIdx >= 0 &&
+        range !== null &&
+        unreadDividerIdx < range.startIndex,
+    );
+    setShowJumpToUnread((prev) => (prev === next ? prev : next));
+  }, [unreadDividerEntryId, unreadDividerIdx]);
 
   // Synchronous first-frame entrance animation tracking so arriving messages animate immediately without a 1-frame static pop
   const initializedAnimAgentRef = useRef<string | null>(null);
@@ -628,7 +650,8 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
     }
     handlePeekSwipeChange(0);
     updateScrollMode('pinned-bottom');
-    setVisibleRange(null);
+    visibleRangeRef.current = null;
+    setShowJumpToUnread(false);
     setUnviewedArrivalIds([]);
   }, [agentId, updateScrollMode, handlePeekSwipeChange]);
 
@@ -987,7 +1010,9 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
       pointerDownOnScrollbarRef.current = false;
       pointerDownInScrollerRef.current = false;
     };
-    const onScroll = () => {
+    let scrollRafId = 0;
+    let scrollDirty = false;
+    const processScroll = () => {
       const distFromBottom = Math.max(0, el.scrollHeight - el.scrollTop - el.clientHeight);
       const now = Date.now();
       const scrolledUp = el.scrollTop < lastScrollTopRef.current - 2;
@@ -1011,6 +1036,21 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
         setUnviewedArrivalIds((prev) => (prev.length === 0 ? prev : []));
       } else if (scrollModeRef.current === 'pinned-bottom' && recentUpIntent && distFromBottom > 64) {
         updateScrollMode('free');
+      }
+    };
+    const onScroll = () => {
+      if (!scrollRafId) {
+        processScroll();
+        scrollDirty = false;
+        scrollRafId = requestAnimationFrame(() => {
+          scrollRafId = 0;
+          if (scrollDirty) {
+            scrollDirty = false;
+            processScroll();
+          }
+        });
+      } else {
+        scrollDirty = true;
       }
     };
 
@@ -1088,6 +1128,7 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
       el.removeEventListener('scroll', onScroll);
       if (roRafId) cancelAnimationFrame(roRafId);
       if (bindRafId) cancelAnimationFrame(bindRafId);
+      if (scrollRafId) cancelAnimationFrame(scrollRafId);
       observedListElRef.current = null;
       ro?.disconnect();
       viewportRo?.disconnect();
@@ -1180,6 +1221,26 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
     updateScrollMode,
   ]);
 
+  const handleJumpToEntry = useCallback(
+    (targetId: string) => {
+      const targetIdx = renderItemsRef.current.findIndex(
+        (r) => r.kind === 'entry' && r.entry.id === targetId,
+      );
+      if (targetIdx >= 0) {
+        updateScrollMode('free');
+        virtuosoRef.current?.scrollToIndex({
+          index: targetIdx,
+          align: 'center',
+          behavior: 'smooth',
+        });
+        triggerHighlight(targetId);
+      } else {
+        setPendingJumpEntryId(targetId);
+      }
+    },
+    [setPendingJumpEntryId, triggerHighlight, updateScrollMode],
+  );
+
   const virtuosoContext = useMemo<TranscriptVirtuosoContext>(
     () => ({ loadingOlder, suggestionsVisible: composerSuggestionsVisible }),
     [loadingOlder, composerSuggestionsVisible],
@@ -1195,6 +1256,7 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
 
   return (
     <div ref={listRootRef} data-testid="transcript-list" className="relative flex-1 min-h-0 flex flex-col overflow-x-hidden">
+      <div aria-hidden="true" className="rok-transcript-fade-overlay" />
       {renderItems.length === 0 ? (
         <div className="flex-1 pt-[56px] flex items-center justify-center text-center px-6 text-[var(--rok-text-muted)] text-[14.5px]">
           {bi('发送一条消息开始对话', 'Send a message to start the conversation', lang)}
@@ -1204,7 +1266,7 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
           key={agentId}
           ref={virtuosoRef}
           scrollerRef={attachScroller}
-          className="flex-1 rok-transcript-fade rok-transcript-scroller overflow-x-hidden"
+          className="flex-1 rok-transcript-scroller overflow-x-hidden"
           data={renderItems}
           context={virtuosoContext}
           computeItemKey={computeVirtuosoItemKey}
@@ -1217,11 +1279,11 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
           rangeChanged={(range) => {
             const startIndex = range.startIndex - firstItemIndex;
             const endIndex = range.endIndex - firstItemIndex;
-            setVisibleRange((prev) =>
-              prev && prev.startIndex === startIndex && prev.endIndex === endIndex
-                ? prev
-                : { startIndex, endIndex },
-            );
+            visibleRangeRef.current = { startIndex, endIndex };
+            const divIdx = unreadDividerIdxRef.current;
+            const divId = unreadDividerEntryIdRef.current;
+            const nextShow = Boolean(divId && divIdx >= 0 && divIdx < startIndex);
+            setShowJumpToUnread((prev) => (prev === nextShow ? prev : nextShow));
           }}
           atBottomStateChange={(bottom) => {
             if (bottom) {
@@ -1442,8 +1504,12 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
               }
             }
 
+            const replyToId =
+              item.kind === 'entry' ? (item.entry as { replyTo?: string }).replyTo : undefined;
+            const replyToEntry = replyToId ? entryById.get(replyToId) : undefined;
+
             return (
-              <div className="mx-auto w-full max-w-[800px] px-4 sm:px-6">
+              <div className="mx-auto w-full max-w-[800px] px-4 sm:px-6 rok-transcript-item">
                 {showTimeDivider && (
                   <div
                     data-testid="chat-date-divider"
@@ -1472,8 +1538,8 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
                 <TranscriptEntryCard
                   agentId={agentId}
                   item={item}
-                  allEntries={entries}
-                  allImages={allImages}
+                  allImagesRef={allImagesRef}
+                  replyToEntry={replyToEntry}
                   isGroup={isGroup}
                   showAuthorHeader={showAuthorHeader}
                   groupedWithPrev={groupedWithPrev}
@@ -1495,22 +1561,7 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
                   onOpenToolDrawer={onOpenToolDrawer}
                   onOpenDetailTab={onOpenDetailTab}
                   onPeekSwipeChange={handlePeekSwipeChange}
-                  onJumpToEntry={(targetId) => {
-                    const targetIdx = renderItems.findIndex(
-                      (r) => r.kind === 'entry' && r.entry.id === targetId,
-                    );
-                    if (targetIdx >= 0) {
-                      updateScrollMode('free');
-                      virtuosoRef.current?.scrollToIndex({
-                        index: targetIdx,
-                        align: 'center',
-                        behavior: 'smooth',
-                      });
-                      triggerHighlight(targetId);
-                    } else {
-                      setPendingJumpEntryId(targetId);
-                    }
-                  }}
+                  onJumpToEntry={handleJumpToEntry}
                 />
               </div>
             );

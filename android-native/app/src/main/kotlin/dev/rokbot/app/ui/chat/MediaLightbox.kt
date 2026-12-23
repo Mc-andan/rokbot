@@ -98,6 +98,7 @@ import coil3.compose.AsyncImage
 import coil3.network.NetworkHeaders
 import coil3.network.httpHeaders
 import coil3.request.ImageRequest
+import dev.rokbot.app.RokBotApp
 import dev.rokbot.app.ui.components.LocalBackSwipeLock
 import dev.rokbot.app.ui.components.SheetSpring
 import dev.rokbot.app.ui.components.holdBackSwipeWhileDragging
@@ -134,9 +135,10 @@ data class LightboxActionBridge(
     val onForwardImage: ((item: MediaLightboxItem) -> Unit)? = null
 )
 
-val LocalLightboxActionBridge = staticCompositionLocalOf<LightboxActionBridge?> { null }
+val LocalLightboxActionBridge = compositionLocalOf<LightboxActionBridge?> { null }
 
-private val lightboxHttpClient by lazy { OkHttpClient() }
+private val lightboxHttpClient: OkHttpClient
+    get() = RokBotApp.instance.okHttpClient
 
 private suspend fun resolveHttpImageToCache(
     context: Context,
@@ -825,7 +827,11 @@ fun MediaLightboxDialog(
                                     .fillMaxWidth()
                                     .holdBackSwipeWhileDragging()
                             ) {
-                                itemsIndexed(images) { idx, thumbRaw ->
+                                itemsIndexed(
+                                    items = images,
+                                    key = { idx, item -> "$idx:${item.source}" },
+                                    contentType = { _, item -> if (item.isVideo) "video_thumb" else "image_thumb" }
+                                ) { idx, thumbRaw ->
                                     val thumb = editedImageUris[idx]?.let {
                                         thumbRaw.copy(source = it, headers = emptyMap(), lazyResolver = null)
                                     } ?: thumbRaw

@@ -91,9 +91,18 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import java.util.UUID
 import kotlin.math.roundToInt
+
+private data class RootConfig(
+    val isPaired: Boolean,
+    val appearance: String,
+    val language: String,
+    val avatarStyle: String
+)
 
 class MainActivity : ComponentActivity() {
     private val pendingDeepLink = MutableStateFlow<Uri?>(null)
@@ -120,11 +129,19 @@ class MainActivity : ComponentActivity() {
         handleIncomingIntent(intent)
 
         setContent {
-            val homeState by repository.homeState.collectAsState()
+            val rootConfig by remember(repository) {
+                repository.homeState
+                    .map { RootConfig(it.isPaired, it.appearance, it.language, it.avatarStyle) }
+                    .distinctUntilChanged()
+            }.collectAsState(
+                initial = repository.homeState.value.let {
+                    RootConfig(it.isPaired, it.appearance, it.language, it.avatarStyle)
+                }
+            )
             val pendingCallCrash by repository.pendingCallCrashRecovery.collectAsState()
             val context = LocalContext.current
             val scope = rememberCoroutineScope()
-            val effectiveLocaleCode = remember(homeState.language, homeState.isPaired) {
+            val effectiveLocaleCode = remember(rootConfig.language, rootConfig.isPaired) {
                 Localize.getEffectiveLocaleCode(context)
             }
             val isChinese = effectiveLocaleCode == "zh-CN"
@@ -171,8 +188,8 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            LaunchedEffect(homeState.isPaired) {
-                if (homeState.isPaired) {
+            LaunchedEffect(rootConfig.isPaired) {
+                if (rootConfig.isPaired) {
                     resolvedGateway = repository.api.resolveGatewayUrl(forceRefresh = true)
                     repository.loadSnapshotThenRefresh()
                     NotificationService.createChannels(context)
@@ -198,7 +215,7 @@ class MainActivity : ComponentActivity() {
 
             LaunchedEffect(Unit) {
                 repository.authExpiredEvents.collect {
-                    if (homeState.isPaired) {
+                    if (repository.homeState.value.isPaired) {
                         navController.navigate("pairing?host=&username=&password=") {
                             launchSingleTop = true
                         }
@@ -206,7 +223,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            LaunchedEffect(deepLink, homeState.isPaired) {
+            LaunchedEffect(deepLink, rootConfig.isPaired) {
                 val uri = deepLink ?: return@LaunchedEffect
                 pendingDeepLink.value = null
                 val connectParams = ConnectDeepLink.parse(uri.toString())
@@ -229,18 +246,18 @@ class MainActivity : ComponentActivity() {
                                 Toast.makeText(context, err.message ?: "Sign in failed", Toast.LENGTH_SHORT).show()
                             }
                         }
-                    } else if (connectParams.url == null && connectParams.tab != null && homeState.isPaired) {
+                    } else if (connectParams.url == null && connectParams.tab != null && rootConfig.isPaired) {
                         navigateToTab(navController, connectParams.tab)
                     } else {
                         prefillHost = connectParams.url
                         prefillUsername = connectParams.username
                         prefillPassword = connectParams.password
-                        if (homeState.isPaired && (!connectParams.url.isNullOrBlank() || !connectParams.username.isNullOrBlank())) {
+                        if (rootConfig.isPaired && (!connectParams.url.isNullOrBlank() || !connectParams.username.isNullOrBlank())) {
                             val encodedHost = Uri.encode(connectParams.url.orEmpty())
                             val encodedUser = Uri.encode(connectParams.username.orEmpty())
                             val encodedPass = Uri.encode(connectParams.password.orEmpty())
                             navController.navigate("pairing?host=$encodedHost&username=$encodedUser&password=$encodedPass")
-                        } else if (!homeState.isPaired && (!connectParams.url.isNullOrBlank() || !connectParams.username.isNullOrBlank())) {
+                        } else if (!rootConfig.isPaired && (!connectParams.url.isNullOrBlank() || !connectParams.username.isNullOrBlank())) {
                             unpairedNavController.navigate("pairing") {
                                 launchSingleTop = true
                             }
@@ -259,7 +276,7 @@ class MainActivity : ComponentActivity() {
                 LocalIsChinese provides isChinese,
                 dev.rokbot.app.ui.theme.LocalLocaleCode provides effectiveLocaleCode,
                 androidx.compose.ui.platform.LocalLayoutDirection provides layoutDir,
-                LocalAvatarStyle provides BotAvatarStyle.fromId(homeState.avatarStyle),
+                LocalAvatarStyle provides BotAvatarStyle.fromId(rootConfig.avatarStyle),
                 LocalVoiceCallController provides voiceCallController,
                 LocalToastController provides toastController,
                 LocalInAppLinkHandler provides { rawUrl ->
@@ -271,14 +288,14 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             ) {
-                RokBotTheme(appearance = homeState.appearance) {
+                RokBotTheme(appearance = rootConfig.appearance) {
                     Surface(
                         modifier = Modifier.fillMaxSize(),
                         color = RokBotPalette.bgPaper
                     ) {
                         Box(modifier = Modifier.fillMaxSize()) {
                             AnimatedContent(
-                                targetState = homeState.isPaired,
+                                targetState = rootConfig.isPaired,
                             transitionSpec = {
                                 fadeIn(tween(240, easing = RokNavEasing)) togetherWith
                                     fadeOut(tween(180, easing = RokNavEasing))
@@ -337,7 +354,7 @@ class MainActivity : ComponentActivity() {
                                                 prefillPassword = null
                                                 repository.onPairingStateChanged()
                                             },
-                                            onBack = if (!homeState.isPaired) {
+                                            onBack = if (!rootConfig.isPaired) {
                                                 {
                                                     if (!unpairedNavController.popBackStack()) {
                                                         unpairedNavController.navigate("welcome") {
@@ -372,7 +389,7 @@ class MainActivity : ComponentActivity() {
                         )
 
                         pendingCallCrash?.let { crashedCall ->
-                            if (homeState.isPaired) {
+                            if (rootConfig.isPaired) {
                                 val botLabel = crashedCall.agentName.ifBlank { crashedCall.agentId }
                                 androidx.compose.material3.AlertDialog(
                                     onDismissRequest = { repository.dismissInterruptedVoiceCall() },
@@ -665,6 +682,9 @@ private fun RokBotNavHost(
     onSignedOut: () -> Unit
 ) {
     var consumedInteractivePop by remember { mutableStateOf(false) }
+    val hapticsEnabled by remember(repository) {
+        repository.homeState.map { it.hapticsEnabled }.distinctUntilChanged()
+    }.collectAsState(initial = repository.homeState.value.hapticsEnabled)
     val routeScrollRegistry = remember { RouteScrollRegistry() }
     val homeScrollPositionHolder = routeScrollRegistry.home
     LaunchedEffect(consumedInteractivePop) {

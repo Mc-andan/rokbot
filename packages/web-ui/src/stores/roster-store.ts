@@ -247,6 +247,7 @@ interface RosterState {
   setListArrangement: (mode: ListArrangement) => void;
   toggleListArrangement: () => ListArrangement;
   refreshDraftPreviews: () => void;
+  setDraftPreview: (agentId: string, preview: string | null) => void;
   togglePin: (agentId: string) => Promise<void>;
   createBot: (body: {
     name: string;
@@ -487,6 +488,23 @@ export const useRosterStore = create<RosterState>((set, get) => ({
         }),
       );
       const idx = s.agents.findIndex((a) => a.id === cleanAgent.id);
+      if (idx !== -1) {
+        const prev = s.agents[idx]!;
+        const prevKeys = Object.keys(prev) as (keyof AgentSummary)[];
+        const nextKeys = Object.keys(cleanAgent) as (keyof AgentSummary)[];
+        if (prevKeys.length === nextKeys.length) {
+          let same = true;
+          for (const k of nextKeys) {
+            if (!Object.is(prev[k], cleanAgent[k])) {
+              same = false;
+              break;
+            }
+          }
+          if (same) {
+            return s.offline ? { offline: false } : s;
+          }
+        }
+      }
       const next = idx === -1 ? [cleanAgent, ...s.agents] : s.agents.map((a) => (a.id === cleanAgent.id ? cleanAgent : a));
       scheduleSnapshotWrite(next);
       return { agents: next, offline: false };
@@ -520,13 +538,26 @@ export const useRosterStore = create<RosterState>((set, get) => ({
       const nextManual = id && s.manualUnreadAgentIds[id]
         ? Object.fromEntries(Object.entries(s.manualUnreadAgentIds).filter(([k]) => k !== id))
         : s.manualUnreadAgentIds;
+      let changed = false;
       const nextAgents = id
-        ? s.agents.map((a) => (a.id === id ? sanitizeViewedAgent(a, true) : a))
+        ? s.agents.map((a) => {
+            if (a.id !== id) return a;
+            const cleaned = sanitizeViewedAgent(a, true);
+            if (
+              cleaned.hasUnread !== a.hasUnread ||
+              cleaned.unreadCount !== a.unreadCount ||
+              cleaned.lastViewedAt !== a.lastViewedAt
+            ) {
+              changed = true;
+              return cleaned;
+            }
+            return a;
+          })
         : s.agents;
       return {
         selectedAgentId: id,
         manualUnreadAgentIds: nextManual,
-        agents: nextAgents,
+        ...(changed ? { agents: nextAgents } : {}),
       };
     });
     notifyDesktopViewingAgent(id);
@@ -614,6 +645,19 @@ export const useRosterStore = create<RosterState>((set, get) => ({
     if (cache) {
       set({ draftPreviews: cache.listDraftPreviews() });
     }
+  },
+
+  setDraftPreview: (agentId, preview) => {
+    set((s) => {
+      const normalized = preview && preview.length > 0 ? preview : null;
+      const prev = s.draftPreviews[agentId] ?? null;
+      if (prev === normalized) return s;
+      if (normalized === null) {
+        const { [agentId]: _removed, ...rest } = s.draftPreviews;
+        return { draftPreviews: rest };
+      }
+      return { draftPreviews: { ...s.draftPreviews, [agentId]: normalized } };
+    });
   },
 
   togglePin: async (agentId) => {

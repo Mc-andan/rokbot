@@ -3,6 +3,7 @@ package dev.rokbot.app.data.repo
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
+import androidx.compose.runtime.Immutable
 import dev.rokbot.app.RokBotStatusWidgetProvider
 import dev.rokbot.app.data.local.*
 import dev.rokbot.app.data.model.*
@@ -77,6 +78,7 @@ data class OutboxLanesState(
     val uploadLaneBusy: Boolean = false
 )
 
+@Immutable
 data class HomeUiState(
     val isPaired: Boolean = false,
     val isLoading: Boolean = false,
@@ -114,6 +116,7 @@ data class HomeUiState(
     val voiceCallNudges: Map<String, VoiceCallNudgeEvent> = emptyMap()
 )
 
+@Immutable
 data class ChatSessionState(
     val agentId: String = "",
     val entries: List<TranscriptEntry> = emptyList(),
@@ -187,6 +190,7 @@ class ChatRepository(
     private val pendingEntriesLock = Any()
     private val pendingTranscriptMap = LinkedHashMap<String, TranscriptEntry>()
     private var coalesceFlushJob: Job? = null
+    private var tailPersistJob: Job? = null
     private val streamFlushPacer = StreamFlushPacer()
     private var snapshotSaveJob: Job? = null
     private var textLaneRetryJob: Job? = null
@@ -2037,10 +2041,23 @@ class ChatRepository(
         agentId: String,
         tail: List<TranscriptEntry>,
         threadCounts: Map<String, Int> = agentThreadCountsCache[agentId].orEmpty(),
-        normalized: List<NormalizedChatItem>? = null
+        normalized: List<NormalizedChatItem>? = null,
+        skipNormalize: Boolean = false
     ) {
         agentTranscriptCache[agentId] = tail
-        agentNormalizedCache[agentId] = normalized ?: TranscriptNormalizer.normalizeTranscript(tail, threadCounts = threadCounts)
+        if (normalized != null) {
+            agentNormalizedCache[agentId] = normalized
+        } else if (!skipNormalize) {
+            agentNormalizedCache[agentId] = TranscriptNormalizer.normalizeTranscript(tail, threadCounts = threadCounts)
+        }
+    }
+
+    private fun scheduleTailPersist(agentId: String, tail: List<TranscriptEntry>) {
+        tailPersistJob?.cancel()
+        tailPersistJob = scope.launch(Dispatchers.IO) {
+            delay(500L)
+            runCatching { persistTranscriptTail(agentId, tail) }
+        }
     }
 
     /**
@@ -2152,11 +2169,20 @@ class ChatRepository(
         val agentActuallyUnread = agent != null && (
             agent.hasUnread ||
                 agent.unreadCount > 0 ||
-                (lastViewedAt > 0L && (agent.lastMessageAt ?: 0L) > lastViewedAt && agent.lastMessageAuthorId == null)
+                (lastViewedAt > 0L && (agent.lastMessageAt ?: 0L) > lastViewedAt && agent.lastMessageAuthorId != "user")
             )
-        val effectiveLastViewedAt = if (agentActuallyUnread) lastViewedAt else 0L
+        val isExplicitUnread = agentId in explicitlyUnreadAgents
+        val latestUserTs = cached.lastOrNull { it.role == "user" || it.kind == "user-attachment" }?.effectiveTimestampMs ?: 0L
+        val effectiveLastViewedAt = if (agentActuallyUnread) {
+            if (isExplicitUnread) lastViewedAt else maxOf(lastViewedAt, latestUserTs)
+        } else 0L
         val initialUnreadAnchor = if (agentActuallyUnread) {
-            resolveUnreadAnchorFromLastRead(cached, persistedPos.lastReadEntryId, effectiveLastViewedAt)
+            resolveUnreadAnchorFromLastRead(
+                entries = cached,
+                lastReadEntryId = persistedPos.lastReadEntryId,
+                lastViewedAtMs = effectiveLastViewedAt,
+                isExplicitUnread = isExplicitUnread
+            )
         } else {
             null
         }
@@ -2192,8 +2218,9 @@ class ChatRepository(
             val agentActuallyUnread = agent != null && (
                 agent.hasUnread ||
                     agent.unreadCount > 0 ||
-                    (lastViewedAt > 0L && (agent.lastMessageAt ?: 0L) > lastViewedAt && agent.lastMessageAuthorId == null)
+                    (lastViewedAt > 0L && (agent.lastMessageAt ?: 0L) > lastViewedAt && agent.lastMessageAuthorId != "user")
                 )
+            val isExplicitUnreadOnOpen = agentId in explicitlyUnreadAgents
             val effectiveLastViewedAt = if (agentActuallyUnread) lastViewedAt else 0L
 
             // Defer exiting HomeScreen read-clear & SharedPreferences writes until after the 320ms
@@ -2238,8 +2265,17 @@ class ChatRepository(
                 withOutbox.forEach { pendingTranscriptMap[it.id] = it }
             }
 
+            val cachedLatestUserTs = withOutbox.lastOrNull { it.role == "user" || it.kind == "user-attachment" }?.effectiveTimestampMs ?: 0L
+            val initialEffectiveLastViewedAt = if (agentActuallyUnread) {
+                if (isExplicitUnreadOnOpen) effectiveLastViewedAt else maxOf(effectiveLastViewedAt, cachedLatestUserTs)
+            } else 0L
             val initialUnreadAnchor = if (agentActuallyUnread) {
-                resolveUnreadAnchorFromLastRead(withOutbox, persistedPos.lastReadEntryId, effectiveLastViewedAt)
+                resolveUnreadAnchorFromLastRead(
+                    entries = withOutbox,
+                    lastReadEntryId = persistedPos.lastReadEntryId,
+                    lastViewedAtMs = initialEffectiveLastViewedAt,
+                    isExplicitUnread = isExplicitUnreadOnOpen
+                )
             } else {
                 null
             }
@@ -2268,8 +2304,8 @@ class ChatRepository(
                     threadCounts = cachedThreadCounts,
                     isLoadingInitial = withOutbox.isEmpty(),
                     hasLoadedServerWindow = false,
-                    initialLastViewedAt = effectiveLastViewedAt,
-                    windowReachesBoundary = TranscriptNormalizer.windowReachesBoundary(withOutbox, null, effectiveLastViewedAt),
+                    initialLastViewedAt = initialEffectiveLastViewedAt,
+                    windowReachesBoundary = TranscriptNormalizer.windowReachesBoundary(withOutbox, null, initialEffectiveLastViewedAt),
                     unreadAnchorEntryId = initialUnreadAnchor,
                     suggestions = preservedSuggestions,
                     isSuggestionsLoading = preserveLoading,
@@ -2390,10 +2426,22 @@ class ChatRepository(
                 agentThreadCountsCache[agentId] = threadCounts
                 val normalizedTail = if (merged == tail) normalizedMerged else null
                 cacheTranscriptTail(agentId, tail, threadCounts, normalizedTail)
-                val reachesBoundary = TranscriptNormalizer.windowReachesBoundary(merged, nextBeforeSeq, effectiveLastViewedAt)
+                val isExplicitUnreadNow = agentId in explicitlyUnreadAgents
+                val mergedLatestUserTs = merged.lastOrNull { it.role == "user" || it.kind == "user-attachment" }?.effectiveTimestampMs ?: 0L
+                val resolvedInitialLastViewedAt = if (agentActuallyUnread) {
+                    if (isExplicitUnreadNow) effectiveLastViewedAt else maxOf(effectiveLastViewedAt, mergedLatestUserTs)
+                } else 0L
+                val reachesBoundary = TranscriptNormalizer.windowReachesBoundary(merged, nextBeforeSeq, resolvedInitialLastViewedAt)
                 val resolvedAnchor = if (agentActuallyUnread) {
-                    _chatState.value.unreadAnchorEntryId
-                        ?: resolveUnreadAnchorFromLastRead(merged, persistedPos.lastReadEntryId, effectiveLastViewedAt)
+                    val existingExplicitAnchor = if (isExplicitUnreadNow) {
+                        _chatState.value.unreadAnchorEntryId?.takeIf { id -> merged.any { it.id == id } }
+                    } else null
+                    existingExplicitAnchor ?: resolveUnreadAnchorFromLastRead(
+                        entries = merged,
+                        lastReadEntryId = persistedPos.lastReadEntryId,
+                        lastViewedAtMs = resolvedInitialLastViewedAt,
+                        isExplicitUnread = isExplicitUnreadNow
+                    )
                 } else {
                     null
                 }
@@ -2401,7 +2449,8 @@ class ChatRepository(
                     val unchanged = cur.agentId == agentId &&
                         cur.entries == merged &&
                         cur.threadCounts == threadCounts &&
-                        cur.unreadAnchorEntryId == resolvedAnchor
+                        cur.unreadAnchorEntryId == resolvedAnchor &&
+                        cur.initialLastViewedAt == resolvedInitialLastViewedAt
                     if (unchanged) {
                         cur.copy(
                             nextBeforeSeq = nextBeforeSeq,
@@ -2415,6 +2464,7 @@ class ChatRepository(
                             normalizedItems = normalizedMerged,
                             nextBeforeSeq = nextBeforeSeq,
                             threadCounts = threadCounts,
+                            initialLastViewedAt = resolvedInitialLastViewedAt,
                             windowReachesBoundary = reachesBoundary,
                             unreadAnchorEntryId = resolvedAnchor,
                             isLoadingInitial = false,
@@ -2465,19 +2515,14 @@ class ChatRepository(
     private fun resolveUnreadAnchorFromLastRead(
         entries: List<TranscriptEntry>,
         lastReadEntryId: String?,
-        lastViewedAtMs: Long = 0L
-    ): String? {
-        if (lastReadEntryId.isNullOrBlank() || entries.isEmpty()) return null
-        val idx = entries.indexOfFirst { it.id == lastReadEntryId }
-        if (idx < 0 || idx >= entries.lastIndex) return null
-        return entries.subList(idx + 1, entries.size)
-            .firstOrNull { entry ->
-                !entry.id.startsWith("local-") &&
-                    entry.role != "user" &&
-                    (lastViewedAtMs <= 0L || entry.effectiveTimestampMs <= 0L || entry.effectiveTimestampMs > lastViewedAtMs)
-            }
-            ?.id
-    }
+        lastViewedAtMs: Long = 0L,
+        isExplicitUnread: Boolean = false
+    ): String? = Companion.resolveUnreadAnchorFromLastRead(
+        entries = entries,
+        lastReadEntryId = lastReadEntryId,
+        lastViewedAtMs = lastViewedAtMs,
+        isExplicitUnread = isExplicitUnread
+    )
 
     fun closeChat(closingAgentId: String? = null) {
         val currentActiveId = activeAgentId
@@ -2495,19 +2540,35 @@ class ChatRepository(
             val tailTs = _chatState.value.entries.maxOfOrNull { it.effectiveTimestampMs } ?: 0L
             val closingWatermark = maxOf(System.currentTimeMillis(), agentLastAt, tailTs, localReadWatermarks[closingId] ?: 0L)
             localReadWatermarks[closingId] = closingWatermark
-            savePersistedChatPosition(agentId = closingId, unreadCount = 0)
+            val closingTail = agentTranscriptCache[closingId]
+            val closingTailJob = tailPersistJob
+            if (isClosingActive) {
+                tailPersistJob = null
+            }
+            scope.launch(Dispatchers.IO) {
+                closingTailJob?.cancel()
+                savePersistedChatPosition(agentId = closingId, unreadCount = 0)
+                if (!closingTail.isNullOrEmpty()) {
+                    runCatching { persistTranscriptTail(closingId, closingTail) }
+                }
+            }
             _homeState.update { st ->
-                st.copy(
-                    agents = st.agents.map { ag ->
-                        if (ag.id == closingId) {
-                            ag.copy(
-                                hasUnread = false,
-                                unreadCount = 0,
-                                lastViewedAt = maxOf(ag.lastViewedAt, closingWatermark)
-                            )
-                        } else ag
-                    }
-                )
+                val target = st.agents.find { it.id == closingId }
+                if (target != null && (target.hasUnread || target.unreadCount > 0 || target.lastViewedAt < closingWatermark)) {
+                    st.copy(
+                        agents = st.agents.map { ag ->
+                            if (ag.id == closingId) {
+                                ag.copy(
+                                    hasUnread = false,
+                                    unreadCount = 0,
+                                    lastViewedAt = maxOf(ag.lastViewedAt, closingWatermark)
+                                )
+                            } else ag
+                        }
+                    )
+                } else {
+                    st
+                }
             }
             scheduleHomeSnapshotSave()
             syncMarkReadToHost(closingId, force = true)
@@ -2772,13 +2833,36 @@ class ChatRepository(
         )
         upsertLocalEntry(optimistic)
         onOptimisticInserted?.invoke()
+        explicitlyUnreadAgents.remove(agentId)
+        localReadWatermarks[agentId] = maxOf(now, localReadWatermarks[agentId] ?: 0L)
+        savePersistedChatPosition(agentId = agentId, lastReadEntryId = optimistic.id, unreadCount = 0)
+        _homeState.update { st ->
+            val target = st.agents.find { it.id == agentId }
+            if (target != null && (target.hasUnread || target.unreadCount > 0 || target.lastViewedAt < now)) {
+                st.copy(
+                    agents = st.agents.map { ag ->
+                        if (ag.id == agentId) {
+                            ag.copy(hasUnread = false, unreadCount = 0, lastViewedAt = maxOf(ag.lastViewedAt, now))
+                        } else ag
+                    }
+                )
+            } else {
+                st
+            }
+        }
         // Sending a new user turn invalidates previous-turn AI chips & dismissal immediately.
         inMemoryDismissedKeys.remove(agentId)
         suggestionsSeq.incrementAndGet()
         if (activeAgentId == agentId) {
             _chatState.update { cur ->
                 if (cur.agentId == agentId) {
-                    cur.copy(suggestions = null, isSuggestionsLoading = false, suggestionsDismissed = false)
+                    cur.copy(
+                        unreadAnchorEntryId = null,
+                        initialLastViewedAt = 0L,
+                        suggestions = null,
+                        isSuggestionsLoading = false,
+                        suggestionsDismissed = false
+                    )
                 } else cur
             }
         }
@@ -3917,15 +4001,19 @@ class ChatRepository(
                             if (!ev.entry.id.startsWith("local-") && ev.agentId !in explicitlyUnreadAgents) {
                                 val wm = maxOf(System.currentTimeMillis(), ev.entry.effectiveTimestampMs, localReadWatermarks[ev.agentId] ?: 0L)
                                 localReadWatermarks[ev.agentId] = wm
-                                savePersistedChatPosition(ev.agentId, lastReadEntryId = ev.entry.id, unreadCount = 0)
-                                _homeState.update { st ->
-                                    st.copy(
-                                        agents = st.agents.map { ag ->
-                                            if (ag.id == ev.agentId) {
-                                                ag.copy(hasUnread = false, unreadCount = 0, lastViewedAt = maxOf(ag.lastViewedAt, wm))
-                                            } else ag
-                                        }
-                                    )
+                                val existingAgent = _homeState.value.agents.find { it.id == ev.agentId }
+                                val hadUnread = existingAgent?.hasUnread == true || (existingAgent?.unreadCount ?: 0) > 0
+                                if (hadUnread) {
+                                    savePersistedChatPosition(ev.agentId, lastReadEntryId = ev.entry.id, unreadCount = 0)
+                                    _homeState.update { st ->
+                                        st.copy(
+                                            agents = st.agents.map { ag ->
+                                                if (ag.id == ev.agentId && (ag.hasUnread || ag.unreadCount > 0)) {
+                                                    ag.copy(hasUnread = false, unreadCount = 0, lastViewedAt = maxOf(ag.lastViewedAt, wm))
+                                                } else ag
+                                            }
+                                        )
+                                    }
                                 }
                                 syncMarkReadToHost(ev.agentId)
                             }
@@ -4099,10 +4187,24 @@ class ChatRepository(
         synchronized(pendingEntriesLock) {
             list = pendingTranscriptMap.values.sortedBy { it.seq }
         }
-        val counts = _chatState.value.threadCounts
-        val normalized = TranscriptNormalizer.normalizeTranscript(list, threadCounts = counts)
+        val currentSession = _chatState.value
+        val counts = currentSession.threadCounts
+        val rawNormalized = TranscriptNormalizer.normalizeTranscript(list, threadCounts = counts)
+        val previousNormalized = if (currentSession.agentId == agentId) currentSession.normalizedItems else emptyList()
+        val normalized = TranscriptNormalizer.reuseUnchangedItems(previousNormalized, rawNormalized)
         val tail = list.filterNot { it.id.startsWith("local-") }.takeLast(80)
-        cacheTranscriptTail(agentId, tail, counts, if (tail.size == list.size) normalized else null)
+        val hasStreamingTail = tail.any { it.isStreaming == true || it.streaming == true }
+        val reusableNormalized = if (tail.size == list.size) normalized else null
+        cacheTranscriptTail(
+            agentId = agentId,
+            tail = tail,
+            threadCounts = counts,
+            normalized = reusableNormalized,
+            skipNormalize = hasStreamingTail && reusableNormalized == null
+        )
+        if (hasStreamingTail) {
+            scheduleTailPersist(agentId, tail)
+        }
         _chatState.update {
             it.copy(
                 entries = list,
@@ -4158,6 +4260,50 @@ class ChatRepository(
 
     companion object {
         private const val LOCAL_MAIN_CLEARED = "__cleared__"
+
+        internal fun resolveUnreadAnchorFromLastRead(
+            entries: List<TranscriptEntry>,
+            lastReadEntryId: String?,
+            lastViewedAtMs: Long = 0L,
+            isExplicitUnread: Boolean = false
+        ): String? {
+            if (entries.isEmpty()) return null
+            if (isExplicitUnread) {
+                if (lastReadEntryId.isNullOrBlank()) return null
+                val idx = entries.indexOfFirst { it.id == lastReadEntryId }
+                if (idx < 0 || idx >= entries.lastIndex) return null
+                return entries.subList(idx + 1, entries.size)
+                    .firstOrNull { entry ->
+                        !entry.id.startsWith("local-") &&
+                            entry.role != "user" &&
+                            entry.kind != "user-attachment" &&
+                            (lastViewedAtMs <= 0L || entry.effectiveTimestampMs <= 0L || entry.effectiveTimestampMs > lastViewedAtMs)
+                    }
+                    ?.id
+            }
+            val latestUserIdx = entries.indexOfLast { it.role == "user" || it.kind == "user-attachment" }
+            val latestUserTs = if (latestUserIdx >= 0) entries[latestUserIdx].effectiveTimestampMs else 0L
+            val lastReadIdx = if (!lastReadEntryId.isNullOrBlank()) entries.indexOfFirst { it.id == lastReadEntryId } else -1
+            if (lastReadIdx < 0 && lastViewedAtMs <= 0L) return null
+            val startIdx = if (lastReadIdx >= 0) {
+                maxOf(lastReadIdx, latestUserIdx) + 1
+            } else {
+                (latestUserIdx + 1).coerceAtLeast(0)
+            }
+            if (startIdx >= entries.size) return null
+            val cutoffTs = maxOf(lastViewedAtMs, latestUserTs)
+            for (i in startIdx until entries.size) {
+                val entry = entries[i]
+                if (!entry.id.startsWith("local-") &&
+                    entry.role != "user" &&
+                    entry.kind != "user-attachment" &&
+                    (cutoffTs <= 0L || entry.effectiveTimestampMs <= 0L || entry.effectiveTimestampMs > cutoffTs)
+                ) {
+                    return entry.id
+                }
+            }
+            return null
+        }
 
         internal fun shouldDeliverFallbackNotification(
             type: String,

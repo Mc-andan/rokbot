@@ -198,27 +198,36 @@ fun BotDetailScreen(
                     persistCache()
                 }
             }
-            launch { repository.refreshModelSummary() }
+            launch {
+                kotlinx.coroutines.delay(320L)
+                repository.refreshModelSummary()
+            }
         }
         launch {
+            kotlinx.coroutines.delay(320L)
             runCatching { repository.api.getContextInspection(agentId) }.getOrNull()?.let {
                 contextInfo = it
                 persistCache()
             }
         }
         launch {
+            kotlinx.coroutines.delay(320L)
             runCatching { repository.api.getAgentAutomations(agentId) }.getOrNull()?.let {
                 automations = it
                 persistCache()
             }
         }
         launch {
+            kotlinx.coroutines.delay(320L)
             runCatching { repository.api.listAgentSkills(agentId) }.getOrNull()?.let {
                 skills = it
                 persistCache()
             }
         }
-        launch { repository.refreshPluginRuntime(agentId) }
+        launch {
+            kotlinx.coroutines.delay(320L)
+            repository.refreshPluginRuntime(agentId)
+        }
     }
 
     val pageBg = if (colors.isDark) colors.bgPaper else colors.bgSidebar

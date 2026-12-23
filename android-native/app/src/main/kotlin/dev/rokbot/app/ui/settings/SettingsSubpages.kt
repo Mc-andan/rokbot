@@ -588,7 +588,7 @@ fun TimezoneSubpage(
         )
         Spacer(Modifier.height(10.dp))
         LazyColumn(modifier = Modifier.weight(1f)) {
-            items(filteredZones, key = { it }) { zone ->
+            items(filteredZones, key = { it }, contentType = { "timezone_row" }) { zone ->
                 val selected = currentZone == zone
                 InsetNavRow(
                     title = zone,
@@ -2507,16 +2507,20 @@ fun ModelSettingsSubpage(
         }
     }
 
-    val refreshSpin = rememberInfiniteTransition(label = "models_settings_refresh")
-    val refreshAngle by refreshSpin.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 850, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "models_settings_refresh_angle"
-    )
+    val refreshAngleState: State<Float>? = if (isLoading) {
+        val refreshSpin = rememberInfiniteTransition(label = "models_settings_refresh")
+        refreshSpin.animateFloat(
+            initialValue = 0f,
+            targetValue = 360f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 850, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "models_settings_refresh_angle"
+        )
+    } else {
+        null
+    }
     SubpageScaffold(
         title = tr("模型", "Models"),
         onBack = onBack,
@@ -2529,7 +2533,7 @@ fun ModelSettingsSubpage(
                     Icons.Rounded.Refresh,
                     contentDescription = tr("刷新", "Refresh"),
                     tint = colors.textSecondary,
-                    modifier = Modifier.graphicsLayer { rotationZ = if (isLoading) refreshAngle else 0f }
+                    modifier = Modifier.graphicsLayer { rotationZ = refreshAngleState?.value ?: 0f }
                 )
             }
         }

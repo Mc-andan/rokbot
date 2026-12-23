@@ -57,6 +57,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
@@ -65,6 +66,7 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventTimeoutCancellationException
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
@@ -85,9 +87,11 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.math.roundToInt
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -117,37 +121,123 @@ enum class TableAlign {
     LEFT, CENTER, RIGHT
 }
 
+@Immutable
+data class AgentMentionEntry(
+    val id: String,
+    val name: String,
+    val avatarUrl: String?,
+    val avatarColor: String,
+    val avatarShape: String
+) {
+    fun toSummary(): AgentSummary = AgentSummary(
+        id = id,
+        name = name,
+        avatarUrl = avatarUrl,
+        avatarColor = avatarColor,
+        avatarShape = avatarShape
+    )
+}
+
+@Immutable
+data class AgentMentionLookup(
+    val sortedByNameLen: List<AgentMentionEntry> = emptyList(),
+    val byId: Map<String, AgentMentionEntry> = emptyMap(),
+    val byNameLower: Map<String, AgentMentionEntry> = emptyMap()
+) {
+    fun findById(id: String): AgentMentionEntry? = byId[id]
+    fun findByIdOrName(handle: String): AgentMentionEntry? {
+        byId[handle]?.let { return it }
+        val lower = handle.lowercase()
+        byNameLower[lower]?.let { return it }
+        return sortedByNameLen.firstOrNull {
+            it.id.equals(handle, ignoreCase = true) || it.name.equals(handle, ignoreCase = true)
+        }
+    }
+
+    companion object {
+        val EMPTY = AgentMentionLookup()
+
+        fun fromAgents(agents: List<AgentSummary>): AgentMentionLookup {
+            if (agents.isEmpty()) return EMPTY
+            val entries = agents.map { ag ->
+                AgentMentionEntry(
+                    id = ag.id,
+                    name = ag.name,
+                    avatarUrl = ag.avatarUrl,
+                    avatarColor = ag.avatarColor,
+                    avatarShape = ag.avatarShape
+                )
+            }
+            val sorted = entries.filter { it.name.isNotBlank() }.sortedByDescending { it.name.length }
+            val idMap = HashMap<String, AgentMentionEntry>(entries.size * 2)
+            val nameMap = HashMap<String, AgentMentionEntry>(entries.size * 2)
+            for (entry in entries) {
+                if (entry.id.isNotEmpty() && !idMap.containsKey(entry.id)) {
+                    idMap[entry.id] = entry
+                }
+                val lowerName = entry.name.lowercase()
+                if (lowerName.isNotEmpty() && !nameMap.containsKey(lowerName)) {
+                    nameMap[lowerName] = entry
+                }
+            }
+            return AgentMentionLookup(
+                sortedByNameLen = sorted,
+                byId = idMap,
+                byNameLower = nameMap
+            )
+        }
+    }
+}
+
+@Immutable
 data class TaskItem(
     val checked: Boolean,
     val text: String,
     val indentLevel: Int = 0
 )
 
+@Immutable
 sealed interface MarkdownBlock {
+    @Immutable
     data class Prose(val markdown: String) : MarkdownBlock
+    @Immutable
     data class CodeBlock(val lang: String, val code: String, val isClosed: Boolean) : MarkdownBlock
+    @Immutable
     data class Table(
         val headers: List<String>,
         val alignments: List<TableAlign>,
         val rows: List<List<String>>,
         val explicitAlignments: List<Boolean> = emptyList()
     ) : MarkdownBlock
+    @Immutable
     data class Blockquote(val lines: List<String>) : MarkdownBlock
+    @Immutable
     data class TaskList(val items: List<TaskItem>) : MarkdownBlock
+    @Immutable
     data class MathBlock(val expression: String) : MarkdownBlock
+    @Immutable
     data class ThinkingBlock(val content: String, val isClosed: Boolean) : MarkdownBlock
+    @Immutable
     data object ThematicBreak : MarkdownBlock
 }
 
+@Immutable
 sealed interface ProseElement {
+    @Immutable
     data class Heading(val level: Int, val text: String) : ProseElement
+    @Immutable
     data class BulletItem(val indentLevel: Int, val text: String) : ProseElement
+    @Immutable
     data class OrderedItem(val indentLevel: Int, val marker: String, val text: String) : ProseElement
+    @Immutable
     data class Paragraph(val text: String) : ProseElement
 }
 
+@Immutable
 sealed interface RichSegment {
+    @Immutable
     data class BubbleBlocks(val blocks: List<MarkdownBlock>) : RichSegment
+    @Immutable
     data class StandaloneTable(val table: MarkdownBlock.Table) : RichSegment
 }
 
@@ -155,7 +245,7 @@ sealed interface RichSegment {
 val LocalTableHorizontalDragLock = staticCompositionLocalOf<MutableState<Boolean>?> { null }
 
 /** Optional in-app URL / deep-link router (`rokbot://`, `rokbot://`). Returns true if handled in-app. */
-val LocalInAppLinkHandler = staticCompositionLocalOf<((String) -> Boolean)?> { null }
+val LocalInAppLinkHandler = compositionLocalOf<((String) -> Boolean)?> { null }
 
 enum class MarkdownLinkKind {
     WEB,
@@ -340,6 +430,7 @@ internal val MD_LINK_REGEX = Regex("\\[([^\\]\\n]+)]\\(((?:https?://|rokbot://|r
 private val BARE_URL_REGEX = Regex("(https?://|rokbot://|rokbot://|rokbot-local://|sand://|canvas://|sand-workflow:|sand-skill:|sand-msg:)[^\\s<>\\[\\]\"']+")
 private val MENTION_TOKEN_REGEX = Regex("@[\\p{L}\\p{N}_.\\-·]+")
 private val NUMERIC_CELL_REGEX = Regex("^[+-]?[$€£¥]?\\s*\\d[\\d,]*(?:\\.\\d+)?%?\\s*$")
+private val TABLE_SEPARATOR_CELL_REGEX = Regex("^:?-{2,}:?$")
 
 internal fun trimBareUrlPunctuation(rawUrl: String): String {
     var out = rawUrl
@@ -649,7 +740,7 @@ object RokBotMarkdownParser {
         if (cells.isEmpty()) return false
         return cells.all { cell ->
             val c = cell.trim()
-            c.isNotEmpty() && c.matches(Regex("^:?-{2,}:?$"))
+            c.isNotEmpty() && c.matches(TABLE_SEPARATOR_CELL_REGEX)
         }
     }
 
@@ -982,6 +1073,12 @@ fun SandRichInlineText(
 
     val linkColor = textColor
     val inlineCodeSize = (style.fontSize.value * 0.93f).sp
+    val needsMentionOrLinkLookup = remember(raw) {
+        raw.indexOf('@') >= 0 || raw.contains("://") || raw.contains("sand-")
+    }
+    val mentionLookup = remember(if (needsMentionOrLinkLookup) allAgents else emptyList()) {
+        if (needsMentionOrLinkLookup) AgentMentionLookup.fromAgents(allAgents) else AgentMentionLookup.EMPTY
+    }
 
     val openExternalOrInApp: (String) -> Unit = { url ->
         val handledInApp = currentInAppLinkHandler?.invoke(url) == true
@@ -1003,7 +1100,7 @@ fun SandRichInlineText(
     }
 
     val built = remember(
-        raw, textColor, linkColor, inlineCodeSize, allAgents, colors.isDark,
+        raw, textColor, linkColor, inlineCodeSize, mentionLookup, colors.isDark,
         findQuery, isActiveFindEntry, activeOccurrenceIndex, isUserBubble, includeFavicons
     ) {
         val localMentions = LinkedHashMap<String, MentionTarget>()
@@ -1014,7 +1111,7 @@ fun SandRichInlineText(
             textColor = textColor,
             linkColor = linkColor,
             inlineCodeSize = inlineCodeSize,
-            allAgents = allAgents,
+            mentionLookup = mentionLookup,
             isDark = colors.isDark,
             isUserBubble = isUserBubble,
             includeFavicons = includeFavicons,
@@ -1532,10 +1629,43 @@ internal fun buildInlineAnnotatedString(
     outSkillIcons: MutableMap<String, SkillChipIconTarget> = LinkedHashMap(),
     onOpenUrl: (String) -> Unit,
     onClickBotChip: ((AgentSummary) -> Unit)? = null
+): AnnotatedString {
+    val needsLookup = raw.indexOf('@') >= 0 || raw.contains("://") || raw.contains("sand-")
+    val lookup = if (needsLookup) AgentMentionLookup.fromAgents(allAgents) else AgentMentionLookup.EMPTY
+    return buildInlineAnnotatedString(
+        raw = raw,
+        textColor = textColor,
+        linkColor = linkColor,
+        inlineCodeSize = inlineCodeSize,
+        mentionLookup = lookup,
+        isDark = isDark,
+        isUserBubble = isUserBubble,
+        includeFavicons = includeFavicons,
+        outTargets = outTargets,
+        outFavicons = outFavicons,
+        outSkillIcons = outSkillIcons,
+        onOpenUrl = onOpenUrl,
+        onClickBotChip = onClickBotChip
+    )
+}
+
+internal fun buildInlineAnnotatedString(
+    raw: String,
+    textColor: Color,
+    linkColor: Color,
+    inlineCodeSize: androidx.compose.ui.unit.TextUnit,
+    mentionLookup: AgentMentionLookup,
+    isDark: Boolean = false,
+    isUserBubble: Boolean = false,
+    includeFavicons: Boolean = false,
+    outTargets: MutableMap<String, MentionTarget>,
+    outFavicons: MutableMap<String, LinkFaviconTarget> = LinkedHashMap(),
+    outSkillIcons: MutableMap<String, SkillChipIconTarget> = LinkedHashMap(),
+    onOpenUrl: (String) -> Unit,
+    onClickBotChip: ((AgentSummary) -> Unit)? = null
 ): AnnotatedString = buildAnnotatedString {
-    val sortedAgentsByNameLen = allAgents
-        .filter { it.name.isNotBlank() }
-        .sortedByDescending { it.name.length }
+    val hasAt = raw.indexOf('@') >= 0
+    val sortedAgentsByNameLen = if (hasAt) mentionLookup.sortedByNameLen else emptyList()
 
     var mentionCounter = 0
     var faviconCounter = 0
@@ -1573,10 +1703,23 @@ internal fun buildInlineAnnotatedString(
     }
 
     fun parseRange(start: Int, end: Int, baseStyle: SpanStyle, allowLinksAndFavicons: Boolean = true) {
+        val rangeHasAt = hasAt && raw.indexOf('@', start).let { it in start until end }
         var i = start
+        var runStart = -1
+
+        fun flushPlain(upto: Int) {
+            if (runStart >= 0 && upto > runStart) {
+                withStyle(baseStyle) {
+                    append(raw, runStart, upto)
+                }
+                runStart = -1
+            }
+        }
+
         while (i < end) {
             // 0. Escaped punctuation
             if (raw[i] == '\\' && i + 1 < end && raw[i + 1] in "*_`~[]()\\$") {
+                flushPlain(i)
                 withStyle(baseStyle) { append(raw[i + 1]) }
                 i += 2
                 continue
@@ -1586,13 +1729,14 @@ internal fun buildInlineAnnotatedString(
             if (allowLinksAndFavicons && raw[i] == '[') {
                 val lm = MD_LINK_REGEX.matchAt(raw, i)
                 if (lm != null && lm.range.last < end) {
+                    flushPlain(i)
                     val label = lm.groupValues[1]
                     val url = lm.groupValues[2]
                     val linkedAgentId = extractAgentIdFromDeepLink(url)
                     if (linkedAgentId != null) {
                         val cleanLabel = label.trim()
-                        val resolvedBot = allAgents.find { it.id == linkedAgentId }
-                            ?: allAgents.find { cleanLabel.isNotBlank() && it.name.equals(cleanLabel, ignoreCase = true) }
+                        val resolvedBot = mentionLookup.findById(linkedAgentId)?.toSummary()
+                            ?: (if (cleanLabel.isNotBlank()) mentionLookup.byNameLower[cleanLabel.lowercase()]?.toSummary() else null)
                             ?: AgentSummary(id = linkedAgentId, name = cleanLabel.ifBlank { linkedAgentId })
                         val key = "bot_link_${mentionCounter++}"
                         val inkColor = if (isUserBubble) textColor else BotHues.forAgent(resolvedBot, isDark).strong
@@ -1734,9 +1878,10 @@ internal fun buildInlineAnnotatedString(
                     val bounded = bare.value.take((end - i).coerceAtLeast(0))
                     val url = trimBareUrlPunctuation(bounded)
                     if (url.isNotEmpty()) {
+                        flushPlain(i)
                         val linkedAgentId = extractAgentIdFromDeepLink(url)
                         if (linkedAgentId != null) {
-                            val resolvedBot = allAgents.find { it.id == linkedAgentId }
+                            val resolvedBot = mentionLookup.findById(linkedAgentId)?.toSummary()
                                 ?: AgentSummary(id = linkedAgentId, name = linkedAgentId)
                             val key = "bot_link_${mentionCounter++}"
                             val inkColor = if (isUserBubble) textColor else BotHues.forAgent(resolvedBot, isDark).strong
@@ -1852,6 +1997,7 @@ internal fun buildInlineAnnotatedString(
                 if (!raw[i + 2].isWhitespace()) {
                     val close = findClosingDelim(raw, i + 2, end, delim, requireWordBoundary = delim == "__")
                     if (close > i + 2) {
+                        flushPlain(i)
                         parseRange(
                             start = i + 2,
                             end = close,
@@ -1868,6 +2014,7 @@ internal fun buildInlineAnnotatedString(
             if (raw.startsWith("~~", i) && i + 2 < end && !raw[i + 2].isWhitespace()) {
                 val close = findClosingDelim(raw, i + 2, end, "~~")
                 if (close > i + 2) {
+                    flushPlain(i)
                     parseRange(
                         start = i + 2,
                         end = close,
@@ -1888,6 +2035,7 @@ internal fun buildInlineAnnotatedString(
             if (raw[i] == '`') {
                 val codeEnd = raw.indexOf('`', i + 1)
                 if (codeEnd in (i + 1) until end) {
+                    flushPlain(i)
                     val codeBg = if (isUserBubble) textColor.copy(alpha = 0.14f) else {
                         if (isDark) Color.White.copy(alpha = 0.08f) else Color(0xFF000000).copy(alpha = 0.055f)
                     }
@@ -1916,6 +2064,7 @@ internal fun buildInlineAnnotatedString(
             if (raw[i] == '$' && i + 1 < end && !raw[i + 1].isWhitespace()) {
                 val match = INLINE_MATH_REGEX.matchAt(raw, i)
                 if (match != null && match.range.last < end) {
+                    flushPlain(i)
                     val expr = prettifyMathExpression(match.groupValues[1])
                     withStyle(
                         baseStyle.merge(
@@ -1939,6 +2088,7 @@ internal fun buildInlineAnnotatedString(
                 if (validUnderscoreOpen && raw.getOrNull(i + 1) != ch) {
                     val close = findClosingDelim(raw, i + 1, end, ch.toString(), requireWordBoundary = ch == '_')
                     if (close > i + 1) {
+                        flushPlain(i)
                         parseRange(
                             start = i + 1,
                             end = close,
@@ -1953,13 +2103,15 @@ internal fun buildInlineAnnotatedString(
 
             // 7. Lightweight inline 15.dp avatar + \u2060 + medium-weight Bot name (no @, no pill box)
             // Email-safe boundary check: ![a-zA-Z0-9] before @
-            if (raw[i] == '@' && (i == 0 || !raw[i - 1].isAsciiAlnum())) {
+            if (rangeHasAt && raw[i] == '@' && (i == 0 || !raw[i - 1].isAsciiAlnum())) {
                 val afterAt = raw.substring(i + 1, end)
-                val nameMatch = sortedAgentsByNameLen.firstOrNull { ag ->
+                val nameEntry = sortedAgentsByNameLen.firstOrNull { ag ->
                     afterAt.startsWith(ag.name, ignoreCase = true) &&
                         (afterAt.length == ag.name.length || !afterAt[ag.name.length].isLetterOrDigit())
                 }
+                val nameMatch = nameEntry?.toSummary()
                 if (nameMatch != null) {
+                    flushPlain(i)
                     val displayName = nameMatch.name
                     val key = "bot_chip_${mentionCounter++}"
                     val inkColor = when {
@@ -1996,11 +2148,10 @@ internal fun buildInlineAnnotatedString(
                         handle.equals("all", ignoreCase = true) ||
                         handle == "所有人"
                     val matchedBot = if (!isEveryone) {
-                        allAgents.find {
-                            it.id.equals(handle, ignoreCase = true) || it.name.equals(handle, ignoreCase = true)
-                        }
+                        mentionLookup.findByIdOrName(handle)?.toSummary()
                     } else null
                     if (isEveryone || matchedBot != null) {
+                        flushPlain(i)
                         val displayName = matchedBot?.name?.takeIf { it.isNotBlank() } ?: handle
                         val key = "bot_chip_${mentionCounter++}"
                         val inkColor = when {
@@ -2039,11 +2190,10 @@ internal fun buildInlineAnnotatedString(
                 }
             }
 
-            withStyle(baseStyle) {
-                append(raw[i])
-            }
+            if (runStart < 0) runStart = i
             i++
         }
+        flushPlain(end)
     }
 
     parseRange(0, raw.length, SpanStyle(color = textColor), allowLinksAndFavicons = true)
@@ -2780,17 +2930,20 @@ fun StandaloneTableCard(
                     }
                 }
 
-                if (scrollState.maxValue > 0) {
-                    val fraction = (scrollState.value.toFloat() / scrollState.maxValue.toFloat()).coerceIn(0f, 1f)
-                    BoxWithConstraints(
+                val showTableScrollTrack by remember(scrollState) {
+                    derivedStateOf { scrollState.maxValue > 0 }
+                }
+                if (showTableScrollTrack) {
+                    val trackWidthRef = remember { intArrayOf(0) }
+                    val thumbW = 26.dp
+                    val thumbWidthPx = with(LocalDensity.current) { thumbW.toPx() }
+                    Box(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 12.dp, vertical = 6.dp)
                             .height(4.dp)
+                            .onSizeChanged { trackWidthRef[0] = it.width }
                     ) {
-                        val trackW = maxWidth
-                        val thumbW = 26.dp
-                        val travel = (trackW - thumbW).coerceAtLeast(0.dp)
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
@@ -2799,7 +2952,12 @@ fun StandaloneTableCard(
                         )
                         Box(
                             modifier = Modifier
-                                .offset(x = travel * fraction)
+                                .offset {
+                                    val maxVal = scrollState.maxValue
+                                    val frac = if (maxVal > 0) (scrollState.value.toFloat() / maxVal.toFloat()).coerceIn(0f, 1f) else 0f
+                                    val travelPx = (trackWidthRef[0] - thumbWidthPx).coerceAtLeast(0f)
+                                    IntOffset((travelPx * frac).roundToInt(), 0)
+                                }
                                 .width(thumbW)
                                 .height(4.dp)
                                 .clip(RoundedCornerShape(2.dp))
@@ -3209,34 +3367,32 @@ private fun DisplayMathCard(
             )
         }
         val fadeRampPx = with(LocalDensity.current) { 16.dp.toPx() }.coerceAtLeast(1f)
-        val leadingAlpha = (scrollState.value.toFloat() / fadeRampPx).coerceIn(0f, 1f)
-        val trailingAlpha = ((scrollState.maxValue - scrollState.value).toFloat() / fadeRampPx).coerceIn(0f, 1f)
-        if (leadingAlpha > 0.01f) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.CenterStart)
-                    .width(20.dp)
-                    .matchParentSize()
-                    .background(
-                        Brush.horizontalGradient(
-                            listOf(sand.quaternaryFill.copy(alpha = sand.quaternaryFill.alpha * leadingAlpha), Color.Transparent)
-                        )
-                    )
-            )
+        val leadingBrush = remember(sand.quaternaryFill) {
+            Brush.horizontalGradient(listOf(sand.quaternaryFill, Color.Transparent))
         }
-        if (trailingAlpha > 0.01f) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.CenterEnd)
-                    .width(20.dp)
-                    .matchParentSize()
-                    .background(
-                        Brush.horizontalGradient(
-                            listOf(Color.Transparent, sand.quaternaryFill.copy(alpha = sand.quaternaryFill.alpha * trailingAlpha))
-                        )
-                    )
-            )
+        val trailingBrush = remember(sand.quaternaryFill) {
+            Brush.horizontalGradient(listOf(Color.Transparent, sand.quaternaryFill))
         }
+        Box(
+            modifier = Modifier
+                .align(Alignment.CenterStart)
+                .width(20.dp)
+                .matchParentSize()
+                .graphicsLayer {
+                    alpha = (scrollState.value.toFloat() / fadeRampPx).coerceIn(0f, 1f)
+                }
+                .background(leadingBrush)
+        )
+        Box(
+            modifier = Modifier
+                .align(Alignment.CenterEnd)
+                .width(20.dp)
+                .matchParentSize()
+                .graphicsLayer {
+                    alpha = ((scrollState.maxValue - scrollState.value).toFloat() / fadeRampPx).coerceIn(0f, 1f)
+                }
+                .background(trailingBrush)
+        )
     }
 }
 

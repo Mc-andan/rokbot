@@ -14,8 +14,8 @@ android {
         applicationId = "dev.rokbot.app"
         minSdk = 28
         targetSdk = 36
-        versionCode = 50
-        versionName = "0.1.50"
+        versionCode = 51
+        versionName = "0.1.51"
         buildConfigField("String", "DEFAULT_DEV_HOST", "\"http://127.0.0.1:18990\"")
         ndk {
             // The bundled Tailcat tunnel library ships for arm64 only.
@@ -82,6 +82,10 @@ kotlin {
 ksp {
     arg("room.schemaLocation", "$projectDir/schemas")
     arg("room.generateKotlin", "true")
+}
+
+composeCompiler {
+    stabilityConfigurationFiles.add(layout.projectDirectory.file("compose-stability.conf"))
 }
 
 dependencies {

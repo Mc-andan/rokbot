@@ -37,6 +37,15 @@ private func friendlySoundLabel(_ soundKey: String) -> String {
 
 // MARK: - SettingsView
 
+private struct SettingsHiddenCallButtonHost: View {
+    let session: AppSessionViewModel
+    let onTap: () -> Void
+
+    var body: some View {
+        HiddenCallButton(durationSeconds: session.voiceCall.durationSeconds, compact: true, onTap: onTap)
+    }
+}
+
 struct SettingsView: View {
     @Bindable var session: AppSessionViewModel
     @Environment(\.dismiss) private var dismiss
@@ -493,7 +502,7 @@ struct SettingsView: View {
                                             seed: "settings-preview",
                                             name: "RokBot",
                                             size: 26,
-                                            isActive: true
+                                            isActive: false
                                         )
                                         Text(L10n.t("Bot 图标样式", "Bot Icon Style"))
                                             .font(.system(size: RokBotType.navRowSize))
@@ -585,7 +594,6 @@ struct SettingsView: View {
                                 .foregroundStyle(p.textPrimary)
                                 .frame(width: RokBotSize.circleButton, height: RokBotSize.circleButton)
                                 .background(.ultraThinMaterial)
-                                .background(p.bgGlass.opacity(0.65))
                                 .clipShape(Circle())
                                 .overlay(Circle().stroke(p.borderSubtle, lineWidth: RokBotSize.border))
                                 .shadow(color: p.shadowAmbient, radius: 6, y: 2)
@@ -597,7 +605,7 @@ struct SettingsView: View {
                         Spacer()
 
                         if session.isVoiceCallPresented && !session.isVoiceCallExpanded {
-                            HiddenCallButton(durationSeconds: session.voiceCall.durationSeconds, compact: true) {
+                            SettingsHiddenCallButtonHost(session: session) {
                                 dismiss()
                                 session.expandVoiceCall()
                             }

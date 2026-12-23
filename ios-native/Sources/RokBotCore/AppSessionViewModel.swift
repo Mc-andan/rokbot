@@ -269,6 +269,8 @@ public final class AppSessionViewModel {
     private var notifSSE: SSEStreamClient?
     private var pathMonitor: NWPathMonitor?
     private var snapshotSaveTask: Task<Void, Never>?
+    private var pendingLastEventIds: [String: (hostId: String, id: String)] = [:]
+    private var lastEventIdFlushTask: Task<Void, Never>?
     private var outboxTask: Task<Void, Never>?
     private var activeTranscriptListener: (@MainActor (HostSSEEvent) -> Void)?
     private var activeExtrasListener: (@MainActor (HostSSEEvent) -> Void)?
@@ -774,6 +776,7 @@ public final class AppSessionViewModel {
             }
         case .background:
             isForegroundScene = false
+            flushLastEventIdsNow()
             Task {
                 try? await http.setWindowFocused(false)
                 // Pause main SSE in background, keep notification stream active with foreground=0 (API_CONTRACT §7.1).
@@ -1327,11 +1330,36 @@ public final class AppSessionViewModel {
     }
 
     private func stopStreams() async {
+        flushLastEventIdsNow()
         await mainSSE?.stop()
         await notifSSE?.stop()
         mainSSE = nil
         notifSSE = nil
         connectionState = .disconnected
+    }
+
+    private func scheduleLastEventIdSave(stream: String, hostId: String, id: String) {
+        pendingLastEventIds[stream] = (hostId: hostId, id: id)
+        guard lastEventIdFlushTask == nil else { return }
+        lastEventIdFlushTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            guard !Task.isCancelled else { return }
+            self?.flushLastEventIdsNow()
+        }
+    }
+
+    private func flushLastEventIdsNow() {
+        lastEventIdFlushTask?.cancel()
+        lastEventIdFlushTask = nil
+        guard !pendingLastEventIds.isEmpty else { return }
+        let batch = pendingLastEventIds
+        pendingLastEventIds.removeAll()
+        let storeRef = store
+        Task.detached(priority: .utility) {
+            for (stream, entry) in batch {
+                try? await storeRef.saveLastEventId(entry.id, hostId: entry.hostId, stream: stream)
+            }
+        }
     }
 
     public static func parseDiskPressureWarning(_ payload: JSONValue) -> String? {
@@ -1374,7 +1402,7 @@ public final class AppSessionViewModel {
 
     func handleMainSSE(_ event: HostSSEEvent) async {
         if let id = event.id, let hostId = hostProfile?.hostId {
-            try? await store.saveLastEventId(id, hostId: hostId, stream: "main")
+            scheduleLastEventIdSave(stream: "main", hostId: hostId, id: id)
         }
 
         switch event.channel {
@@ -1617,7 +1645,7 @@ public final class AppSessionViewModel {
 
     private func handleNotificationSSE(_ event: HostSSEEvent) async {
         if let id = event.id, let hostId = hostProfile?.hostId {
-            try? await store.saveLastEventId(id, hostId: hostId, stream: "notifications")
+            scheduleLastEventIdSave(stream: "notifications", hostId: hostId, id: id)
         }
         if let notif = HostNotification(json: event.payload) {
             if notif.type.lowercased() == "update" {

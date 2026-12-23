@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 // MARK: - SSE Frame & Parser (API_CONTRACT §7)
 
@@ -155,6 +156,7 @@ public actor SSEStreamClient {
 
     /// Keepalive timeout per `API_CONTRACT` §7.1 (45s silence = dead connection).
     private let silenceTimeoutSeconds: TimeInterval
+    private let frameDecoder = JSONDecoder()
 
     public init(
         baseURL: URL,
@@ -338,9 +340,9 @@ public actor SSEStreamClient {
 
         for try await byte in bytes {
             if Task.isCancelled { throw CancellationError() }
-            await watchdog.touch()
 
             if byte == 0x0A { // '\n'
+                watchdog.touch()
                 let line = String(data: lineBuffer, encoding: .utf8) ?? ""
                 lineBuffer.removeAll(keepingCapacity: true)
                 if let frame = parser.feed(line: line) {
@@ -352,6 +354,7 @@ public actor SSEStreamClient {
         }
 
         if !lineBuffer.isEmpty, let tail = String(data: lineBuffer, encoding: .utf8) {
+            watchdog.touch()
             if let frame = parser.feed(line: tail) {
                 await handleFrame(frame)
             }
@@ -370,7 +373,7 @@ public actor SSEStreamClient {
         }
         guard !frame.data.isEmpty else { return }
 
-        let parsed = (try? JSONValue.decode(Data(frame.data.utf8))) ?? .string(frame.data)
+        let parsed = (try? frameDecoder.decode(JSONValue.self, from: Data(frame.data.utf8))) ?? .string(frame.data)
         let channel = parsed["channel"]?.text ?? frame.event
         let payload = parsed["payload"] ?? parsed
 
@@ -385,26 +388,31 @@ public actor SSEStreamClient {
     }
 }
 
-private actor SilenceWatchdog {
-    private let timeout: TimeInterval
-    private var lastActivity = Date()
+private final class SilenceWatchdog: Sendable {
+    private let timeout: Duration
+    private let clock = ContinuousClock()
+    private let lastActivity: OSAllocatedUnfairLock<ContinuousClock.Instant>
 
     init(timeout: TimeInterval) {
-        self.timeout = timeout
+        self.timeout = .milliseconds(max(100, Int(timeout * 1000)))
+        self.lastActivity = OSAllocatedUnfairLock(initialState: ContinuousClock().now)
     }
 
     func touch() {
-        lastActivity = Date()
+        let now = clock.now
+        lastActivity.withLock { $0 = now }
     }
 
     func waitForTimeout() async throws {
         while !Task.isCancelled {
-            let elapsed = Date().timeIntervalSince(lastActivity)
+            let last = lastActivity.withLock { $0 }
+            let elapsed = last.duration(to: clock.now)
             if elapsed >= timeout {
                 throw RokBotError.network("SSE keepalive timeout")
             }
-            let remaining = max(0.2, timeout - elapsed)
-            try await Task.sleep(nanoseconds: UInt64(remaining * 1_000_000_000))
+            let remaining = timeout - elapsed
+            let sleepDuration = remaining > .milliseconds(200) ? remaining : .milliseconds(200)
+            try await clock.sleep(for: sleepDuration)
         }
     }
 }

@@ -736,13 +736,14 @@ internal fun HomeSearchOverlay(
                             // 1. Bots & Group chats (instant 0ms local matches — first in All, resting list when blank)
                             if (localAgents.isNotEmpty()) {
                                 if (filter == HomeSearchFilter.ALL) {
-                                    item(key = "s_hdr_bots") {
+                                    item(key = "s_hdr_bots", contentType = "search_header") {
                                         SearchSectionHeader(title = tr("Bot", "Bots"))
                                     }
                                 }
                                 items(
                                     items = localAgents,
-                                    key = { "s_agent:${it.id}" }
+                                    key = { "s_agent:${it.id}" },
+                                    contentType = { "search_agent" }
                                 ) { agent ->
                                     SearchAgentResultRow(
                                         agent = agent,
@@ -767,13 +768,14 @@ internal fun HomeSearchOverlay(
                             // 2. Server Message hits
                             if (displayedMessages.isNotEmpty()) {
                                 if (filter == HomeSearchFilter.ALL) {
-                                    item(key = "s_hdr_messages") {
+                                    item(key = "s_hdr_messages", contentType = "search_header") {
                                         SearchSectionHeader(title = tr("消息", "Messages"))
                                     }
                                 }
                                 items(
                                     items = displayedMessages,
-                                    key = { "s_msg:${it.agentId}:${it.entryId ?: it.seq ?: it.snippet.hashCode()}" }
+                                    key = { "s_msg:${it.agentId}:${it.entryId ?: it.seq ?: it.snippet.hashCode()}" },
+                                    contentType = { "search_message" }
                                 ) { hit ->
                                     val agent = agentsById[hit.agentId]
                                     SearchMessageResultRow(
@@ -795,13 +797,14 @@ internal fun HomeSearchOverlay(
                             // 3. Server File / Media hits
                             if (displayedFiles.isNotEmpty()) {
                                 if (filter == HomeSearchFilter.ALL) {
-                                    item(key = "s_hdr_files") {
+                                    item(key = "s_hdr_files", contentType = "search_header") {
                                         SearchSectionHeader(title = tr("文件", "Files"))
                                     }
                                 }
                                 items(
                                     items = displayedFiles,
-                                    key = { "s_file:${it.agentId}:${it.entryId}:${it.path.ifBlank { it.fileName }}" }
+                                    key = { "s_file:${it.agentId}:${it.entryId}:${it.path.ifBlank { it.fileName }}" },
+                                    contentType = { "search_file" }
                                 ) { hit ->
                                     val agent = agentsById[hit.agentId]
                                     SearchFileResultRow(
@@ -823,13 +826,14 @@ internal fun HomeSearchOverlay(
                             // 4. Local Routines / Automations
                             if (localRoutines.isNotEmpty()) {
                                 if (filter == HomeSearchFilter.ALL) {
-                                    item(key = "s_hdr_routines") {
+                                    item(key = "s_hdr_routines", contentType = "search_header") {
                                         SearchSectionHeader(title = tr("定时任务", "Routines"))
                                     }
                                 }
                                 items(
                                     items = localRoutines,
-                                    key = { "s_routine:${it.agent.id}:${it.automation.id}" }
+                                    key = { "s_routine:${it.agent.id}:${it.automation.id}" },
+                                    contentType = { "search_routine" }
                                 ) { rec ->
                                     SearchRoutineResultRow(
                                         record = rec,
@@ -848,7 +852,7 @@ internal fun HomeSearchOverlay(
                                 cacheSnapshot.messageCoverage != null &&
                                 (cacheSnapshot.messageCoverage?.kind == "resumable" || cacheSnapshot.messageCoverage?.kind == "recent")
                             if (showMsgCoverage) {
-                                item(key = "s_msg_coverage") {
+                                item(key = "s_msg_coverage", contentType = "search_coverage") {
                                     SearchCoverageNoteRow(
                                         coverage = cacheSnapshot.messageCoverage!!,
                                         hasContinuation = !cacheSnapshot.messageContinuation.isNullOrBlank(),
@@ -862,7 +866,7 @@ internal fun HomeSearchOverlay(
                                 cacheSnapshot.fileCoverage != null &&
                                 (cacheSnapshot.fileCoverage?.kind == "resumable" || cacheSnapshot.fileCoverage?.kind == "recent")
                             if (showFileCoverage) {
-                                item(key = "s_file_coverage") {
+                                item(key = "s_file_coverage", contentType = "search_coverage") {
                                     SearchCoverageNoteRow(
                                         coverage = cacheSnapshot.fileCoverage!!,
                                         hasContinuation = !cacheSnapshot.fileContinuation.isNullOrBlank(),
@@ -874,7 +878,7 @@ internal fun HomeSearchOverlay(
 
                             // Resilient server fallback note when local Bots matched even though server search failed
                             if (filter == HomeSearchFilter.ALL && hasActiveQuery && (cacheSnapshot.messageError != null || cacheSnapshot.fileError != null)) {
-                                item(key = "s_partial_error") {
+                                item(key = "s_partial_error", contentType = "search_error") {
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -1163,12 +1167,14 @@ private fun SearchAgentResultRow(
     val colors = RokBotPalette
     val isZh = LocalIsChinese.current
     val name = agent.name.ifBlank { agent.id }
-    val subtitleRaw = if (agent.isGroup) {
-        if (isZh) "群聊" else "Group chat"
-    } else {
-        TranscriptNormalizer.stripMarkdownForPreview(
-            agent.description.ifBlank { agent.title }
-        ).ifBlank { if (isZh) "AI 助手" else "AI assistant" }
+    val subtitleRaw = remember(agent.isGroup, agent.description, agent.title, isZh) {
+        if (agent.isGroup) {
+            if (isZh) "群聊" else "Group chat"
+        } else {
+            TranscriptNormalizer.stripMarkdownForPreview(
+                agent.description.ifBlank { agent.title }
+            ).ifBlank { if (isZh) "AI 助手" else "AI assistant" }
+        }
     }
     var anchorBounds by remember(agent.id) { mutableStateOf(Rect.Zero) }
 
@@ -1197,14 +1203,17 @@ private fun SearchAgentResultRow(
                     modifier = Modifier.weight(1f),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = buildHighlightedText(
+                    val nameText = remember(name, query, colors.textPrimary) {
+                        buildHighlightedText(
                             text = name,
                             query = query,
                             highlightColor = colors.textPrimary,
                             normalColor = colors.textPrimary,
                             highlightWeight = FontWeight.Bold
-                        ),
+                        )
+                    }
+                    Text(
+                        text = nameText,
                         color = colors.textPrimary,
                         fontSize = RokBotType.listTitleSize,
                         fontWeight = RokBotType.listTitleWeight,
@@ -1228,10 +1237,14 @@ private fun SearchAgentResultRow(
                         }
                     }
                 }
-                val trailing = when {
-                    showTypeLabel -> if (agent.isGroup) tr("群聊", "Group chat") else "Bot"
-                    agent.sortTimestamp > 0L -> TimeFormatter.formatListTimestamp(agent.sortTimestamp, isZh, timeZone)
-                    else -> ""
+                val trailing = remember(showTypeLabel, agent.isGroup, agent.sortTimestamp, isZh, timeZone) {
+                    when {
+                        showTypeLabel -> if (agent.isGroup) {
+                            if (isZh) "群聊" else "Group chat"
+                        } else "Bot"
+                        agent.sortTimestamp > 0L -> TimeFormatter.formatListTimestamp(agent.sortTimestamp, isZh, timeZone)
+                        else -> ""
+                    }
                 }
                 if (trailing.isNotEmpty()) {
                     Spacer(Modifier.width(8.dp))
@@ -1244,13 +1257,16 @@ private fun SearchAgentResultRow(
                 }
             }
             Spacer(Modifier.height(3.dp))
-            Text(
-                text = buildHighlightedText(
+            val subtitleText = remember(subtitleRaw, query, colors.textPrimary, colors.textSecondary) {
+                buildHighlightedText(
                     text = subtitleRaw,
                     query = query,
                     highlightColor = colors.textPrimary,
                     normalColor = colors.textSecondary
-                ),
+                )
+            }
+            Text(
+                text = subtitleText,
                 color = colors.textSecondary,
                 fontSize = RokBotType.listPreviewSize,
                 maxLines = 1,
@@ -1321,10 +1337,12 @@ private fun SearchMessageResultRow(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
-                val trailing = when {
-                    showTypeLabel -> tr("消息", "Message")
-                    hit.effectiveTimestampMs > 0L -> TimeFormatter.formatListTimestamp(hit.effectiveTimestampMs, isZh, timeZone)
-                    else -> ""
+                val trailing = remember(showTypeLabel, hit.effectiveTimestampMs, isZh, timeZone) {
+                    when {
+                        showTypeLabel -> if (isZh) "消息" else "Message"
+                        hit.effectiveTimestampMs > 0L -> TimeFormatter.formatListTimestamp(hit.effectiveTimestampMs, isZh, timeZone)
+                        else -> ""
+                    }
                 }
                 if (trailing.isNotEmpty()) {
                     Spacer(Modifier.width(8.dp))
@@ -1337,13 +1355,16 @@ private fun SearchMessageResultRow(
                 }
             }
             Spacer(Modifier.height(3.dp))
-            Text(
-                text = buildHighlightedText(
+            val snippetText = remember(cleanSnippet, hit.snippet, query, colors.textPrimary, colors.textSecondary) {
+                buildHighlightedText(
                     text = cleanSnippet.ifBlank { hit.snippet },
                     query = query,
                     highlightColor = colors.textPrimary,
                     normalColor = colors.textSecondary
-                ),
+                )
+            }
+            Text(
+                text = snippetText,
                 color = colors.textSecondary,
                 fontSize = RokBotType.listPreviewSize,
                 maxLines = 2,

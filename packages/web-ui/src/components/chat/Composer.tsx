@@ -333,7 +333,6 @@ const EMPTY_OPTIMISTIC: never[] = [];
 export const Composer: React.FC<ComposerProps> = ({ agent }) => {
   const lang = useSessionStore((s) => s.lang);
   const hostId = useSessionStore((s) => s.hostId);
-  const agents = useRosterStore((s) => s.agents);
   const draft = useChatStore((s) => s.draftByAgent[agent.id] ?? EMPTY_DRAFT);
   const setDraftText = useChatStore((s) => s.setDraftText);
   const setQuote = useChatStore((s) => s.setQuote);
@@ -344,6 +343,7 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
   const flushDraftSave = useChatStore((s) => s.flushDraftSave);
   const sendMessage = useChatStore((s) => s.sendMessage);
   const interruptRun = useChatStore((s) => s.interruptRun);
+  const agents = useRosterStore((s) => s.agents);
   const entries = useChatStore((s) => s.entriesByAgent[agent.id] ?? EMPTY_ENTRIES);
   const hasSendingOptimistic = useChatStore((s) =>
     (s.optimisticByAgent[agent.id] ?? EMPTY_OPTIMISTIC).some((o) => o.status === 'sending'),
@@ -500,10 +500,10 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
     const el = textareaRef.current;
     if (!el) return;
     const pos = el.selectionStart ?? el.value.length;
-    setCaretPos(pos);
+    setCaretPos((prev) => (prev === pos ? prev : pos));
     const atEnd = pos === el.value.length && el.selectionEnd === el.value.length;
-    setCaretAtEnd(atEnd);
-    if (!atEnd) setGhostCompletion('');
+    setCaretAtEnd((prev) => (prev === atEnd ? prev : atEnd));
+    if (!atEnd) setGhostCompletion((prev) => (prev === '' ? prev : ''));
   }, []);
 
   const syncMirrorScrollTop = useCallback(() => {
@@ -522,22 +522,49 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
     lastTextareaHeightRef.current = null;
   }, [agent.id]);
 
-  // Auto-grow textarea up to 240px without layout jitter; show expand button at >= 4 lines
+  const prevTextMetricsRef = useRef<{ len: number; newlines: number }>({ len: 0, newlines: 0 });
+  // Auto-grow textarea up to 240px without forcing synchronous reflow on every single-line keystroke
   useLayoutEffect(() => {
     const el = textareaRef.current;
     if (!el) return;
-    const prevHeight = lastTextareaHeightRef.current;
-    const prevInline = el.style.height;
-    el.style.height = 'auto';
-    const nextHeight = Math.min(el.scrollHeight, 240);
-    if (prevHeight === nextHeight && prevInline === `${nextHeight}px`) {
-      el.style.height = prevInline;
-    } else {
-      el.style.height = `${nextHeight}px`;
-      lastTextareaHeightRef.current = nextHeight;
+    const text = draft.text;
+    const len = text.length;
+    let newlines = 0;
+    for (let i = 0; i < len; i += 1) {
+      if (text.charCodeAt(i) === 10) newlines += 1;
     }
-    const lineCount = draft.text.split('\n').length;
-    setShowExpandToggle(lineCount >= 4 || el.scrollHeight >= 96);
+    const prevMetrics = prevTextMetricsRef.current;
+    prevTextMetricsRef.current = { len, newlines };
+    const shrank = len < prevMetrics.len || newlines < prevMetrics.newlines;
+    const prevHeight = lastTextareaHeightRef.current;
+
+    if (len === 0) {
+      if (prevHeight !== 24) {
+        el.style.height = 'auto';
+        const nextHeight = Math.min(el.scrollHeight, 240);
+        el.style.height = `${nextHeight}px`;
+        lastTextareaHeightRef.current = nextHeight;
+      }
+      setShowExpandToggle((prev) => (prev ? false : prev));
+      syncMirrorScrollTop();
+      return;
+    }
+
+    if (shrank || prevHeight === null || el.scrollHeight > el.clientHeight) {
+      const prevInline = el.style.height;
+      el.style.height = 'auto';
+      const nextHeight = Math.min(el.scrollHeight, 240);
+      if (prevHeight === nextHeight && prevInline === `${nextHeight}px`) {
+        el.style.height = prevInline;
+      } else {
+        el.style.height = `${nextHeight}px`;
+        lastTextareaHeightRef.current = nextHeight;
+      }
+      const nextExpand = newlines + 1 >= 4 || el.scrollHeight >= 96;
+      setShowExpandToggle((prev) => (prev === nextExpand ? prev : nextExpand));
+    } else if (newlines + 1 >= 4) {
+      setShowExpandToggle((prev) => (prev ? prev : true));
+    }
     syncMirrorScrollTop();
   }, [agent.id, draft.text, fullscreenEditorOpen, syncMirrorScrollTop]);
 
@@ -1291,10 +1318,7 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
     [pluginCommands],
   );
 
-  // Highlighted mirror tokens for `@BotName` / `@everyone` (`blueAccent`) and `/skill` (`#FF9800`)
-  const highlightedMirrorNodes = useMemo(() => {
-    const txt = draft.text;
-    if (!txt) return null;
+  const mirrorHighlightRegexSource = useMemo(() => {
     const escapedMentions = ['everyone', '所有人', ...validMentionNames].map((n) =>
       n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'),
     );
@@ -1305,7 +1329,15 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
     if (escapedMentions.length > 0) parts.push(`@(?:${escapedMentions.join('|')})`);
     if (escapedCmds.length > 0) parts.push(`(?:${escapedCmds.join('|')})`);
     parts.push('\\/[a-zA-Z0-9_-]+');
-    const re = new RegExp(`(^|[\\s(\\[【"'「（])(${parts.join('|')})(?=$|[\\s,.;:!?，。；：！？)）\\]】'"\`])`, 'gi');
+    return `(^|[\\s(\\[【"'「（])(${parts.join('|')})(?=$|[\\s,.;:!?，。；：！？)）\\]】'"\`])`;
+  }, [validMentionNames, validCommandNames]);
+
+  // Highlighted mirror tokens for `@BotName` / `@everyone` (`blueAccent`) and `/skill` (`#FF9800`)
+  const highlightedMirrorNodes = useMemo(() => {
+    const txt = draft.text;
+    if (!txt) return null;
+    if (!txt.includes('@') && !txt.includes('/')) return txt;
+    const re = new RegExp(mirrorHighlightRegexSource, 'gi');
     const nodes: React.ReactNode[] = [];
     let lastIdx = 0;
     let m: RegExpExecArray | null;
@@ -1336,7 +1368,7 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
       nodes.push(<React.Fragment key={`n-${key++}`}>{txt.slice(lastIdx)}</React.Fragment>);
     }
     return nodes;
-  }, [draft.text, validMentionNames, validCommandNames]);
+  }, [draft.text, mirrorHighlightRegexSource]);
 
   const dictationClock = `${Math.floor(dictationElapsedSec / 60)}:${String(dictationElapsedSec % 60).padStart(2, '0')}`;
 

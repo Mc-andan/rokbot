@@ -56,6 +56,15 @@ private struct IdentifiableString: Identifiable, Hashable {
     let id: String
 }
 
+private final class RowFrameRegistry {
+    var frames: [String: CGRect] = [:]
+}
+
+private final class ScrollMetricsBox {
+    var distanceFromBottom: CGFloat = 0
+    var lastStreamScrollNs: UInt64 = 0
+}
+
 private struct MessageRowFramesKey: PreferenceKey {
     static let defaultValue: [String: CGRect] = [:]
     static func reduce(value: inout [String: CGRect], nextValue: () -> [String: CGRect]) {
@@ -63,7 +72,60 @@ private struct MessageRowFramesKey: PreferenceKey {
     }
 }
 
+private struct ChatHeaderCallTimerPill: View {
+    let session: AppSessionViewModel
+
+    var body: some View {
+        HiddenCallButton(
+            durationSeconds: session.voiceCall.durationSeconds,
+            compact: true,
+            agent: session.voiceCallAgentId.flatMap { session.home.agent(for: $0) },
+            avatarStyle: session.globalAvatarStyle
+        ) {
+            session.expandVoiceCall()
+        }
+    }
+}
+
+private struct DictationBarHost: View {
+    let vm: ChatViewModel
+    let isHoldMode: Bool
+    let isLockedMode: Bool
+    let dragTranslation: CGSize
+    let accentColor: Color
+    let onAccentColor: Color
+    let palette: RokBotPalette
+    let onCancel: () -> Void
+    let onSend: () -> Void
+
+    var body: some View {
+        DictationPillBar(
+            level: vm.audioHelper.recordingLevel,
+            durationSec: vm.audioHelper.recordingDurationSec,
+            isPaused: vm.audioHelper.isDictationPaused,
+            isTranscribing: vm.isTranscribingDictation,
+            isHoldMode: isHoldMode,
+            isLockedMode: isLockedMode,
+            dragTranslation: dragTranslation,
+            accentColor: accentColor,
+            onAccentColor: onAccentColor,
+            palette: palette,
+            onTogglePause: {
+                RokBotHaptics.tick()
+                if vm.audioHelper.isDictationPaused {
+                    vm.audioHelper.resumeDictationRecording()
+                } else {
+                    vm.audioHelper.pauseDictationRecording()
+                }
+            },
+            onCancel: onCancel,
+            onSend: onSend
+        )
+    }
+}
+
 private struct ChatContentView: View {
+    private static let unreadUpperMiddleAnchor = UnitPoint(x: 0.5, y: 0.28)
     let agentId: String
     @Bindable var session: AppSessionViewModel
     let onBack: () -> Void
@@ -93,13 +155,17 @@ private struct ChatContentView: View {
     @State private var lightboxSession: LightboxSessionState?
     @State private var timestampPeekOffset: CGFloat = 0
     @State private var scrollViewportHeight: CGFloat = 0
-    @State private var distanceFromBottom: CGFloat = 0
+    @State private var scrollMetricsBox = ScrollMetricsBox()
+    @State private var showJumpToBottom: Bool = false
     @State private var isPinnedToBottom: Bool = true
     @State private var isUserDraggingScroll: Bool = false
     @State private var forceScrollTrigger: Int = 0
     @State private var overlayEntryId: String?
     @State private var liftedHiddenEntryId: String? = nil
-    @State private var rowFrames: [String: CGRect] = [:]
+    @State private var rowFrameRegistry = RowFrameRegistry()
+    @State private var pasteboardHasImages: Bool = false
+    @State private var autoJumpedUnreadId: String? = nil
+    @State private var userScrolledSinceOpen: Bool = false
     @State private var jumpTargetId: String?
     @State private var jumpPulseDelayNs: UInt64 = 0
     @State private var jumpHighlightTask: Task<Void, Never>? = nil
@@ -521,7 +587,11 @@ private struct ChatContentView: View {
                         .onPreferenceChange(ChatBottomOffsetKey.self) { bottomMaxY in
                             guard scrollViewportHeight > 0 else { return }
                             let dist = max(0, bottomMaxY - scrollViewportHeight)
-                            distanceFromBottom = dist
+                            scrollMetricsBox.distanceFromBottom = dist
+                            let shouldShowJump = dist > 320
+                            if showJumpToBottom != shouldShowJump {
+                                showJumpToBottom = shouldShowJump
+                            }
                             if isUserDraggingScroll && dist > 48 {
                                 if isPinnedToBottom {
                                     isPinnedToBottom = false
@@ -542,7 +612,8 @@ private struct ChatContentView: View {
                                     let isVert = abs(val.translation.height) >= abs(val.translation.width)
                                     if isVert {
                                         isUserDraggingScroll = true
-                                        if val.translation.height > 12 && distanceFromBottom > 36 {
+                                        userScrolledSinceOpen = true
+                                        if val.translation.height > 12 && scrollMetricsBox.distanceFromBottom > 36 {
                                             isPinnedToBottom = false
                                             vm.isReaderPinnedToBottom = false
                                         }
@@ -564,14 +635,33 @@ private struct ChatContentView: View {
                         .onChange(of: jumpTargetId) { _, target in
                             handleJumpTargetChange(target, proxy: proxy)
                         }
+                        .onChange(of: vm.firstNewEntryId) { _, unreadId in
+                            if let unreadId,
+                               !userScrolledSinceOpen,
+                               vm.pendingJumpEntryId == nil,
+                               jumpTargetId == nil,
+                               autoJumpedUnreadId != unreadId {
+                                performUnreadAutoJump(unreadId: unreadId, proxy: proxy)
+                            }
+                        }
                         .onChange(of: vm.visibleEntries.count) { _, _ in
-                            if isPinnedToBottom && !showFindBar && highlightedEntryId == nil {
+                            if let unreadId = vm.firstNewEntryId,
+                               !userScrolledSinceOpen,
+                               autoJumpedUnreadId != unreadId,
+                               vm.pendingJumpEntryId == nil,
+                               jumpTargetId == nil {
+                                performUnreadAutoJump(unreadId: unreadId, proxy: proxy)
+                            } else if isPinnedToBottom && !showFindBar && highlightedEntryId == nil {
                                 proxy.scrollTo("transcript-tail", anchor: .bottom)
                             }
                         }
                         .onChange(of: vm.bottomStreamingLength) { _, _ in
                             if isPinnedToBottom && !showFindBar && highlightedEntryId == nil {
-                                proxy.scrollTo("transcript-tail", anchor: .bottom)
+                                let nowNs = DispatchTime.now().uptimeNanoseconds
+                                if nowNs &- scrollMetricsBox.lastStreamScrollNs >= 100_000_000 {
+                                    scrollMetricsBox.lastStreamScrollNs = nowNs
+                                    proxy.scrollTo("transcript-tail", anchor: .bottom)
+                                }
                             }
                         }
                         .onChange(of: showInTranscriptActivity) { _, _ in
@@ -596,7 +686,7 @@ private struct ChatContentView: View {
                         }
 
                         // "N 条新消息" New Arrivals Pill OR Centered Jump-to-Bottom Button (only after >= 320pt scroll)
-                        if !isPinnedToBottom && (vm.unreadBelowCount > 0 || distanceFromBottom > 320) {
+                        if !isPinnedToBottom && (vm.unreadBelowCount > 0 || showJumpToBottom) {
                             HStack(spacing: 8) {
                                 if vm.unreadBelowCount > 0 {
                                     Button {
@@ -667,21 +757,18 @@ private struct ChatContentView: View {
                 if !vm.isMultiSelectMode {
                     VStack(spacing: 0) {
                         ZStack(alignment: .top) {
-                            GeometryReader { geo in
-                                LinearGradient(
-                                    gradient: Gradient(stops: [
-                                        .init(color: p.bgPaper, location: 0.0),
-                                        .init(color: p.bgPaper.opacity(0.94), location: 0.45),
-                                        .init(color: p.bgPaper.opacity(0.55), location: 0.78),
-                                        .init(color: p.bgPaper.opacity(0.0), location: 1.0)
-                                    ]),
-                                    startPoint: .top,
-                                    endPoint: .bottom
-                                )
-                                .frame(width: geo.size.width, height: geo.safeAreaInsets.top + 104)
-                                .offset(y: -geo.safeAreaInsets.top)
-                            }
+                            LinearGradient(
+                                gradient: Gradient(stops: [
+                                    .init(color: p.bgPaper, location: 0.0),
+                                    .init(color: p.bgPaper.opacity(0.94), location: 0.45),
+                                    .init(color: p.bgPaper.opacity(0.55), location: 0.78),
+                                    .init(color: p.bgPaper.opacity(0.0), location: 1.0)
+                                ]),
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
                             .frame(height: 104)
+                            .ignoresSafeArea(edges: .top)
                             .allowsHitTesting(false)
 
                             chatHeader(palette: p)
@@ -716,7 +803,8 @@ private struct ChatContentView: View {
                                 RokBotHaptics.lightClick()
                                 isPinnedToBottom = false
                                 vm.isReaderPinnedToBottom = false
-                                jumpTargetId = targetId
+                                jumpTargetId = "unread-divider"
+                                autoJumpedUnreadId = targetId
                             } label: {
                                 HStack(spacing: 6) {
                                     Image(systemName: "arrow.up")
@@ -814,7 +902,18 @@ private struct ChatContentView: View {
             }
         }
         .background(p.bgPaper.ignoresSafeArea())
-        .onPreferenceChange(MessageRowFramesKey.self) { rowFrames = $0 }
+        .onPreferenceChange(MessageRowFramesKey.self) { nextFrames in
+            rowFrameRegistry.frames = nextFrames
+        }
+        .onAppear {
+            pasteboardHasImages = UIPasteboard.general.hasImages
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIPasteboard.changedNotification)) { _ in
+            pasteboardHasImages = UIPasteboard.general.hasImages
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
+            pasteboardHasImages = UIPasteboard.general.hasImages
+        }
         .overlay { messageOverlay }
         .navigationBarBackButtonHidden(true)
         .enableInteractivePopGesture(
@@ -1333,6 +1432,8 @@ private struct ChatContentView: View {
             jumpPulseDelayNs = 0
             highlightedEntryId = nil
             unreadDividerVisible = false
+            autoJumpedUnreadId = nil
+            userScrolledSinceOpen = false
             scrolledEntryId = nil
             vm.onDisappear()
             vm = ChatViewModel(agentId: agentId, session: session)
@@ -1382,6 +1483,7 @@ private struct ChatContentView: View {
 
         if vm.firstNewEntryId == entry.id {
             newDivider(palette: p)
+                .id("unread-divider")
                 .padding(.vertical, 6)
                 .onAppear { unreadDividerVisible = true }
                 .onDisappear { unreadDividerVisible = false }
@@ -1540,6 +1642,7 @@ private struct ChatContentView: View {
                 },
                 onCopyUrlToast: { session.showToast(L10n.t("已复制链接", "Link copied")) }
             )
+            .equatable()
             .authorTintScope(speaker: speakerAgent, enabled: isGroup)
             .opacity(liftedHiddenEntryId == entry.id ? 0 : 1)
             .background(
@@ -1569,8 +1672,35 @@ private struct ChatContentView: View {
         return entryId
     }
 
+    private func performUnreadAutoJump(unreadId: String, proxy: ScrollViewProxy) {
+        autoJumpedUnreadId = unreadId
+        isPinnedToBottom = false
+        vm.isReaderPinnedToBottom = false
+        let fallbackId = resolvedScrollTargetId(for: unreadId)
+        proxy.scrollTo("unread-divider", anchor: Self.unreadUpperMiddleAnchor)
+        DispatchQueue.main.async {
+            if !userScrolledSinceOpen && autoJumpedUnreadId == unreadId {
+                proxy.scrollTo(fallbackId, anchor: Self.unreadUpperMiddleAnchor)
+                proxy.scrollTo("unread-divider", anchor: Self.unreadUpperMiddleAnchor)
+            }
+        }
+    }
+
     private func handleJumpTargetChange(_ target: String?, proxy: ScrollViewProxy) {
         guard let target else { return }
+        if target == "unread-divider" {
+            let fallbackId = vm.firstNewEntryId.map { resolvedScrollTargetId(for: $0) }
+            isPinnedToBottom = false
+            vm.isReaderPinnedToBottom = false
+            withAnimation(.easeInOut(duration: 0.35)) {
+                if let fallbackId {
+                    proxy.scrollTo(fallbackId, anchor: Self.unreadUpperMiddleAnchor)
+                }
+                proxy.scrollTo("unread-divider", anchor: Self.unreadUpperMiddleAnchor)
+            }
+            jumpTargetId = nil
+            return
+        }
         let scrollId = resolvedScrollTargetId(for: target)
         let pulseDelay = jumpPulseDelayNs
         jumpPulseDelayNs = 0
@@ -1711,7 +1841,7 @@ private struct ChatContentView: View {
                         singleDeleteCandidate = entry
                     }
                 ),
-                sourceFrame: rowFrames[entry.id] ?? .zero,
+                sourceFrame: rowFrameRegistry.frames[entry.id] ?? .zero,
                 holdDragLocation: holdOverlayDragPoint,
                 holdEndedNonce: holdOverlayEndedNonce,
                 onDismiss: {
@@ -1885,14 +2015,7 @@ private struct ChatContentView: View {
             )
 
             if session.isVoiceCallPresented && !session.isVoiceCallExpanded {
-                HiddenCallButton(
-                    durationSeconds: session.voiceCall.durationSeconds,
-                    compact: true,
-                    agent: session.home.agents.first { $0.id == session.voiceCallAgentId },
-                    avatarStyle: session.globalAvatarStyle
-                ) {
-                    session.expandVoiceCall()
-                }
+                ChatHeaderCallTimerPill(session: session)
             }
 
             if agent?.isGroup != true {
@@ -2999,7 +3122,7 @@ private struct ChatContentView: View {
                                 Label(L10n.t("选择文件", "Choose file"), systemImage: "doc")
                             }
 
-                            if UIPasteboard.general.hasImages {
+                            if pasteboardHasImages {
                                 Button {
                                     pasteImageFromClipboard()
                                 } label: {
@@ -3149,7 +3272,7 @@ private struct ChatContentView: View {
                 .opacity(isDictationActive ? 0 : 1)
                 .allowsHitTesting(!isDictationActive || isHoldDictating)
                 .contextMenu {
-                    if UIPasteboard.general.hasImages {
+                    if pasteboardHasImages {
                         Button {
                             pasteImageFromClipboard()
                         } label: {
@@ -3159,25 +3282,14 @@ private struct ChatContentView: View {
                 }
 
                 if isDictationActive {
-                    DictationPillBar(
-                        level: vm.audioHelper.recordingLevel,
-                        durationSec: vm.audioHelper.recordingDurationSec,
-                        isPaused: vm.audioHelper.isDictationPaused,
-                        isTranscribing: vm.isTranscribingDictation,
+                    DictationBarHost(
+                        vm: vm,
                         isHoldMode: isHoldDictating,
                         isLockedMode: isDictationLocked || !isHoldDictating,
                         dragTranslation: dictationDragTranslation,
                         accentColor: accent,
                         onAccentColor: botTint.enabled ? botTint.onSolid : p.accentText,
                         palette: p,
-                        onTogglePause: {
-                            RokBotHaptics.tick()
-                            if vm.audioHelper.isDictationPaused {
-                                vm.audioHelper.resumeDictationRecording()
-                            } else {
-                                vm.audioHelper.pauseDictationRecording()
-                            }
-                        },
                         onCancel: {
                             RokBotHaptics.tick()
                             isHoldDictating = false
@@ -4042,10 +4154,21 @@ private struct MentionAwareComposerTextView: UIViewRepresentable {
             }
         }
 
-        DispatchQueue.main.async {
-            recomputeHeight(uiView)
+        let currentWidth = uiView.bounds.width
+        let needsMeasure = context.coordinator.lastMeasuredText != text
+            || abs(context.coordinator.lastMeasuredWidth - currentWidth) > 0.5
+            || context.coordinator.lastMaxVisibleLines != maxVisibleLines
+        if needsMeasure {
+            context.coordinator.lastMeasuredText = text
+            context.coordinator.lastMeasuredWidth = currentWidth
+            DispatchQueue.main.async {
+                recomputeHeight(uiView)
+            }
         }
     }
+
+    private static let mentionRegex = try? NSRegularExpression(pattern: "(?:^|(?<=[^A-Za-z0-9_]))@[\\p{L}\\p{N}._\\-]+")
+    private static let slashRegex = try? NSRegularExpression(pattern: "(?:^|(?<=\\s))/[A-Za-z0-9_\\-:]+")
 
     private func recomputeHeight(_ uiView: UITextView) {
         let width = max(120, uiView.bounds.width > 10 ? uiView.bounds.width : 240)
@@ -4062,6 +4185,19 @@ private struct MentionAwareComposerTextView: UIViewRepresentable {
 
     private func applyHighlightedText(_ uiView: UITextView, text: String) {
         let font = UIFont.systemFont(ofSize: RokBotType.inputSize)
+        if !text.contains("@") && !text.contains("/") {
+            let prevRange = uiView.selectedRange
+            uiView.font = font
+            uiView.textColor = textColor
+            if uiView.text != text {
+                uiView.text = text
+            }
+            let len = (text as NSString).length
+            let safeLoc = min(prevRange.location, len)
+            let safeLen = min(prevRange.length, max(0, len - safeLoc))
+            uiView.selectedRange = NSRange(location: safeLoc, length: safeLen)
+            return
+        }
         let boldFont = UIFont.systemFont(ofSize: RokBotType.inputSize, weight: .semibold)
         let attr = NSMutableAttributedString(
             string: text,
@@ -4071,13 +4207,13 @@ private struct MentionAwareComposerTextView: UIViewRepresentable {
         let fullRange = NSRange(location: 0, length: ns.length)
 
         // Highlight @mention with email-safe boundary
-        if let mentionRegex = try? NSRegularExpression(pattern: "(?:^|(?<=[^A-Za-z0-9_]))@[\\p{L}\\p{N}._\\-]+") {
+        if let mentionRegex = Self.mentionRegex {
             for match in mentionRegex.matches(in: text, range: fullRange) {
                 attr.addAttributes([.foregroundColor: accentColor, .font: boldFont], range: match.range)
             }
         }
         // Highlight /skill at line start or after whitespace
-        if let slashRegex = try? NSRegularExpression(pattern: "(?:^|(?<=\\s))/[A-Za-z0-9_\\-:]+") {
+        if let slashRegex = Self.slashRegex {
             for match in slashRegex.matches(in: text, range: fullRange) {
                 attr.addAttributes([.foregroundColor: accentColor, .font: boldFont], range: match.range)
             }
@@ -4107,6 +4243,8 @@ private struct MentionAwareComposerTextView: UIViewRepresentable {
     final class Coordinator: NSObject, UITextViewDelegate {
         var parent: MentionAwareComposerTextView
         var lastMaxVisibleLines: Int = 4
+        var lastMeasuredText: String = "\u{0}"
+        var lastMeasuredWidth: CGFloat = -1
 
         init(_ parent: MentionAwareComposerTextView) {
             self.parent = parent
@@ -4483,16 +4621,9 @@ private struct ActiveThinkingStatusRow: View {
                 }
             }
 
-            TimelineView(.animation(minimumInterval: reduceMotion ? 1.0 : (RokBotMotion.shimmerPeriod / 60.0), paused: isOccluded)) { timeline in
+            TimelineView(.periodic(from: startedAt, by: 1.0)) { timeline in
                 let elapsed = max(0, Int(timeline.date.timeIntervalSince(startedAt)))
                 let label = semanticLabel(elapsedSeconds: elapsed)
-                let t = timeline.date.timeIntervalSinceReferenceDate
-                let rawPhase = (t.truncatingRemainder(dividingBy: RokBotMotion.shimmerPeriod)) / RokBotMotion.shimmerPeriod
-                let steppedPhase = floor(rawPhase * 60.0) / 60.0
-                let origin = CGFloat(steppedPhase * 2.0 - 1.0)
-                let s0 = min(1.0, max(0.0, origin + 0.25))
-                let s1 = min(1.0, max(0.0, origin + 0.60))
-                let s2 = min(1.0, max(0.0, origin + 0.75))
 
                 HStack(spacing: 6) {
                     if reduceMotion || isOccluded {
@@ -4501,20 +4632,12 @@ private struct ActiveThinkingStatusRow: View {
                             .foregroundStyle(palette.textSecondary)
                             .lineLimit(1)
                     } else {
-                        Text(label)
-                            .font(.system(size: 14, weight: .medium))
-                            .foregroundStyle(
-                                LinearGradient(
-                                    stops: [
-                                        .init(color: palette.textSecondary.opacity(0.62), location: s0),
-                                        .init(color: palette.textPrimary.opacity(0.95), location: s1),
-                                        .init(color: palette.textSecondary.opacity(0.62), location: s2)
-                                    ],
-                                    startPoint: .leading,
-                                    endPoint: .trailing
-                                )
-                            )
-                            .lineLimit(1)
+                        GPUShimmerLabel(
+                            text: label,
+                            font: .system(size: 14, weight: .medium),
+                            baseColor: palette.textSecondary.opacity(0.62),
+                            highlightColor: palette.textPrimary.opacity(0.95)
+                        )
                     }
                     if let elapsedLabel = ActiveThinkingFormatter.formatElapsed(elapsed) {
                         Text("· \(elapsedLabel)")
@@ -4581,11 +4704,74 @@ private final class LinkPreviewMemoryCache {
     }
 }
 
+private struct GPUShimmerLabel: View {
+    let text: String
+    let font: Font
+    let baseColor: Color
+    let highlightColor: Color
+
+    @State private var shimmerPhase: CGFloat = -1.0
+
+    var body: some View {
+        Text(text)
+            .font(font)
+            .foregroundStyle(baseColor)
+            .lineLimit(1)
+            .overlay(
+                Text(text)
+                    .font(font)
+                    .foregroundStyle(highlightColor)
+                    .lineLimit(1)
+                    .mask(
+                        LinearGradient(
+                            stops: [
+                                .init(color: .clear, location: 0.0),
+                                .init(color: .white, location: 0.5),
+                                .init(color: .clear, location: 1.0),
+                            ],
+                            startPoint: .leading,
+                            endPoint: .trailing
+                        )
+                        .scaleEffect(x: 0.55, y: 1.0)
+                        .offset(x: shimmerPhase * 220)
+                    )
+            )
+            .clipped()
+            .onAppear {
+                shimmerPhase = -1.0
+                withAnimation(.linear(duration: 1.25).repeatForever(autoreverses: false)) {
+                    shimmerPhase = 1.0
+                }
+            }
+    }
+}
+
 private enum LinkPreviewExtractor {
+    private static let fencedRegex = try? NSRegularExpression(pattern: #"(?s)(```.*?```|~~~.*?~~~)"#)
+    private static let loneLinkRegex = try? NSRegularExpression(pattern: #"^\[[^\]\n]+\]\((https?://[^\s<>()]+)\)[.,;:!?。，！？]?$"#, options: [.caseInsensitive])
+    private static let bareRegex = try? NSRegularExpression(pattern: #"^(https?://[^\s<>"'`]+)[.,;:!?。，！？]?$"#, options: [.caseInsensitive])
+    private static let angleRegex = try? NSRegularExpression(pattern: #"^<(https?://[^\s<>]+)>[.,;:!?。，！？]?$"#, options: [.caseInsensitive])
+    private static let selfLinkRegex = try? NSRegularExpression(pattern: #"^\[(https?://[^\s\]<>]+)\]\((https?://[^\s<>()]+)\)[.,;:!?。，！？]?$"#, options: [.caseInsensitive])
+
+    private final class UrlListBox: NSObject {
+        let urls: [String]
+        init(_ urls: [String]) { self.urls = urls }
+    }
+
+    nonisolated(unsafe) private static let extractionCache: NSCache<NSString, UrlListBox> = {
+        let c = NSCache<NSString, UrlListBox>()
+        c.countLimit = 256
+        return c
+    }()
+
     static func extractUrls(from raw: String, maxCount: Int = 3) -> [String] {
         guard raw.contains("http://") || raw.contains("https://") else { return [] }
+        let cacheKey = "\(maxCount)|\(raw)" as NSString
+        if raw.count <= 4096, let hit = extractionCache.object(forKey: cacheKey) {
+            return hit.urls
+        }
         var stripped = raw
-        if let fenced = try? NSRegularExpression(pattern: #"(?s)(```.*?```|~~~.*?~~~)"#) {
+        if let fenced = Self.fencedRegex {
             stripped = fenced.stringByReplacingMatches(in: stripped, range: NSRange(stripped.startIndex..., in: stripped), withTemplate: " ")
         }
         func isAllowed(_ candidate: String) -> Bool {
@@ -4606,16 +4792,17 @@ private enum LinkPreviewExtractor {
         var seen = Set<String>()
         let trimChars = CharacterSet(charactersIn: ".,;:!?)]}。，！？")
         let whole = stripped.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let loneRe = try? NSRegularExpression(pattern: #"^\[[^\]\n]+\]\((https?://[^\s<>()]+)\)[.,;:!?。，！？]?$"#, options: [.caseInsensitive]),
+        if let loneRe = Self.loneLinkRegex,
            let match = loneRe.firstMatch(in: whole, range: NSRange(whole.startIndex..., in: whole)),
            let r = Range(match.range(at: 1), in: whole) {
             let cleaned = String(whole[r]).trimmingCharacters(in: trimChars)
-            if isAllowed(cleaned) { return [cleaned] }
-            return []
+            let result = isAllowed(cleaned) ? [cleaned] : []
+            if raw.count <= 4096 { extractionCache.setObject(UrlListBox(result), forKey: cacheKey) }
+            return result
         }
-        let bareRe = try? NSRegularExpression(pattern: #"^(https?://[^\s<>"'`]+)[.,;:!?。，！？]?$"#, options: [.caseInsensitive])
-        let angleRe = try? NSRegularExpression(pattern: #"^<(https?://[^\s<>]+)>[.,;:!?。，！？]?$"#, options: [.caseInsensitive])
-        let selfRe = try? NSRegularExpression(pattern: #"^\[(https?://[^\s\]<>]+)\]\((https?://[^\s<>()]+)\)[.,;:!?。，！？]?$"#, options: [.caseInsensitive])
+        let bareRe = Self.bareRegex
+        let angleRe = Self.angleRegex
+        let selfRe = Self.selfLinkRegex
         for rawLine in stripped.components(separatedBy: .newlines) {
             let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !line.isEmpty else { continue }
@@ -4634,6 +4821,9 @@ private enum LinkPreviewExtractor {
                 out.append(cleaned)
                 if out.count >= maxCount { break }
             }
+        }
+        if raw.count <= 4096 {
+            extractionCache.setObject(UrlListBox(out), forKey: cacheKey)
         }
         return out
     }
@@ -4875,7 +5065,48 @@ private struct LinkCardPressStyle: ButtonStyle {
 
 // MARK: - Transcript Row & Special Cards
 
-private struct TranscriptRowView: View {
+private struct TranscriptRowView: View, Equatable {
+    nonisolated static func == (lhs: TranscriptRowView, rhs: TranscriptRowView) -> Bool {
+        lhs.entry == rhs.entry
+            && lhs.agent == rhs.agent
+            && lhs.authorAgent == rhs.authorAgent
+            && lhs.quotedEntry == rhs.quotedEntry
+            && lhs.knownBots.count == rhs.knownBots.count
+            && lhs.globalStyle == rhs.globalStyle
+            && lhs.isGroup == rhs.isGroup
+            && lhs.isFirstInRun == rhs.isFirstInRun
+            && lhs.isLastInRun == rhs.isLastInRun
+            && lhs.showGroupAuthor == rhs.showGroupAuthor
+            && lhs.showGroupBottomAvatar == rhs.showGroupBottomAvatar
+            && lhs.toolResult == rhs.toolResult
+            && lhs.pendingApprovalsCount == rhs.pendingApprovalsCount
+            && lhs.isResolvingApproval == rhs.isResolvingApproval
+            && lhs.approvalError == rhs.approvalError
+            && lhs.isMultiSelect == rhs.isMultiSelect
+            && lhs.isSelected == rhs.isSelected
+            && lhs.isTableDragActive == rhs.isTableDragActive
+            && lhs.isOverlayActive == rhs.isOverlayActive
+            && lhs.timestampPeekOffset == rhs.timestampPeekOffset
+            && lhs.findQuery == rhs.findQuery
+            && lhs.isActiveFindEntry == rhs.isActiveFindEntry
+            && lhs.activeFindOccurrence == rhs.activeFindOccurrence
+            && lhs.animateEntrance == rhs.animateEntrance
+            && lhs.myReactorId == rhs.myReactorId
+            && lhs.isHighlighted == rhs.isHighlighted
+    }
+
+    @MainActor static let linkDetector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
+
+    private final class UserBubbleAttrBox: NSObject {
+        let value: AttributedString
+        init(_ value: AttributedString) { self.value = value }
+    }
+
+    @MainActor private static let userBubbleAttrCache: NSCache<NSString, UserBubbleAttrBox> = {
+        let c = NSCache<NSString, UserBubbleAttrBox>()
+        c.countLimit = 256
+        return c
+    }()
     let entry: TranscriptEntry
     let agent: AgentSummary?
     let authorAgent: AgentSummary?
@@ -5339,10 +5570,18 @@ private struct TranscriptRowView: View {
     @ViewBuilder
     private func userBubbleTextView(_ raw: String, userInk: Color, palette p: RokBotPalette) -> some View {
         let baseAttr: AttributedString = {
+            let q = findQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+            let botsKey = knownBots.count
+            let cacheKey: NSString? = (!isActiveFindEntry && raw.count <= 2000)
+                ? "\(p.isDark ? 1 : 0)|\(botsKey)|\(q)|\(raw)" as NSString
+                : nil
+            if let cacheKey, let hit = Self.userBubbleAttrCache.object(forKey: cacheKey) {
+                return hit.value
+            }
             var a = AttributedString(raw)
             a.foregroundColor = userInk
             // Auto-detect clickable HTTP(S) URLs cleanly in user bubbles
-            if let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) {
+            if raw.contains("://") || raw.contains("www."), let detector = Self.linkDetector {
                 let ns = raw as NSString
                 let matches = detector.matches(in: raw, range: NSRange(location: 0, length: ns.length))
                 for match in matches {
@@ -5354,10 +5593,9 @@ private struct TranscriptRowView: View {
                     a[attrRange].foregroundColor = userInk
                 }
             }
-            if !knownBots.isEmpty {
+            if !knownBots.isEmpty && raw.contains("@") {
                 a = InlineBotMentionHelper.applyBotMentions(to: a, knownBots: knownBots, isDark: p.isDark)
             }
-            let q = findQuery.trimmingCharacters(in: .whitespacesAndNewlines)
             if !q.isEmpty {
                 a = RokBotFindHighlightHelper.apply(
                     to: a,
@@ -5365,6 +5603,9 @@ private struct TranscriptRowView: View {
                     isActiveEntry: isActiveFindEntry,
                     activeOccurrence: activeFindOccurrence
                 )
+            }
+            if let cacheKey {
+                Self.userBubbleAttrCache.setObject(UserBubbleAttrBox(a), forKey: cacheKey)
             }
             return a
         }()
@@ -5437,7 +5678,6 @@ private struct TranscriptRowView: View {
                     .padding(.vertical, 8)
                     .background(p.assistantBubble)
                     .clipShape(assistantBubbleShape)
-                    .animation(entry.isStreaming ? .easeOut(duration: 0.20) : nil, value: text)
                 case .table(_, let headers, let alignments, let rows):
                     StandaloneMarkdownTableCard(
                         headers: headers,

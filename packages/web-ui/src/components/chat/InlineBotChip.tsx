@@ -153,6 +153,33 @@ function renderTextSegmentWithOptionalUrls(
   return <>{parts}</>;
 }
 
+const botChipMatcherCache = new WeakMap<
+  readonly AgentSummary[],
+  { byLowerName: Map<string, AgentSummary>; regexSource: string }
+>();
+
+function getBotChipMatcher(agents: readonly AgentSummary[]) {
+  let cached = botChipMatcherCache.get(agents);
+  if (!cached) {
+    // Sort known agent names longest-first so multi-word names match before prefixes
+    const sortedNames = [...agents]
+      .filter((a) => a.name && a.name.trim().length > 0)
+      .sort((a, b) => b.name.length - a.name.length);
+    const byLowerName = new Map<string, AgentSummary>();
+    for (const a of sortedNames) {
+      byLowerName.set(a.name.toLowerCase(), a);
+    }
+    const escapedNames = sortedNames.map((a) =>
+      a.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'),
+    );
+    const patternParts = ['everyone', '所有人', ...escapedNames];
+    const regexSource = `(^|[\\s(\\[【"'「（])(@(?:${patternParts.join('|')}))(?=$|[\\s,.;:!?，。；：！？)）\\]】'"\`])`;
+    cached = { byLowerName, regexSource };
+    botChipMatcherCache.set(agents, cached);
+  }
+  return cached;
+}
+
 /**
  * Splits a plain text string into text fragments (with optional bare URL linkification & search highlighting)
  * and clickable 15px avatar-tinted inline `[Bot]` / `@everyone` chips, preventing email false positives.
@@ -171,24 +198,9 @@ export function renderTextWithBotChips(
     return renderTextSegmentWithOptionalUrls(text, hq, linkifyUrls, inUserBubble);
   }
 
-  // Sort known agent names longest-first so multi-word names match before prefixes
-  const sortedNames = [...agents]
-    .filter((a) => a.name && a.name.trim().length > 0)
-    .sort((a, b) => b.name.length - a.name.length);
-  const byLowerName = new Map<string, AgentSummary>();
-  for (const a of sortedNames) {
-    byLowerName.set(a.name.toLowerCase(), a);
-  }
-
-  const escapedNames = sortedNames.map((a) =>
-    a.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'),
-  );
-  const patternParts = ['everyone', '所有人', ...escapedNames];
+  const { byLowerName, regexSource } = getBotChipMatcher(agents);
   // Require start of string or whitespace / opening punctuation before @ to prevent email false positives (foo@BotName)
-  const re = new RegExp(
-    `(^|[\\s(\\[【"'「（])(@(?:${patternParts.join('|')}))(?=$|[\\s,.;:!?，。；：！？)）\\]】'"\`])`,
-    'gi',
-  );
+  const re = new RegExp(regexSource, 'gi');
 
   const out: React.ReactNode[] = [];
   let lastIndex = 0;

@@ -1,30 +1,95 @@
 import RokBotCore
 import SwiftUI
 
+private enum RichCardLookupCache {
+    enum ResolvedCard {
+        case none
+        case weather(WeatherCardData)
+        case calendar(CalendarEventCardData)
+        case draft(DraftMessageCardData)
+        case stock(StockQuoteCardData)
+        case portfolio(PortfolioCardData)
+        case commerce(ReceiptCommerceCardData)
+        case travel(TravelPlaceCardData)
+        case xPost(XPostCardData)
+        case mcpApp(McpAppCardData)
+    }
+
+    private final class Box: NSObject {
+        let card: ResolvedCard
+        init(_ card: ResolvedCard) { self.card = card }
+    }
+
+    nonisolated(unsafe) private static let cache: NSCache<NSString, Box> = {
+        let c = NSCache<NSString, Box>()
+        c.countLimit = 256
+        return c
+    }()
+
+    static func resolve(text: String, raw: JSONValue) -> ResolvedCard {
+        var hasher = Hasher()
+        hasher.combine(text)
+        hasher.combine(raw.object?.count ?? 0)
+        hasher.combine(raw["cardType"]?.text ?? raw["type"]?.text ?? "")
+        hasher.combine(raw["renderedCard"]?["cardType"]?.text ?? "")
+        let key = "\(text.count):\(hasher.finalize())" as NSString
+        if let hit = cache.object(forKey: key) {
+            return hit.card
+        }
+        let resolved: ResolvedCard
+        if let weather = WeatherCardData.extract(from: text, raw: raw) {
+            resolved = .weather(weather)
+        } else if let event = CalendarEventCardData.extract(from: text, raw: raw) {
+            resolved = .calendar(event)
+        } else if let draft = DraftMessageCardData.extract(from: text, raw: raw) {
+            resolved = .draft(draft)
+        } else if let quote = StockQuoteCardData.extract(from: text, raw: raw) {
+            resolved = .stock(quote)
+        } else if let portfolio = PortfolioCardData.extract(from: text, raw: raw) {
+            resolved = .portfolio(portfolio)
+        } else if let commerce = ReceiptCommerceCardData.extract(from: text, raw: raw) {
+            resolved = .commerce(commerce)
+        } else if let travel = TravelPlaceCardData.extract(from: text, raw: raw) {
+            resolved = .travel(travel)
+        } else if let post = XPostCardData.extract(from: text, raw: raw) {
+            resolved = .xPost(post)
+        } else if let mcp = McpAppCardData.extract(from: text, raw: raw) {
+            resolved = .mcpApp(mcp)
+        } else {
+            resolved = .none
+        }
+        cache.setObject(Box(resolved), forKey: key)
+        return resolved
+    }
+}
+
 struct RichCardRouter: View {
     let text: String
     let raw: JSONValue
     let palette: RokBotPalette
 
     var body: some View {
-        if let weather = WeatherCardData.extract(from: text, raw: raw) {
+        switch RichCardLookupCache.resolve(text: text, raw: raw) {
+        case .weather(let weather):
             WeatherCardView(data: weather, palette: palette)
-        } else if let event = CalendarEventCardData.extract(from: text, raw: raw) {
+        case .calendar(let event):
             CalendarEventCardView(data: event, palette: palette)
-        } else if let draft = DraftMessageCardData.extract(from: text, raw: raw) {
+        case .draft(let draft):
             DraftMessageCardView(data: draft, palette: palette)
-        } else if let quote = StockQuoteCardData.extract(from: text, raw: raw) {
+        case .stock(let quote):
             StockQuoteCardView(data: quote, palette: palette)
-        } else if let portfolio = PortfolioCardData.extract(from: text, raw: raw) {
+        case .portfolio(let portfolio):
             PortfolioCardView(data: portfolio, palette: palette)
-        } else if let commerce = ReceiptCommerceCardData.extract(from: text, raw: raw) {
+        case .commerce(let commerce):
             ReceiptCommerceCardView(data: commerce, palette: palette)
-        } else if let travel = TravelPlaceCardData.extract(from: text, raw: raw) {
+        case .travel(let travel):
             TravelPlaceCardView(data: travel, palette: palette)
-        } else if let post = XPostCardData.extract(from: text, raw: raw) {
+        case .xPost(let post):
             XPostCardView(data: post, palette: palette)
-        } else if let mcp = McpAppCardData.extract(from: text, raw: raw) {
+        case .mcpApp(let mcp):
             McpAppCardView(data: mcp, palette: palette)
+        case .none:
+            EmptyView()
         }
     }
 }

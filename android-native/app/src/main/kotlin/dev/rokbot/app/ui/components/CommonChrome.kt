@@ -37,6 +37,7 @@ import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -103,41 +104,19 @@ fun Modifier.rokBotSoftShadow(
     offsetY: Dp = 4.dp,
     blurRadius: Dp = 22.dp,
     alpha: Float = 0.07f
-): Modifier = this.drawWithCache {
+): Modifier {
     val clampedAlpha = alpha.coerceIn(0f, 1f)
-    val blurPx = blurRadius.toPx()
-    val offsetYPx = offsetY.toPx()
-    val radiusPx = if (isCircle) size.minDimension / 2f else shapeRadiusDp.toPx()
-    val paint = android.graphics.Paint().apply {
-        isAntiAlias = true
-        color = Color.Black.copy(alpha = clampedAlpha).toArgb()
-        if (blurPx > 0.5f) {
-            maskFilter = android.graphics.BlurMaskFilter(blurPx, android.graphics.BlurMaskFilter.Blur.NORMAL)
-        }
-    }
-    onDrawBehind {
-        if (clampedAlpha <= 0f || size.width <= 0f || size.height <= 0f) return@onDrawBehind
-        drawIntoCanvas { canvas ->
-            if (isCircle && kotlin.math.abs(size.width - size.height) < 1f) {
-                canvas.nativeCanvas.drawCircle(
-                    size.width / 2f,
-                    size.height / 2f + offsetYPx,
-                    radiusPx,
-                    paint
-                )
-            } else {
-                canvas.nativeCanvas.drawRoundRect(
-                    0f,
-                    offsetYPx,
-                    size.width,
-                    size.height + offsetYPx,
-                    radiusPx,
-                    radiusPx,
-                    paint
-                )
-            }
-        }
-    }
+    if (clampedAlpha <= 0f || blurRadius <= 0.dp) return this
+    val elevation = (blurRadius * 0.45f).coerceAtMost(12.dp)
+    val shape = if (isCircle) CircleShape else RoundedCornerShape(shapeRadiusDp)
+    val tint = Color.Black.copy(alpha = (clampedAlpha * 2.2f).coerceIn(0f, 0.35f))
+    return this.shadow(
+        elevation = elevation,
+        shape = shape,
+        clip = false,
+        ambientColor = tint,
+        spotColor = tint
+    )
 }
 
 @Composable
@@ -309,14 +288,29 @@ class BotAvatarClipShape(private val shapeKey: String) : Shape {
     }
 }
 
+private val avatarDataUriByteCache = object : android.util.LruCache<String, ByteArray>(4 * 1024 * 1024) {
+    override fun sizeOf(key: String, value: ByteArray): Int = value.size
+}
+
 @Composable
 internal fun rememberAvatarCoilModel(source: String?): Any? {
     return remember(source) {
         if (source.isNullOrBlank()) {
             null
         } else if (source.startsWith("data:") && source.contains(";base64,")) {
-            val b64 = source.substringAfter(";base64,")
-            runCatching { Base64.decode(b64, Base64.DEFAULT) }.getOrNull() ?: source
+            val cached = avatarDataUriByteCache.get(source)
+            if (cached != null) {
+                cached
+            } else {
+                val b64 = source.substringAfter(";base64,")
+                val decoded = runCatching { Base64.decode(b64, Base64.DEFAULT) }.getOrNull()
+                if (decoded != null) {
+                    avatarDataUriByteCache.put(source, decoded)
+                    decoded
+                } else {
+                    source
+                }
+            }
         } else {
             source
         }
@@ -387,9 +381,9 @@ private fun BotAvatarLeaf(
             livingState == BotLivingState.THINKING ||
             livingState == BotLivingState.STREAMING
         )
-    val wigglePhase = if (shouldWiggle) {
+    val wigglePhaseState: State<Float>? = if (shouldWiggle) {
         val transition = rememberInfiniteTransition(label = "avatar_wiggle_${agent.id}")
-        val p by transition.animateFloat(
+        transition.animateFloat(
             initialValue = 0f,
             targetValue = (2.0 * kotlin.math.PI).toFloat(),
             animationSpec = infiniteRepeatable(
@@ -398,15 +392,17 @@ private fun BotAvatarLeaf(
             ),
             label = "wiggle_phase"
         )
-        p
     } else {
-        0f
+        null
     }
     val coilModel = rememberAvatarCoilModel(avatarUrl)
+    val hasRemoteAvatar = !avatarUrl.isNullOrBlank() && coilModel != null
+    var imageLoaded by remember(avatarUrl) { mutableStateOf(false) }
     Box(
         modifier = Modifier
             .fillMaxSize()
             .graphicsLayer {
+                val wigglePhase = wigglePhaseState?.value ?: 0f
                 if (shouldWiggle) {
                     val s = kotlin.math.sin(wigglePhase.toDouble()).toFloat()
                     val s2 = kotlin.math.sin((wigglePhase * 2f).toDouble()).toFloat()
@@ -417,23 +413,27 @@ private fun BotAvatarLeaf(
                 }
             }
     ) {
-        RokBotLivingAvatar(
-            id = agent.id,
-            style = style,
-            shapeKey = shapeKey,
-            baseColor = baseColor,
-            size = size,
-            isActive = isActive,
-            livingState = livingState,
-            pokeTrigger = pokeTrigger,
-            modifier = Modifier.fillMaxSize()
-        )
-        if (!avatarUrl.isNullOrBlank() && coilModel != null) {
+        if (!hasRemoteAvatar || !imageLoaded) {
+            RokBotLivingAvatar(
+                id = agent.id,
+                style = style,
+                shapeKey = shapeKey,
+                baseColor = baseColor,
+                size = size,
+                isActive = isActive,
+                livingState = livingState,
+                pokeTrigger = pokeTrigger,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+        if (hasRemoteAvatar) {
             key(avatarUrl) {
                 AsyncImage(
                     model = coilModel,
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
+                    onSuccess = { imageLoaded = true },
+                    onError = { imageLoaded = false },
                     modifier = Modifier
                         .fillMaxSize()
                         .clip(CircleShape)
@@ -572,11 +572,9 @@ private fun GroupAvatarMosaic(
 fun RunningStatusDot(modifier: Modifier = Modifier) {
     val colors = RokBotPalette
     val reducedMotion = LocalReducedMotion.current
-    val alpha = if (reducedMotion) {
-        1f
-    } else {
+    val alphaState: State<Float>? = if (!reducedMotion) {
         val transition = rememberInfiniteTransition(label = "running_pulse")
-        val anim by transition.animateFloat(
+        transition.animateFloat(
             initialValue = 1f,
             targetValue = 0.45f,
             animationSpec = infiniteRepeatable(
@@ -585,7 +583,8 @@ fun RunningStatusDot(modifier: Modifier = Modifier) {
             ),
             label = "running_alpha"
         )
-        anim
+    } else {
+        null
     }
 
     Box(
@@ -598,7 +597,7 @@ fun RunningStatusDot(modifier: Modifier = Modifier) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .alpha(alpha)
+                .graphicsLayer { alpha = alphaState?.value ?: 1f }
                 .clip(CircleShape)
                 .background(colors.success)
         )
@@ -989,11 +988,9 @@ fun RokBotSwitch(
 fun ShimmerBox(modifier: Modifier = Modifier) {
     val colors = RokBotPalette
     val reducedMotion = LocalReducedMotion.current
-    val alpha = if (reducedMotion) {
-        0.7f
-    } else {
+    val alphaState: State<Float>? = if (!reducedMotion) {
         val transition = rememberInfiniteTransition(label = "shimmer")
-        val a by transition.animateFloat(
+        transition.animateFloat(
             initialValue = 0.45f,
             targetValue = 0.9f,
             animationSpec = infiniteRepeatable(
@@ -1002,11 +999,12 @@ fun ShimmerBox(modifier: Modifier = Modifier) {
             ),
             label = "shimmer_alpha"
         )
-        a
+    } else {
+        null
     }
     Box(
         modifier = modifier
-            .alpha(alpha)
+            .graphicsLayer { alpha = alphaState?.value ?: 0.7f }
             .background(colors.bgSurface2, RoundedCornerShape(RokBotRadius.pill))
     )
 }

@@ -535,7 +535,27 @@ private struct CodeFilePreviewer: View {
     }
 }
 
+private final class HighlightCacheBox: NSObject {
+    let value: AttributedString
+    init(_ value: AttributedString) { self.value = value }
+}
+
+private enum HighlightAttributedCache {
+    nonisolated(unsafe) static let cache: NSCache<NSString, HighlightCacheBox> = {
+        let c = NSCache<NSString, HighlightCacheBox>()
+        c.countLimit = 128
+        return c
+    }()
+}
+
 func highlightWithCleanroomTokenizer(code: String, lang: String, palette p: RokBotPalette) -> AttributedString {
+    let cacheKey: NSString? = code.count <= 24_000
+        ? "\(p.isDark ? 1 : 0)|\(lang)|\(code)" as NSString
+        : nil
+    if let cacheKey, let hit = HighlightAttributedCache.cache.object(forKey: cacheKey) {
+        return hit.value
+    }
+
     var result = AttributedString(code)
     result.foregroundColor = p.textSecondary
 
@@ -567,6 +587,9 @@ func highlightWithCleanroomTokenizer(code: String, lang: String, palette p: RokB
         case .shellCommand:
             result[attrRange].foregroundColor = p.codeCommand
         }
+    }
+    if let cacheKey {
+        HighlightAttributedCache.cache.setObject(HighlightCacheBox(result), forKey: cacheKey)
     }
     return result
 }

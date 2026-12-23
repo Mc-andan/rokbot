@@ -318,10 +318,29 @@ export function createTrayController(deps: TrayAndMenuDeps): TrayController {
   const updatingImg = deps.updatingIconPath ? loadTrayImage(deps.updatingIconPath) : baseImg;
 
   let state: TrayStateSnapshot = { status: 'connected' };
+  let lastStateSignature = '';
 
   const tray = new Tray(baseImg);
 
+  const computeSignature = (s: TrayStateSnapshot): string => {
+    const bots = s.attentionBots
+      ? s.attentionBots.map((b) => `${b.id}:${b.label}`).join('|')
+      : '';
+    return [
+      s.status,
+      s.detail ?? '',
+      s.updateAvailable ? '1' : '0',
+      s.updateReadyToInstall ? '1' : '0',
+      String(s.badgeCount ?? 0),
+      s.language ?? '',
+      bots,
+    ].join('\x1f');
+  };
+
   const applyState = () => {
+    const nextSig = computeSignature(state);
+    if (nextSig === lastStateSignature) return;
+    lastStateSignature = nextSig;
     tray.setToolTip(formatTrayTooltip(state));
     const nextImg =
       state.status === 'attention' && !attentionImg.isEmpty()

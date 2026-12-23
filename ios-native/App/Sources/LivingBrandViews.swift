@@ -408,32 +408,50 @@ struct RokBotLivingAvatar: View {
         let p = RokBotPalette.forScheme(scheme)
         let shapeKind = BotAvatarShapeKind.from(shape)
         let state = resolvedState
-        let shouldAnimate = !reduceMotion && size >= 18
-        let interval = (state != .idle || pokeStartedAt != nil) ? (1.0 / 30.0) : (1.0 / 20.0)
+        let base = resolvedBaseColor
+        let paletteColors = PrecomputedAvatarColors(base: base)
+        let isIdleStatic = (state == .idle && pokeStartedAt == nil)
+        let shouldAnimate = !reduceMotion && size >= 18 && !isIdleStatic
+        let interval = 1.0 / 30.0
 
-        TimelineView(.animation(minimumInterval: interval, paused: !shouldAnimate)) { timeline in
-            let now = timeline.date
-            let rawTime = shouldAnimate ? now.timeIntervalSinceReferenceDate : 0.0
-            let pokeProgress: Double? = {
-                guard shouldAnimate, let started = pokeStartedAt else { return nil }
-                let elapsed = now.timeIntervalSince(started)
-                if elapsed >= 0 && elapsed < 0.56 {
-                    return elapsed / 0.56
-                }
-                return nil
-            }()
-            Canvas { ctx, canvasSize in
-                drawAvatar(
-                    ctx: &ctx,
-                    size: canvasSize,
+        Group {
+            if isIdleStatic {
+                StaticLivingAvatarImage(
+                    style: style,
                     shapeKind: shapeKind,
-                    state: state,
-                    rawTime: rawTime,
-                    time: rawTime + seedPhase,
-                    pokeProgress: pokeProgress,
-                    pokeStyle: activePokeStyle,
-                    palette: p
+                    accentKey: accentHex ?? seed,
+                    size: size,
+                    isDark: p.isDark,
+                    colors: paletteColors,
+                    eyeCalibration: eyeCalibration(for: shapeKind)
                 )
+            } else {
+                TimelineView(.animation(minimumInterval: interval, paused: !shouldAnimate)) { timeline in
+                    let now = timeline.date
+                    let rawTime = shouldAnimate ? now.timeIntervalSinceReferenceDate : 0.0
+                    let pokeProgress: Double? = {
+                        guard shouldAnimate, let started = pokeStartedAt else { return nil }
+                        let elapsed = now.timeIntervalSince(started)
+                        if elapsed >= 0 && elapsed < 0.56 {
+                            return elapsed / 0.56
+                        }
+                        return nil
+                    }()
+                    Canvas { ctx, canvasSize in
+                        drawAvatar(
+                            ctx: &ctx,
+                            size: canvasSize,
+                            shapeKind: shapeKind,
+                            state: state,
+                            rawTime: rawTime,
+                            time: rawTime + seedPhase,
+                            pokeProgress: pokeProgress,
+                            pokeStyle: activePokeStyle,
+                            palette: p,
+                            colors: paletteColors
+                        )
+                    }
+                }
             }
         }
         .frame(width: size, height: size)
@@ -441,7 +459,15 @@ struct RokBotLivingAvatar: View {
         .onChange(of: pokeCount) { _, next in
             guard next > 0 else { return }
             activePokeStyle = BotPokeStyle(rawValue: (next - 1) % BotPokeStyle.allCases.count) ?? .spin
-            pokeStartedAt = Date()
+            let started = Date()
+            pokeStartedAt = started
+            // Clear pokeStartedAt after the 0.56s animation finishes so avatar returns to zero-CPU static idle cache.
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 620_000_000)
+                if pokeStartedAt == started {
+                    pokeStartedAt = nil
+                }
+            }
         }
     }
 
@@ -510,14 +536,17 @@ struct RokBotLivingAvatar: View {
         time: Double,
         pokeProgress: Double?,
         pokeStyle: BotPokeStyle,
-        palette p: RokBotPalette
+        palette p: RokBotPalette,
+        colors: PrecomputedAvatarColors? = nil
     ) {
         let s = min(size.width, size.height)
         let sc = s / 100.0
-        let base = resolvedBaseColor
-        let topColor = mixColor(base, with: .white, amount: 0.22)
-        let botColor = mixColor(base, with: Color(rokHex: "#0A0F1C"), amount: 0.28)
-        let highlight = mixColor(base, with: .white, amount: 0.56)
+        let resolvedColors = colors ?? PrecomputedAvatarColors(base: resolvedBaseColor)
+        let base = resolvedColors.base
+        let topColor = resolvedColors.top
+        let botColor = resolvedColors.bot
+        let highlight = resolvedColors.highlight
+        let scaledBodyPath = shapeKind.path(in: CGRect(x: 0, y: 0, width: s, height: s))
 
         let blink = irregularBlinkAmount(rawTime: rawTime)
         let eyeScaleY = max(0.08, 1.0 - blink)
@@ -542,7 +571,7 @@ struct RokBotLivingAvatar: View {
         }
 
         func drawShapeBody(in drawCtx: inout GraphicsContext, rect: CGRect, twoStopDiagonal: Bool) {
-            let bodyPath = shapeKind.path(in: rect)
+            let bodyPath = (rect.origin == .zero && rect.width == s && rect.height == s) ? scaledBodyPath : shapeKind.path(in: rect)
             if twoStopDiagonal {
                 drawCtx.fill(
                     bodyPath,
@@ -881,6 +910,35 @@ struct RokBotLivingAvatar: View {
     }
 
     private func mixColor(_ base: Color, with target: Color, amount: Double) -> Color {
+        PrecomputedAvatarColors.mix(base, with: target, amount: amount)
+    }
+}
+
+private struct PrecomputedAvatarColors {
+    let base: Color
+    let top: Color
+    let bot: Color
+    let highlight: Color
+    let topUI: UIColor
+    let baseUI: UIColor
+    let botUI: UIColor
+    let highlightUI: UIColor
+
+    init(base: Color) {
+        self.base = base
+        let top = Self.mix(base, with: .white, amount: 0.22)
+        let bot = Self.mix(base, with: Color(rokHex: "#0A0F1C"), amount: 0.28)
+        let highlight = Self.mix(base, with: .white, amount: 0.56)
+        self.top = top
+        self.bot = bot
+        self.highlight = highlight
+        self.topUI = UIColor(top)
+        self.baseUI = UIColor(base)
+        self.botUI = UIColor(bot)
+        self.highlightUI = UIColor(highlight)
+    }
+
+    static func mix(_ base: Color, with target: Color, amount: Double) -> Color {
         let b = UIColor(base)
         let t = UIColor(target)
         var br: CGFloat = 0, bg: CGFloat = 0, bb: CGFloat = 0, ba: CGFloat = 0
@@ -895,6 +953,193 @@ struct RokBotLivingAvatar: View {
             blue: Double(bb + (tb - bb) * f),
             opacity: 1.0
         )
+    }
+}
+
+@MainActor
+private enum IdleAvatarRasterCache {
+    private static let cache: NSCache<NSString, UIImage> = {
+        let c = NSCache<NSString, UIImage>()
+        c.countLimit = 192
+        c.totalCostLimit = 16 * 1024 * 1024
+        return c
+    }()
+
+    static func image(
+        style: BotAvatarStyle,
+        shapeKind: BotAvatarShapeKind,
+        accentKey: String,
+        size: CGFloat,
+        isDark: Bool,
+        colors: PrecomputedAvatarColors,
+        eyeCalibration cal: EyeCalibration,
+        scale: CGFloat
+    ) -> UIImage {
+        let px = Int((size * scale).rounded(.up))
+        let key = "\(style.rawValue)|\(shapeKind.rawValue)|\(accentKey)|\(px)|\(isDark ? 1 : 0)" as NSString
+        if let hit = cache.object(forKey: key) {
+            return hit
+        }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = scale
+        format.opaque = false
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: size, height: size), format: format)
+        let img = renderer.image { uiCtx in
+            let cg = uiCtx.cgContext
+            let s = size
+            let sc = s / 100.0
+            let colorSpace = CGColorSpaceCreateDeviceRGB()
+
+            func fillBody(in rect: CGRect, twoStopDiagonal: Bool) {
+                let bodyPath = shapeKind.path(in: rect).cgPath
+                cg.saveGState()
+                cg.addPath(bodyPath)
+                cg.clip()
+                let cgColors: CFArray = twoStopDiagonal
+                    ? ([colors.topUI.cgColor, colors.botUI.cgColor] as CFArray)
+                    : ([colors.topUI.cgColor, colors.baseUI.cgColor, colors.botUI.cgColor] as CFArray)
+                let locations: [CGFloat] = twoStopDiagonal ? [0.0, 1.0] : [0.0, 0.5, 1.0]
+                if let grad = CGGradient(colorsSpace: colorSpace, colors: cgColors, locations: locations) {
+                    if twoStopDiagonal {
+                        cg.drawLinearGradient(
+                            grad,
+                            start: CGPoint(x: rect.minX, y: rect.minY),
+                            end: CGPoint(x: rect.maxX, y: rect.maxY),
+                            options: [.drawsBeforeStartLocation, .drawsAfterEndLocation]
+                        )
+                    } else {
+                        cg.drawLinearGradient(
+                            grad,
+                            start: CGPoint(x: rect.midX, y: rect.minY + rect.height * 0.08),
+                            end: CGPoint(x: rect.midX, y: rect.minY + rect.height * 0.92),
+                            options: [.drawsBeforeStartLocation, .drawsAfterEndLocation]
+                        )
+                    }
+                }
+                cg.setStrokeColor(isDark ? UIColor.white.withAlphaComponent(0.22).cgColor : UIColor(red: 15/255, green: 23/255, blue: 42/255, alpha: 0.18).cgColor)
+                cg.setLineWidth(max(1.0, 2.2 * sc))
+                cg.addPath(bodyPath)
+                cg.strokePath()
+                cg.restoreGState()
+            }
+
+            func drawPillEyes(cx: CGFloat, cy: CGFloat, spread: CGFloat, eyeScale: CGFloat) {
+                let eyeW = max(1.8, 8.6 * eyeScale * sc)
+                let eyeH = eyeW * 2.19
+                cg.setFillColor(UIColor.white.cgColor)
+                for side in [-1.0, 1.0] as [CGFloat] {
+                    let r = CGRect(x: cx + side * spread - eyeW / 2, y: cy - eyeH / 2, width: eyeW, height: eyeH)
+                    let p = UIBezierPath(roundedRect: r, cornerRadius: eyeW / 2)
+                    p.fill()
+                }
+            }
+
+            switch style {
+            case .orb:
+                fillBody(in: CGRect(x: 0, y: 0, width: s, height: s), twoStopDiagonal: true)
+                drawPillEyes(cx: (50.0 + cal.cxOffset) * sc, cy: cal.cy * sc, spread: cal.spread * sc, eyeScale: cal.scale)
+            case .chassis:
+                fillBody(in: CGRect(x: 0, y: 0, width: s, height: s), twoStopDiagonal: false)
+                let bx = 74.0 * sc, by = 22.0 * sc, br = 4.2 * sc
+                cg.setFillColor(colors.highlightUI.cgColor)
+                cg.fillEllipse(in: CGRect(x: bx - br, y: by - br, width: br * 2, height: br * 2))
+                drawPillEyes(cx: (50.0 + cal.cxOffset) * sc, cy: (cal.cy + 2.0) * sc, spread: cal.spread * sc, eyeScale: cal.scale)
+            case .antenna:
+                for side in [-1.0, 1.0] as [CGFloat] {
+                    let rootX = (50.0 + side * 14.0) * sc
+                    let rootY = 27.0 * sc
+                    let tipX = (50.0 + side * 20.0) * sc
+                    let tipY = 8.0 * sc
+                    cg.saveGState()
+                    cg.setStrokeColor(colors.baseUI.cgColor)
+                    cg.setLineWidth(max(1.5, 4.0 * sc))
+                    cg.setLineCap(.round)
+                    cg.move(to: CGPoint(x: rootX, y: rootY))
+                    cg.addQuadCurve(to: CGPoint(x: tipX, y: tipY), control: CGPoint(x: rootX + side * 2.0 * sc, y: (rootY + tipY) / 2.0))
+                    cg.strokePath()
+                    cg.restoreGState()
+                    let tipR = 4.4 * sc
+                    cg.setFillColor(colors.highlightUI.cgColor)
+                    cg.fillEllipse(in: CGRect(x: tipX - tipR, y: tipY - tipR, width: tipR * 2, height: tipR * 2))
+                }
+                let innerSize = s * 0.84
+                fillBody(in: CGRect(x: (s - innerSize) / 2.0, y: 57.0 * sc - innerSize / 2.0, width: innerSize, height: innerSize), twoStopDiagonal: false)
+                let vw = 44.0 * sc, vh = 24.0 * sc
+                let vx = 50.0 * sc - vw / 2.0, vy = 56.0 * sc - vh / 2.0
+                UIColor(red: 15/255, green: 23/255, blue: 42/255, alpha: 1).setFill()
+                UIBezierPath(roundedRect: CGRect(x: vx, y: vy, width: vw, height: vh), cornerRadius: vh * 0.45).fill()
+                drawPillEyes(cx: vx + vw / 2.0, cy: vy + vh / 2.0, spread: vw * 0.21, eyeScale: 0.62)
+            case .visor:
+                fillBody(in: CGRect(x: 0, y: 0, width: s, height: s), twoStopDiagonal: false)
+                let vw = 50.0 * sc, vh = 22.0 * sc
+                let vx = 50.0 * sc - vw / 2.0, vy = 52.0 * sc - vh / 2.0
+                let vPath = UIBezierPath(roundedRect: CGRect(x: vx, y: vy, width: vw, height: vh), cornerRadius: 6.5 * sc)
+                UIColor(red: 9/255, green: 13/255, blue: 22/255, alpha: 1).setFill()
+                vPath.fill()
+                UIColor.white.withAlphaComponent(0.22).setStroke()
+                vPath.lineWidth = max(1, 1.5 * sc)
+                vPath.stroke()
+                drawPillEyes(cx: vx + vw / 2.0, cy: vy + vh / 2.0, spread: vw * 0.21, eyeScale: 0.56)
+            case .pixel:
+                fillBody(in: CGRect(x: 0, y: 0, width: s, height: s), twoStopDiagonal: false)
+                let cell = max(2.0, round(4.55 * sc))
+                let dot = max(1.0, round(cell * 0.72))
+                let inset = (cell - dot) / 2.0
+                let gw = cell * 9.0, gh = cell * 7.0
+                let gx = round(50.0 * sc - gw / 2.0)
+                let gy = round(55.0 * sc - gh / 2.0)
+                UIColor(red: 11/255, green: 16/255, blue: 27/255, alpha: 1).setFill()
+                UIBezierPath(roundedRect: CGRect(x: gx, y: gy, width: gw, height: gh), cornerRadius: max(1.5, 6.0 * sc)).fill()
+                UIColor(red: 248/255, green: 250/255, blue: 252/255, alpha: 1).setFill()
+                for baseC in [2, 5] {
+                    for r in [2, 3] {
+                        let px = gx + CGFloat(baseC) * cell + inset
+                        let py = gy + CGFloat(r) * cell + inset
+                        cg.fill(CGRect(x: px, y: py, width: dot, height: dot))
+                    }
+                }
+                let barW = max(2.0, round(5.6 * sc))
+                let barH = max(1.0, round(2.8 * sc))
+                let barStep = max(barW + 1.0, round(8.2 * sc))
+                let barX = round(50.0 * sc) - (barStep * 2.0 + barW) / 2.0
+                let barY = gy - max(barH + 1.0, round(6.2 * sc))
+                cg.setFillColor(colors.highlightUI.cgColor)
+                for i in 0..<3 {
+                    cg.fill(CGRect(x: barX + CGFloat(i) * barStep, y: barY, width: barW, height: barH))
+                }
+            }
+        }
+        cache.setObject(img, forKey: key, cost: max(1, px * px * 4))
+        return img
+    }
+}
+
+private struct StaticLivingAvatarImage: View {
+    let style: BotAvatarStyle
+    let shapeKind: BotAvatarShapeKind
+    let accentKey: String
+    let size: CGFloat
+    let isDark: Bool
+    let colors: PrecomputedAvatarColors
+    let eyeCalibration: EyeCalibration
+
+    @Environment(\.displayScale) private var displayScale
+
+    var body: some View {
+        let img = IdleAvatarRasterCache.image(
+            style: style,
+            shapeKind: shapeKind,
+            accentKey: accentKey,
+            size: size,
+            isDark: isDark,
+            colors: colors,
+            eyeCalibration: eyeCalibration,
+            scale: max(2.0, displayScale)
+        )
+        Image(uiImage: img)
+            .resizable()
+            .interpolation(.high)
+            .frame(width: size, height: size)
     }
 }
 

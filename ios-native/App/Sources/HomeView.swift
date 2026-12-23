@@ -26,7 +26,6 @@ struct HomeView: View {
     @State private var openSwipeAgentId: String? = nil
     @State private var listWidth: CGFloat = 390
     @State private var avatarPressed: Bool = false
-    @State private var pulseActive: Bool = false
     @State private var failedOutboxCount: Int = 0
 
     // Full-screen in-place crossfade Search state (1:1 r7-android-search.png)
@@ -111,7 +110,7 @@ struct HomeView: View {
 
                                     if !collapsed {
                                         ForEach(group.agents) { agent in
-                                            agentRow(agent: agent, groupKey: group.key, home: home, palette: p)
+                                            agentRow(agent: agent, groupKey: group.key, listWidth: listWidth, home: home, palette: p)
                                         }
                                     }
                                 }
@@ -139,7 +138,7 @@ struct HomeView: View {
                                     } else if !hasNamedSections, case .other = section.kind {
                                         // Clean flat list when user has no custom sections
                                         ForEach(section.agents) { agent in
-                                            agentRow(agent: agent, groupKey: HomeArrangement.groupFor(agent), home: home, palette: p)
+                                            agentRow(agent: agent, groupKey: HomeArrangement.groupFor(agent), listWidth: listWidth, home: home, palette: p)
                                         }
                                     } else {
                                         let collapsed = home.isSectionCollapsed(section.id)
@@ -154,7 +153,7 @@ struct HomeView: View {
                                                     .padding(.vertical, 10)
                                             } else {
                                                 ForEach(section.agents) { agent in
-                                                    agentRow(agent: agent, groupKey: HomeArrangement.groupFor(agent), home: home, palette: p)
+                                                    agentRow(agent: agent, groupKey: HomeArrangement.groupFor(agent), listWidth: listWidth, home: home, palette: p)
                                                 }
                                             }
                                         }
@@ -310,9 +309,6 @@ struct HomeView: View {
         }
         .background(p.bgPaper.ignoresSafeArea())
         .onAppear {
-            withAnimation(.easeInOut(duration: 1.0).repeatForever(autoreverses: true)) {
-                pulseActive = true
-            }
             Task { await refreshFailedOutboxCount() }
         }
         .onChange(of: session.home.agents.count) { _, _ in
@@ -548,14 +544,7 @@ struct HomeView: View {
             Spacer(minLength: 4)
 
             if session.isVoiceCallPresented && !session.isVoiceCallExpanded {
-                HiddenCallButton(
-                    durationSeconds: session.voiceCall.durationSeconds,
-                    compact: true,
-                    agent: home.agents.first { $0.id == session.voiceCallAgentId },
-                    avatarStyle: session.globalAvatarStyle
-                ) {
-                    session.expandVoiceCall()
-                }
+                HomeHiddenCallButtonHost(session: session)
             }
 
             if failedOutboxCount > 0 {
@@ -737,11 +726,12 @@ struct HomeView: View {
         }
     }
 
-    private func agentRow(agent: AgentSummary, groupKey: HomeGroupKey, home: HomeViewModel, palette p: RokBotPalette) -> some View {
+    private func agentRow(agent: AgentSummary, groupKey: HomeGroupKey, listWidth: CGFloat, home: HomeViewModel, palette p: RokBotPalette) -> some View {
         let pinned = home.isPinned(agent.id)
         return AgentSwipeRow(
             agent: agent,
             isPinned: pinned,
+            containerWidth: listWidth,
             openSwipeAgentId: $openSwipeAgentId,
             onOpen: { onOpenAgent(agent.id) },
             onTogglePin: {
@@ -764,11 +754,11 @@ struct HomeView: View {
                 draft: home.draftsByAgentId[agent.id],
                 isPinned: pinned,
                 isOffline: session.connectionState != .connected || session.isSnapshotStale,
-                pulseActive: pulseActive,
                 globalStyle: session.globalAvatarStyle,
                 timeZone: resolvedTimeZone,
                 http: session.http
             )
+            .equatable()
         } contextMenuContent: {
             rowMenu(agent: agent, isPinned: pinned)
         } previewContent: {
@@ -1507,6 +1497,7 @@ private struct AgentChatPreview: View {
 private struct AgentSwipeRow<Content: View, MenuContent: View, PreviewContent: View>: View {
     let agent: AgentSummary
     let isPinned: Bool
+    var containerWidth: CGFloat = 390
     @Binding var openSwipeAgentId: String?
     let onOpen: () -> Void
     let onTogglePin: () -> Void
@@ -1520,7 +1511,7 @@ private struct AgentSwipeRow<Content: View, MenuContent: View, PreviewContent: V
     @State private var offsetX: CGFloat = 0
     @State private var dragStartOffset: CGFloat? = nil
     @State private var axisLock: AxisLock? = nil
-    @State private var rowWidth: CGFloat = 390
+    private var rowWidth: CGFloat { max(280, containerWidth) }
     @State private var fullSwipeArmed = false
     @State private var trailingFullSwipeArmed = false
     @State private var trailingDetentFired = false
@@ -1659,13 +1650,6 @@ private struct AgentSwipeRow<Content: View, MenuContent: View, PreviewContent: V
         }
         .frame(height: isHeightCollapsed ? 0 : nil, alignment: .top)
         .opacity(isHeightCollapsed ? 0 : 1)
-        .background(
-            GeometryReader { geo in
-                Color.clear
-                    .onAppear { rowWidth = geo.size.width }
-                    .onChange(of: geo.size.width) { _, w in rowWidth = w }
-            }
-        )
         .clipped()
         .allowsHitTesting(!isHiding)
         .onAppear {
@@ -1844,11 +1828,55 @@ private struct TypingDots: View {
     }
 }
 
+private struct HomeHiddenCallButtonHost: View {
+    let session: AppSessionViewModel
+
+    var body: some View {
+        HiddenCallButton(
+            durationSeconds: session.voiceCall.durationSeconds,
+            compact: true,
+            agent: session.voiceCallAgentId.flatMap { session.home.agent(for: $0) },
+            avatarStyle: session.globalAvatarStyle
+        ) {
+            session.expandVoiceCall()
+        }
+    }
+}
+
+private struct RunningAvatarPulseWrapper<Content: View>: View {
+    let isRunning: Bool
+    @ViewBuilder let content: () -> Content
+    @State private var pulseActive = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        content()
+            .opacity(isRunning && pulseActive && !reduceMotion ? 0.85 : 1.0)
+            .onAppear {
+                guard isRunning, !reduceMotion else { return }
+                withAnimation(.easeInOut(duration: 1.0).repeatForever(autoreverses: true)) {
+                    pulseActive = true
+                }
+            }
+            .onChange(of: isRunning) { _, running in
+                if running && !reduceMotion {
+                    withAnimation(.easeInOut(duration: 1.0).repeatForever(autoreverses: true)) {
+                        pulseActive = true
+                    }
+                } else {
+                    withAnimation(.easeOut(duration: 0.15)) {
+                        pulseActive = false
+                    }
+                }
+            }
+    }
+}
+
 private struct ActivityLabel: View {
     let text: String
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var startedAt = Date()
+    @State private var shimmerPhase: CGFloat = -1.0
 
     var body: some View {
         let p = RokBotPalette.forScheme(scheme)
@@ -1858,121 +1886,93 @@ private struct ActivityLabel: View {
                 .foregroundStyle(p.textSecondary)
                 .lineLimit(1)
         } else {
-            TimelineView(.periodic(from: startedAt, by: RokBotMotion.shimmerPeriod / 60.0)) { timeline in
-                let t = timeline.date.timeIntervalSinceReferenceDate
-                let rawPhase = (t.truncatingRemainder(dividingBy: RokBotMotion.shimmerPeriod)) / RokBotMotion.shimmerPeriod
-                let steppedPhase = floor(rawPhase * 60.0) / 60.0
-                let origin = CGFloat(steppedPhase * 2.0 - 1.0)
-                let s0 = min(1.0, max(0.0, origin + 0.25))
-                let s1 = min(1.0, max(0.0, origin + 0.60))
-                let s2 = min(1.0, max(0.0, origin + 0.75))
-
-                Text(text)
-                    .font(.system(size: RokBotType.listPreviewSize, weight: .medium))
-                    .foregroundStyle(
-                        LinearGradient(
-                            stops: [
-                                .init(color: p.textSecondary.opacity(0.65), location: s0),
-                                .init(color: p.textPrimary.opacity(0.95), location: s1),
-                                .init(color: p.textSecondary.opacity(0.65), location: s2),
-                            ],
-                            startPoint: .leading,
-                            endPoint: .trailing
+            Text(text)
+                .font(.system(size: RokBotType.listPreviewSize, weight: .medium))
+                .foregroundStyle(p.textSecondary.opacity(0.75))
+                .lineLimit(1)
+                .overlay(
+                    Text(text)
+                        .font(.system(size: RokBotType.listPreviewSize, weight: .medium))
+                        .foregroundStyle(p.textPrimary.opacity(0.95))
+                        .lineLimit(1)
+                        .mask(
+                            LinearGradient(
+                                stops: [
+                                    .init(color: .clear, location: 0.0),
+                                    .init(color: .white, location: 0.5),
+                                    .init(color: .clear, location: 1.0),
+                                ],
+                                startPoint: .leading,
+                                endPoint: .trailing
+                            )
+                            .scaleEffect(x: 0.55, y: 1.0)
+                            .offset(x: shimmerPhase * 220)
                         )
-                    )
-                    .lineLimit(1)
-            }
+                )
+                .clipped()
+                .onAppear {
+                    shimmerPhase = -1.0
+                    withAnimation(.linear(duration: 1.25).repeatForever(autoreverses: false)) {
+                        shimmerPhase = 1.0
+                    }
+                }
         }
     }
 }
 
-private struct AgentListRow: View {
-    let agent: AgentSummary
-    let groupKey: HomeGroupKey
-    let members: [AgentSummary]
-    let draft: AgentDraft?
-    let isPinned: Bool
-    let isOffline: Bool
-    let pulseActive: Bool
-    let globalStyle: BotAvatarStyle
-    let timeZone: TimeZone
-    let http: RokBotHTTPClient
-
-    @Environment(\.colorScheme) private var scheme
-
-    var body: some View {
-        let p = RokBotPalette.forScheme(scheme)
-        HStack(spacing: 14) {
-            AgentAvatarView(
-                agent: agent,
-                members: members,
-                size: 48,
-                showRunningDot: false,
-                dimmed: isOffline,
-                globalStyle: globalStyle,
-                http: http
-            )
-            .opacity(groupKey == .running && pulseActive ? 0.85 : 1.0)
-
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 6) {
-                    Text(agent.name)
-                        .font(.system(size: RokBotType.listTitleSize, weight: RokBotType.listTitleWeight))
-                        .foregroundStyle(p.textPrimary)
-                        .lineLimit(1)
-                    if isPinned {
-                        Image(systemName: "pin.fill")
-                            .font(.system(size: 11))
-                            .foregroundStyle(p.textMuted)
-                    }
-                    Spacer()
-                    Text(RokBotDateFormatter.listTime(agent.sortTimestamp, timeZone: timeZone))
-                        .font(.system(size: RokBotType.timestampSize))
-                        .foregroundStyle(p.textMuted)
-                }
-
-                HStack(spacing: 8) {
-                    if let draft, !draft.isEmpty {
-                        HStack(spacing: 4) {
-                            Text(L10n.t("[草稿]", "[Draft]"))
-                                .foregroundStyle(p.danger)
-                            Text(richPreviewAttributedString(draft.text.normalizedRichPreviewMarkdown, palette: p, weight: .regular))
-                        }
-                        .font(.system(size: RokBotType.listPreviewSize))
-                        .lineLimit(1)
-                    } else if groupKey == .running {
-                        ActivityLabel(text: rowPreview)
-                    } else {
-                        Text(richPreviewAttributedString(rowPreview, palette: p, weight: groupKey == .pending ? .medium : .regular))
-                            .lineLimit(1)
-                    }
-
-                    Spacer()
-
-                    if groupKey == .unread || agent.hasUnread || agent.unreadCount > 0 {
-                        Circle()
-                            .fill(p.blueAccent)
-                            .frame(width: 10, height: 10)
-                    }
-                }
-            }
-        }
-        .padding(.horizontal, 18)
-        .padding(.vertical, 10)
-        .frame(minHeight: 80)
+@MainActor
+private enum HomeRowPreviewCache {
+    struct Entry {
+        let attributed: AttributedString
+        let timestamp: String
     }
 
-    private func richPreviewAttributedString(_ raw: String, palette p: RokBotPalette, weight: Font.Weight) -> AttributedString {
+    private final class Box: NSObject {
+        let value: Entry
+        init(_ value: Entry) { self.value = value }
+    }
+
+    private static let cache: NSCache<NSString, Box> = {
+        let c = NSCache<NSString, Box>()
+        c.countLimit = 256
+        return c
+    }()
+
+    static func timestamp(agentId: String, sortTimestamp: Double, timeZone: TimeZone) -> String {
+        let bucket = Int(sortTimestamp / 60_000)
+        let key = "ts|\(agentId)|\(bucket)|\(timeZone.identifier)" as NSString
+        if let hit = cache.object(forKey: key) {
+            return hit.value.timestamp
+        }
+        let formatted = RokBotDateFormatter.listTime(sortTimestamp, timeZone: timeZone)
+        cache.setObject(Box(Entry(attributed: AttributedString(), timestamp: formatted)), forKey: key)
+        return formatted
+    }
+
+    static func preview(
+        agentId: String,
+        rawPreview: String,
+        groupKey: HomeGroupKey,
+        isDark: Bool,
+        palette p: RokBotPalette,
+        weight: Font.Weight
+    ) -> AttributedString {
+        let isRunning = groupKey == .running
+        let isPending = groupKey == .pending
+        let key = "pv|\(agentId)|\(isRunning ? 1 : 0)|\(isPending ? 1 : 0)|\(isDark ? 1 : 0)|\(rawPreview)" as NSString
+        if let hit = cache.object(forKey: key) {
+            return hit.value.attributed
+        }
         let baseFont = Font.system(size: RokBotType.listPreviewSize, weight: weight)
-        let baseColor = groupKey == .pending ? p.warning : p.textSecondary
-        let clean = raw.normalizedRichPreviewMarkdown
-        guard !clean.isEmpty else {
-            var plain = AttributedString(raw)
+        let baseColor = isPending ? p.warning : p.textSecondary
+        let clean = rawPreview.normalizedRichPreviewMarkdown
+        let out: AttributedString
+        if clean.isEmpty {
+            var plain = AttributedString(rawPreview)
             plain.font = baseFont
             plain.foregroundColor = baseColor
-            return plain
-        }
-        if var attr = try? AttributedString(
+            out = plain
+        } else if var attr = try? AttributedString(
             markdown: clean,
             options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)
         ) {
@@ -1992,36 +1992,140 @@ private struct AgentListRow: View {
                     }
                 }
             }
-            return attr
+            out = attr
+        } else {
+            var fallback = AttributedString(clean)
+            fallback.font = baseFont
+            fallback.foregroundColor = baseColor
+            out = fallback
         }
-        var fallback = AttributedString(clean)
-        fallback.font = baseFont
-        fallback.foregroundColor = baseColor
-        return fallback
+        cache.setObject(Box(Entry(attributed: out, timestamp: "")), forKey: key)
+        return out
+    }
+}
+
+private struct AgentListRow: View, Equatable {
+    let agent: AgentSummary
+    let groupKey: HomeGroupKey
+    let members: [AgentSummary]
+    let draft: AgentDraft?
+    let isPinned: Bool
+    let isOffline: Bool
+    let globalStyle: BotAvatarStyle
+    let timeZone: TimeZone
+    let http: RokBotHTTPClient
+
+    @Environment(\.colorScheme) private var scheme
+
+    nonisolated static func == (lhs: AgentListRow, rhs: AgentListRow) -> Bool {
+        lhs.agent == rhs.agent
+            && lhs.groupKey == rhs.groupKey
+            && lhs.members == rhs.members
+            && lhs.draft == rhs.draft
+            && lhs.isPinned == rhs.isPinned
+            && lhs.isOffline == rhs.isOffline
+            && lhs.globalStyle == rhs.globalStyle
+            && lhs.timeZone == rhs.timeZone
+    }
+
+    var body: some View {
+        let p = RokBotPalette.forScheme(scheme)
+        let previewText = rowPreview
+        HStack(spacing: 14) {
+            RunningAvatarPulseWrapper(isRunning: groupKey == .running) {
+                AgentAvatarView(
+                    agent: agent,
+                    members: members,
+                    size: 48,
+                    showRunningDot: false,
+                    dimmed: isOffline,
+                    globalStyle: globalStyle,
+                    http: http
+                )
+            }
+
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) {
+                    Text(agent.name)
+                        .font(.system(size: RokBotType.listTitleSize, weight: RokBotType.listTitleWeight))
+                        .foregroundStyle(p.textPrimary)
+                        .lineLimit(1)
+                    if isPinned {
+                        Image(systemName: "pin.fill")
+                            .font(.system(size: 11))
+                            .foregroundStyle(p.textMuted)
+                    }
+                    Spacer()
+                    Text(HomeRowPreviewCache.timestamp(agentId: agent.id, sortTimestamp: agent.sortTimestamp, timeZone: timeZone))
+                        .font(.system(size: RokBotType.timestampSize))
+                        .foregroundStyle(p.textMuted)
+                }
+
+                HStack(spacing: 8) {
+                    if let draft, !draft.isEmpty {
+                        HStack(spacing: 4) {
+                            Text(L10n.t("[草稿]", "[Draft]"))
+                                .foregroundStyle(p.danger)
+                            Text(HomeRowPreviewCache.preview(
+                                agentId: agent.id,
+                                rawPreview: draft.text,
+                                groupKey: groupKey,
+                                isDark: p.isDark,
+                                palette: p,
+                                weight: .regular
+                            ))
+                        }
+                        .font(.system(size: RokBotType.listPreviewSize))
+                        .lineLimit(1)
+                    } else if groupKey == .running {
+                        ActivityLabel(text: previewText)
+                    } else {
+                        Text(HomeRowPreviewCache.preview(
+                            agentId: agent.id,
+                            rawPreview: previewText,
+                            groupKey: groupKey,
+                            isDark: p.isDark,
+                            palette: p,
+                            weight: groupKey == .pending ? .medium : .regular
+                        ))
+                        .lineLimit(1)
+                    }
+
+                    Spacer()
+
+                    if groupKey == .unread || agent.hasUnread || agent.unreadCount > 0 {
+                        Circle()
+                            .fill(p.blueAccent)
+                            .frame(width: 10, height: 10)
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 10)
+        .frame(minHeight: 80)
     }
 
     private var rowPreview: String {
-        let baseRaw: String
+        let formatted: String
         switch groupKey {
         case .pending:
-            baseRaw = agent.awaitingSummary ?? (agent.pendingAction?.kind == .approval
+            let baseRaw = agent.awaitingSummary ?? (agent.pendingAction?.kind == .approval
                 ? L10n.t("等待你的确认", "Waiting for your approval")
                 : L10n.t("等待你的回复", "Waiting for your reply"))
+            formatted = TranscriptNormaliser.stripMarkdownForPreview(baseRaw)
         case .running:
             if let prog = agent.progressText, !prog.isEmpty {
-                baseRaw = TranscriptNormaliser.stripMarkdownForPreview(prog)
+                formatted = TranscriptNormaliser.stripMarkdownForPreview(prog)
             } else {
                 let raw = TranscriptNormaliser.stripMarkdownForPreview(agent.previewText)
-                baseRaw = raw.isEmpty ? L10n.t("正在处理…", "Working…") : "\(raw)…"
+                formatted = raw.isEmpty ? L10n.t("正在处理…", "Working…") : "\(raw)…"
             }
         case .unread, .read:
             let rich = agent.rawPreviewText
-            baseRaw = rich.isEmpty && agent.isGroup ? L10n.t("群聊", "Group Chat") : rich
+            formatted = rich.isEmpty && agent.isGroup ? L10n.t("群聊", "Group Chat") : rich
         }
 
-        let formatted = (groupKey == .running || groupKey == .pending)
-            ? TranscriptNormaliser.stripMarkdownForPreview(baseRaw)
-            : baseRaw.normalizedRichPreviewMarkdown
         if agent.isGroup, let authorId = agent.lastMessageAuthorId,
            let author = members.first(where: { $0.id == authorId }),
            !formatted.isEmpty {

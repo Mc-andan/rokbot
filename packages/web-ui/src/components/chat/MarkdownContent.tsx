@@ -285,19 +285,64 @@ export async function highlightCodeToHtml(
   }
 }
 
-/** Segments text into word/grapheme tokens using Intl.Segmenter for smooth streaming reveal. */
-export function segmentStreamingWords(text: string): string[] {
-  if (!text) return [];
+type WordSegmenterLike = { segment: (input: string) => Iterable<{ segment: string }> };
+const WORD_SEGMENTER: WordSegmenterLike | null = (() => {
   const IntlAny = Intl as unknown as {
     Segmenter?: new (
       locale?: string,
       opts?: { granularity: 'grapheme' | 'word' | 'sentence' },
-    ) => { segment: (input: string) => Iterable<{ segment: string }> };
+    ) => WordSegmenterLike;
   };
   if (typeof Intl !== 'undefined' && typeof IntlAny.Segmenter === 'function') {
-    const seg = new IntlAny.Segmenter(undefined, { granularity: 'word' });
+    try {
+      return new IntlAny.Segmenter(undefined, { granularity: 'word' });
+    } catch {
+      return null;
+    }
+  }
+  return null;
+})();
+
+const REMARK_PLUGINS = [remarkGfm, remarkMath];
+const REHYPE_PLUGINS = [[rehypeKatex, { strict: false, throwOnError: false }]] as const;
+const EMPTY_AGENTS_MD: AgentSummary[] = [];
+
+function mdUrlTransform(url: string): string {
+  const trimmed = url.trim();
+  if (
+    /^(?:rokbot|rokbot-local|sand|canvas):\/\//i.test(trimmed) ||
+    /^(?:sand-workflow|sand-skill|sand-msg|mailto|tel):/i.test(trimmed) ||
+    /^#?cnv-[A-Za-z0-9_-]{2,64}$/i.test(trimmed)
+  ) {
+    return trimmed;
+  }
+  return defaultUrlTransform(url);
+}
+
+/** Splits long streaming markdown into finalized prefix (outside open fences/math) + live tail. */
+function splitStreamingMarkdownBlocks(markdown: string): [string, string] | null {
+  if (markdown.length <= 1200) return null;
+  const searchFrom = Math.max(0, markdown.length - 400);
+  let splitAt = markdown.lastIndexOf('\n\n', searchFrom);
+  if (splitAt < 400) {
+    splitAt = markdown.lastIndexOf('\n\n');
+  }
+  if (splitAt < 400 || splitAt >= markdown.length - 2) return null;
+  const prefix = markdown.slice(0, splitAt);
+  // Ensure we never split inside an open fenced code block (```) or display math block ($$).
+  const fenceMatches = prefix.match(/^(?:`{3,}|~{3,})/gm);
+  if (fenceMatches && fenceMatches.length % 2 === 1) return null;
+  const mathMatches = prefix.match(/\$\$/g);
+  if (mathMatches && mathMatches.length % 2 === 1) return null;
+  return [prefix, markdown.slice(splitAt + 2)];
+}
+
+/** Segments text into word/grapheme tokens using cached Intl.Segmenter for smooth streaming reveal. */
+export function segmentStreamingWords(text: string): string[] {
+  if (!text) return [];
+  if (WORD_SEGMENTER) {
     const out: string[] = [];
-    for (const part of seg.segment(text)) {
+    for (const part of WORD_SEGMENTER.segment(text)) {
       out.push(part.segment);
     }
     return out;
@@ -556,8 +601,9 @@ const MermaidDiagramBlock: React.FC<{ code: string }> = ({ code }) => {
 const CodeBlock: React.FC<{
   language: string;
   code: string;
+  streaming?: boolean;
   onReplyCode?: (snippet: string, language: string) => void;
-}> = ({ language, code, onReplyCode }) => {
+}> = React.memo(({ language, code, streaming = false, onReplyCode }) => {
   const appearance = useSessionStore((s) => s.appearance);
   const lang = useSessionStore((s) => s.lang);
   const theme = resolveEffectiveTheme(appearance) === 'dark' ? 'github-dark' : 'github-light';
@@ -572,8 +618,8 @@ const CodeBlock: React.FC<{
 
   useEffect(() => {
     let cancelled = false;
-    if (normLang === 'text') {
-      setHighlightedHtml(null);
+    if (normLang === 'text' || streaming) {
+      if (normLang === 'text') setHighlightedHtml(null);
       return;
     }
     void highlightCodeToHtml(code, normLang, theme).then((html) => {
@@ -582,7 +628,7 @@ const CodeBlock: React.FC<{
     return () => {
       cancelled = true;
     };
-  }, [code, normLang, theme]);
+  }, [code, normLang, theme, streaming]);
 
   const handleCopy = async () => {
     try {
@@ -727,7 +773,8 @@ const CodeBlock: React.FC<{
       </div>
     </div>
   );
-};
+});
+CodeBlock.displayName = 'CodeBlock';
 
 const ThinkingAccordion: React.FC<{ text: string; isStreamingOpen: boolean }> = ({
   text,
@@ -1370,21 +1417,15 @@ const WebLinkWithHoverCard: React.FC<{
 
   useEffect(() => () => clearTimers(), []);
 
-  // Lazily prefetch metadata & real site favicon for inline rendering and instant hover card
+  // Only hydrate synchronously from cache on mount; defer network/IPC preview fetches until hover/focus.
   useEffect(() => {
     setFaviconBroken(false);
     if (!isHttpUrl || !canPreviewHoverUrl(href)) return;
     if (hoverLinkPreviewCache.has(href)) {
       setPreview(hoverLinkPreviewCache.get(href) ?? null);
-      return;
+    } else {
+      setPreview(null);
     }
-    let cancelled = false;
-    void fetchHoverLinkPreview(href).then((res) => {
-      if (!cancelled && res) setPreview(res);
-    });
-    return () => {
-      cancelled = true;
-    };
   }, [href, isHttpUrl]);
 
   const recalcPosition = useCallback(() => {
@@ -1448,6 +1489,8 @@ const WebLinkWithHoverCard: React.FC<{
         rel="noopener noreferrer"
         onMouseEnter={handleEnter}
         onMouseLeave={handleLeave}
+        onFocus={handleEnter}
+        onBlur={handleLeave}
         {...menuHandlers}
         className="active:opacity-60 underline decoration-current/35 hover:decoration-current underline-offset-[3px] transition-colors"
       >
@@ -1532,13 +1575,253 @@ const WebLinkWithHoverCard: React.FC<{
   );
 };
 
-export const MarkdownContent: React.FC<{
+const MarkdownBlockRenderer: React.FC<{
+  markdown: string;
+  agents: AgentSummary[];
+  hq: string;
+  streaming: boolean;
+  onReplyCode?: (snippet: string, language: string) => void;
+  buildLinkMenuHandlers: (
+    href: string,
+    label: string,
+    kind: LinkContextMenuState['kind'],
+  ) => Record<string, unknown>;
+}> = React.memo(({ markdown, agents, hq, streaming, onReplyCode, buildLinkMenuHandlers }) => {
+  const components = useMemo(
+    () => ({
+      h1: ({ children }: { children?: React.ReactNode }) => <h1>{transformInlineNode(children, agents, hq, streaming)}</h1>,
+      h2: ({ children }: { children?: React.ReactNode }) => <h2>{transformInlineNode(children, agents, hq, streaming)}</h2>,
+      h3: ({ children }: { children?: React.ReactNode }) => <h3>{transformInlineNode(children, agents, hq, streaming)}</h3>,
+      h4: ({ children }: { children?: React.ReactNode }) => <h4>{transformInlineNode(children, agents, hq, streaming)}</h4>,
+      h5: ({ children }: { children?: React.ReactNode }) => <h5>{transformInlineNode(children, agents, hq, streaming)}</h5>,
+      h6: ({ children }: { children?: React.ReactNode }) => <h6>{transformInlineNode(children, agents, hq, streaming)}</h6>,
+      p: ({ children }: { children?: React.ReactNode }) => <p>{transformInlineNode(children, agents, hq, streaming)}</p>,
+      li: ({ children }: { children?: React.ReactNode }) => <li>{transformInlineNode(children, agents, hq, streaming)}</li>,
+      blockquote: ({ children }: { children?: React.ReactNode }) => (
+        <blockquote>{transformInlineNode(children, agents, hq, streaming)}</blockquote>
+      ),
+      td: ({ children, ...props }: React.TdHTMLAttributes<HTMLTableCellElement>) => (
+        <td {...props}>{transformInlineNode(children, agents, hq, streaming)}</td>
+      ),
+      th: ({ children, ...props }: React.ThHTMLAttributes<HTMLTableCellElement>) => (
+        <th {...props}>{transformInlineNode(children, agents, hq, streaming)}</th>
+      ),
+      input: ({ type, checked, ...props }: React.InputHTMLAttributes<HTMLInputElement>) => {
+        if (type === 'checkbox') {
+          const isChecked = Boolean(checked);
+          return (
+            <span
+              role="checkbox"
+              aria-checked={isChecked}
+              data-testid="markdown-task-checkbox"
+              className={`mt-[3px] inline-flex items-center justify-center w-4 h-4 rounded-[5px] border shrink-0 transition-colors ${
+                isChecked
+                  ? 'bg-[var(--rok-blue-accent)] border-[var(--rok-blue-accent)] text-white'
+                  : 'bg-[var(--rok-bg-card)] border-[var(--rok-border)] text-transparent'
+              }`}
+            >
+              <Check className="w-2.5 h-2.5 stroke-[3]" />
+            </span>
+          );
+        }
+        return <input type={type} checked={checked} {...props} />;
+      },
+      table: ({ children }: { children?: React.ReactNode }) => <MarkdownTableCard>{children}</MarkdownTableCard>,
+      code: ({ className, children, ...props }: React.HTMLAttributes<HTMLElement>) => {
+        const match = /language-([\w+#.:-]+)/.exec(className || '');
+        const text = String(children).replace(/\n$/, '');
+        const rawLang = match?.[1] ?? '';
+        const isBlock = Boolean(match) || text.includes('\n');
+        if (isBlock) {
+          if (!streaming && normalizeCodeLanguage(rawLang) === 'mermaid') {
+            return <MermaidDiagramBlock code={text} />;
+          }
+          return (
+            <CodeBlock
+              language={rawLang}
+              code={text}
+              streaming={streaming}
+              onReplyCode={onReplyCode}
+            />
+          );
+        }
+        return (
+          <code className={className} {...props}>
+            {children}
+          </code>
+        );
+      },
+      pre: ({ children }: { children?: React.ReactNode }) => <>{children}</>,
+      img: ({ src, alt }: React.ImgHTMLAttributes<HTMLImageElement>) => {
+        const rawSrc = typeof src === 'string' ? src : '';
+        if (!rawSrc) return null;
+        const resolvedSrc = api.transport.assetUrl(rawSrc);
+        return (
+          <img
+            src={resolvedSrc}
+            alt={alt || 'Image'}
+            loading="lazy"
+            decoding="async"
+            onClick={() =>
+              useUiStore.getState().openLightbox(
+                [{ id: `md-${resolvedSrc}`, src: resolvedSrc, name: alt || 'image.png' }],
+                0,
+              )
+            }
+            className="my-2 max-w-full max-h-[380px] rounded-[12px] border border-[var(--rok-border-subtle)] object-contain cursor-zoom-in"
+          />
+        );
+      },
+      a: ({ href, children }: React.AnchorHTMLAttributes<HTMLAnchorElement>) => {
+        const trimmed = typeof href === 'string' ? href.trim() : '';
+        if (!trimmed) {
+          return (
+            <span data-testid="markdown-unsafe-link" className="text-[var(--rok-text-secondary)]">
+              {hq ? transformInlineNode(children, [], hq) : children}
+            </span>
+          );
+        }
+        const linkLabel = extractNodeText(children).trim() || trimmed;
+        const skillRef = parseSkillLinkHref(trimmed);
+        if (skillRef) {
+          return (
+            <a
+              href={trimmed}
+              role="button"
+              data-testid="markdown-skill-chip"
+              data-type="skill-reference"
+              data-skill-id={skillRef.skillId}
+              onClick={(e) => {
+                e.preventDefault();
+                routeInAppDeepLink(trimmed, linkLabel);
+              }}
+              {...buildLinkMenuHandlers(trimmed, linkLabel, 'skill')}
+              className="sand-skill-chip inline-flex items-center gap-1 px-1.5 py-[1px] mx-0.5 rounded-[6px] bg-black/[0.06] dark:bg-white/[0.12] hover:bg-black/[0.10] dark:hover:bg-white/[0.18] text-[var(--rok-text-primary)] font-medium text-[0.92em] align-baseline no-underline cursor-pointer transition-colors"
+            >
+              <Sparkles className="w-3 h-3 shrink-0 opacity-75" />
+              <span>{hq ? transformInlineNode(children, [], hq) : children}</span>
+            </a>
+          );
+        }
+        const msgEntryId = parseSandMessageHref(trimmed);
+        if (msgEntryId) {
+          return (
+            <a
+              href={trimmed}
+              data-testid="inapp-deep-link"
+              onClick={(e) => {
+                e.preventDefault();
+                routeInAppDeepLink(trimmed, linkLabel);
+              }}
+              {...buildLinkMenuHandlers(trimmed, linkLabel, 'message')}
+              className="active:opacity-60"
+            >
+              {hq ? transformInlineNode(children, [], hq) : children}
+            </a>
+          );
+        }
+        const isInApp =
+          /^(?:rokbot|rokbot-local|sand|canvas):\/\//i.test(trimmed) ||
+          /^(?:mailto|tel):/i.test(trimmed) ||
+          /\/canvas\/app\/[A-Za-z0-9][A-Za-z0-9_-]{2,63}/i.test(trimmed) ||
+          /^#?cnv-[A-Za-z0-9_-]{2,64}$/i.test(trimmed);
+        if (isInApp) {
+          const parsedLink = parseRokBotInAppUri(trimmed);
+          const linkedBot =
+            parsedLink?.kind === 'agent'
+              ? agents.find((ag) => ag.id === parsedLink.agentId)
+              : undefined;
+          if (parsedLink?.kind === 'agent') {
+            return (
+              <a
+                href={trimmed}
+                data-testid="inapp-deep-link"
+                onClick={(e) => {
+                  e.preventDefault();
+                  routeInAppDeepLink(trimmed, linkLabel);
+                }}
+                {...buildLinkMenuHandlers(trimmed, linkLabel, 'bot')}
+                className="inline-flex items-center gap-1 align-baseline font-medium no-underline hover:opacity-85 active:opacity-60"
+              >
+                <RokBotLivingAvatar
+                  id={linkedBot?.id ?? parsedLink.agentId}
+                  name={linkedBot?.name ?? parsedLink.agentId}
+                  avatarStyle={(linkedBot as { avatarStyle?: string } | undefined)?.avatarStyle}
+                  avatarShape={(linkedBot as { avatarShape?: string } | undefined)?.avatarShape}
+                  avatarColor={(linkedBot as { avatarColor?: string } | undefined)?.avatarColor}
+                  avatarUrl={linkedBot?.avatarUrl}
+                  avatarDataUrl={linkedBot?.avatarDataUrl}
+                  size={15}
+                  idleAnimated={false}
+                />
+                <span>{hq ? transformInlineNode(children, [], hq) : children}</span>
+              </a>
+            );
+          }
+          const isMailtoTel = /^(?:mailto|tel):/i.test(trimmed);
+          return (
+            <a
+              href={trimmed}
+              data-testid="inapp-deep-link"
+              onClick={
+                isMailtoTel
+                  ? undefined
+                  : (e) => {
+                      e.preventDefault();
+                      routeInAppDeepLink(trimmed, linkLabel);
+                    }
+              }
+              {...buildLinkMenuHandlers(trimmed, linkLabel, 'inapp')}
+              className="active:opacity-60"
+            >
+              {hq ? transformInlineNode(children, [], hq) : children}
+            </a>
+          );
+        }
+        const isHttpUrl = /^https?:\/\//i.test(trimmed);
+        return (
+          <WebLinkWithHoverCard
+            href={trimmed}
+            rawLabel={linkLabel}
+            isHttpUrl={isHttpUrl}
+            menuHandlers={buildLinkMenuHandlers(trimmed, linkLabel, 'web')}
+          >
+            {hq ? transformInlineNode(children, [], hq) : children}
+          </WebLinkWithHoverCard>
+        );
+      },
+    }),
+    [agents, hq, streaming, onReplyCode, buildLinkMenuHandlers],
+  );
+
+  return (
+    <ReactMarkdown
+      remarkPlugins={REMARK_PLUGINS}
+      rehypePlugins={REHYPE_PLUGINS as unknown as Parameters<typeof ReactMarkdown>[0]['rehypePlugins']}
+      urlTransform={mdUrlTransform}
+      components={components as Parameters<typeof ReactMarkdown>[0]['components']}
+    >
+      {markdown}
+    </ReactMarkdown>
+  );
+});
+MarkdownBlockRenderer.displayName = 'MarkdownBlockRenderer';
+
+const MarkdownContentInner: React.FC<{
   content: string;
   streaming?: boolean;
   highlightQuery?: string;
   onReplyCode?: (snippet: string, language: string) => void;
 }> = ({ content, streaming = false, highlightQuery = '', onReplyCode }) => {
-  const agents = useRosterStore((s) => s.agents);
+  const needsAgents = useMemo(
+    () =>
+      content.includes('@') ||
+      content.includes('rokbot://') ||
+      content.includes('rokbot-local://') ||
+      content.includes('sand://'),
+    [content],
+  );
+  const agents = useRosterStore((s) => (needsAgents ? s.agents : EMPTY_AGENTS_MD));
   const { thinkingBlocks, body } = useMemo(
     () => extractThinkingBlocks(content, streaming),
     [content, streaming],
@@ -1547,55 +1830,58 @@ export const MarkdownContent: React.FC<{
     () => normalizeStreamingMarkdown(body, streaming),
     [body, streaming],
   );
+  const splitBlocks = useMemo(
+    () => (streaming && normalized ? splitStreamingMarkdownBlocks(normalized) : null),
+    [streaming, normalized],
+  );
   const hq = highlightQuery.trim();
 
   const [linkMenu, setLinkMenu] = useState<LinkContextMenuState | null>(null);
   const longPressTimerRef = useRef<number | null>(null);
   const touchOriginRef = useRef<{ x: number; y: number } | null>(null);
 
-  const clearTouchLongPress = () => {
+  const clearTouchLongPress = useCallback(() => {
     if (longPressTimerRef.current !== null) {
       window.clearTimeout(longPressTimerRef.current);
       longPressTimerRef.current = null;
     }
     touchOriginRef.current = null;
-  };
+  }, []);
 
-  useEffect(() => () => clearTouchLongPress(), []);
+  useEffect(() => () => clearTouchLongPress(), [clearTouchLongPress]);
 
-  const buildLinkMenuHandlers = (
-    href: string,
-    label: string,
-    kind: LinkContextMenuState['kind'],
-  ) => ({
-    onContextMenu: (e: React.MouseEvent) => {
-      e.preventDefault();
-      e.stopPropagation();
-      setLinkMenu({ x: e.clientX, y: e.clientY, href, label: label || href, kind });
-    },
-    onTouchStart: (e: React.TouchEvent) => {
-      const t = e.touches[0];
-      if (!t) return;
-      clearTouchLongPress();
-      touchOriginRef.current = { x: t.clientX, y: t.clientY };
-      longPressTimerRef.current = window.setTimeout(() => {
-        longPressTimerRef.current = null;
-        setLinkMenu({ x: t.clientX, y: t.clientY, href, label: label || href, kind });
-      }, 480);
-    },
-    onTouchMove: (e: React.TouchEvent) => {
-      const origin = touchOriginRef.current;
-      const t = e.touches[0];
-      if (!origin || !t) return;
-      if (Math.hypot(t.clientX - origin.x, t.clientY - origin.y) > 10) {
+  const buildLinkMenuHandlers = useCallback(
+    (href: string, label: string, kind: LinkContextMenuState['kind']) => ({
+      onContextMenu: (e: React.MouseEvent) => {
+        e.preventDefault();
+        e.stopPropagation();
+        setLinkMenu({ x: e.clientX, y: e.clientY, href, label: label || href, kind });
+      },
+      onTouchStart: (e: React.TouchEvent) => {
+        const t = e.touches[0];
+        if (!t) return;
         clearTouchLongPress();
-      }
-    },
-    onTouchEnd: clearTouchLongPress,
-    onTouchCancel: clearTouchLongPress,
-  });
+        touchOriginRef.current = { x: t.clientX, y: t.clientY };
+        longPressTimerRef.current = window.setTimeout(() => {
+          longPressTimerRef.current = null;
+          setLinkMenu({ x: t.clientX, y: t.clientY, href, label: label || href, kind });
+        }, 480);
+      },
+      onTouchMove: (e: React.TouchEvent) => {
+        const origin = touchOriginRef.current;
+        const t = e.touches[0];
+        if (!origin || !t) return;
+        if (Math.hypot(t.clientX - origin.x, t.clientY - origin.y) > 10) {
+          clearTouchLongPress();
+        }
+      },
+      onTouchEnd: clearTouchLongPress,
+      onTouchCancel: clearTouchLongPress,
+    }),
+    [clearTouchLongPress],
+  );
 
-  const openLinkFromMenu = (menu: LinkContextMenuState) => {
+  const openLinkFromMenu = useCallback((menu: LinkContextMenuState) => {
     if (menu.kind === 'web') {
       window.open(menu.href, '_blank', 'noopener,noreferrer');
       return;
@@ -1603,221 +1889,43 @@ export const MarkdownContent: React.FC<{
     if (!routeInAppDeepLink(menu.href, menu.label)) {
       window.open(menu.href, '_blank', 'noopener,noreferrer');
     }
-  };
+  }, []);
 
   return (
     <div className="rok-prose">
       {thinkingBlocks.map((tb, idx) => (
         <ThinkingAccordion key={idx} text={tb.text} isStreamingOpen={tb.isStreamingOpen} />
       ))}
-      {normalized && (
-        <ReactMarkdown
-          remarkPlugins={[remarkGfm, remarkMath]}
-          rehypePlugins={[[rehypeKatex, { strict: false, throwOnError: false }]]}
-          urlTransform={(url) => {
-            const trimmed = url.trim();
-            if (
-              /^(?:rokbot|rokbot-local|sand|canvas):\/\//i.test(trimmed) ||
-              /^(?:sand-workflow|sand-skill|sand-msg|mailto|tel):/i.test(trimmed) ||
-              /^#?cnv-[A-Za-z0-9_-]{2,64}$/i.test(trimmed)
-            ) {
-              return trimmed;
-            }
-            return defaultUrlTransform(url);
-          }}
-          components={{
-            h1: ({ children }) => <h1>{transformInlineNode(children, agents, hq, streaming)}</h1>,
-            h2: ({ children }) => <h2>{transformInlineNode(children, agents, hq, streaming)}</h2>,
-            h3: ({ children }) => <h3>{transformInlineNode(children, agents, hq, streaming)}</h3>,
-            h4: ({ children }) => <h4>{transformInlineNode(children, agents, hq, streaming)}</h4>,
-            h5: ({ children }) => <h5>{transformInlineNode(children, agents, hq, streaming)}</h5>,
-            h6: ({ children }) => <h6>{transformInlineNode(children, agents, hq, streaming)}</h6>,
-            p: ({ children }) => <p>{transformInlineNode(children, agents, hq, streaming)}</p>,
-            li: ({ children }) => <li>{transformInlineNode(children, agents, hq, streaming)}</li>,
-            blockquote: ({ children }) => (
-              <blockquote>{transformInlineNode(children, agents, hq, streaming)}</blockquote>
-            ),
-            td: ({ children, ...props }) => (
-              <td {...props}>{transformInlineNode(children, agents, hq, streaming)}</td>
-            ),
-            th: ({ children, ...props }) => (
-              <th {...props}>{transformInlineNode(children, agents, hq, streaming)}</th>
-            ),
-            input: ({ type, checked, ...props }) => {
-              if (type === 'checkbox') {
-                const isChecked = Boolean(checked);
-                return (
-                  <span
-                    role="checkbox"
-                    aria-checked={isChecked}
-                    data-testid="markdown-task-checkbox"
-                    className={`mt-[3px] inline-flex items-center justify-center w-4 h-4 rounded-[5px] border shrink-0 transition-colors ${
-                      isChecked
-                        ? 'bg-[var(--rok-blue-accent)] border-[var(--rok-blue-accent)] text-white'
-                        : 'bg-[var(--rok-bg-card)] border-[var(--rok-border)] text-transparent'
-                    }`}
-                  >
-                    <Check className="w-2.5 h-2.5 stroke-[3]" />
-                  </span>
-                );
-              }
-              return <input type={type} checked={checked} {...props} />;
-            },
-            table: ({ children }) => <MarkdownTableCard>{children}</MarkdownTableCard>,
-            code: ({ className, children, ...props }) => {
-              const match = /language-([\w+#.:-]+)/.exec(className || '');
-              const text = String(children).replace(/\n$/, '');
-              const rawLang = match?.[1] ?? '';
-              const isBlock = Boolean(match) || text.includes('\n');
-              if (isBlock) {
-                if (!streaming && normalizeCodeLanguage(rawLang) === 'mermaid') {
-                  return <MermaidDiagramBlock code={text} />;
-                }
-                return <CodeBlock language={rawLang} code={text} onReplyCode={onReplyCode} />;
-              }
-              return (
-                <code className={className} {...props}>
-                  {children}
-                </code>
-              );
-            },
-            pre: ({ children }) => <>{children}</>,
-            img: ({ src, alt }) => {
-              const rawSrc = typeof src === 'string' ? src : '';
-              if (!rawSrc) return null;
-              const resolvedSrc = api.transport.assetUrl(rawSrc);
-              return (
-                <img
-                  src={resolvedSrc}
-                  alt={alt || 'Image'}
-                  loading="lazy"
-                  onClick={() =>
-                    useUiStore.getState().openLightbox(
-                      [{ id: `md-${resolvedSrc}`, src: resolvedSrc, name: alt || 'image.png' }],
-                      0,
-                    )
-                  }
-                  className="my-2 max-w-full max-h-[380px] rounded-[12px] border border-[var(--rok-border-subtle)] object-contain cursor-zoom-in"
-                />
-              );
-            },
-            a: ({ href, children }) => {
-              const trimmed = typeof href === 'string' ? href.trim() : '';
-              if (!trimmed) {
-                return (
-                  <span data-testid="markdown-unsafe-link" className="text-[var(--rok-text-secondary)]">
-                    {hq ? transformInlineNode(children, [], hq) : children}
-                  </span>
-                );
-              }
-              const linkLabel = extractNodeText(children).trim() || trimmed;
-              const skillRef = parseSkillLinkHref(trimmed);
-              if (skillRef) {
-                return (
-                  <a
-                    href={trimmed}
-                    role="button"
-                    data-testid="markdown-skill-chip"
-                    data-type="skill-reference"
-                    data-skill-id={skillRef.skillId}
-                    onClick={(e) => {
-                      e.preventDefault();
-                      routeInAppDeepLink(trimmed, linkLabel);
-                    }}
-                    {...buildLinkMenuHandlers(trimmed, linkLabel, 'skill')}
-                    className="sand-skill-chip inline-flex items-center gap-1 px-1.5 py-[1px] mx-0.5 rounded-[6px] bg-black/[0.06] dark:bg-white/[0.12] hover:bg-black/[0.10] dark:hover:bg-white/[0.18] text-[var(--rok-text-primary)] font-medium text-[0.92em] align-baseline no-underline cursor-pointer transition-colors"
-                  >
-                    <Sparkles className="w-3 h-3 shrink-0 opacity-75" />
-                    <span>{hq ? transformInlineNode(children, [], hq) : children}</span>
-                  </a>
-                );
-              }
-              const msgEntryId = parseSandMessageHref(trimmed);
-              if (msgEntryId) {
-                return (
-                  <a
-                    href={trimmed}
-                    data-testid="inapp-deep-link"
-                    onClick={(e) => {
-                      e.preventDefault();
-                      routeInAppDeepLink(trimmed, linkLabel);
-                    }}
-                    {...buildLinkMenuHandlers(trimmed, linkLabel, 'message')}
-                    className="active:opacity-60"
-                  >
-                    {hq ? transformInlineNode(children, [], hq) : children}
-                  </a>
-                );
-              }
-              const isInApp =
-                /^(?:rokbot|rokbot-local|sand|canvas):\/\//i.test(trimmed) ||
-                /^(?:mailto|tel):/i.test(trimmed) ||
-                /\/canvas\/app\/[A-Za-z0-9][A-Za-z0-9_-]{2,63}/i.test(trimmed) ||
-                /^#?cnv-[A-Za-z0-9_-]{2,64}$/i.test(trimmed);
-              if (isInApp) {
-                const parsedLink = parseRokBotInAppUri(trimmed);
-                const linkedBot =
-                  parsedLink?.kind === 'agent'
-                    ? agents.find((ag) => ag.id === parsedLink.agentId)
-                    : undefined;
-                if (parsedLink?.kind === 'agent') {
-                  return (
-                    <a
-                      href={trimmed}
-                      data-testid="inapp-deep-link"
-                      onClick={(e) => {
-                        e.preventDefault();
-                        routeInAppDeepLink(trimmed, linkLabel);
-                      }}
-                      {...buildLinkMenuHandlers(trimmed, linkLabel, 'bot')}
-                      className="inline-flex items-center gap-1 align-baseline font-medium no-underline hover:opacity-85 active:opacity-60"
-                    >
-                      <RokBotLivingAvatar
-                        id={linkedBot?.id ?? parsedLink.agentId}
-                        name={linkedBot?.name ?? parsedLink.agentId}
-                        avatarStyle={(linkedBot as { avatarStyle?: string } | undefined)?.avatarStyle}
-                        avatarShape={(linkedBot as { avatarShape?: string } | undefined)?.avatarShape}
-                        avatarColor={(linkedBot as { avatarColor?: string } | undefined)?.avatarColor}
-                        avatarUrl={linkedBot?.avatarUrl}
-                        avatarDataUrl={linkedBot?.avatarDataUrl}
-                        size={15}
-                      />
-                      <span>{hq ? transformInlineNode(children, [], hq) : children}</span>
-                    </a>
-                  );
-                }
-                const isMailtoTel = /^(?:mailto|tel):/i.test(trimmed);
-                return (
-                  <a
-                    href={trimmed}
-                    data-testid="inapp-deep-link"
-                    onClick={isMailtoTel ? undefined : (e) => {
-                      e.preventDefault();
-                      routeInAppDeepLink(trimmed, linkLabel);
-                    }}
-                    {...buildLinkMenuHandlers(trimmed, linkLabel, 'inapp')}
-                    className="active:opacity-60"
-                  >
-                    {hq ? transformInlineNode(children, [], hq) : children}
-                  </a>
-                );
-              }
-              const isHttpUrl = /^https?:\/\//i.test(trimmed);
-              return (
-                <WebLinkWithHoverCard
-                  href={trimmed}
-                  rawLabel={linkLabel}
-                  isHttpUrl={isHttpUrl}
-                  menuHandlers={buildLinkMenuHandlers(trimmed, linkLabel, 'web')}
-                >
-                  {hq ? transformInlineNode(children, [], hq) : children}
-                </WebLinkWithHoverCard>
-              );
-            },
-          }}
-        >
-          {normalized}
-        </ReactMarkdown>
+      {splitBlocks ? (
+        <>
+          <MarkdownBlockRenderer
+            markdown={splitBlocks[0]}
+            agents={agents}
+            hq={hq}
+            streaming={false}
+            onReplyCode={onReplyCode}
+            buildLinkMenuHandlers={buildLinkMenuHandlers}
+          />
+          <MarkdownBlockRenderer
+            markdown={splitBlocks[1]}
+            agents={agents}
+            hq={hq}
+            streaming={true}
+            onReplyCode={onReplyCode}
+            buildLinkMenuHandlers={buildLinkMenuHandlers}
+          />
+        </>
+      ) : (
+        normalized && (
+          <MarkdownBlockRenderer
+            markdown={normalized}
+            agents={agents}
+            hq={hq}
+            streaming={streaming}
+            onReplyCode={onReplyCode}
+            buildLinkMenuHandlers={buildLinkMenuHandlers}
+          />
+        )
       )}
       {linkMenu && (
         <MarkdownLinkContextMenu
@@ -1829,3 +1937,6 @@ export const MarkdownContent: React.FC<{
     </div>
   );
 };
+
+export const MarkdownContent = React.memo(MarkdownContentInner);
+MarkdownContent.displayName = 'MarkdownContent';

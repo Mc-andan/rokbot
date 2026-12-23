@@ -1,3 +1,4 @@
+import type { AgentSummary } from '@rokbot/protocol';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
@@ -594,11 +595,14 @@ function resolvePeerRef(raw: unknown): { id?: string; name?: string } | null {
   return null;
 }
 
+const EMPTY_AGENTS: AgentSummary[] = [];
+
 const UserTextWithMentions: React.FC<{ text: string; highlightQuery?: string }> = ({
   text,
   highlightQuery,
 }) => {
-  const agents = useRosterStore((s) => s.agents);
+  const hasAt = text.includes('@');
+  const agents = useRosterStore((s) => (hasAt ? s.agents : EMPTY_AGENTS));
   return (
     <>
       {renderTextWithBotChips(text, agents, {
@@ -633,8 +637,10 @@ export type RenderRowItem =
 interface EntryCardProps {
   agentId: string;
   item: RenderRowItem;
-  allEntries: TolerantTranscriptEntry[];
-  allImages: LightboxImageItem[];
+  allEntries?: TolerantTranscriptEntry[];
+  allImages?: LightboxImageItem[];
+  allImagesRef?: React.RefObject<LightboxImageItem[]>;
+  replyToEntry?: TolerantTranscriptEntry;
   isGroup?: boolean;
   showAuthorHeader: boolean;
   groupedWithPrev?: boolean;
@@ -915,6 +921,7 @@ const AttachmentImage: React.FC<{
         key={`${retryTick}-${dataUrl.slice(0, 64)}`}
         src={dataUrl}
         alt={name}
+        decoding="async"
         onLoad={() => setLoaded(true)}
         onError={handleImageError}
         style={{ aspectRatio: 'auto' }}
@@ -1100,6 +1107,8 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
   item,
   allEntries,
   allImages,
+  allImagesRef,
+  replyToEntry,
   isGroup = false,
   showAuthorHeader,
   groupedWithPrev = false,
@@ -1112,13 +1121,15 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
   onOpenDetailTab,
   onPeekSwipeChange,
 }) => {
+  const currentEntryId = item.kind === 'entry' ? (item.entry.id ?? null) : item.id;
   const lang = useSessionStore((s) => s.lang);
   const localePackVersion = useSessionStore((s) => s.localePackVersion);
   void localePackVersion;
   const hostSettings = useSessionStore((s) => s.hostSettings);
-  const agents = useRosterStore((s) => s.agents);
   const multiSelectMode = useChatStore((s) => s.multiSelectMode);
-  const selectedEntryIds = useChatStore((s) => s.selectedEntryIds);
+  const selected = useChatStore((s) =>
+    Boolean(item.kind === 'entry' && item.entry.id && s.selectedEntryIds.includes(item.entry.id)),
+  );
   const toggleSelectEntry = useChatStore((s) => s.toggleSelectEntry);
   const enterMultiSelect = useChatStore((s) => s.enterMultiSelect);
   const setQuote = useChatStore((s) => s.setQuote);
@@ -1133,16 +1144,68 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
   const openLightbox = useUiStore((s) => s.openLightbox);
   const openComputerModal = useUiStore((s) => s.openComputerModal);
   const botColorInChatEnabled = useUiStore((s) => s.botColorInChatEnabled);
-  const activeContextEntryId = useUiStore((s) => s.activeContextEntryId);
+  const isContextIdActive = useUiStore((s) =>
+    Boolean(currentEntryId && s.activeContextEntryId === currentEntryId),
+  );
   const setActiveContextEntryId = useUiStore((s) => s.setActiveContextEntryId);
   const pushToast = useUiStore((s) => s.pushToast);
+
+  const rawEntryAuthor =
+    item.kind === 'entry'
+      ? (item.entry as {
+          author?: { id?: string; name?: string };
+          authorId?: string;
+          senderId?: string;
+          senderName?: string;
+          authorName?: string;
+        })
+      : undefined;
+  const authorIdForLookup =
+    rawEntryAuthor?.author?.id || rawEntryAuthor?.authorId || rawEntryAuthor?.senderId;
+  const authorNameForLookup =
+    rawEntryAuthor?.author?.name || rawEntryAuthor?.senderName || rawEntryAuthor?.authorName;
+  const matchedAuthor = useRosterStore((s) => {
+    if (!isGroup || (!authorIdForLookup && !authorNameForLookup)) return undefined;
+    return s.agents.find(
+      (a) =>
+        (authorIdForLookup && a.id === authorIdForLookup) ||
+        (authorNameForLookup && a.name === authorNameForLookup),
+    );
+  });
+  const rawInterBotTop =
+    item.kind === 'entry'
+      ? (item.entry as { fromAgent?: unknown; toAgent?: unknown })
+      : undefined;
+  const fromRefTop = rawInterBotTop ? resolvePeerRef(rawInterBotTop.fromAgent) : null;
+  const toRefTop = rawInterBotTop ? resolvePeerRef(rawInterBotTop.toAgent) : null;
+  const interBotAttrTop = fromRefTop
+    ? { direction: 'from' as const, peer: fromRefTop }
+    : toRefTop
+      ? { direction: 'to' as const, peer: toRefTop }
+      : null;
+  const interBotPeerAgent = useRosterStore((s) =>
+    interBotAttrTop
+      ? s.agents.find(
+          (a) =>
+            (interBotAttrTop.peer.id && a.id === interBotAttrTop.peer.id) ||
+            (interBotAttrTop.peer.name && a.name === interBotAttrTop.peer.name),
+        )
+      : undefined,
+  );
+  const currentAgentColorHex = useRosterStore((s) => {
+    const a = s.agents.find((x) => x.id === agentId);
+    return (a as { avatarColor?: string } | undefined)?.avatarColor;
+  });
+  const currentAgentName = useRosterStore((s) => s.agents.find((x) => x.id === agentId)?.name);
+
+  const resolveGalleryImages = (): LightboxImageItem[] =>
+    allImages ?? allImagesRef?.current ?? [];
 
   const [thinkingOpen, setThinkingOpen] = useState(false);
   const [subagentOpen, setSubagentOpen] = useState(false);
   const [commPeerMenuOpen, setCommPeerMenuOpen] = useState(false);
   const [contextMenu, setContextMenu] = useState<{ anchor: Rect; align: 'start' | 'end'; reactionsOnly?: boolean } | null>(null);
-  const currentEntryId = item.kind === 'entry' ? (item.entry.id ?? null) : item.id;
-  const isContextActive = contextMenu !== null && Boolean(currentEntryId) && activeContextEntryId === currentEntryId;
+  const isContextActive = contextMenu !== null && isContextIdActive;
   const openContextMenu = (anchor: Rect, align: 'start' | 'end', reactionsOnly = false) => {
     if (currentEntryId) setActiveContextEntryId(currentEntryId);
     setContextMenu({ anchor, align, reactionsOnly });
@@ -1154,10 +1217,10 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
     }
   };
   useEffect(() => {
-    if (contextMenu && currentEntryId && activeContextEntryId !== currentEntryId) {
+    if (contextMenu && currentEntryId && !isContextIdActive) {
       setContextMenu(null);
     }
-  }, [activeContextEntryId, contextMenu, currentEntryId]);
+  }, [isContextIdActive, contextMenu, currentEntryId]);
   const userContextBgClass = isContextActive
     ? 'brightness-90 dark:brightness-110 transition-all duration-150'
     : 'transition-colors duration-150';
@@ -1242,11 +1305,12 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
           type="button"
           data-testid={`tool-screenshot-${item.id}`}
           onClick={() => {
-            const matchedIdx = allImages.findIndex(
+            const gallery = resolveGalleryImages();
+            const matchedIdx = gallery.findIndex(
               (img) => img.id === `tool-${item.id}` || img.src === item.imageUrl,
             );
             if (matchedIdx >= 0) {
-              openLightbox(allImages, matchedIdx);
+              openLightbox(gallery, matchedIdx);
             } else {
               openLightbox(
                 [{ id: `tool-${item.id}`, src: item.imageUrl, name: item.name, agentId }],
@@ -1259,6 +1323,7 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
           <img
             src={item.imageUrl}
             alt={item.name}
+            decoding="async"
             className="max-w-[260px] sm:max-w-[380px] max-h-[300px] sm:max-h-[380px] object-contain"
           />
         </button>
@@ -1267,13 +1332,14 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
   }
 
   if (item.kind === 'agent-comm-group') {
-    const peers = new Map<string, { id: string; name: string; direction: 'from' | 'to'; agent?: (typeof agents)[number] }>();
+    const allAgentsNow = useRosterStore.getState().agents;
+    const peers = new Map<string, { id: string; name: string; direction: 'from' | 'to'; agent?: AgentSummary }>();
     for (const e of item.entries) {
       const raw = e as { fromAgent?: unknown; toAgent?: unknown };
       const ref = resolvePeerRef(raw.fromAgent) ?? resolvePeerRef(raw.toAgent);
       if (!ref) continue;
       const dir: 'from' | 'to' = resolvePeerRef(raw.fromAgent) ? 'from' : 'to';
-      const matched = agents.find(
+      const matched = allAgentsNow.find(
         (a) => (ref.id && a.id === ref.id) || (ref.name && a.name === ref.name),
       );
       const pid = matched?.id ?? ref.id ?? ref.name ?? '';
@@ -1337,6 +1403,7 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
                     avatarUrl={p.agent?.avatarUrl}
                     avatarDataUrl={p.agent?.avatarDataUrl}
                     avatarVersion={(p.agent as { avatarVersion?: string | number | null } | undefined)?.avatarVersion}
+                    idleAnimated={false}
                     size={18}
                   />
                 </span>
@@ -1369,6 +1436,7 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
                     avatarUrl={p.agent?.avatarUrl}
                     avatarDataUrl={p.agent?.avatarDataUrl}
                     avatarVersion={(p.agent as { avatarVersion?: string | number | null } | undefined)?.avatarVersion}
+                    idleAnimated={false}
                     size={18}
                   />
                   <span className="truncate font-medium text-[var(--rok-text-primary)]">{p.name}</span>
@@ -1683,11 +1751,12 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
             type="button"
             data-testid={`tool-screenshot-${entry.id}`}
             onClick={() => {
-              const matchedIdx = allImages.findIndex(
+              const gallery = resolveGalleryImages();
+              const matchedIdx = gallery.findIndex(
                 (img) => img.id === `tool-${entry.id}` || img.src === shotUrl,
               );
               if (matchedIdx >= 0) {
-                openLightbox(allImages, matchedIdx);
+                openLightbox(gallery, matchedIdx);
               } else {
                 openLightbox([{ id: `tool-${entry.id}`, src: shotUrl, name: 'screenshot.png', agentId }], 0);
               }
@@ -1697,6 +1766,7 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
             <img
               src={shotUrl}
               alt="Screenshot"
+              decoding="async"
               className="max-w-[260px] sm:max-w-[380px] max-h-[300px] sm:max-h-[380px] object-contain"
             />
           </button>
@@ -1708,7 +1778,6 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
 
   // Message, send-message, agent-message, user-attachment
   const deletable = isEntryDeletable(entry);
-  const selected = entry.id ? selectedEntryIds.includes(entry.id) : false;
   const isUser =
     entry.kind === 'user-attachment' ||
     (entry.kind === 'message' && (entry as { role?: string }).role === 'user');
@@ -1720,7 +1789,7 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
     (entry as { voice_memo?: boolean; voiceMemo?: boolean }).voice_memo ??
       (entry as { voiceMemo?: boolean }).voiceMemo,
   );
-  const attachments: ExtractedAttachment[] = extractEntryAttachments(entry);
+  const attachments: ExtractedAttachment[] = useMemo(() => extractEntryAttachments(entry), [entry]);
 
   if (entry.kind === 'user-attachment') {
     // Text stays empty for standalone user-attachment tiles
@@ -1757,7 +1826,8 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
   }
 
   const replyToId = (entry as { replyTo?: string }).replyTo;
-  const quotedTarget = replyToId ? allEntries.find((e) => e.id === replyToId) : undefined;
+  const quotedTarget =
+    replyToEntry ?? (replyToId && allEntries ? allEntries.find((e) => e.id === replyToId) : undefined);
   const quotedExcerpt = quotedTarget
     ? ((quotedTarget as { content?: string }).content ??
       (quotedTarget as { message?: { content?: string } }).message?.content ??
@@ -1772,14 +1842,6 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
     authorName?: string;
   };
   const authorId = rawAuthor.author?.id || rawAuthor.authorId || rawAuthor.senderId;
-  const matchedAuthor = agents.find(
-    (a) =>
-      (authorId && a.id === authorId) ||
-      (rawAuthor.author?.name && a.name === rawAuthor.author.name) ||
-      (rawAuthor.senderName && a.name === rawAuthor.senderName) ||
-      (rawAuthor.authorName && a.name === rawAuthor.authorName),
-  );
-  const currentAgent = agents.find((a) => a.id === agentId);
   const senderLabel =
     rawAuthor.author?.name ||
     rawAuthor.senderName ||
@@ -1790,21 +1852,25 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
   void showAuthorHeader;
 
   // Resolve Bot color for Group Chat per-author hue & botColorInChat accent
-  const speakerColorTarget = matchedAuthor ?? (!isGroup ? currentAgent : undefined);
   const speakerColorId = matchedAuthor?.id ?? authorId ?? senderLabel ?? agentId;
-  const botColorHex = !isUser
-    ? resolveAvatarColorHex(
-        (speakerColorTarget as { avatarColor?: string } | undefined)?.avatarColor,
-        speakerColorId,
-      )
-    : undefined;
+  const speakerRawColor = isGroup
+    ? (matchedAuthor as { avatarColor?: string } | undefined)?.avatarColor
+    : currentAgentColorHex;
+  const botColorHex = !isUser ? resolveAvatarColorHex(speakerRawColor, speakerColorId) : undefined;
   const isEdited = Boolean((entry as { editedAtMs?: number }).editedAtMs);
-  const previewUrls = !isStreaming ? extractPreviewableUrls(textContent, 3) : [];
+  const previewUrls = useMemo(
+    () => (!isStreaming ? extractPreviewableUrls(textContent, 3) : []),
+    [isStreaming, textContent],
+  );
   const loneLinkMsg = !editing && previewUrls.length > 0 && isLoneLinksMessage(textContent, previewUrls);
-  const canvasTargets =
-    !isStreaming && !editing
-      ? extractCanvasTargets(textContent, attachments, (entry as { canvas?: unknown }).canvas)
-      : [];
+  const entryCanvasMeta = (entry as { canvas?: unknown }).canvas;
+  const canvasTargets = useMemo(
+    () =>
+      !isStreaming && !editing
+        ? extractCanvasTargets(textContent, attachments, entryCanvasMeta)
+        : [],
+    [isStreaming, editing, textContent, attachments, entryCanvasMeta],
+  );
 
   const handleReplyCode = (code: string, codeLang?: string) => {
     if (!entry.id) return;
@@ -2002,21 +2068,27 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
   };
 
   // Retry: resend this user prompt, or (for Bot replies) the user prompt that preceded it.
-  const retryPrompt = (() => {
-    if (isUser) return textContent.trim();
-    const idx = entry.id ? allEntries.findIndex((e) => e.id === entry.id) : -1;
-    for (let i = idx - 1; i >= 0; i -= 1) {
-      const cand = allEntries[i]!;
-      const ck = cand.kind as string;
-      const role = (cand as { role?: string }).role;
-      if (ck === 'user-attachment' || (ck === 'message' && role === 'user')) {
-        const c = cand as { content?: string; text?: string };
-        const t = (c.content ?? c.text ?? '').trim();
-        if (t) return t;
-      }
-    }
-    return '';
-  })();
+  // Computed lazily ONLY when the context menu is open so normal scrolling does zero O(N) scans.
+  const retryPrompt =
+    contextMenu !== null && isUser
+      ? textContent.trim()
+      : contextMenu !== null
+        ? (() => {
+            const list = allEntries ?? useChatStore.getState().entriesByAgent[agentId] ?? [];
+            const idx = entry.id ? list.findIndex((e) => e.id === entry.id) : -1;
+            for (let i = idx - 1; i >= 0; i -= 1) {
+              const cand = list[i]!;
+              const ck = cand.kind as string;
+              const role = (cand as { role?: string }).role;
+              if (ck === 'user-attachment' || (ck === 'message' && role === 'user')) {
+                const c = cand as { content?: string; text?: string };
+                const t = (c.content ?? c.text ?? '').trim();
+                if (t) return t;
+              }
+            }
+            return '';
+          })()
+        : '';
 
   const canEdit = isUser && entry.kind === 'message' && Boolean(entry.id);
   const canRegenerate = !isUser && Boolean(entry.id);
@@ -2175,13 +2247,6 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
     : toRef
       ? { direction: 'to' as const, peer: toRef }
       : null;
-  const interBotPeerAgent = interBotAttr
-    ? agents.find(
-        (a) =>
-          (interBotAttr.peer.id && a.id === interBotAttr.peer.id) ||
-          (interBotAttr.peer.name && a.name === interBotAttr.peer.name),
-      )
-    : undefined;
   const interBotPeerId =
     interBotPeerAgent?.id ?? interBotAttr?.peer.id ?? interBotAttr?.peer.name ?? '';
   const interBotPeerName =
@@ -2205,10 +2270,13 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
           : 'rounded-[18px]';
 
   // Enable live streaming table segmentation so tables render directly without popping at end of stream.
-  const markdownSegments =
-    !isUser && !editing && textContent && !loneLinkMsg
-      ? splitMarkdownTableSegments(textContent)
-      : null;
+  const markdownSegments = useMemo(
+    () =>
+      !isUser && !editing && textContent && !loneLinkMsg
+        ? splitMarkdownTableSegments(textContent)
+        : null,
+    [isUser, editing, textContent, loneLinkMsg],
+  );
 
   const isInsideHorizScroll = (target: EventTarget | null): boolean => {
     if (!(target instanceof HTMLElement)) return false;
@@ -2339,24 +2407,26 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
               src={img.url}
               name={img.name}
               onClick={(resolvedSrc) => {
-                const idx = allImages.findIndex(
+                const gallery = resolveGalleryImages();
+                const idx = gallery.findIndex(
                   (x) => (img.path && x.path === img.path) || x.name === img.name,
                 );
                 const items =
-                  allImages.length > 0
-                    ? allImages.map((x, j) =>
+                  gallery.length > 0
+                    ? gallery.map((x, j) =>
                         j === idx && resolvedSrc ? { ...x, src: resolvedSrc, agentId } : { ...x, agentId },
                       )
                     : [{ id: String(i), src: resolvedSrc, name: img.name, path: img.path, agentId }];
                 openLightbox(items, Math.max(0, idx));
               }}
               onContextMenu={(e, resolvedSrc) => {
-                const idx = allImages.findIndex(
+                const gallery = resolveGalleryImages();
+                const idx = gallery.findIndex(
                   (x) => (img.path && x.path === img.path) || x.name === img.name,
                 );
                 const items =
-                  allImages.length > 0
-                    ? allImages.map((x, j) =>
+                  gallery.length > 0
+                    ? gallery.map((x, j) =>
                         j === idx && resolvedSrc ? { ...x, src: resolvedSrc, agentId } : { ...x, agentId },
                       )
                     : [{ id: String(i), src: resolvedSrc, name: img.name, path: img.path, agentId }];
@@ -2662,6 +2732,7 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
                   avatarUrl={matchedAuthor?.avatarUrl}
                   avatarDataUrl={matchedAuthor?.avatarDataUrl}
                   avatarVersion={(matchedAuthor as { avatarVersion?: string | number | null } | undefined)?.avatarVersion}
+                  idleAnimated={false}
                   size={20}
                 />
               </div>
@@ -3036,10 +3107,11 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
       )}
 
       {/* Fullscreen Message Reader Modal */}
+      {fullscreenReaderOpen && (
       <Modal
         open={fullscreenReaderOpen}
         onClose={() => setFullscreenReaderOpen(false)}
-        title={senderLabel || (isUser ? bi('我的消息', 'My message', lang) : currentAgent?.name || 'RokBot')}
+        title={senderLabel || (isUser ? bi('我的消息', 'My message', lang) : currentAgentName || 'RokBot')}
         maxWidthClass="max-w-3xl"
         testId="message-fullscreen-modal"
       >
@@ -3075,6 +3147,7 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
           </div>
         </div>
       </Modal>
+      )}
 
       {/* Voice Memo Transcript Modal */}
       <VoiceMemoTranscriptModal

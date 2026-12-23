@@ -34,7 +34,7 @@ try {
 }
 
 let cachedActiveAccountId: string | null = initialBootSnapshot?.activeAccountId ?? null;
-if (cachedActiveAccountId === null) {
+if (!initialBootSnapshot && cachedActiveAccountId === null) {
   try {
     const initial = ipcRenderer.sendSync(IPC.ACCOUNTS_ACTIVE_ID_SYNC) as unknown;
     cachedActiveAccountId = typeof initial === 'string' ? initial : null;

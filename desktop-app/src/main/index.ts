@@ -67,6 +67,7 @@ import {
 import { PluginHost } from './plugin-sdk.js';
 import { CUSTOM_SOUND_EXTENSIONS, readAudioFileAsDataUrl, readSoundBase64 } from './sound-assets.js';
 import { detectSetupWizardMode, runDesktopSetupWizard } from './setup-wizard.js';
+import { buildTrayStateSignature, StreamEventCoalescer } from './stream-coalescer.js';
 import { getTailcatBinaryName, TailcatManager } from './tailcat.js';
 import { ToastWindowManager } from './toast-window.js';
 import { normalizeDesktopLang, type DesktopLang } from './i18n.js';
@@ -279,6 +280,11 @@ async function main(): Promise<void> {
   const trayBadgeCoordinator = new TrayBadgeCoordinator();
   const trackedTrayAgents = new Map<string, TrackedTrayAgent>();
   let currentAttentionBots: TrayAttentionBot[] = [];
+  let lastAppliedBadgeCount: number | null = null;
+  let lastTraySignature = '';
+  let lastDockMenuSignature = '';
+  let cachedOpenAtLogin: boolean | null = null;
+  const winBadgeImageCache = new Map<number, Electron.NativeImage | null>();
 
   const initialArgLink = findDeepLinkInArgv(process.argv);
   if (initialArgLink) {
@@ -286,12 +292,40 @@ async function main(): Promise<void> {
   }
 
   const broadcastToAllRenderers = (channel: string, ...args: unknown[]) => {
-    for (const win of BrowserWindow.getAllWindows()) {
-      if (!win.isDestroyed()) {
-        win.webContents.send(channel, ...args);
+    let targetAgentId: string | null = null;
+    if (channel === IPC.HOST_STREAM_EVENT && args[0] && typeof args[0] === 'object') {
+      const evt = (args[0] as { event?: { channel?: string; payload?: unknown } }).event;
+      if (
+        (evt?.channel === 'transcript' || evt?.channel === 'reasoning') &&
+        evt.payload &&
+        typeof evt.payload === 'object'
+      ) {
+        const aid = (evt.payload as { agentId?: unknown }).agentId;
+        if (typeof aid === 'string' && aid) targetAgentId = aid;
       }
     }
+    for (const win of BrowserWindow.getAllWindows()) {
+      if (win.isDestroyed()) continue;
+      if (channel === IPC.HOST_STREAM_EVENT) {
+        if (win === spotlightWindow && !win.isVisible()) continue;
+        if (targetAgentId) {
+          let isOtherPopout = false;
+          for (const [popAgentId, pw] of popoutWindows.entries()) {
+            if (pw === win && popAgentId !== targetAgentId) {
+              isOtherPopout = true;
+              break;
+            }
+          }
+          if (isOtherPopout) continue;
+        }
+      }
+      win.webContents.send(channel, ...args);
+    }
   };
+
+  const streamEventCoalescer = new StreamEventCoalescer((envelope) => {
+    broadcastToAllRenderers(IPC.HOST_STREAM_EVENT, envelope);
+  }, 16);
 
   const getWindowStateSnapshot = (win: BrowserWindow | null): WindowStateSnapshot => ({
     isMaximized: win && !win.isDestroyed() ? win.isMaximized() : false,
@@ -541,7 +575,11 @@ async function main(): Promise<void> {
       !latestHostStreamOpen;
 
     const isZh = currentLanguage === 'zh-CN';
-    const status = isUpdating ? 'updating' : needsAttention ? 'attention' : 'connected';
+    const status: 'updating' | 'attention' | 'connected' = isUpdating
+      ? 'updating'
+      : needsAttention
+        ? 'attention'
+        : 'connected';
     let detail: string | undefined;
     if (updState?.status === 'downloading') detail = isZh ? '正在下载更新' : 'Downloading update';
     else if (updState?.status === 'downloaded')
@@ -554,7 +592,7 @@ async function main(): Promise<void> {
       detail = isZh ? `${currentAttentionBots.length} 个待处理` : `${currentAttentionBots.length} active`;
 
     const showBadge = notificationPrefsStore.getSync().showBadge !== false;
-    trayController.updateState({
+    const trayPatch = {
       status,
       detail,
       updateAvailable: Boolean(updState?.available),
@@ -562,7 +600,11 @@ async function main(): Promise<void> {
       badgeCount: showBadge ? currentBadgeCount : 0,
       attentionBots: currentAttentionBots,
       language: currentLanguage,
-    });
+    };
+    const nextSig = buildTrayStateSignature(trayPatch);
+    if (nextSig === lastTraySignature) return;
+    lastTraySignature = nextSig;
+    trayController.updateState(trayPatch);
     dockMenuSyncedRef?.();
   };
 
@@ -612,7 +654,7 @@ async function main(): Promise<void> {
       broadcastToAllRenderers(IPC.HOST_CONNECTION_STATE, state);
     },
     onEvent: (stream, event) => {
-      broadcastToAllRenderers(IPC.HOST_STREAM_EVENT, { stream, event });
+      streamEventCoalescer.enqueue({ stream, event });
       if (stream === 'events' && event.channel === 'agents' && event.payload && typeof event.payload === 'object') {
         const list = (event.payload as { agents?: unknown[] }).agents;
         if (Array.isArray(list)) {
@@ -778,29 +820,39 @@ async function main(): Promise<void> {
   };
 
   const getOpenAtLogin = (): boolean => {
+    if (cachedOpenAtLogin !== null) {
+      return cachedOpenAtLogin;
+    }
     if (process.platform === 'win32') {
       void readWindowsAutoStartRegistry()
         .then((val) => {
-          if (typeof val === 'boolean' && val !== runtimeSettingsStore.getOpenAtLogin()) {
-            void runtimeSettingsStore.setOpenAtLogin(val).catch(() => undefined);
+          if (typeof val === 'boolean') {
+            cachedOpenAtLogin = val;
+            if (val !== runtimeSettingsStore.getOpenAtLogin()) {
+              void runtimeSettingsStore.setOpenAtLogin(val).catch(() => undefined);
+            }
           }
         })
         .catch(() => undefined);
-      return runtimeSettingsStore.getOpenAtLogin();
+      cachedOpenAtLogin = runtimeSettingsStore.getOpenAtLogin();
+      return cachedOpenAtLogin;
     }
     try {
       const info = app.getLoginItemSettings();
       if (typeof info?.openAtLogin === 'boolean') {
+        cachedOpenAtLogin = info.openAtLogin;
         return info.openAtLogin;
       }
     } catch {
       // fallback to stored pref
     }
-    return runtimeSettingsStore.getOpenAtLogin();
+    cachedOpenAtLogin = runtimeSettingsStore.getOpenAtLogin();
+    return cachedOpenAtLogin;
   };
 
   const setOpenAtLogin = async (enabled: boolean): Promise<boolean> => {
     const next = await runtimeSettingsStore.setOpenAtLogin(enabled);
+    cachedOpenAtLogin = next;
     if (process.platform === 'win32') {
       await syncWindowsAutoStartRegistry(next, process.execPath);
       try {
@@ -815,6 +867,7 @@ async function main(): Promise<void> {
       app.setLoginItemSettings({ openAtLogin: next });
       const actual = app.getLoginItemSettings();
       if (typeof actual?.openAtLogin === 'boolean') {
+        cachedOpenAtLogin = actual.openAtLogin;
         if (actual.openAtLogin !== next) {
           await runtimeSettingsStore.setOpenAtLogin(actual.openAtLogin);
         }
@@ -831,15 +884,23 @@ async function main(): Promise<void> {
     currentBadgeCount = safeCount;
     const showBadge = notificationPrefsStore.getSync().showBadge !== false;
     const visibleCount = showBadge ? safeCount : 0;
-    if (process.platform === 'darwin') {
-      app.setBadgeCount(visibleCount);
-      app.dock?.setBadge(visibleCount > 0 ? (visibleCount > 99 ? '99+' : String(visibleCount)) : '');
-    } else if (process.platform === 'linux') {
-      app.setBadgeCount(visibleCount);
-    } else if (process.platform === 'win32' && mainWindow && !mainWindow.isDestroyed()) {
-      const png = renderWindowsBadgeOverlayPng(visibleCount);
-      const img = png ? nativeImage.createFromBuffer(png) : null;
-      mainWindow.setOverlayIcon(img, visibleCount > 0 ? String(visibleCount) : '');
+    if (visibleCount !== lastAppliedBadgeCount) {
+      lastAppliedBadgeCount = visibleCount;
+      if (process.platform === 'darwin') {
+        app.setBadgeCount(visibleCount);
+        app.dock?.setBadge(visibleCount > 0 ? (visibleCount > 99 ? '99+' : String(visibleCount)) : '');
+      } else if (process.platform === 'linux') {
+        app.setBadgeCount(visibleCount);
+      } else if (process.platform === 'win32' && mainWindow && !mainWindow.isDestroyed()) {
+        let img = winBadgeImageCache.get(visibleCount);
+        if (img === undefined) {
+          const png = renderWindowsBadgeOverlayPng(visibleCount);
+          img = png ? nativeImage.createFromBuffer(png) : null;
+          if (winBadgeImageCache.size > 100) winBadgeImageCache.clear();
+          winBadgeImageCache.set(visibleCount, img);
+        }
+        mainWindow.setOverlayIcon(img, visibleCount > 0 ? String(visibleCount) : '');
+      }
     }
     syncTrayStatus();
   };
@@ -2056,7 +2117,7 @@ async function main(): Promise<void> {
   // responses so Legacy Host noVNC cookies & sub-resources (CSS/JS/SVG/WS) load cleanly inside Electron iframes.
   mainWindow.webContents.session.webRequest.onHeadersReceived((details, callback) => {
     const responseHeaders = details.responseHeaders;
-    if (!responseHeaders) {
+    if (!responseHeaders || !details.url.includes('/vnc/')) {
       callback({ responseHeaders });
       return;
     }
@@ -2102,6 +2163,10 @@ async function main(): Promise<void> {
   mainWindow.webContents.session.webRequest.onBeforeSendHeaders(
     { urls: ['ws://*/*', 'wss://*/*', 'http://*/*', 'https://*/*'] },
     (details, callback) => {
+      if (!details.url.includes('/local/voice/') && !details.url.includes('/vnc/')) {
+        callback({ requestHeaders: details.requestHeaders });
+        return;
+      }
       try {
         const parsed = new URL(details.url);
         if (parsed.pathname.includes('/local/voice/')) {
@@ -2318,6 +2383,9 @@ async function main(): Promise<void> {
     });
     if (process.platform === 'darwin' && app.dock?.setMenu) {
       dockMenuSyncedRef = () => {
+        const dockSig = `${currentLanguage}\x1f${currentAttentionBots.map((b) => `${b.id}:${b.label}`).join('|')}`;
+        if (dockSig === lastDockMenuSignature) return;
+        lastDockMenuSignature = dockSig;
         app.dock?.setMenu(
           Menu.buildFromTemplate(
             buildDockMenuTemplate({

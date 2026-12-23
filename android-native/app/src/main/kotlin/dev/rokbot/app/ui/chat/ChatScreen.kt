@@ -65,6 +65,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.geometry.CornerRadius
@@ -665,16 +666,23 @@ internal fun resolveLazyUnreadDividerIndex(rowsReversed: List<ChatRowModel>): In
 /**
  * In a `reverseLayout = true` LazyColumn, scrollOffset = 0 anchors the unread divider flush with
  * the very bottom edge (hiding new messages off-screen underneath). A negative offset lifts it
- * upward into the lower portion of the viewport (~36% up from bottom) so incoming unread messages
+ * upward into the upper-middle portion of the viewport so the divider and first unread message
  * are immediately visible without manual scrolling.
  */
 internal fun computeUnreadDividerScrollOffset(
     viewportHeightPx: Int,
-    fallbackViewportHeightPx: Int = 0
+    fallbackViewportHeightPx: Int = 0,
+    topInsetPx: Int = 0,
+    bottomInsetPx: Int = 0
 ): Int {
     val effectiveH = if (viewportHeightPx > 0) viewportHeightPx else fallbackViewportHeightPx
     if (effectiveH <= 0) return 0
-    return -(effectiveH * 0.36f).toInt()
+    return if (topInsetPx > 0 || bottomInsetPx > 0) {
+        val usableH = (effectiveH - topInsetPx - bottomInsetPx).coerceAtLeast(0)
+        -(usableH * 0.72f).toInt()
+    } else {
+        -(effectiveH * 0.64f).toInt()
+    }
 }
 
 internal fun isUnreadDividerAboveViewport(
@@ -699,7 +707,7 @@ internal fun computeExpectsUnreadAnchorOnEntry(
     if (agent == null) return false
     return agent.hasUnread ||
         agent.unreadCount > 0 ||
-        (agent.lastViewedAt > 0L && (agent.lastMessageAt ?: 0L) > agent.lastViewedAt && agent.lastMessageAuthorId == null)
+        (agent.lastViewedAt > 0L && (agent.lastMessageAt ?: 0L) > agent.lastViewedAt && agent.lastMessageAuthorId != "user")
 }
 
 internal fun shouldShowJumpToUnreadPill(
@@ -2455,6 +2463,17 @@ fun ChatScreen(
             else -> false
         }
 
+    fun canLongPressItem(item: NormalizedChatItem): Boolean {
+        if (isReactable(item)) return true
+        if (item.isDeletable) return true
+        val bubble = item as? NormalizedChatItem.MessageBubble ?: return false
+        return !bubble.isUser ||
+            bubble.content.isNotBlank() ||
+            bubble.attachments.isNotEmpty() ||
+            bubble.localStatus == "failed" ||
+            (bubble.entryId.startsWith("local-") && (bubble.localStatus == "sending" || bubble.localStatus == "queued"))
+    }
+
     // Priority Back-stack handling
     val actionMenuItem = longPressTarget
     BackHandler(enabled = !isBackSwipePreview && actionMenuItem != null) { longPressTarget = null }
@@ -2680,16 +2699,29 @@ fun ChatScreen(
     val fallbackChatViewportPx = with(LocalDensity.current) {
         (LocalConfiguration.current.screenHeightDp.dp * 0.72f).roundToPx()
     }
+    var jumpedToUnreadSignature by remember(agentId) { mutableStateOf<String?>(null) }
     LaunchedEffect(
         agentId,
         chatState.agentId,
         openChatFinished,
         chatState.hasLoadedServerWindow,
+        chatState.unreadAnchorEntryId,
+        chatState.initialLastViewedAt,
         lazyDividerIdx,
         displayRowsReversed.size,
         isBackSwipePreview
     ) {
-        if (isBackSwipePreview || restoredScrollPosition || chatState.agentId != agentId) {
+        if (isBackSwipePreview || chatState.agentId != agentId) {
+            return@LaunchedEffect
+        }
+        val unreadSignature = if (lazyDividerIdx > 0) {
+            "${chatState.unreadAnchorEntryId}:${chatState.initialLastViewedAt}:$lazyDividerIdx"
+        } else null
+        val canJumpToNewUnreadDivider = !userScrolledBeforeSettle &&
+            initialJumpEntryId.isNullOrBlank() &&
+            unreadSignature != null &&
+            jumpedToUnreadSignature != unreadSignature
+        if (restoredScrollPosition && !canJumpToNewUnreadDivider) {
             return@LaunchedEffect
         }
         if (!initialJumpEntryId.isNullOrBlank()) {
@@ -2697,17 +2729,32 @@ fun ChatScreen(
             initialScrollSettled = true
             return@LaunchedEffect
         }
-        if (lazyDividerIdx > 0) {
+        if (lazyDividerIdx > 0 && unreadSignature != null) {
+            jumpedToUnreadSignature = unreadSignature
             restoredScrollPosition = true
             if (!userScrolledBeforeSettle) {
                 val dividerOffset = computeUnreadDividerScrollOffset(
                     viewportHeightPx = listState.layoutInfo.viewportSize.height,
-                    fallbackViewportHeightPx = fallbackChatViewportPx
+                    fallbackViewportHeightPx = fallbackChatViewportPx,
+                    topInsetPx = listState.layoutInfo.afterContentPadding,
+                    bottomInsetPx = listState.layoutInfo.beforeContentPadding
                 )
                 scrollMode = ChatScrollMode.FREE
                 listState.scrollToItem(lazyDividerIdx, dividerOffset)
-                hasSeenUnreadDivider = true
                 withFrameNanos { }
+                val measuredH = listState.layoutInfo.viewportSize.height
+                if (measuredH > 0) {
+                    val recomputedOffset = computeUnreadDividerScrollOffset(
+                        viewportHeightPx = measuredH,
+                        fallbackViewportHeightPx = fallbackChatViewportPx,
+                        topInsetPx = listState.layoutInfo.afterContentPadding,
+                        bottomInsetPx = listState.layoutInfo.beforeContentPadding
+                    )
+                    if (kotlin.math.abs(recomputedOffset - dividerOffset) > 16) {
+                        listState.scrollToItem(lazyDividerIdx, recomputedOffset)
+                    }
+                }
+                hasSeenUnreadDivider = true
             }
             initialScrollSettled = true
             return@LaunchedEffect
@@ -2877,56 +2924,72 @@ fun ChatScreen(
 
     val parentInAppLinkHandler = LocalInAppLinkHandler.current
     val suppressBubbleLongPress = remember { mutableStateOf(false) }
+    val currentParentInAppLinkHandler by rememberUpdatedState(parentInAppLinkHandler)
+    val currentOnOpenBotChat by rememberUpdatedState(onOpenBotChat)
+    val currentOnOpenSkillDetail by rememberUpdatedState(onOpenSkillDetail)
+    val currentOpenVoiceCall by rememberUpdatedState(openVoiceCall)
+    val currentSendTextAndAttachments by rememberUpdatedState<(String, List<DraftAttachment>, String?) -> Unit> { text, atts, reply ->
+        sendTextAndAttachments(text, atts, reply)
+    }
+    val currentJumpToEntry by rememberUpdatedState<suspend (String, Boolean) -> Unit> { id, pulse ->
+        jumpToEntry(id, pulseHighlight = pulse)
+    }
+    val stableInAppLinkHandler = remember(agentId) {
+        { url: String ->
+            when (val route = classifyChatLinkRoute(url)) {
+                is ChatLinkRoute.Bot -> {
+                    RokBotHaptics.tick(hostView)
+                    if (route.agentId != agentId) {
+                        currentOnOpenBotChat(route.agentId)
+                    }
+                    true
+                }
+                is ChatLinkRoute.Canvas -> {
+                    NativeActivityLauncher.launchCanvas(context, route.canvasId, null)
+                    true
+                }
+                is ChatLinkRoute.Skill -> {
+                    RokBotHaptics.tick(hostView)
+                    currentOnOpenSkillDetail(route.agentId ?: agentId, route.skillId)
+                    true
+                }
+                is ChatLinkRoute.MessageJump -> {
+                    RokBotHaptics.tick(hostView)
+                    scope.launch { currentJumpToEntry(route.entryId, true) }
+                    true
+                }
+                is ChatLinkRoute.InAppOther -> {
+                    NativeActivityLauncher.launchSettingsDeepLink(context, route.url) ||
+                        currentParentInAppLinkHandler?.invoke(route.url) == true
+                }
+                is ChatLinkRoute.ExternalWeb -> false
+            }
+        }
+    }
+    val stableLightboxActionBridge = remember(agentId) {
+        LightboxActionBridge(
+            onSendMessageAboutImage = { item, msg ->
+                val label = item.caption?.takeIf { it.isNotBlank() } ?: item.name
+                val prompt = if (label.isNotBlank()) {
+                    trZh(isZh, "关于「$label」：$msg", "Regarding \"$label\": $msg")
+                } else {
+                    msg
+                }
+                currentSendTextAndAttachments(prompt, emptyList(), null)
+            },
+            onStartVoiceCall = { currentOpenVoiceCall() },
+            onForwardImage = { item ->
+                lightboxTarget = null
+                forwardingImageItem = item
+            }
+        )
+    }
     BotTintScope(agent = agent, enabled = homeState.botColorInChat) {
         CompositionLocalProvider(
             LocalChatFindHighlights provides findHighlights,
             LocalSuppressBubbleLongPress provides suppressBubbleLongPress,
-            LocalInAppLinkHandler provides { url ->
-                when (val route = classifyChatLinkRoute(url)) {
-                    is ChatLinkRoute.Bot -> {
-                        RokBotHaptics.tick(hostView)
-                        if (route.agentId != agentId) {
-                            onOpenBotChat(route.agentId)
-                        }
-                        true
-                    }
-                    is ChatLinkRoute.Canvas -> {
-                        NativeActivityLauncher.launchCanvas(context, route.canvasId, null)
-                        true
-                    }
-                    is ChatLinkRoute.Skill -> {
-                        RokBotHaptics.tick(hostView)
-                        onOpenSkillDetail(route.agentId ?: agentId, route.skillId)
-                        true
-                    }
-                    is ChatLinkRoute.MessageJump -> {
-                        RokBotHaptics.tick(hostView)
-                        scope.launch { jumpToEntry(route.entryId, pulseHighlight = true) }
-                        true
-                    }
-                    is ChatLinkRoute.InAppOther -> {
-                        NativeActivityLauncher.launchSettingsDeepLink(context, route.url) ||
-                            parentInAppLinkHandler?.invoke(route.url) == true
-                    }
-                    is ChatLinkRoute.ExternalWeb -> false
-                }
-            },
-            LocalLightboxActionBridge provides LightboxActionBridge(
-                onSendMessageAboutImage = { item, msg ->
-                    val label = item.caption?.takeIf { it.isNotBlank() } ?: item.name
-                    val prompt = if (label.isNotBlank()) {
-                        trZh(isZh, "关于「$label」：$msg", "Regarding \"$label\": $msg")
-                    } else {
-                        msg
-                    }
-                    sendTextAndAttachments(prompt, emptyList(), null)
-                },
-                onStartVoiceCall = openVoiceCall,
-                onForwardImage = { item ->
-                    lightboxTarget = null
-                    forwardingImageItem = item
-                }
-            )
+            LocalInAppLinkHandler provides stableInAppLinkHandler,
+            LocalLightboxActionBridge provides stableLightboxActionBridge
         ) {
             val botTint = LocalBotTint.current
             val backSwipeAllowed = !isMultiSelect &&
@@ -2955,10 +3018,10 @@ fun ChatScreen(
                 }
             }
 
-            val backdropBlurDp by animateDpAsState(
-                targetValue = if (SupportsBackdropBlur && longPressTarget != null) 18.dp else 0.dp,
+            val backdropScrimAlpha = animateFloatAsState(
+                targetValue = if (longPressTarget != null) 1f else 0f,
                 animationSpec = tween(220),
-                label = "chat_backdrop_blur"
+                label = "chat_backdrop_scrim"
             )
             var liftedItemKeyHeld by remember { mutableStateOf<String?>(null) }
             LaunchedEffect(longPressTarget?.itemKey) {
@@ -2975,17 +3038,7 @@ fun ChatScreen(
             }
 
             Box(modifier = Modifier.fillMaxSize()) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .then(
-                        if (SupportsBackdropBlur && backdropBlurDp > 0.dp) {
-                            Modifier.blur(backdropBlurDp)
-                        } else {
-                            Modifier
-                        }
-                    )
-            ) {
+            Box(modifier = Modifier.fillMaxSize()) {
             ChatBackWrapper {
                 Scaffold(
                     containerColor = colors.bgPaper,
@@ -3750,11 +3803,11 @@ fun ChatScreen(
                                                     }
                                                     val shouldAnimateArrival = animatedArrivalIds[row.item.entryId] == true
                                                     val reducedMotion = LocalReducedMotion.current
-                                                    val entranceProgress = remember(row.key) {
-                                                        Animatable(if (shouldAnimateArrival && !reducedMotion) 0f else 1f)
-                                                    }
-                                                    LaunchedEffect(row.key, shouldAnimateArrival) {
-                                                        if (shouldAnimateArrival && !reducedMotion && entranceProgress.value < 1f) {
+                                                    val animateEntrance = shouldAnimateArrival && !reducedMotion
+                                                    val entranceOffsetPx = with(density) { 12.dp.toPx() }
+                                                    val entranceModifier = if (animateEntrance) {
+                                                        val entranceProgress = remember(row.key) { Animatable(0f) }
+                                                        LaunchedEffect(row.key) {
                                                             entranceProgress.animateTo(
                                                                 targetValue = 1f,
                                                                 animationSpec = tween(
@@ -3764,20 +3817,22 @@ fun ChatScreen(
                                                             )
                                                             animatedArrivalIds.remove(row.item.entryId)
                                                         }
+                                                        Modifier.graphicsLayer {
+                                                            val p = entranceProgress.value
+                                                            val scale = 1f - (1f - p) * 0.011f
+                                                            alpha = p
+                                                            translationY = (1f - p) * entranceOffsetPx
+                                                            scaleX = scale
+                                                            scaleY = scale
+                                                        }
+                                                    } else {
+                                                        Modifier
                                                     }
-                                                    val entranceOffsetPx = with(density) { 12.dp.toPx() }
                                                     Box(
                                                         modifier = Modifier
                                                             .fillMaxWidth()
                                                             .padding(top = if (row.isSameRunAsPrev) 8.dp else 12.dp)
-                                                            .graphicsLayer {
-                                                                val p = entranceProgress.value
-                                                                val scale = 1f - (1f - p) * 0.011f
-                                                                alpha = p
-                                                                translationY = (1f - p) * entranceOffsetPx
-                                                                scaleX = scale
-                                                                scaleY = scale
-                                                            }
+                                                            .then(entranceModifier)
                                                     ) {
                                                         TranscriptEntryRowWrapper(
                                                             item = row.item,
@@ -3788,7 +3843,7 @@ fun ChatScreen(
                                                             gatewayUrl = gatewayUrl,
                                                             repository = repository,
                                                             isMultiSelect = isMultiSelect,
-                                                            isSelected = row.item.entryId in selectedIds,
+                                                            isSelected = isMultiSelect && (row.item.entryId in selectedIds),
                                                             isLifted = isLifted,
                                                             isHighlighted = highlightEntryId != null && highlightEntryId == row.item.entryId,
                                                             currentUserId = currentUserId,
@@ -3831,7 +3886,7 @@ fun ChatScreen(
                                                                 }
                                                             },
                                                             onRetryTurn = { retryTurn(row.item) },
-                                                            peekOffsetPx = swipeController.peekOffsetPx,
+                                                            peekOffsetPx = 0f,
                                                             peekThresholdPx = peekThresholdPx,
                                                             swipeController = swipeController,
                                                             onPointerActiveChange = { active -> rowPointerActiveRef.set(active) },
@@ -3854,7 +3909,7 @@ fun ChatScreen(
                                                                     selectedIds.add(row.item.entryId)
                                                                 }
                                                             },
-                                                            canLongPress = overlayActionsFor(row.item).isNotEmpty() || isReactable(row.item),
+                                                            canLongPress = canLongPressItem(row.item),
                                                             onLongPress = { bounds ->
                                                                 val isMultiImagePileOnly = (row.item as? NormalizedChatItem.MessageBubble)?.let { b ->
                                                                     b.content.isBlank() && b.attachments.count { isImageAttachment(it) } > 1
@@ -4135,7 +4190,9 @@ fun ChatScreen(
                                             if (lazyDividerIdx >= 0) {
                                                 val dividerOffset = computeUnreadDividerScrollOffset(
                                                     viewportHeightPx = listState.layoutInfo.viewportSize.height,
-                                                    fallbackViewportHeightPx = fallbackChatViewportPx
+                                                    fallbackViewportHeightPx = fallbackChatViewportPx,
+                                                    topInsetPx = listState.layoutInfo.afterContentPadding,
+                                                    bottomInsetPx = listState.layoutInfo.beforeContentPadding
                                                 )
                                                 scrollMode = resolveScrollModeAfterJumpToUnread()
                                                 scope.launch { listState.animateScrollToItem(lazyDividerIdx, dividerOffset) }
@@ -4208,6 +4265,22 @@ fun ChatScreen(
                 }
             }
             } // end blur backdrop container
+
+            val showBackdropScrim by remember {
+                derivedStateOf { longPressTarget != null || backdropScrimAlpha.value > 0.005f }
+            }
+            if (showBackdropScrim) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .zIndex(55f)
+                        .graphicsLayer { alpha = backdropScrimAlpha.value }
+                        .background(
+                            if (colors.isDark) Color.Black.copy(alpha = 0.56f)
+                            else Color.Black.copy(alpha = 0.28f)
+                        )
+                )
+            }
 
             // Flagship long-press overlay (`MessageLiftMenu`, inline for continuous hold-slide-release)
             longPressTarget?.let { target ->
@@ -5830,11 +5903,9 @@ private fun LivingBotActivityRow(
     }
 
     val shimmerPaused = reducedMotion || isCovered
-    val shimmerProgress = if (shimmerPaused) {
-        0f
-    } else {
+    val shimmerProgressState: State<Float>? = if (!shimmerPaused) {
         val transition = rememberInfiniteTransition(label = "living_bot_shimmer")
-        val p by transition.animateFloat(
+        transition.animateFloat(
             initialValue = 0f,
             targetValue = 1f,
             animationSpec = infiniteRepeatable(
@@ -5843,8 +5914,8 @@ private fun LivingBotActivityRow(
             ),
             label = "shimmer_progress"
         )
-        // 60-step shimmer sweep
-        ((p * 60f).toInt().coerceIn(0, 59)) / 60f
+    } else {
+        null
     }
 
     val baseColor = when (expression) {
@@ -5856,28 +5927,6 @@ private fun LivingBotActivityRow(
         LivingBotExpression.TURN_FAILED -> colors.danger.copy(alpha = 0.72f)
         LivingBotExpression.NEEDS_YOU -> colors.warning.copy(alpha = 0.78f)
         else -> colors.textPrimary.copy(alpha = if (colors.isDark) 0.92f else 0.80f)
-    }
-    val textBrush = remember(shimmerProgress, textWidthPx, baseColor, highlightColor, shimmerPaused) {
-        if (shimmerPaused) {
-            null
-        } else {
-            // 0%:40%, 25%:40%, 60%:100%, 75%:40%, 100%:40%
-            val peakWeight = when {
-                shimmerProgress < 0.25f -> 0.40f
-                shimmerProgress < 0.60f -> 0.40f + 0.60f * ((shimmerProgress - 0.25f) / 0.35f)
-                shimmerProgress < 0.75f -> 1.00f - 0.60f * ((shimmerProgress - 0.60f) / 0.15f)
-                else -> 0.40f
-            }
-            val w = textWidthPx.coerceAtLeast(120f)
-            val sweepCenter = -0.35f * w + shimmerProgress * (1.70f * w)
-            val bandHalf = (0.35f * w).coerceAtLeast(48f)
-            val peakColor = lerp(baseColor, highlightColor, peakWeight)
-            Brush.linearGradient(
-                colors = listOf(baseColor, peakColor, baseColor),
-                start = Offset(sweepCenter - bandHalf, 0f),
-                end = Offset(sweepCenter + bandHalf, 0f)
-            )
-        }
     }
 
     val targetAgent = activeGroupMembers.firstOrNull() ?: agent
@@ -5940,24 +5989,48 @@ private fun LivingBotActivityRow(
         Spacer(Modifier.width(12.dp))
         Text(
             text = resolvedLabel,
-            style = if (textBrush != null) {
-                TextStyle(
-                    brush = textBrush,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Medium
-                )
-            } else {
-                TextStyle(
-                    color = colors.textSecondary,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Medium
-                )
-            },
+            style = TextStyle(
+                color = if (shimmerProgressState != null) Color.White else colors.textSecondary,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Medium
+            ),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier
                 .weight(1f, fill = false)
-                .onSizeChanged { textWidthPx = it.width.toFloat() }
+                .then(
+                    if (shimmerProgressState != null) {
+                        Modifier
+                            .graphicsLayer {
+                                compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen
+                            }
+                            .drawWithContent {
+                                drawContent()
+                                val p = shimmerProgressState.value
+                                val stepped = ((p * 60f).toInt().coerceIn(0, 59)) / 60f
+                                val w = size.width.coerceAtLeast(120f)
+                                val sweepCenter = -0.35f * w + stepped * (1.70f * w)
+                                val bandHalf = (0.35f * w).coerceAtLeast(48f)
+                                val peakWeight = when {
+                                    stepped < 0.25f -> 0.40f
+                                    stepped < 0.60f -> 0.40f + 0.60f * ((stepped - 0.25f) / 0.35f)
+                                    stepped < 0.75f -> 1.00f - 0.60f * ((stepped - 0.60f) / 0.15f)
+                                    else -> 0.40f
+                                }
+                                val peakColor = androidx.compose.ui.graphics.lerp(baseColor, highlightColor, peakWeight)
+                                drawRect(
+                                    brush = Brush.linearGradient(
+                                        colors = listOf(baseColor, peakColor, baseColor),
+                                        start = Offset(sweepCenter - bandHalf, 0f),
+                                        end = Offset(sweepCenter + bandHalf, 0f)
+                                    ),
+                                    blendMode = androidx.compose.ui.graphics.BlendMode.SrcIn
+                                )
+                            }
+                    } else {
+                        Modifier
+                    }
+                )
         )
         val formattedElapsed = formatLivingActivityElapsed(elapsedMs)
         if (formattedElapsed != null) {
@@ -6461,10 +6534,20 @@ private fun TranscriptEntryRowWrapper(
     var localQuoteDragPx by remember { mutableFloatStateOf(0f) }
     val localQuoteSettleAnim = remember { Animatable(0f) }
     var localQuoteSettleJob by remember { mutableStateOf<Job?>(null) }
-    val quoteDragPx = if (swipeController != null) swipeController.quoteOffsetFor(item.key) else localQuoteDragPx
     val quoteCuePx = with(density) { 6.dp.toPx() }
     val quoteThresholdPx = with(density) { 34.dp.toPx() }
     val quoteMaxLimitPx = with(density) { 54.dp.toPx() }
+    val readPeekOffsetPx: () -> Float = { swipeController?.peekOffsetPx ?: peekOffsetPx }
+    val readQuoteOffsetPx: () -> Float = { swipeController?.quoteOffsetFor(item.key) ?: localQuoteDragPx }
+    val showPeekClock by remember(item.key, item.timestampMs, swipeController) {
+        derivedStateOf { item.timestampMs > 0L && readPeekOffsetPx() < -4f }
+    }
+    val showQuoteBadge by remember(item.key, swipeController, quoteCuePx) {
+        derivedStateOf { readQuoteOffsetPx() > quoteCuePx }
+    }
+    val quotePastThreshold by remember(item.key, swipeController, quoteThresholdPx) {
+        derivedStateOf { readQuoteOffsetPx() >= quoteThresholdPx }
+    }
     var pressed by remember { mutableStateOf(false) }
     val coordsHolder = remember {
         object {
@@ -6485,14 +6568,12 @@ private fun TranscriptEntryRowWrapper(
     val isUserDirection = (item as? NormalizedChatItem.MessageBubble)?.isUser
         ?: (item is NormalizedChatItem.UserAttachmentTile)
 
-    val pulseScaleAnim = remember(item.key) { Animatable(1f) }
-    LaunchedEffect(isHighlighted) {
-        if (isHighlighted) {
+    val pulseScaleAnim = if (isHighlighted) remember(item.key) { Animatable(1f) } else null
+    if (isHighlighted && pulseScaleAnim != null) {
+        LaunchedEffect(isHighlighted) {
             delay(280L)
             pulseScaleAnim.animateTo(1.02f, tween(durationMillis = 150))
             pulseScaleAnim.animateTo(1.0f, tween(durationMillis = 1200))
-        } else if (pulseScaleAnim.value != 1f) {
-            pulseScaleAnim.snapTo(1f)
         }
     }
 
@@ -6509,17 +6590,22 @@ private fun TranscriptEntryRowWrapper(
     val bubbleModifier = Modifier
         .onGloballyPositioned { coordsHolder.bubble = it }
         .graphicsLayer {
-            val combinedScale = bubblePressScaleState.value * pulseScaleAnim.value
+            val pulse = pulseScaleAnim?.value ?: 1f
+            val combinedScale = bubblePressScaleState.value * pulse
             scaleX = combinedScale
             scaleY = combinedScale
             transformOrigin = TransformOrigin(if (isUserDirection) 1f else 0f, 0.5f)
             alpha = bubblePressAlphaState.value
         }
-    val highlightColor by animateColorAsState(
-        targetValue = if (isHighlighted) colors.blueAccent.copy(alpha = if (colors.isDark) 0.22f else 0.12f) else Color.Transparent,
-        animationSpec = androidx.compose.animation.core.tween(320),
-        label = "search_highlight"
-    )
+    val highlightColor = if (isHighlighted) {
+        animateColorAsState(
+            targetValue = colors.blueAccent.copy(alpha = if (colors.isDark) 0.22f else 0.12f),
+            animationSpec = androidx.compose.animation.core.tween(320),
+            label = "search_highlight"
+        ).value
+    } else {
+        Color.Transparent
+    }
 
     val rowSelectable = item.isDeletable && !item.entryId.startsWith("local-")
 
@@ -6533,11 +6619,12 @@ private fun TranscriptEntryRowWrapper(
                 alpha = if (isLifted) 0f else 1f
             }
     ) {
-        if (peekOffsetPx < -4f && item.timestampMs > 0L) {
-            val peekProgress = (-peekOffsetPx / peekThresholdPx.coerceAtLeast(1f)).coerceIn(0f, 1f)
-            val clockShiftPx = (1f - peekProgress) * peekThresholdPx * 0.45f
+        if (showPeekClock) {
+            val clockText = remember(item.timestampMs, timeZone) {
+                TimeFormatter.formatClock(item.timestampMs, timeZone)
+            }
             Text(
-                text = TimeFormatter.formatClock(item.timestampMs, timeZone),
+                text = clockText,
                 color = colors.textMuted,
                 fontSize = 12.sp,
                 style = TextStyle(fontFeatureSettings = "tnum"),
@@ -6545,24 +6632,25 @@ private fun TranscriptEntryRowWrapper(
                     .align(Alignment.CenterEnd)
                     .padding(end = 4.dp)
                     .graphicsLayer {
-                        translationX = clockShiftPx
+                        val peekProgress = (-readPeekOffsetPx() / peekThresholdPx.coerceAtLeast(1f)).coerceIn(0f, 1f)
+                        translationX = (1f - peekProgress) * peekThresholdPx * 0.45f
                         alpha = peekProgress
                     }
             )
         }
 
-        if (quoteDragPx > quoteCuePx) {
-            val progress = ((quoteDragPx - quoteCuePx) / (quoteThresholdPx - quoteCuePx).coerceAtLeast(1f)).coerceIn(0f, 1f)
-            val pastThreshold = quoteDragPx >= quoteThresholdPx
-            val replyScale = 0.4f + 0.6f * progress
+        if (showQuoteBadge) {
             Surface(
                 shape = CircleShape,
-                color = if (pastThreshold) colors.blueAccent else colors.bgSurface2,
+                color = if (quotePastThreshold) colors.blueAccent else colors.bgSurface2,
                 modifier = Modifier
                     .align(Alignment.CenterStart)
                     .padding(start = 4.dp)
                     .size(28.dp)
                     .graphicsLayer {
+                        val q = readQuoteOffsetPx()
+                        val progress = ((q - quoteCuePx) / (quoteThresholdPx - quoteCuePx).coerceAtLeast(1f)).coerceIn(0f, 1f)
+                        val replyScale = 0.4f + 0.6f * progress
                         scaleX = replyScale
                         scaleY = replyScale
                         alpha = progress
@@ -6572,7 +6660,7 @@ private fun TranscriptEntryRowWrapper(
                     Icon(
                         imageVector = Icons.AutoMirrored.Rounded.Reply,
                         contentDescription = null,
-                        tint = if (pastThreshold) Color.White else colors.textSecondary,
+                        tint = if (quotePastThreshold) Color.White else colors.textSecondary,
                         modifier = Modifier.size(16.dp)
                     )
                 }
@@ -6581,7 +6669,7 @@ private fun TranscriptEntryRowWrapper(
 
         Row(
             modifier = Modifier
-                .graphicsLayer { translationX = peekOffsetPx + quoteDragPx }
+                .graphicsLayer { translationX = readPeekOffsetPx() + readQuoteOffsetPx() }
                 .fillMaxWidth()
                 .alpha(if (isMultiSelect && !rowSelectable) 0.4f else 1f)
                 .then(

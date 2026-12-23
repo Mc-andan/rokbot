@@ -55,23 +55,14 @@ public final class BotDetailViewModel {
         async let boxTask = try? http.getForeverBoxStatus(id: agentId)
         async let ctxTask = try? http.getContextInspection(agentId: agentId, includeItems: true)
         async let autoTask = try? http.getAgentAutomations(id: agentId)
-        async let filesTask = try? http.listLibraryFiles(agentId: agentId)
         async let modelSummaryTask = try? http.getModelSummary()
         async let permsTask = try? http.getBotToolPermissions(agentId: agentId)
-        async let connsTask = try? http.getConnectors()
-        async let skillsTask = try? http.getAgentSkills(agentId: agentId)
 
-        let (box, ctx, autos, files, modelSummaryResp, perms, connsResp, skillsResp) = await (boxTask, ctxTask, autoTask, filesTask, modelSummaryTask, permsTask, connsTask, skillsTask)
+        let (box, ctx, autos, modelSummaryResp, perms) = await (boxTask, ctxTask, autoTask, modelSummaryTask, permsTask)
         if let box { computerStatus = box }
         if let ctx { contextInfo = ctx }
         if let autos { automations = autos }
-        if let files { libraryFiles = files }
         if let perms { toolPermissions = perms }
-        if let connsResp {
-            let arr = connsResp["connectors"]?.array ?? connsResp["servers"]?.array ?? connsResp.array ?? []
-            installedConnectors = arr.compactMap(InstalledConnector.init(json:))
-        }
-        if let skillsResp { skills = skillsResp }
         if let modelSummaryResp {
             localModelSummary = modelSummaryResp
             session.applyModelSummary(modelSummaryResp)
@@ -80,6 +71,23 @@ public final class BotDetailViewModel {
             modelProfileId = effective.isCustom ? effective.route?.profileId : nil
             modelEffort = effective.route?.effort ?? "default"
             modelProfileName = modelSummaryResp.profile(for: effective.route?.profileId)?.name ?? effective.route?.profileId
+        }
+
+        // Defer secondary below-the-fold fetches so initial sheet presentation stays silky smooth.
+        let targetAgentId = agentId
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            guard !Task.isCancelled, let self, self.agentId == targetAgentId else { return }
+            async let filesTask = try? self.http.listLibraryFiles(agentId: targetAgentId)
+            async let connsTask = try? self.http.getConnectors()
+            async let skillsTask = try? self.http.getAgentSkills(agentId: targetAgentId)
+            let (files, connsResp, skillsResp) = await (filesTask, connsTask, skillsTask)
+            if let files { self.libraryFiles = files }
+            if let connsResp {
+                let arr = connsResp["connectors"]?.array ?? connsResp["servers"]?.array ?? connsResp.array ?? []
+                self.installedConnectors = arr.compactMap(InstalledConnector.init(json:))
+            }
+            if let skillsResp { self.skills = skillsResp }
         }
     }
 

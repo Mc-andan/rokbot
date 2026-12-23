@@ -450,6 +450,7 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
     (isRealtimeSyncActive() && connectionState === 'closed');
 
   const chatImages = useMemo(() => {
+    if (!menuOpen) return [] as LightboxImageItem[];
     const imgs: LightboxImageItem[] = [];
     for (const e of entries) {
       for (const [attIdx, att] of extractEntryAttachments(e).entries()) {
@@ -464,7 +465,25 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
       }
     }
     return imgs;
-  }, [entries]);
+  }, [entries, menuOpen]);
+
+  const handleOpenToolDrawer = useCallback(
+    (call: ToolCallTranscriptEntry, result?: ToolResultTranscriptEntry) => {
+      setDrawerTool({ call, result });
+    },
+    [],
+  );
+
+  const handleOpenDetailOrComputerTab = useCallback(
+    (tab: RightPanelTab) => {
+      if (tab === 'computer' && agent) {
+        openComputerModal(agent.id, { initialInteractive: true });
+      } else {
+        openDetailTab(tab);
+      }
+    },
+    [agent, openComputerModal, openDetailTab],
+  );
 
   if (!agent) {
     return (
@@ -1174,15 +1193,9 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
         needsUser={Boolean(agent.pendingAction || agent.awaitingUserResponse)}
         isGroup={agent.isGroup}
         highlightQuery={findOpen ? findQuery.trim() : ''}
-        onOpenToolDrawer={(call, result) => setDrawerTool({ call, result })}
+        onOpenToolDrawer={handleOpenToolDrawer}
         onToolStepsChange={setToolSteps}
-        onOpenDetailTab={(tab) => {
-          if (tab === 'computer') {
-            openComputerModal(agent.id, { initialInteractive: true });
-          } else {
-            openDetailTab(tab);
-          }
-        }}
+        onOpenDetailTab={handleOpenDetailOrComputerTab}
       />
 
       {/* Composer or Multi-select floating bottom pill */}

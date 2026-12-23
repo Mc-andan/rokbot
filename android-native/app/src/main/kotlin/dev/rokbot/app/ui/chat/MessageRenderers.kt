@@ -78,6 +78,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -456,12 +457,14 @@ fun MessageBubbleView(
                     (!suppressVoiceMemoText && displayContent.isNotBlank()) || hasQuote || hasEditedBadge || item.attachments.isEmpty() || item.isStreaming
                 }
 
-                BoxWithConstraints(
+                val screenWidthDp = LocalConfiguration.current.screenWidthDp.dp
+                val containerMaxWidth = (screenWidthDp - if (renderGroupAvatarGutter) 68.dp else 24.dp).coerceAtLeast(200.dp)
+                val gutterGatedMax = (containerMaxWidth - 44.dp).coerceAtLeast(180.dp)
+                val ninetyPctMax = containerMaxWidth * 0.90f
+                val bubbleMaxWidth = if (isLiftPreview) containerMaxWidth else minOf(gutterGatedMax, ninetyPctMax)
+                Box(
                     modifier = if (renderGroupAvatarGutter) Modifier.weight(1f, fill = false) else Modifier.fillMaxWidth()
                 ) {
-                    val gutterGatedMax = (maxWidth - 44.dp).coerceAtLeast(180.dp)
-                    val ninetyPctMax = maxWidth * 0.90f
-                    val bubbleMaxWidth = if (isLiftPreview) maxWidth else minOf(gutterGatedMax, ninetyPctMax)
 
                     Column(
                         modifier = Modifier.fillMaxWidth(),
@@ -585,12 +588,6 @@ fun MessageBubbleView(
                                         color = bubbleColor,
                                         modifier = bubbleModifier
                                             .widthIn(max = bubbleMaxWidth)
-                                            .animateContentSize(
-                                                animationSpec = tween(
-                                                    durationMillis = 200,
-                                                    easing = CubicBezierEasing(0.2f, 0f, 0f, 1f)
-                                                )
-                                            )
                                             .alpha(sendingAlpha)
                                     ) {
                                         Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
@@ -617,12 +614,6 @@ fun MessageBubbleView(
                                                         color = bubbleColor,
                                                         modifier = (if (segIdx == 0) bubbleModifier else Modifier)
                                                             .widthIn(max = bubbleMaxWidth)
-                                                            .animateContentSize(
-                                                                animationSpec = tween(
-                                                                    durationMillis = 200,
-                                                                    easing = CubicBezierEasing(0.2f, 0f, 0f, 1f)
-                                                                )
-                                                            )
                                                             .alpha(sendingAlpha)
                                                     ) {
                                                         Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
@@ -659,7 +650,7 @@ fun MessageBubbleView(
                                                         isActiveFindEntry = isActiveFind,
                                                         activeOccurrenceIndex = findHighlights.activeOccurrenceIndex,
                                                         modifier = (if (segIdx == 0) bubbleModifier else Modifier)
-                                                            .widthIn(max = this@BoxWithConstraints.maxWidth)
+                                                            .widthIn(max = containerMaxWidth)
                                                     )
                                                 }
                                             }

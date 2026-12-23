@@ -134,17 +134,42 @@ export const InteractiveFormCard: React.FC<InteractiveFormCardProps> = ({ agentI
   const customInputRef = useRef<HTMLInputElement>(null);
   const lastFailedActionRef = useRef<(() => Promise<void>) | null>(null);
 
-  // Persist in-progress draft {stepIndex, picks, typed}; clear when resolved
+  const prevStepAndPicksRef = useRef<{ stepIdx: number; picks: Record<number, string[]> }>({
+    stepIdx,
+    picks: stepSelections,
+  });
+  // Persist step/selection transitions immediately; debounce free-text typing 300ms; skip empty initial defaults.
   useEffect(() => {
     if (entry.resolved) {
       clearWidgetDraft(agentId, entry.id);
       return;
     }
-    writeWidgetDraft(agentId, entry.id, {
-      stepIndex: stepIdx,
-      picks: stepSelections,
-      typed: stepCustomInputs,
-    });
+    const isEmpty =
+      stepIdx === 0 &&
+      Object.keys(stepSelections).length === 0 &&
+      Object.values(stepCustomInputs).every((v) => !v);
+    if (isEmpty) return;
+
+    const prev = prevStepAndPicksRef.current;
+    const stepOrPicksChanged = prev.stepIdx !== stepIdx || prev.picks !== stepSelections;
+    prevStepAndPicksRef.current = { stepIdx, picks: stepSelections };
+
+    if (stepOrPicksChanged) {
+      writeWidgetDraft(agentId, entry.id, {
+        stepIndex: stepIdx,
+        picks: stepSelections,
+        typed: stepCustomInputs,
+      });
+      return;
+    }
+    const t = setTimeout(() => {
+      writeWidgetDraft(agentId, entry.id, {
+        stepIndex: stepIdx,
+        picks: stepSelections,
+        typed: stepCustomInputs,
+      });
+    }, 300);
+    return () => clearTimeout(t);
   }, [agentId, entry.id, entry.resolved, stepIdx, stepSelections, stepCustomInputs]);
 
   const rawOptions = Array.isArray(entry.options) ? entry.options : [];

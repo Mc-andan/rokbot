@@ -150,7 +150,7 @@ struct BotDetailView: View {
     @State private var isDuplicating = false
     @State private var vncPayload: VNCLaunchPayload? = nil
     @State private var isOpeningComputer = false
-    @State private var scrollOffset: CGFloat = 0
+    @State private var titleRevealAlpha: Double = 0
 
     init(
         agentId: String,
@@ -176,11 +176,6 @@ struct BotDetailView: View {
         let hasData = agent.avatarDataUrl?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
         let hasVer = agent.avatarVersion.map { let v = $0.trimmingCharacters(in: .whitespacesAndNewlines); return !v.isEmpty && v != "0" && v.lowercased() != "null" } ?? false
         return hasUrl || hasData || hasVer
-    }
-
-    private var titleRevealAlpha: Double {
-        let clamped = min(max(scrollOffset - 72.0, 0.0), 56.0)
-        return Double(clamped / 56.0)
     }
 
     var body: some View {
@@ -610,7 +605,11 @@ struct BotDetailView: View {
             }
             .coordinateSpace(name: "botDetailScroll")
             .onPreferenceChange(BotDetailScrollOffsetKey.self) { val in
-                scrollOffset = val
+                let clamped = min(max(val - 72.0, 0.0), 56.0)
+                let nextAlpha = Double(clamped / 56.0)
+                if nextAlpha != titleRevealAlpha && (nextAlpha == 0 || nextAlpha == 1 || abs(nextAlpha - titleRevealAlpha) >= 0.02) {
+                    titleRevealAlpha = nextAlpha
+                }
             }
 
             // Floating frosted top bar with scroll-linked title reveal [72..128pt]
@@ -633,7 +632,6 @@ struct BotDetailView: View {
                             .foregroundStyle(p.textPrimary)
                             .frame(width: RokBotSize.circleButton, height: RokBotSize.circleButton)
                             .background(.ultraThinMaterial)
-                            .background(p.bgGlass.opacity(0.65))
                             .clipShape(Circle())
                             .overlay(Circle().stroke(p.borderSubtle, lineWidth: RokBotSize.border))
                             .shadow(color: p.shadowAmbient, radius: 6, y: 2)
@@ -692,7 +690,6 @@ struct BotDetailView: View {
                             .foregroundStyle(p.textPrimary)
                             .frame(width: RokBotSize.circleButton, height: RokBotSize.circleButton)
                             .background(.ultraThinMaterial)
-                            .background(p.bgGlass.opacity(0.65))
                             .clipShape(Circle())
                             .overlay(Circle().stroke(p.borderSubtle, lineWidth: RokBotSize.border))
                             .shadow(color: p.shadowAmbient, radius: 6, y: 2)

@@ -7,11 +7,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import dev.rokbot.design.tokens.RokBotAvatarPalette
 import dev.rokbot.nativeapp.Localize
-import java.text.SimpleDateFormat
-import java.util.Calendar
-import java.util.Date
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
-import java.util.TimeZone
+import java.util.concurrent.ConcurrentHashMap
 
 val LocalIsChinese = staticCompositionLocalOf { false }
 val LocalLocaleCode = staticCompositionLocalOf { "zh-CN" }
@@ -182,71 +183,74 @@ object AvatarHelpers {
 }
 
 object TimeFormatter {
+    private val FMT_HH_MM: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm", Locale.US)
+    private val FMT_M_D: DateTimeFormatter = DateTimeFormatter.ofPattern("M/d", Locale.US)
+    private val FMT_YYYY_M_D: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy/M/d", Locale.US)
+    private val FMT_YYYY_M_D_HH_MM: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy/M/d HH:mm", Locale.US)
+    private val FMT_ZH_M_D_HH_MM: DateTimeFormatter = DateTimeFormatter.ofPattern("M月d日 HH:mm", Locale.SIMPLIFIED_CHINESE)
+    private val FMT_ZH_YYYY_M_D_HH_MM: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy年M月d日 HH:mm", Locale.SIMPLIFIED_CHINESE)
+    private val FMT_EN_MMM_D_HH_MM: DateTimeFormatter = DateTimeFormatter.ofPattern("MMM d, HH:mm", Locale.ENGLISH)
+    private val FMT_ZH_EEE: DateTimeFormatter = DateTimeFormatter.ofPattern("EEE", Locale.SIMPLIFIED_CHINESE)
+    private val FMT_EN_EEE: DateTimeFormatter = DateTimeFormatter.ofPattern("EEE", Locale.ENGLISH)
+    private val zoneCache = ConcurrentHashMap<String, ZoneId>()
+
     fun formatListTimestamp(epochMs: Long, isZh: Boolean, timeZoneId: String? = null): String {
         if (epochMs <= 0L) return ""
-        val tz = resolveTimeZone(timeZoneId)
-        val calMsg = Calendar.getInstance(tz).apply { timeInMillis = epochMs }
-        val calNow = Calendar.getInstance(tz)
+        val zone = resolveZoneId(timeZoneId)
+        val zdtMsg = Instant.ofEpochMilli(epochMs).atZone(zone)
+        val zdtNow = Instant.now().atZone(zone)
+        val msgDate = zdtMsg.toLocalDate()
+        val nowDate = zdtNow.toLocalDate()
 
-        val sameYear = calMsg.get(Calendar.YEAR) == calNow.get(Calendar.YEAR)
-        val sameDay = sameYear && calMsg.get(Calendar.DAY_OF_YEAR) == calNow.get(Calendar.DAY_OF_YEAR)
-        if (sameDay) {
-            return formatPattern("HH:mm", epochMs, tz)
+        if (msgDate == nowDate) {
+            return FMT_HH_MM.format(zdtMsg)
         }
-        val calYest = (calNow.clone() as Calendar).apply { add(Calendar.DAY_OF_YEAR, -1) }
-        if (calMsg.get(Calendar.YEAR) == calYest.get(Calendar.YEAR) &&
-            calMsg.get(Calendar.DAY_OF_YEAR) == calYest.get(Calendar.DAY_OF_YEAR)
-        ) {
+        if (msgDate == nowDate.minusDays(1)) {
             return if (isZh) "昨天" else "Yesterday"
         }
-        val diffDays = ((calNow.timeInMillis - calMsg.timeInMillis) / 86_400_000L)
+        val diffDays = (zdtNow.toInstant().toEpochMilli() - epochMs) / 86_400_000L
         if (diffDays in 0..6) {
-            return formatPattern("EEE", epochMs, tz, if (isZh) Locale.SIMPLIFIED_CHINESE else Locale.ENGLISH)
+            return (if (isZh) FMT_ZH_EEE else FMT_EN_EEE).format(zdtMsg)
         }
-        return if (sameYear) {
-            formatPattern("M/d", epochMs, tz)
+        return if (msgDate.year == nowDate.year) {
+            FMT_M_D.format(zdtMsg)
         } else {
-            formatPattern("yyyy/M/d", epochMs, tz)
+            FMT_YYYY_M_D.format(zdtMsg)
         }
     }
 
     fun formatSeparatorTimestamp(epochMs: Long, isZh: Boolean, timeZoneId: String? = null): String {
         if (epochMs <= 0L) return ""
-        val tz = resolveTimeZone(timeZoneId)
-        val calMsg = Calendar.getInstance(tz).apply { timeInMillis = epochMs }
-        val calNow = Calendar.getInstance(tz)
-        val hm = formatPattern("HH:mm", epochMs, tz)
-        val sameYear = calMsg.get(Calendar.YEAR) == calNow.get(Calendar.YEAR)
-        val sameDay = sameYear && calMsg.get(Calendar.DAY_OF_YEAR) == calNow.get(Calendar.DAY_OF_YEAR)
-        if (sameDay) {
+        val zone = resolveZoneId(timeZoneId)
+        val zdtMsg = Instant.ofEpochMilli(epochMs).atZone(zone)
+        val zdtNow = Instant.now().atZone(zone)
+        val msgDate: LocalDate = zdtMsg.toLocalDate()
+        val nowDate: LocalDate = zdtNow.toLocalDate()
+        val hm = FMT_HH_MM.format(zdtMsg)
+
+        if (msgDate == nowDate) {
             return if (isZh) "今天 $hm" else "Today $hm"
         }
-        val calYest = (calNow.clone() as Calendar).apply { add(Calendar.DAY_OF_YEAR, -1) }
-        if (calMsg.get(Calendar.YEAR) == calYest.get(Calendar.YEAR) &&
-            calMsg.get(Calendar.DAY_OF_YEAR) == calYest.get(Calendar.DAY_OF_YEAR)
-        ) {
+        if (msgDate == nowDate.minusDays(1)) {
             return if (isZh) "昨天 $hm" else "Yesterday $hm"
         }
-        return if (sameYear) {
-            formatPattern(if (isZh) "M月d日 HH:mm" else "MMM d, HH:mm", epochMs, tz, if (isZh) Locale.SIMPLIFIED_CHINESE else Locale.ENGLISH)
+        return if (msgDate.year == nowDate.year) {
+            (if (isZh) FMT_ZH_M_D_HH_MM else FMT_EN_MMM_D_HH_MM).format(zdtMsg)
         } else {
-            formatPattern(if (isZh) "yyyy年M月d日 HH:mm" else "yyyy/M/d HH:mm", epochMs, tz)
+            (if (isZh) FMT_ZH_YYYY_M_D_HH_MM else FMT_YYYY_M_D_HH_MM).format(zdtMsg)
         }
     }
 
     fun formatClock(epochMs: Long, timeZoneId: String? = null): String {
         if (epochMs <= 0L) return ""
-        return formatPattern("HH:mm", epochMs, resolveTimeZone(timeZoneId))
+        val zone = resolveZoneId(timeZoneId)
+        return FMT_HH_MM.format(Instant.ofEpochMilli(epochMs).atZone(zone))
     }
 
-    private fun resolveTimeZone(id: String?): TimeZone {
-        if (id.isNullOrBlank()) return TimeZone.getDefault()
-        return runCatching { TimeZone.getTimeZone(id) }.getOrDefault(TimeZone.getDefault())
-    }
-
-    private fun formatPattern(pattern: String, epochMs: Long, tz: TimeZone, locale: Locale = Locale.getDefault()): String {
-        val sdf = SimpleDateFormat(pattern, locale)
-        sdf.timeZone = tz
-        return sdf.format(Date(epochMs))
+    private fun resolveZoneId(id: String?): ZoneId {
+        if (id.isNullOrBlank()) return ZoneId.systemDefault()
+        return zoneCache.computeIfAbsent(id) { raw ->
+            runCatching { ZoneId.of(raw) }.getOrElse { ZoneId.systemDefault() }
+        }
     }
 }

@@ -52,6 +52,8 @@ export interface LivingAvatarProps {
   showPendingDot?: boolean;
   thinking?: boolean;
   livingState?: BotLivingState;
+  /** When false (default), idle avatars render statically without infinite SVG/blink redraws. Active states always animate. */
+  idleAnimated?: boolean;
   pokeTrigger?: number;
   onPoke?: () => void;
   dimmed?: boolean;
@@ -119,7 +121,7 @@ const NO_BLINK_STATES = new Set<BotLivingState>([
   'failed',
 ]);
 
-function useSeededIrregularBlink(seedId: string, state: BotLivingState): boolean {
+function useSeededIrregularBlink(seedId: string, state: BotLivingState, enabled: boolean): boolean {
   const [blinking, setBlinking] = useState(false);
   const prngRef = useRef(hashSeed(seedId));
 
@@ -128,7 +130,7 @@ function useSeededIrregularBlink(seedId: string, state: BotLivingState): boolean
   }, [seedId]);
 
   useEffect(() => {
-    if (NO_BLINK_STATES.has(state)) {
+    if (!enabled || NO_BLINK_STATES.has(state)) {
       setBlinking(false);
       return;
     }
@@ -147,6 +149,10 @@ function useSeededIrregularBlink(seedId: string, state: BotLivingState): boolean
 
       waitTimer = setTimeout(() => {
         if (cancelled) return;
+        if (typeof document !== 'undefined' && document.hidden) {
+          schedule();
+          return;
+        }
         setBlinking(true);
         closeTimer = setTimeout(() => {
           if (cancelled) return;
@@ -162,7 +168,7 @@ function useSeededIrregularBlink(seedId: string, state: BotLivingState): boolean
       if (waitTimer) clearTimeout(waitTimer);
       if (closeTimer) clearTimeout(closeTimer);
     };
-  }, [seedId, state]);
+  }, [seedId, state, enabled]);
 
   return blinking;
 }
@@ -206,7 +212,8 @@ const LivingStyleSvg: React.FC<{
   size: number;
   livingState: BotLivingState;
   blinking: boolean;
-}> = ({ styleId, baseColor, shapeId, shapePath, size, livingState, blinking }) => {
+  idleAnimated?: boolean;
+}> = ({ styleId, baseColor, shapeId, shapePath, size, livingState, blinking, idleAnimated = false }) => {
   const uid = useId().replace(/:/g, '');
   const topColor = mixHex(baseColor, '#FFFBF5', 0.06);
   const botColor = mixHex(baseColor, '#1D1815', 0.10);
@@ -223,12 +230,16 @@ const LivingStyleSvg: React.FC<{
   const eyeScale = livingState === 'listening' ? cal.scale * 1.06 : cal.scale;
 
   const isThinkingAnim = livingState === 'thinking' || livingState === 'working' || livingState === 'spawning' || livingState === 'searching' || livingState === 'waiting';
+  const isIdle = livingState === 'idle';
+  const shouldAnimateIdle = !isIdle || idleAnimated;
   const motionClass =
     livingState === 'streaming'
       ? 'rok-living-sway'
       : isThinkingAnim
         ? 'rok-living-breathe'
-        : 'rok-living-breathe-idle';
+        : shouldAnimateIdle
+          ? 'rok-living-breathe-idle'
+          : '';
 
   const sharedDefs = (
     <defs>
@@ -540,7 +551,13 @@ const LivingStyleSvg: React.FC<{
             cy="42"
             r="38"
             fill={`url(#${uid}-orb-core)`}
-            className={isOrbActive ? 'rok-orb-core-drift rok-orb-core-drift-active' : 'rok-orb-core-drift'}
+            className={
+              isOrbActive
+                ? 'rok-orb-core-drift rok-orb-core-drift-active'
+                : shouldAnimateIdle
+                  ? 'rok-orb-core-drift'
+                  : undefined
+            }
           />
         </g>
         <path
@@ -552,7 +569,15 @@ const LivingStyleSvg: React.FC<{
         />
         {renderCalibratedFace()}
         {size >= 24 && (
-          <g className={isOrbActive ? 'rok-orb-satellite rok-orb-satellite-active' : 'rok-orb-satellite'}>
+          <g
+            className={
+              isOrbActive
+                ? 'rok-orb-satellite rok-orb-satellite-active'
+                : shouldAnimateIdle
+                  ? 'rok-orb-satellite'
+                  : undefined
+            }
+          >
             <circle cx="50" cy="12" r="9" fill={`url(#${uid}-orb-sat-glow)`} opacity="0.88" />
             <circle cx="50" cy="12" r="2.8" fill="#FFFFFF" />
           </g>
@@ -562,7 +587,7 @@ const LivingStyleSvg: React.FC<{
   );
 };
 
-export const RokBotLivingAvatar: React.FC<LivingAvatarProps> = ({
+const RokBotLivingAvatarInner: React.FC<LivingAvatarProps> = ({
   id,
   name,
   avatarStyle,
@@ -578,6 +603,7 @@ export const RokBotLivingAvatar: React.FC<LivingAvatarProps> = ({
   showPendingDot = false,
   thinking = false,
   livingState,
+  idleAnimated = true,
   pokeTrigger = 0,
   onPoke,
   dimmed = false,
@@ -629,7 +655,9 @@ export const RokBotLivingAvatar: React.FC<LivingAvatarProps> = ({
     effectiveLivingState === 'streaming';
   const wiggleClass = isWiggling ? 'rok-avatar-wiggle' : '';
 
-  const blinking = useSeededIrregularBlink(id || name, effectiveLivingState);
+  const hasCustomImage = !imgFailed && Boolean(avatarDataUrl || effectiveAvatarUrl);
+  const shouldBlink = !hasCustomImage && !isGroup && (effectiveLivingState !== 'idle' || idleAnimated);
+  const blinking = useSeededIrregularBlink(id || name, effectiveLivingState, shouldBlink);
 
   useEffect(() => {
     if (pokeTrigger !== prevPokeTriggerRef.current && pokeTrigger > 0) {
@@ -807,6 +835,7 @@ export const RokBotLivingAvatar: React.FC<LivingAvatarProps> = ({
         size={size}
         livingState={effectiveLivingState}
         blinking={blinking}
+        idleAnimated={idleAnimated || activePoke !== null}
       />
       {showRunningDot && (
         <span
@@ -824,3 +853,6 @@ export const RokBotLivingAvatar: React.FC<LivingAvatarProps> = ({
     </div>
   );
 };
+
+export const RokBotLivingAvatar = React.memo(RokBotLivingAvatarInner);
+RokBotLivingAvatar.displayName = 'RokBotLivingAvatar';

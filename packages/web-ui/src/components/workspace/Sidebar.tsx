@@ -570,17 +570,23 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
   }, [agents]);
 
   const grouped = useMemo(
-    () => groupAgentsForSidebar(agents, pinnedIds, sidebarFilter),
-    [agents, pinnedIds, sidebarFilter],
+    () =>
+      isGrouped
+        ? groupAgentsForSidebar(agents, pinnedIds, sidebarFilter)
+        : { pending: [], running: [], unread: [], read: [] },
+    [isGrouped, agents, pinnedIds, sidebarFilter],
   );
 
   const officialSections = useMemo(
-    () => buildOfficialBotSections(agents, pinnedIds, sidebarSections, sidebarFilter),
-    [agents, pinnedIds, sidebarSections, sidebarFilter],
+    () =>
+      !isGrouped
+        ? buildOfficialBotSections(agents, pinnedIds, sidebarSections, sidebarFilter)
+        : { pinned: [], custom: [], others: [] },
+    [isGrouped, agents, pinnedIds, sidebarSections, sidebarFilter],
   );
   const pinnedIdSet = useMemo(
-    () => new Set(officialSections.pinned.map((a) => a.id)),
-    [officialSections.pinned],
+    () => new Set(isGrouped ? pinnedIds : officialSections.pinned.map((a) => a.id)),
+    [isGrouped, pinnedIds, officialSections.pinned],
   );
 
   const totalVisible = isGrouped
@@ -846,6 +852,7 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
             showRunningDot={false}
             showPendingDot={groupKey === 'pending'}
             livingState={groupKey === 'running' || agent.isRunning || agent.isComposingMessage ? 'working' : undefined}
+            idleAnimated={false}
             dimmed={offline}
             size={pinnedIds.length >= 4 ? 56 : 80}
             className="max-w-full h-auto"
@@ -983,6 +990,7 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
             showRunningDot={false}
             showPendingDot={groupKey === 'pending'}
             livingState={groupKey === 'running' || agent.isRunning || agent.isComposingMessage ? 'working' : undefined}
+            idleAnimated={false}
             dimmed={offline}
             size={36}
           />
@@ -1102,6 +1110,7 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
                     showRunningDot={false}
                     showPendingDot={gKey === 'pending'}
                     livingState={gKey === 'running' || agent.isRunning || agent.isComposingMessage ? 'working' : undefined}
+                    idleAnimated={false}
                     dimmed={offline}
                     size={42}
                   />
@@ -2706,6 +2715,7 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
                           avatarDataUrl={bot.avatarDataUrl}
                           isGroup={bot.isGroup}
                           memberAgents={members}
+                          idleAnimated={false}
                           size={32}
                         />
                         <div className="flex-1 min-w-0">
@@ -2816,6 +2826,7 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
                         avatarDataUrl={bot.avatarDataUrl}
                         isGroup={bot.isGroup}
                         memberAgents={members}
+                        idleAnimated={false}
                         size={32}
                       />
                       <div className="flex-1 min-w-0">
@@ -2879,7 +2890,7 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
                 className="flex items-center justify-between gap-3 px-3 py-2 rounded-[12px] bg-[var(--rok-bg-surface-2)] border border-[var(--rok-border-subtle)]"
               >
                 <div className="flex items-center gap-2.5 min-w-0">
-                  <RokBotLivingAvatar id={agent.id} name={agent.name} size={32} />
+                  <RokBotLivingAvatar id={agent.id} name={agent.name} idleAnimated={false} size={32} />
                   <div className="min-w-0">
                     <div className="text-[13.5px] font-normal text-[#141416] dark:text-[#F3F4F6] truncate">{agent.name}</div>
                     {typeof agent.subtitle === 'string' && agent.subtitle && (

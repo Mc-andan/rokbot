@@ -139,6 +139,8 @@ public actor PersistenceStore {
     private nonisolated(unsafe) var db: OpaquePointer?
     private let encoder: JSONEncoder
     private let decoder: JSONDecoder
+    private var tailSavesSincePrune: Int = 0
+    private var knownTailKeys: Set<String> = []
 
     public init(databaseURL: URL? = nil) throws {
         encoder = JSONEncoder()
@@ -173,6 +175,13 @@ public actor PersistenceStore {
     }
 
     private static func migrate(db: OpaquePointer?) throws {
+        let pragmas = """
+        PRAGMA journal_mode=WAL;
+        PRAGMA synchronous=NORMAL;
+        PRAGMA busy_timeout=3000;
+        """
+        sqlite3_exec(db, pragmas, nil, nil, nil)
+
         let sql = """
         CREATE TABLE IF NOT EXISTS kv_store (
             key TEXT PRIMARY KEY NOT NULL,
@@ -217,10 +226,31 @@ public actor PersistenceStore {
 
     // MARK: Per-chat Tail Cache (§9.1, max 80 entries, LRU 30 chats)
 
+    public func currentJournalMode() -> String {
+        let sql = "PRAGMA journal_mode;"
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return "" }
+        defer { sqlite3_finalize(stmt) }
+        guard sqlite3_step(stmt) == SQLITE_ROW, let ptr = sqlite3_column_text(stmt, 0) else { return "" }
+        return String(cString: ptr).lowercased()
+    }
+
     public func saveTail(_ entries: [TranscriptEntry], hostId: String, agentId: String) throws {
         let trimmed = Array(entries.suffix(80))
         let data = try encoder.encode(trimmed)
         let now = Date().timeIntervalSince1970 * 1000
+        let compositeKey = "\(hostId)\u{0}\(agentId)"
+        let isNewKey = knownTailKeys.insert(compositeKey).inserted
+        tailSavesSincePrune += 1
+        let shouldPrune = isNewKey || tailSavesSincePrune >= 20
+
+        sqlite3_exec(db, "BEGIN IMMEDIATE;", nil, nil, nil)
+        var committed = false
+        defer {
+            if !committed {
+                sqlite3_exec(db, "ROLLBACK;", nil, nil, nil)
+            }
+        }
 
         let sql = "INSERT OR REPLACE INTO tail_cache (host_id, agent_id, entries, last_accessed) VALUES (?, ?, ?, ?);"
         var stmt: OpaquePointer?
@@ -234,7 +264,14 @@ public actor PersistenceStore {
         sqlite3_bind_double(stmt, 4, now)
         sqlite3_step(stmt)
 
-        pruneTailLRU(hostId: hostId, keep: 30)
+        if shouldPrune {
+            pruneTailLRU(hostId: hostId, keep: 30)
+            tailSavesSincePrune = 0
+        }
+
+        if sqlite3_exec(db, "COMMIT;", nil, nil, nil) == SQLITE_OK {
+            committed = true
+        }
     }
 
     public func loadTail(hostId: String, agentId: String) -> [TranscriptEntry] {
@@ -251,6 +288,7 @@ public actor PersistenceStore {
     }
 
     public func deleteTail(hostId: String, agentId: String) {
+        knownTailKeys.remove("\(hostId)\u{0}\(agentId)")
         let sql = "DELETE FROM tail_cache WHERE host_id = ? AND agent_id = ?;"
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return }

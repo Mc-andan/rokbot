@@ -34,13 +34,14 @@ enum InlineBotMentionHelper {
         to base: AttributedString,
         knownBots: [AgentSummary],
         isDark: Bool,
-        fontSize: CGFloat = 15
+        fontSize: CGFloat = 15,
+        botsAlreadySorted: Bool = false
     ) -> AttributedString {
         let plain = String(base.characters)
         guard plain.contains("@") else { return base }
 
         var result = base
-        let sorted = knownBots.sorted { $0.name.count > $1.name.count }
+        let sorted = botsAlreadySorted ? knownBots : knownBots.sorted { $0.name.count > $1.name.count }
         var occupiedRanges: [Range<String.Index>] = []
 
         // Match @everyone / @all cleanly WITHOUT linking to sorted.first!
@@ -94,7 +95,41 @@ enum InlineBotMentionHelper {
     }
 }
 
+@MainActor
 enum MarkdownInlineAttributedBuilder {
+    private final class AttributedBox: NSObject {
+        let value: AttributedString
+        init(_ value: AttributedString) { self.value = value }
+    }
+
+    private static let cache: NSCache<NSString, AttributedBox> = {
+        let c = NSCache<NSString, AttributedBox>()
+        c.countLimit = 400
+        return c
+    }()
+
+    private static var lastKnownBotsKey: String = ""
+    private static var cachedSortedBots: [AgentSummary] = []
+    private static var botsRevision: Int = 0
+
+    private static func sortedBots(for bots: [AgentSummary]) -> ([AgentSummary], Int) {
+        if bots.isEmpty { return ([], 0) }
+        var hasher = Hasher()
+        hasher.combine(bots.count)
+        for b in bots {
+            hasher.combine(b.id)
+            hasher.combine(b.name)
+            hasher.combine(b.avatarColor ?? "")
+        }
+        let key = "\(bots.count):\(hasher.finalize())"
+        if key != lastKnownBotsKey {
+            lastKnownBotsKey = key
+            cachedSortedBots = bots.sorted { $0.name.count > $1.name.count }
+            botsRevision &+= 1
+        }
+        return (cachedSortedBots, botsRevision)
+    }
+
     static func build(
         markdown: String,
         palette p: RokBotPalette,
@@ -104,6 +139,18 @@ enum MarkdownInlineAttributedBuilder {
         isActiveFindEntry: Bool = false,
         activeFindOccurrence: Int = 0
     ) -> AttributedString {
+        let q = findQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        let (sortedBotsList, currentBotsRev) = markdown.contains("@") ? sortedBots(for: knownBots) : ([], 0)
+        let cacheKey: NSString?
+        if markdown.count <= 2000 && !isActiveFindEntry {
+            cacheKey = "\(p.isDark ? 1 : 0)|\(Int(fontSize * 10))|\(currentBotsRev)|\(q)|\(markdown)" as NSString
+            if let hit = cache.object(forKey: cacheKey!) {
+                return hit.value
+            }
+        } else {
+            cacheKey = nil
+        }
+
         let mathSegments = InlineMathParser.splitSegments(markdown)
         var combined = AttributedString()
 
@@ -133,15 +180,15 @@ enum MarkdownInlineAttributedBuilder {
             }
         }
 
-        if !knownBots.isEmpty {
+        if !sortedBotsList.isEmpty {
             combined = InlineBotMentionHelper.applyBotMentions(
                 to: combined,
-                knownBots: knownBots,
+                knownBots: sortedBotsList,
                 isDark: p.isDark,
-                fontSize: fontSize
+                fontSize: fontSize,
+                botsAlreadySorted: true
             )
         }
-        let q = findQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         if !q.isEmpty {
             combined = RokBotFindHighlightHelper.apply(
                 to: combined,
@@ -149,6 +196,9 @@ enum MarkdownInlineAttributedBuilder {
                 isActiveEntry: isActiveFindEntry,
                 activeOccurrence: activeFindOccurrence
             )
+        }
+        if let cacheKey {
+            cache.setObject(AttributedBox(combined), forKey: cacheKey)
         }
         return combined
     }
@@ -908,6 +958,7 @@ struct StandaloneMarkdownTableCard: View {
 
             ScrollView(.horizontal, showsIndicators: false) {
                 tableGrid
+                    .equatable()
                     .padding(.trailing, 4)
                     .background(
                         GeometryReader { geo in
@@ -979,48 +1030,22 @@ struct StandaloneMarkdownTableCard: View {
         }
     }
 
-    private var tableGrid: some View {
-        Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 0) {
-            // Header Row
-            GridRow {
-                ForEach(Array(headers.enumerated()), id: \.offset) { idx, cell in
-                    inlineCell(cell)
-                        .font(.system(size: 13, weight: .semibold))
-                        .monospacedDigit()
-                        .foregroundStyle(palette.textPrimary)
-                        .fixedSize(horizontal: cell.count <= 28, vertical: true)
-                        .frame(maxWidth: cell.count > 28 ? 240 : nil, alignment: textAlign(for: idx))
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 9)
-                        .gridColumnAlignment(gridAlign(for: idx))
-                }
-            }
-            .background(palette.tableHeaderBg)
-
-            // Body Rows (NO zebra striping; crisp hairline border rules)
-            ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
-                Rectangle()
-                    .fill(palette.border)
-                    .frame(height: 0.7)
-                    .gridCellUnsizedAxes(.horizontal)
-
-                GridRow {
-                    ForEach(Array(row.enumerated()), id: \.offset) { cIdx, cell in
-                        inlineCell(cell)
-                            .font(.system(size: 13))
-                            .monospacedDigit()
-                            .foregroundStyle(textColor)
-                            .tint(accentColor)
-                            .lineLimit(5)
-                            .fixedSize(horizontal: cell.count <= 28, vertical: true)
-                            .frame(maxWidth: cell.count > 28 ? 240 : nil, alignment: textAlign(for: cIdx))
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 8)
-                    }
-                }
-                .background(palette.bgCard)
-            }
-        }
+    private var tableGrid: MarkdownTableGridView {
+        MarkdownTableGridView(
+            headers: headers,
+            alignments: alignments,
+            rows: rows,
+            palette: palette,
+            textColor: textColor,
+            accentColor: accentColor,
+            knownBots: knownBots,
+            findQuery: findQuery,
+            isActiveFindEntry: isActiveFindEntry,
+            activeFindOccurrence: activeFindOccurrence,
+            renderCell: { inlineCell($0) },
+            textAlign: { textAlign(for: $0) },
+            gridAlign: { gridAlign(for: $0) }
+        )
     }
 
     private func gridAlign(for col: Int) -> HorizontalAlignment {
@@ -1053,6 +1078,75 @@ struct StandaloneMarkdownTableCard: View {
                 activeFindOccurrence: activeFindOccurrence
             )
         )
+    }
+}
+
+private struct MarkdownTableGridView: View, Equatable {
+    let headers: [String]
+    let alignments: [MarkdownTableAlignment]
+    let rows: [[String]]
+    let palette: RokBotPalette
+    let textColor: Color
+    let accentColor: Color
+    let knownBots: [AgentSummary]
+    let findQuery: String
+    let isActiveFindEntry: Bool
+    let activeFindOccurrence: Int
+    let renderCell: (String) -> Text
+    let textAlign: (Int) -> Alignment
+    let gridAlign: (Int) -> HorizontalAlignment
+
+    nonisolated static func == (lhs: MarkdownTableGridView, rhs: MarkdownTableGridView) -> Bool {
+        lhs.headers == rhs.headers
+            && lhs.alignments == rhs.alignments
+            && lhs.rows == rhs.rows
+            && lhs.palette.isDark == rhs.palette.isDark
+            && lhs.findQuery == rhs.findQuery
+            && lhs.isActiveFindEntry == rhs.isActiveFindEntry
+            && lhs.activeFindOccurrence == rhs.activeFindOccurrence
+            && lhs.knownBots.count == rhs.knownBots.count
+    }
+
+    var body: some View {
+        Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 0) {
+            GridRow {
+                ForEach(Array(headers.enumerated()), id: \.offset) { idx, cell in
+                    renderCell(cell)
+                        .font(.system(size: 13, weight: .semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(palette.textPrimary)
+                        .fixedSize(horizontal: cell.count <= 28, vertical: true)
+                        .frame(maxWidth: cell.count > 28 ? 240 : nil, alignment: textAlign(idx))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 9)
+                        .gridColumnAlignment(gridAlign(idx))
+                }
+            }
+            .background(palette.tableHeaderBg)
+
+            ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+                Rectangle()
+                    .fill(palette.border)
+                    .frame(height: 0.7)
+                    .gridCellUnsizedAxes(.horizontal)
+
+                GridRow {
+                    ForEach(Array(row.enumerated()), id: \.offset) { cIdx, cell in
+                        renderCell(cell)
+                            .font(.system(size: 13))
+                            .monospacedDigit()
+                            .foregroundStyle(textColor)
+                            .tint(accentColor)
+                            .lineLimit(5)
+                            .fixedSize(horizontal: cell.count <= 28, vertical: true)
+                            .frame(maxWidth: cell.count > 28 ? 240 : nil, alignment: textAlign(cIdx))
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                    }
+                }
+                .background(palette.bgCard)
+            }
+        }
     }
 }
 

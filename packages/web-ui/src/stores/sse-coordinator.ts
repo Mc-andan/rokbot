@@ -54,11 +54,53 @@ export function computeUnreadBadgeCount(): number {
   }).length;
 }
 
+let lastBadgeCount: number | null = null;
+let lastDocTitle: string | null = null;
+const ROSTER_STREAM_SYNC_THROTTLE_MS = 400;
+const pendingRosterSyncs = new Map<
+  string,
+  { entry: Parameters<typeof syncRosterFromTranscriptEntry>[1]; isViewed: boolean }
+>();
+const rosterSyncTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+function flushRosterSync(agentId: string): void {
+  const timer = rosterSyncTimers.get(agentId);
+  if (timer) {
+    clearTimeout(timer);
+    rosterSyncTimers.delete(agentId);
+  }
+  const pending = pendingRosterSyncs.get(agentId);
+  if (pending) {
+    pendingRosterSyncs.delete(agentId);
+    syncRosterFromTranscriptEntry(agentId, pending.entry, {
+      isViewed: pending.isViewed,
+      eventType: 'updated',
+    });
+  }
+}
+
+function clearPendingRosterSyncs(): void {
+  for (const timer of rosterSyncTimers.values()) {
+    clearTimeout(timer);
+  }
+  rosterSyncTimers.clear();
+  pendingRosterSyncs.clear();
+}
+
+export function resetUnreadBadgeMemoForTests(): void {
+  lastBadgeCount = null;
+  lastDocTitle = null;
+}
+
 export function syncUnreadBadge(explicitCount?: number): void {
   const count = Math.max(0, explicitCount ?? computeUnreadBadgeCount());
-  if (typeof document !== 'undefined') {
-    document.title = count > 0 ? `(${count > 99 ? '99+' : count}) RokBot` : 'RokBot';
+  const nextTitle = count > 0 ? `(${count > 99 ? '99+' : count}) RokBot` : 'RokBot';
+  if (typeof document !== 'undefined' && lastDocTitle !== nextTitle) {
+    lastDocTitle = nextTitle;
+    document.title = nextTitle;
   }
+  if (lastBadgeCount === count) return;
+  lastBadgeCount = count;
   const bridge = getDesktopBridge();
   if (bridge?.notify?.setBadge) {
     void Promise.resolve(bridge.notify.setBadge(count)).catch(() => undefined);
@@ -277,10 +319,30 @@ export function startRealtimeSync(): Unsub {
           if (p.type === 'appended' || p.type === 'updated') {
             useChatStore.getState().queueStreamingEntry(p.agentId, p.type, p.entry);
             const viewed = isAgentActivelyViewed(p.agentId);
-            syncRosterFromTranscriptEntry(p.agentId, p.entry, {
-              isViewed: viewed,
-              eventType: p.type,
-            });
+            const isImmediateKind =
+              p.type === 'appended' ||
+              p.entry.kind === 'turn-started' ||
+              p.entry.kind === 'turn-ended';
+            if (isImmediateKind) {
+              const existingTimer = rosterSyncTimers.get(p.agentId);
+              if (existingTimer) {
+                clearTimeout(existingTimer);
+                rosterSyncTimers.delete(p.agentId);
+              }
+              pendingRosterSyncs.delete(p.agentId);
+              syncRosterFromTranscriptEntry(p.agentId, p.entry, {
+                isViewed: viewed,
+                eventType: p.type,
+              });
+            } else {
+              pendingRosterSyncs.set(p.agentId, { entry: p.entry, isViewed: viewed });
+              if (!rosterSyncTimers.has(p.agentId)) {
+                rosterSyncTimers.set(
+                  p.agentId,
+                  setTimeout(() => flushRosterSync(p.agentId), ROSTER_STREAM_SYNC_THROTTLE_MS),
+                );
+              }
+            }
             if (p.type === 'appended' && viewed) {
               markViewedAgentReadDebounced(p.agentId);
               syncUnreadBadge();
@@ -565,6 +627,9 @@ export function startRealtimeSync(): Unsub {
 }
 
 export function stopRealtimeSync(): void {
+  clearPendingRosterSyncs();
+  lastBadgeCount = null;
+  lastDocTitle = null;
   if (focusCleanup) {
     focusCleanup();
     focusCleanup = null;

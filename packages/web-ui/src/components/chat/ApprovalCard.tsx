@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Check,
@@ -148,7 +148,36 @@ export const ApprovalDetailModal: React.FC<{
   );
 };
 
-export const ApprovalCard: React.FC<{
+const ExpiryCountdownBadge: React.FC<{
+  entryId: string;
+  expiresAtMs: number;
+  status: string;
+  onExpire?: () => void;
+}> = ({ entryId, expiresAtMs, status, onExpire }) => {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (status !== 'pending') return;
+    const t = setInterval(() => {
+      const cur = Date.now();
+      setNow(cur);
+      if (cur >= expiresAtMs) onExpire?.();
+    }, 1000);
+    return () => clearInterval(t);
+  }, [status, expiresAtMs, onExpire]);
+
+  const remainingSec = Math.max(0, Math.ceil((expiresAtMs - now) / 1000));
+  return (
+    <span
+      data-testid={`approval-countdown-${entryId}`}
+      className="text-[12px] font-mono tabular-nums text-[var(--rok-warning)] flex items-center gap-1 shrink-0"
+    >
+      <Clock className="w-3 h-3" />
+      {formatCountdown(remainingSec)}
+    </span>
+  );
+};
+
+const ApprovalCardInner: React.FC<{
   agentId: string;
   entry: ApprovalTranscriptEntry;
   stackPager?: React.ReactNode;
@@ -160,7 +189,9 @@ export const ApprovalCard: React.FC<{
   const openComputerModal = useUiStore((s) => s.openComputerModal);
   const pushToast = useUiStore((s) => s.pushToast);
 
-  const [now, setNow] = useState(() => Date.now());
+  const [expiredLocally, setExpiredLocally] = useState(() =>
+    Boolean(entry.expiresAtMs && entry.status === 'pending' && Date.now() >= entry.expiresAtMs),
+  );
   const [pendingDecision, setPendingDecision] = useState<PendingDecision>(null);
   const [secretVal, setSecretVal] = useState('');
   const [splitMenuOpen, setSplitMenuOpen] = useState(false);
@@ -174,10 +205,10 @@ export const ApprovalCard: React.FC<{
   const answerLocked = pendingDecision !== null;
 
   useEffect(() => {
-    if (entry.status !== 'pending' || !entry.expiresAtMs) return;
-    const t = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(t);
-  }, [entry.status, entry.expiresAtMs]);
+    setExpiredLocally(
+      Boolean(entry.expiresAtMs && entry.status === 'pending' && Date.now() >= entry.expiresAtMs),
+    );
+  }, [entry.expiresAtMs, entry.status]);
 
   useEffect(() => {
     if (!splitMenuOpen) return;
@@ -197,12 +228,8 @@ export const ApprovalCard: React.FC<{
     };
   }, [splitMenuOpen]);
 
-  const remainingSec =
-    entry.expiresAtMs && entry.status === 'pending'
-      ? Math.max(0, Math.ceil((entry.expiresAtMs - now) / 1000))
-      : null;
-
-  const isExpired = entry.status === 'expired' || (remainingSec !== null && remainingSec <= 0);
+  const isExpired = entry.status === 'expired' || (entry.status === 'pending' && expiredLocally);
+  const handleExpire = useCallback(() => setExpiredLocally(true), []);
 
   const settledLabel =
     entry.status === 'approved'
@@ -344,14 +371,13 @@ export const ApprovalCard: React.FC<{
             </span>
           )}
         </div>
-        {remainingSec !== null && (
-          <span
-            data-testid={`approval-countdown-${entry.id}`}
-            className="text-[12px] font-mono tabular-nums text-[var(--rok-warning)] flex items-center gap-1 shrink-0"
-          >
-            <Clock className="w-3 h-3" />
-            {formatCountdown(remainingSec)}
-          </span>
+        {entry.expiresAtMs && entry.status === 'pending' && (
+          <ExpiryCountdownBadge
+            entryId={entry.id}
+            expiresAtMs={entry.expiresAtMs}
+            status={entry.status}
+            onExpire={handleExpire}
+          />
         )}
       </div>
 
@@ -616,6 +642,9 @@ export const ApprovalCard: React.FC<{
     </>
   );
 };
+
+export const ApprovalCard = React.memo(ApprovalCardInner);
+ApprovalCard.displayName = 'ApprovalCard';
 
 export const ApprovalStackCard: React.FC<{
   agentId: string;

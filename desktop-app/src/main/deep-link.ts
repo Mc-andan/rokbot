@@ -122,6 +122,12 @@ export function parseDeepLink(raw: string): DesktopDeepLink | null {
       const query = parseQuery(parsed);
       return { kind: 'settings', anchor, query };
     }
+    if (host === 'updates') {
+      return { kind: 'settings', anchor: 'updates', query: parseQuery(parsed) };
+    }
+    if (host === 'plugins') {
+      return { kind: 'settings', anchor: 'plugins', query: parseQuery(parsed) };
+    }
     if ((host === 'oauth' && (segments[0] ?? '').toLowerCase() === 'callback') || host === 'oauth-callback') {
       const state = parsed.searchParams.get('state')?.trim() ?? '';
       const code = parsed.searchParams.get('code')?.trim() || undefined;

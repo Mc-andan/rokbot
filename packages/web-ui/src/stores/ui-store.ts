@@ -250,6 +250,7 @@ interface UiState {
   setActiveContextEntryId: (entryId: string | null) => void;
   bumpForeverBoxRevision: (agentId: string) => void;
   setToolDrawerEntry: (entry: TolerantTranscriptEntry | null) => void;
+  dismissOverlaysForNavigation: () => void;
   pushToast: (message: string, tone?: ToastItem['tone']) => void;
   dismissToast: (id: string) => void;
 }
@@ -487,6 +488,30 @@ export const useUiStore = create<UiState>((set, get) => ({
       },
     })),
   setToolDrawerEntry: (toolDrawerEntry) => set({ toolDrawerEntry }),
+  dismissOverlaysForNavigation: () =>
+    set({
+      settingsOpen: false,
+      connectorsOpen: false,
+      notificationsOpen: false,
+      lightbox: null,
+      computerModal: null,
+      stageItem: null,
+      agentExchangeTarget: null,
+      searchOpen: false,
+      pluginStudioOpen: false,
+      pluginDrawer: null,
+      accountSwitcherOpen: false,
+      tasksHubOpen: false,
+      templatesOpen: false,
+      traysOpen: false,
+      changelogOpen: false,
+      shortcutsOpen: false,
+      newBotOpen: false,
+      newGroupOpen: false,
+      onboardingOpen: false,
+      hiddenDrawerOpen: false,
+      toolDrawerEntry: null,
+    }),
   pushToast: (message, tone = 'info') => {
     const existing = get().toasts.find((t) => t.message === message && t.tone === tone);
     if (existing) {

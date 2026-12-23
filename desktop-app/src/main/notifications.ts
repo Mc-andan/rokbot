@@ -21,6 +21,7 @@ export const DEFAULT_NOTIFICATION_PREFS: DesktopNotificationPreferences = {
 export interface NotificationDecision {
   kind: 'agent-done' | 'needs-input' | 'reply' | 'notification';
   agentId?: string;
+  deepLink?: string;
   messageId?: string;
   title: string;
   body: string;
@@ -39,24 +40,49 @@ interface AgentObservedState {
   notificationsEnabled: boolean;
 }
 
+export function extractDeepLinkFromNotificationPayload(
+  obj: Record<string, unknown>,
+  depth = 0,
+): string | undefined {
+  for (const key of ['deepLink', 'deep_link', 'url']) {
+    const raw = obj[key];
+    if (typeof raw === 'string' && raw.trim()) return raw.trim();
+  }
+  if (depth < 1) {
+    for (const nestedKey of ['notification', 'data', 'payload', 'meta']) {
+      const nested = obj[nestedKey];
+      if (nested && typeof nested === 'object' && !Array.isArray(nested)) {
+        const hit = extractDeepLinkFromNotificationPayload(nested as Record<string, unknown>, depth + 1);
+        if (hit) return hit;
+      }
+    }
+  }
+  return undefined;
+}
+
 export function extractAgentIdFromNotificationPayload(
   obj: Record<string, unknown>,
   depth = 0,
 ): string | undefined {
   for (const key of ['agentId', 'botId', 'agent_id', 'bot_id']) {
     const raw = obj[key];
-    if (typeof raw === 'string' && raw.trim()) return raw.trim();
+    if (typeof raw === 'string') {
+      const trimmed = raw.trim();
+      if (trimmed && trimmed.toLowerCase() !== 'system') return trimmed;
+    }
   }
   for (const key of ['deepLink', 'deep_link', 'url']) {
     const raw = obj[key];
     if (typeof raw === 'string') {
       const m = /agent\/([^/?#]+)/i.exec(raw);
       if (m?.[1]) {
+        let decoded = m[1].trim();
         try {
-          return decodeURIComponent(m[1]).trim();
+          decoded = decodeURIComponent(m[1]).trim();
         } catch {
-          return m[1].trim();
+          // keep raw trimmed value
         }
+        if (decoded && decoded.toLowerCase() !== 'system') return decoded;
       }
     }
   }
@@ -212,7 +238,21 @@ export class NotificationDecider {
     for (const [id, snap] of this.agentSnapshots.entries()) {
       if (snap.name.trim().toLowerCase() === lower) return id;
     }
-    return undefined;
+    const sepChars = new Set([' ', '·', ':', '：', '-', '—']);
+    let bestId: string | undefined;
+    let bestLen = 0;
+    for (const [id, snap] of this.agentSnapshots.entries()) {
+      const normName = snap.name.trim().toLowerCase();
+      if (!normName || normName.length <= bestLen) continue;
+      if (lower.startsWith(normName) && lower.length > normName.length) {
+        const nextCh = lower[normName.length]!;
+        if (sepChars.has(nextCh)) {
+          bestId = id;
+          bestLen = normName.length;
+        }
+      }
+    }
+    return bestId;
   }
 
   registerAgentNames(entries: Array<{ id: string; name: string }>): void {
@@ -334,6 +374,7 @@ export class NotificationDecider {
   decide(candidate: {
     kind: NotificationDecision['kind'];
     agentId?: string;
+    deepLink?: string;
     messageId?: string;
     title: string;
     body?: string;
@@ -383,6 +424,7 @@ export class NotificationDecider {
     return {
       kind: candidate.kind,
       agentId: candidate.agentId,
+      ...(candidate.deepLink ? { deepLink: candidate.deepLink } : {}),
       messageId: candidate.messageId,
       title: candidate.title,
       body: candidate.body ?? '',
@@ -453,6 +495,7 @@ export class NotificationDecider {
             : isNeedsInput
               ? `${agentName} is waiting for your confirmation.`
               : '';
+      const deepLink = extractDeepLinkFromNotificationPayload(obj);
       const agentId =
         extractAgentIdFromNotificationPayload(obj) ??
         this.resolveAgentIdByName(agentName) ??
@@ -472,6 +515,7 @@ export class NotificationDecider {
       const decision = this.decide({
         kind,
         agentId,
+        deepLink,
         messageId,
         title,
         body,

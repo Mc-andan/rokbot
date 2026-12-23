@@ -1,8 +1,143 @@
 import React, { useEffect } from 'react';
 import { Loader2 } from 'lucide-react';
+import { useChatStore } from '@/stores/chat-store';
 import { useRosterStore } from '@/stores/roster-store';
 import { resetWorkspaceForAccountSwitch, useSessionStore } from '@/stores/session-store';
 import { useUiStore, type SettingsAnchor } from '@/stores/ui-store';
+import type { AgentSummary } from '@rokbot/protocol';
+
+const TITLE_PREFIX_SEPS = new Set([' ', '·', ':', '：', '-', '—']);
+
+export function resolveDeepLinkAgent(
+  agents: readonly AgentSummary[],
+  agentId?: string,
+  title?: string,
+): AgentSummary | undefined {
+  const cleanId = typeof agentId === 'string' ? agentId.trim() : '';
+  if (cleanId && cleanId.toLowerCase() !== 'system') {
+    const exact = agents.find((a) => a.id === cleanId);
+    if (exact) return exact;
+    const lowerId = cleanId.toLowerCase();
+    const ci = agents.find((a) => a.id.toLowerCase() === lowerId);
+    if (ci) return ci;
+  }
+  const cleanTitle = typeof title === 'string' ? title.trim() : '';
+  if (cleanTitle) {
+    const exactName = agents.find((a) => (a.name || '').trim() === cleanTitle);
+    if (exactName) return exactName;
+    const lowerTitle = cleanTitle.toLowerCase();
+    const ciName = agents.find((a) => (a.name || '').trim().toLowerCase() === lowerTitle);
+    if (ciName) return ciName;
+    let best: AgentSummary | undefined;
+    let bestLen = 0;
+    for (const a of agents) {
+      const normName = (a.name || '').trim().toLowerCase();
+      if (!normName || normName.length <= bestLen) continue;
+      if (lowerTitle.startsWith(normName) && lowerTitle.length > normName.length) {
+        if (TITLE_PREFIX_SEPS.has(lowerTitle[normName.length]!)) {
+          best = a;
+          bestLen = normName.length;
+        }
+      }
+    }
+    if (best) return best;
+  }
+  return undefined;
+}
+
+export function applyDesktopDeepLink(
+  link: Parameters<Parameters<NonNullable<ReturnType<typeof getDesktopBridge>>['navigation']['onDeepLink']>[0]>[0],
+  actions: {
+    setAppearance: (mode: 'light' | 'dark') => void;
+    setPendingConnectLink: (link: ReturnType<typeof useUiStore.getState>['pendingConnectLink']) => void;
+    setRoute: (route: 'login' | 'workspace') => void;
+    openConnectors: (tab?: 'catalog' | 'cua' | 'accounts' | 'permissions') => void;
+    openSettings: (section?: SettingsAnchor) => void;
+  },
+): void {
+  if (link.kind === 'connect') {
+    if (link.theme) actions.setAppearance(link.theme);
+    actions.setPendingConnectLink(link);
+    if (link.auto && link.password) {
+      void useSessionStore
+        .getState()
+        .pair({
+          gatewayUrl: link.url,
+          username: link.username || 'admin',
+          password: link.password,
+        })
+        .then(async () => {
+          actions.setPendingConnectLink(null);
+          await Promise.all([
+            useSessionStore.getState().refreshHostContext(),
+            useRosterStore.getState().loadAgents(),
+          ]);
+          if (link.tab === 'connectors') actions.openConnectors('catalog');
+          else if (link.tab === 'settings') actions.openSettings('account' as SettingsAnchor);
+        })
+        .catch(() => {
+          actions.setRoute('login');
+        });
+    } else {
+      actions.setRoute('login');
+    }
+  } else if (link.kind === 'agent') {
+    const ui = useUiStore.getState();
+    ui.dismissOverlaysForNavigation();
+    ui.setRoute('workspace');
+    ui.setMobileView('chat');
+    const roster = useRosterStore.getState();
+    const match = resolveDeepLinkAgent(roster.agents, link.agentId, link.title);
+    if (match) {
+      const wasSame = roster.selectedAgentId === match.id;
+      roster.selectAgent(match.id);
+      if (wasSame) {
+        const chat = useChatStore.getState();
+        const existingEntries = chat.entriesByAgent[match.id];
+        if (!existingEntries || existingEntries.length === 0) {
+          void chat.openChat(match.id);
+        } else {
+          void chat.refreshTail(match.id);
+        }
+      }
+    } else {
+      if (link.agentId && link.agentId.toLowerCase() !== 'system') {
+        roster.selectAgent(link.agentId);
+      }
+      void roster.loadAgents().then(() => {
+        const latest = useRosterStore.getState();
+        const resolved = resolveDeepLinkAgent(latest.agents, link.agentId, link.title);
+        if (resolved) {
+          const wasSame = latest.selectedAgentId === resolved.id;
+          latest.selectAgent(resolved.id);
+          if (wasSame) {
+            const chat = useChatStore.getState();
+            const existingEntries = chat.entriesByAgent[resolved.id];
+            if (!existingEntries || existingEntries.length === 0) {
+              void chat.openChat(resolved.id);
+            } else {
+              void chat.refreshTail(resolved.id);
+            }
+          }
+        }
+      });
+    }
+  } else if (link.kind === 'settings') {
+    const ui = useUiStore.getState();
+    ui.dismissOverlaysForNavigation();
+    ui.setRoute('workspace');
+    actions.openSettings(mapDeepLinkAnchor(link.anchor));
+  } else if (link.kind === 'oauth-callback') {
+    window.dispatchEvent(new CustomEvent('rokbot:oauth-callback', { detail: link }));
+    if (link.error) {
+      useUiStore.getState().pushToast(link.error, 'danger');
+    } else {
+      useUiStore.getState().pushToast('OAuth connected', 'success');
+    }
+  } else if (link.kind === 'template-import') {
+    window.dispatchEvent(new CustomEvent('rokbot:template-import', { detail: link }));
+  }
+}
 import { computeHostId, HostLocalCache } from '@/storage/local-cache';
 import { getBootSnapshot, getDesktopBridge } from '@/transport/desktop-bridge';
 import { ToastHost } from '@/components/common/ToastHost';
@@ -56,58 +191,13 @@ export const App: React.FC = () => {
     if (!bridge) return;
 
     const handleDeepLink = (link: Parameters<Parameters<typeof bridge.navigation.onDeepLink>[0]>[0]) => {
-      if (link.kind === 'connect') {
-        if (link.theme) setAppearance(link.theme);
-        setPendingConnectLink(link);
-        if (link.auto && link.password) {
-          void useSessionStore
-            .getState()
-            .pair({
-              gatewayUrl: link.url,
-              username: link.username || 'admin',
-              password: link.password,
-            })
-            .then(async () => {
-              setPendingConnectLink(null);
-              await Promise.all([
-                useSessionStore.getState().refreshHostContext(),
-                useRosterStore.getState().loadAgents(),
-              ]);
-              if (link.tab === 'connectors') openConnectors('catalog');
-              else if (link.tab === 'settings') openSettings('account' as SettingsAnchor);
-            })
-            .catch(() => {
-              setRoute('login');
-            });
-        } else {
-          setRoute('login');
-        }
-      } else if (link.kind === 'agent') {
-        const ui = useUiStore.getState();
-        ui.closeSettings();
-        ui.closeConnectors();
-        ui.setNotificationsOpen(false);
-        ui.setRoute('workspace');
-        ui.setMobileView('chat');
-        const roster = useRosterStore.getState();
-        roster.selectAgent(link.agentId);
-        if (!roster.agents.some((a) => a.id === link.agentId)) {
-          void roster.loadAgents().then(() => {
-            useRosterStore.getState().selectAgent(link.agentId);
-          });
-        }
-      } else if (link.kind === 'settings') {
-        openSettings(mapDeepLinkAnchor(link.anchor));
-      } else if (link.kind === 'oauth-callback') {
-        window.dispatchEvent(new CustomEvent('rokbot:oauth-callback', { detail: link }));
-        if (link.error) {
-          useUiStore.getState().pushToast(link.error, 'danger');
-        } else {
-          useUiStore.getState().pushToast('OAuth connected', 'success');
-        }
-      } else if (link.kind === 'template-import') {
-        window.dispatchEvent(new CustomEvent('rokbot:template-import', { detail: link }));
-      }
+      applyDesktopDeepLink(link, {
+        setAppearance,
+        setPendingConnectLink,
+        setRoute,
+        openConnectors,
+        openSettings,
+      });
     };
 
     const unsubDeep = bridge.navigation.onDeepLink(handleDeepLink);

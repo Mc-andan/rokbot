@@ -3379,6 +3379,7 @@ export const AppearanceSettingsPanel: React.FC = () => {
                       await bridge.notify.show({
                         title: bi('RokBot 测试通知', 'RokBot Test Notification', lang),
                         body: bi('桌面通知与提示音运行正常', 'Desktop notifications and sound are working', lang),
+                        agentId: useRosterStore.getState().selectedAgentId ?? undefined,
                         messageId: `test-${Date.now()}`,
                         sound: soundId,
                         force: true,

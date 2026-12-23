@@ -100,7 +100,7 @@ export interface HostConnectionState {
 }
 
 export type DesktopDeepLink =
-  | { kind: 'agent'; agentId: string }
+  | { kind: 'agent'; agentId: string; title?: string }
   | { kind: 'settings'; anchor: string; query: Record<string, string> }
   | {
       kind: 'oauth-callback';

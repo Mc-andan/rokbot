@@ -280,6 +280,18 @@ async function main(): Promise<void> {
   let currentViewingAgentId: string | null = null;
   let latestHostStreamOpen = true;
   let blurIdleTimer: ReturnType<typeof setTimeout> | null = null;
+  let winFocusTopTimer: ReturnType<typeof setTimeout> | null = null;
+  let winFocusRetryTimer: ReturnType<typeof setTimeout> | null = null;
+  const clearWinFocusTimers = () => {
+    if (winFocusTopTimer) {
+      clearTimeout(winFocusTopTimer);
+      winFocusTopTimer = null;
+    }
+    if (winFocusRetryTimer) {
+      clearTimeout(winFocusRetryTimer);
+      winFocusRetryTimer = null;
+    }
+  };
   const trayBadgeCoordinator = new TrayBadgeCoordinator();
   const trackedTrayAgents = new Map<string, TrackedTrayAgent>();
   let currentAttentionBots: TrayAttentionBot[] = [];
@@ -346,22 +358,49 @@ async function main(): Promise<void> {
     if (!mainWindow || mainWindow.isDestroyed()) return;
     if (mainWindow.isMinimized()) mainWindow.restore();
     if (process.platform === 'win32') {
-      mainWindow.setAlwaysOnTop(true, 'screen-saver');
+      clearWinFocusTimers();
       mainWindow.show();
+      mainWindow.setAlwaysOnTop(true, 'screen-saver');
       mainWindow.moveTop();
       mainWindow.focus();
-      setTimeout(() => {
+      mainWindow.webContents.focus();
+      winFocusRetryTimer = setTimeout(() => {
+        winFocusRetryTimer = null;
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.moveTop();
+          mainWindow.focus();
+          mainWindow.webContents.focus();
+        }
+      }, 40);
+      winFocusRetryTimer.unref?.();
+      winFocusTopTimer = setTimeout(() => {
+        winFocusTopTimer = null;
         if (mainWindow && !mainWindow.isDestroyed()) {
           mainWindow.setAlwaysOnTop(false);
         }
-      }, 120);
-    } else {
-      if (process.platform === 'darwin') {
-        app.show();
-      }
+      }, 200);
+      winFocusTopTimer.unref?.();
+    } else if (process.platform === 'darwin') {
+      app.show();
       app.focus({ steal: true });
       mainWindow.show();
+      mainWindow.moveTop();
       mainWindow.focus();
+      mainWindow.webContents.focus();
+    } else {
+      mainWindow.show();
+      mainWindow.moveTop();
+      mainWindow.focus();
+      mainWindow.webContents.focus();
+    }
+  };
+
+  const openDeepLinkInMainWindow = (link: DesktopDeepLink) => {
+    showAndFocusMainWindow();
+    if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isLoadingMainFrame()) {
+      mainWindow.webContents.send(IPC.NAV_DEEP_LINK, link);
+    } else {
+      pendingDeepLink = link;
     }
   };
 
@@ -369,26 +408,14 @@ async function main(): Promise<void> {
     event.preventDefault();
     const parsed = parseDeepLink(url);
     if (!parsed) return;
-    if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isLoading()) {
-      showAndFocusMainWindow();
-      mainWindow.webContents.send(IPC.NAV_DEEP_LINK, parsed);
-    } else {
-      if (mainWindow && !mainWindow.isDestroyed()) showAndFocusMainWindow();
-      pendingDeepLink = parsed;
-    }
+    openDeepLinkInMainWindow(parsed);
   });
 
   app.on('second-instance', (_event, argv) => {
     const raw = findDeepLinkInArgv(argv);
     const parsed = raw ? parseDeepLink(raw) : null;
     if (parsed) {
-      if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isLoading()) {
-        showAndFocusMainWindow();
-        mainWindow.webContents.send(IPC.NAV_DEEP_LINK, parsed);
-      } else {
-        if (mainWindow && !mainWindow.isDestroyed()) showAndFocusMainWindow();
-        pendingDeepLink = parsed;
-      }
+      openDeepLinkInMainWindow(parsed);
     } else {
       showAndFocusMainWindow();
     }
@@ -449,16 +476,12 @@ async function main(): Promise<void> {
   });
   toastManager.setLanguage(currentLanguage);
 
-  const openAgentInMainWindow = (agentId: string) => {
-    showAndFocusMainWindow();
-    if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isLoading()) {
-      mainWindow.webContents.send(IPC.NAV_DEEP_LINK, {
-        kind: 'agent',
-        agentId,
-      } satisfies DesktopDeepLink);
-    } else {
-      pendingDeepLink = { kind: 'agent', agentId };
-    }
+  const openAgentInMainWindow = (agentId: string, title?: string) => {
+    openDeepLinkInMainWindow({
+      kind: 'agent',
+      agentId,
+      ...(title ? { title } : {}),
+    });
   };
 
   const readSoundPayloadForRenderer = async (soundName: SoundName): Promise<string> => {
@@ -473,20 +496,62 @@ async function main(): Promise<void> {
     return readSoundBase64(soundsDir, soundName).catch(() => '');
   };
 
-  const dispatchNativeNotification = async (decision: NotificationDecision): Promise<void> => {
-    const openDecisionTarget = () => {
-      let targetAgentId =
-        decision.agentId ?? notificationDecider.resolveAgentIdByName(decision.title);
-      if (!targetAgentId) {
-        const normTitle = decision.title.trim().toLowerCase();
-        for (const a of trackedTrayAgents.values()) {
-          const n = (a.name || '').trim().toLowerCase();
-          if (n && (normTitle === n || normTitle.startsWith(`${n} `) || normTitle.startsWith(`${n}·`) || normTitle.startsWith(`${n}:`))) {
-            targetAgentId = a.id;
-            break;
-          }
+  const resolveTrackedAgentIdByTitle = (title: string): string | undefined => {
+    const normTitle = title.trim().toLowerCase();
+    if (!normTitle) return undefined;
+    const sepChars = new Set([' ', '·', ':', '：', '-', '—']);
+    let bestId: string | undefined;
+    let bestLen = 0;
+    for (const a of trackedTrayAgents.values()) {
+      const n = (a.name || '').trim().toLowerCase();
+      if (!n) continue;
+      if (normTitle === n) return a.id;
+      if (n.length > bestLen && normTitle.startsWith(n) && normTitle.length > n.length) {
+        if (sepChars.has(normTitle[n.length]!)) {
+          bestId = a.id;
+          bestLen = n.length;
         }
       }
+    }
+    return bestId;
+  };
+
+  const dispatchNativeNotification = async (decision: NotificationDecision): Promise<void> => {
+    const openDecisionTarget = () => {
+      const parsedLink = decision.deepLink ? parseDeepLink(decision.deepLink) : null;
+      let targetAgentId =
+        decision.agentId && decision.agentId.toLowerCase() !== 'system'
+          ? decision.agentId
+          : undefined;
+      if (!targetAgentId && parsedLink?.kind === 'agent' && parsedLink.agentId.toLowerCase() !== 'system') {
+        targetAgentId = parsedLink.agentId;
+      }
+      if (!targetAgentId) {
+        targetAgentId =
+          notificationDecider.resolveAgentIdByName(decision.title) ??
+          resolveTrackedAgentIdByTitle(decision.title);
+      }
+
+      const trimmedTitle = decision.title.trim();
+      const lowerTitle = trimmedTitle.toLowerCase();
+      const isGenericTitle =
+        !trimmedTitle ||
+        lowerTitle === 'rokbot' ||
+        lowerTitle === 'rokbot test notification' ||
+        lowerTitle === 'rokbot 测试通知' ||
+        lowerTitle === 'rokbot 通知测试';
+
+      // CRITICAL: focus & navigate mainWindow FIRST while the clicked toast still owns foreground rights.
+      if (targetAgentId) {
+        openAgentInMainWindow(targetAgentId, trimmedTitle || undefined);
+      } else if (parsedLink && !(parsedLink.kind === 'agent' && parsedLink.agentId.toLowerCase() === 'system')) {
+        openDeepLinkInMainWindow(parsedLink);
+      } else if (!isGenericTitle) {
+        openAgentInMainWindow('', trimmedTitle);
+      } else {
+        showAndFocusMainWindow();
+      }
+
       if (targetAgentId) {
         const tracked = trackedTrayAgents.get(targetAgentId);
         if (tracked) {
@@ -495,9 +560,8 @@ async function main(): Promise<void> {
         }
         toastManager.dismissByAgent(targetAgentId);
         syncTrackedAgentAttention();
-        openAgentInMainWindow(targetAgentId);
-      } else {
-        showAndFocusMainWindow();
+      } else if (trimmedTitle) {
+        toastManager.dismissByTitle(trimmedTitle);
       }
     };
 
@@ -793,6 +857,7 @@ async function main(): Promise<void> {
     },
     onExitForUpdate: () => {
       isQuitting = true;
+      clearWinFocusTimers();
       if (blurIdleTimer) {
         clearTimeout(blurIdleTimer);
         blurIdleTimer = null;
@@ -1682,6 +1747,10 @@ async function main(): Promise<void> {
             const name = (raw as { name?: unknown }).name;
             if (typeof id === 'string' && typeof name === 'string') {
               pairs.push({ id, name });
+            }
+            const tracked = toTrackedTrayAgent(raw);
+            if (tracked && !trackedTrayAgents.has(tracked.id)) {
+              trackedTrayAgents.set(tracked.id, tracked);
             }
           }
         }
@@ -2623,6 +2692,7 @@ async function main(): Promise<void> {
 
   app.on('before-quit', () => {
     isQuitting = true;
+    clearWinFocusTimers();
     if (blurIdleTimer) {
       clearTimeout(blurIdleTimer);
       blurIdleTimer = null;

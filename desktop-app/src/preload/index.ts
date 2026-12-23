@@ -55,6 +55,7 @@ const windowStateListeners = new Set<(state: WindowStateSnapshot) => void>();
 const updateStateListeners = new Set<(state: DesktopUpdateInfo) => void>();
 const notifyPrefsListeners = new Set<(prefs: DesktopNotificationPreferences) => void>();
 const deepLinkListeners = new Set<(l: DesktopDeepLink) => void>();
+let bufferedDeepLink: DesktopDeepLink | null = null;
 const menuListeners = new Set<(c: DesktopMenuCommand) => void>();
 const swipeListeners = new Set<(dir: DesktopSwipeDirection) => void>();
 const appCommandListeners = new Set<(cmd: DesktopAppCommand) => void>();
@@ -134,6 +135,10 @@ ipcRenderer.on(IPC.NOTIFY_PREFS_CHANGED, (_event, prefs: DesktopNotificationPref
 });
 
 ipcRenderer.on(IPC.NAV_DEEP_LINK, (_event, link: DesktopDeepLink) => {
+  if (deepLinkListeners.size === 0) {
+    bufferedDeepLink = link;
+    return;
+  }
   for (const cb of deepLinkListeners) cb(link);
 });
 
@@ -313,8 +318,27 @@ const bridge: RokBotDesktopBridge = {
   },
 
   navigation: {
-    onDeepLink: (cb) => addListener(deepLinkListeners, cb),
-    consumePendingDeepLink: () => ipcRenderer.invoke(IPC.NAV_CONSUME_DEEP_LINK),
+    onDeepLink: (cb) => {
+      const unsub = addListener(deepLinkListeners, cb);
+      if (bufferedDeepLink) {
+        const pending = bufferedDeepLink;
+        bufferedDeepLink = null;
+        queueMicrotask(() => {
+          if (deepLinkListeners.has(cb)) cb(pending);
+        });
+      }
+      return unsub;
+    },
+    consumePendingDeepLink: async () => {
+      const fromMain = (await ipcRenderer.invoke(IPC.NAV_CONSUME_DEEP_LINK)) as DesktopDeepLink | null;
+      if (fromMain) {
+        bufferedDeepLink = null;
+        return fromMain;
+      }
+      const pending = bufferedDeepLink;
+      bufferedDeepLink = null;
+      return pending;
+    },
     onMenuCommand: (cb) => addListener(menuListeners, cb),
     onSwipe: (cb) => addListener(swipeListeners, cb),
     onAppCommand: (cb) => addListener(appCommandListeners, cb),

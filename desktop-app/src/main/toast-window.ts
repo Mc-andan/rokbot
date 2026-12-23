@@ -31,9 +31,92 @@ interface InternalToastItem {
 const MAX_TOASTS = 3;
 const AUTO_DISMISS_MS = 5500;
 const TOAST_WIN_WIDTH = 368;
-const TOAST_WIN_HEIGHT = 360;
+const TOAST_WIN_HEIGHT = 400;
 const MARGIN_RIGHT = 16;
 const MARGIN_BOTTOM = 16;
+const STACK_PAD_TOP = 12;
+const STACK_PAD_RIGHT = 12;
+const STACK_PAD_BOTTOM = 6;
+const STACK_PAD_LEFT = 12;
+const STACK_GAP = 10;
+const CLOSE_HIT_SIZE = 34;
+
+export interface ToastWindowOptionsInput {
+  preloadPath?: string;
+  platform?: NodeJS.Platform;
+}
+
+export function buildToastBrowserWindowOptions(
+  opts: ToastWindowOptionsInput = {},
+): Electron.BrowserWindowConstructorOptions {
+  return {
+    width: TOAST_WIN_WIDTH,
+    height: TOAST_WIN_HEIGHT,
+    frame: false,
+    transparent: true,
+    resizable: false,
+    movable: false,
+    minimizable: false,
+    maximizable: false,
+    fullscreenable: false,
+    // Keep focusable: true so Windows grants click routing & OS foreground activation
+    // rights (SetForegroundWindow) to RokBot; use showInactive() so new toasts do not steal focus.
+    focusable: true,
+    skipTaskbar: true,
+    alwaysOnTop: true,
+    show: false,
+    hasShadow: false,
+    acceptFirstMouse: true,
+    webPreferences: {
+      sandbox: true,
+      contextIsolation: true,
+      nodeIntegration: false,
+      backgroundThrottling: false,
+      ...(opts.preloadPath ? { preload: opts.preloadPath } : {}),
+    },
+  };
+}
+
+export function pickToastIdFromScreenPoint(
+  items: readonly { id: string }[],
+  bounds: { x: number; y: number; width: number; height: number },
+  point: { x: number; y: number },
+): string | null {
+  const count = items.length;
+  if (count === 0) return null;
+  if (
+    point.x < bounds.x ||
+    point.x > bounds.x + bounds.width ||
+    point.y < bounds.y ||
+    point.y > bounds.y + bounds.height
+  ) {
+    return null;
+  }
+  const relX = point.x - bounds.x;
+  const relY = point.y - bounds.y;
+  const innerLeft = STACK_PAD_LEFT;
+  const innerRight = bounds.width - STACK_PAD_RIGHT;
+  if (relX < innerLeft || relX > innerRight) return null;
+
+  const usableH = bounds.height - STACK_PAD_TOP - STACK_PAD_BOTTOM;
+  const totalGap = Math.max(0, count - 1) * STACK_GAP;
+  const cardH = Math.max(1, (usableH - totalGap) / count);
+  if (relY < STACK_PAD_TOP || relY > bounds.height - STACK_PAD_BOTTOM) return null;
+
+  const offsetY = relY - STACK_PAD_TOP;
+  const stride = cardH + STACK_GAP;
+  const idx = Math.floor(offsetY / stride);
+  if (idx < 0 || idx >= count) return null;
+
+  const localY = offsetY - idx * stride;
+  if (localY > cardH) return null; // inside vertical gap between cards
+
+  // Exclude top-right close button hit area
+  if (relX >= innerRight - CLOSE_HIT_SIZE && localY <= CLOSE_HIT_SIZE) {
+    return null;
+  }
+  return items[idx]!.id;
+}
 
 function buildToastHtml(appIconDataUrl: string): string {
   const safeIcon = JSON.stringify(appIconDataUrl);
@@ -108,11 +191,11 @@ function buildToastHtml(appIconDataUrl: string): string {
   #stack {
     position: fixed;
     inset: 0;
-    padding: 12px 12px 6px;
+    padding: ${STACK_PAD_TOP}px ${STACK_PAD_RIGHT}px ${STACK_PAD_BOTTOM}px ${STACK_PAD_LEFT}px;
     display: flex;
     flex-direction: column;
     justify-content: flex-end;
-    gap: 10px;
+    gap: ${STACK_GAP}px;
     pointer-events: none;
   }
   .card {
@@ -120,8 +203,6 @@ function buildToastHtml(appIconDataUrl: string): string {
     position: relative;
     overflow: hidden;
     background: var(--card-bg);
-    backdrop-filter: blur(12px) saturate(1.25);
-    -webkit-backdrop-filter: blur(12px) saturate(1.25);
     border: 1px solid var(--card-border);
     border-radius: 18px;
     box-shadow: var(--card-shadow);
@@ -289,21 +370,92 @@ function buildToastHtml(appIconDataUrl: string): string {
       dismissLabel: lang === 'en' ? 'Dismiss' : '关闭',
     });
   };
+  const actedAtById = new Map();
+  function sendToastAction(type, id) {
+    if (!id) return;
+    if (window.rokbotToast && typeof window.rokbotToast.action === 'function') {
+      try {
+        window.rokbotToast.action(type, id);
+        return;
+      } catch (_err) {
+        // fall through to console-message bridge
+      }
+    }
+    console.log('ROKBOT_TOAST_ACTION:' + type + ':' + id);
+  }
+  function triggerDelegatedAction(e) {
+    const el = e.target instanceof Element ? e.target : null;
+    if (!el) return;
+    if ((e.type === 'pointerdown' || e.type === 'mousedown') && e.button !== 0) return;
+    const closeBtn = el.closest('.close-btn');
+    if (closeBtn) {
+      e.stopPropagation();
+      const card = closeBtn.closest('.card');
+      const id = card ? card.dataset.id : '';
+      if (!id) return;
+      const now = Date.now();
+      const last = actedAtById.get('close:' + id) || 0;
+      if (now - last < 500) return;
+      actedAtById.set('close:' + id, now);
+      sendToastAction('close', id);
+      return;
+    }
+    const card = el.closest('.card');
+    if (!card) return;
+    const id = card.dataset.id || '';
+    if (!id) return;
+    const now = Date.now();
+    const last = actedAtById.get('click:' + id) || 0;
+    if (now - last < 500) return;
+    actedAtById.set('click:' + id, now);
+    sendToastAction('click', id);
+  }
+  stack.addEventListener('pointerdown', triggerDelegatedAction);
+  stack.addEventListener('mousedown', triggerDelegatedAction);
+  stack.addEventListener('click', triggerDelegatedAction);
+
   window.__renderToasts = (items) => {
+    const list = Array.isArray(items) ? items : [];
     const existing = new Map();
     for (const el of Array.from(stack.children)) {
       existing.set(el.dataset.id, el);
     }
-    const nextIds = new Set(items.map((i) => i.id));
+    const nextIds = new Set(list.map((i) => i.id));
     for (const [id, el] of existing) {
-      if (!nextIds.has(id)) el.remove();
+      if (!nextIds.has(id)) {
+        el.remove();
+        actedAtById.delete('click:' + id);
+        actedAtById.delete('close:' + id);
+      }
     }
-    for (const item of items) {
-      if (existing.has(item.id)) continue;
+    for (const item of list) {
+      const src = item.avatarDataUrl || APP_ICON;
+      const existingCard = existing.get(item.id);
+      if (existingCard) {
+        const titleEl = existingCard.querySelector('.title');
+        if (titleEl && titleEl.textContent !== String(item.title || '')) {
+          titleEl.textContent = String(item.title || '');
+        }
+        const bodyEl = existingCard.querySelector('.body');
+        if (bodyEl && bodyEl.textContent !== String(item.body || '')) {
+          bodyEl.textContent = String(item.body || '');
+        }
+        const avatarWrap = existingCard.querySelector('.avatar-wrap');
+        if (avatarWrap) {
+          const curImg = avatarWrap.querySelector('img');
+          if (src) {
+            if (!curImg) {
+              avatarWrap.innerHTML = '<img src="' + esc(src) + '" alt="" />';
+            } else if (curImg.getAttribute('src') !== src) {
+              curImg.setAttribute('src', src);
+            }
+          }
+        }
+        continue;
+      }
       const card = document.createElement('div');
       card.className = 'card';
       card.dataset.id = item.id;
-      const src = item.avatarDataUrl || APP_ICON;
       const iconHtml = src
         ? '<img src="' + esc(src) + '" alt="" />'
         : '<span style="font-weight:700;font-size:16px;color:var(--fg)">R</span>';
@@ -318,51 +470,22 @@ function buildToastHtml(appIconDataUrl: string): string {
         '</div>' +
         '<button type="button" class="close-btn" aria-label="' + esc(__dismissLabel) + '">×</button>' +
         '<div class="progress"><div class="progress-fill"></div></div>';
-      let acted = false;
-      const fireClick = (e) => {
-        if (e.target && e.target.closest('.close-btn')) return;
-        if (e.type === 'mousedown' && e.button !== 0) return;
-        if (acted) return;
-        acted = true;
-        if (window.rokbotToast && typeof window.rokbotToast.action === 'function') {
-          window.rokbotToast.action('click', item.id);
-        } else {
-          console.log('ROKBOT_TOAST_ACTION:click:' + item.id);
-        }
-      };
-      card.addEventListener('mousedown', fireClick);
-      card.addEventListener('click', fireClick);
-      let closed = false;
-      const fireClose = (e) => {
-        e.stopPropagation();
-        if (e.type === 'mousedown' && e.button !== 0) return;
-        if (closed) return;
-        closed = true;
-        if (window.rokbotToast && typeof window.rokbotToast.action === 'function') {
-          window.rokbotToast.action('close', item.id);
-        } else {
-          console.log('ROKBOT_TOAST_ACTION:close:' + item.id);
-        }
-      };
-      card.querySelector('.close-btn').addEventListener('mousedown', fireClose);
-      card.querySelector('.close-btn').addEventListener('click', fireClose);
-      card.addEventListener('mouseenter', () => {
-        if (window.rokbotToast && typeof window.rokbotToast.action === 'function') {
-          window.rokbotToast.action('pause', item.id);
-        } else {
-          console.log('ROKBOT_TOAST_ACTION:pause:' + item.id);
-        }
-      });
-      card.addEventListener('mouseleave', () => {
-        if (window.rokbotToast && typeof window.rokbotToast.action === 'function') {
-          window.rokbotToast.action('resume', item.id);
-        } else {
-          console.log('ROKBOT_TOAST_ACTION:resume:' + item.id);
-        }
-      });
+      card.addEventListener('mouseenter', () => sendToastAction('pause', item.id));
+      card.addEventListener('mouseleave', () => sendToastAction('resume', item.id));
       stack.appendChild(card);
     }
   };
+  if (window.rokbotToast && typeof window.rokbotToast.onRender === 'function') {
+    window.rokbotToast.onRender((payload) => {
+      if (!payload || typeof payload !== 'object') return;
+      if (typeof payload.isDark === 'boolean') window.__setTheme(payload.isDark);
+      if (payload.localeMeta) window.__setLocaleMeta(payload.localeMeta);
+      if (Array.isArray(payload.items)) window.__renderToasts(payload.items);
+    });
+  }
+  if (window.rokbotToast && typeof window.rokbotToast.ready === 'function') {
+    try { window.rokbotToast.ready(); } catch (_err) {}
+  }
 </script>
 </body>
 </html>`;
@@ -371,12 +494,20 @@ function buildToastHtml(appIconDataUrl: string): string {
 export class ToastWindowManager {
   private win: BrowserWindow | null = null;
   private ready = false;
+  private hasPreload = false;
   private items: InternalToastItem[] = [];
   private seq = 0;
   private appIconDataUrl = '';
   private appIconPath: string;
   private language: DesktopLang = 'zh-CN';
   private destroyed = false;
+  private lastActionAtMs = 0;
+  private focusFallbackTimer: ReturnType<typeof setTimeout> | null = null;
+  private readonly onIpcReady = (event: Electron.IpcMainEvent) => {
+    if (!this.win || this.win.isDestroyed() || event.sender !== this.win.webContents) return;
+    this.ready = true;
+    this.syncRenderer();
+  };
   private readonly onIpcAction = (
     event: Electron.IpcMainEvent,
     payload: { type?: string; id?: string } | undefined,
@@ -389,17 +520,34 @@ export class ToastWindowManager {
   constructor(options: { appIconPath: string }) {
     this.appIconPath = options.appIconPath;
     this.loadIconDataUrl();
-    ipcMain.removeHandler('rokbot:toast-noop');
+    ipcMain.on('rokbot:toast-ready', this.onIpcReady);
     ipcMain.on('rokbot:toast-action', this.onIpcAction);
+  }
+
+  private clearFocusFallbackTimer(): void {
+    if (this.focusFallbackTimer) {
+      clearTimeout(this.focusFallbackTimer);
+      this.focusFallbackTimer = null;
+    }
   }
 
   private handleAction(action: string, id: string): void {
     const target = this.items.find((i) => i.id === id);
     if (!target) return;
     if (action === 'click') {
-      this.dismiss(id);
-      target.onClick?.();
+      this.clearFocusFallbackTimer();
+      this.lastActionAtMs = Date.now();
+      // Remove item & clear timer WITHOUT hiding the toast window yet,
+      // so mainWindow.show()/focus() runs while the clicked toast still owns foreground rights.
+      this.dismiss(id, false);
+      try {
+        target.onClick?.();
+      } finally {
+        this.syncRenderer();
+      }
     } else if (action === 'close') {
+      this.clearFocusFallbackTimer();
+      this.lastActionAtMs = Date.now();
       this.dismiss(id);
     } else if (action === 'pause') {
       this.pause(id);
@@ -443,10 +591,18 @@ export class ToastWindowManager {
   private positionWindow(): void {
     if (!this.win || this.win.isDestroyed()) return;
     const workArea = screen.getPrimaryDisplay().workArea;
-    const dynamicH = Math.min(TOAST_WIN_HEIGHT, Math.max(96, this.items.length * 102 + 16));
+    const dynamicH = Math.min(TOAST_WIN_HEIGHT, Math.max(126, this.items.length * 116 + 24));
     const x = Math.round(workArea.x + workArea.width - TOAST_WIN_WIDTH - MARGIN_RIGHT);
     const y = Math.round(workArea.y + workArea.height - dynamicH - MARGIN_BOTTOM);
-    this.win.setBounds({ x, y, width: TOAST_WIN_WIDTH, height: dynamicH });
+    const bounds = { x, y, width: TOAST_WIN_WIDTH, height: dynamicH };
+    if (process.platform === 'win32') {
+      // Avoid Electron Windows HiDPI hit-test drift when resizing a `resizable: false` HWND.
+      this.win.setResizable(true);
+      this.win.setBounds(bounds);
+      this.win.setResizable(false);
+    } else {
+      this.win.setBounds(bounds);
+    }
   }
 
   private ensureWindow(): BrowserWindow | null {
@@ -455,32 +611,39 @@ export class ToastWindowManager {
 
     const preloadCandidate = path.join(__dirname, '..', 'preload', 'toast-preload.cjs');
     const hasPreload = fsSync.existsSync(preloadCandidate);
+    this.hasPreload = hasPreload;
 
-    const win = new BrowserWindow({
-      width: TOAST_WIN_WIDTH,
-      height: TOAST_WIN_HEIGHT,
-      frame: false,
-      transparent: true,
-      resizable: false,
-      movable: false,
-      minimizable: false,
-      maximizable: false,
-      fullscreenable: false,
-      focusable: false,
-      skipTaskbar: true,
-      alwaysOnTop: true,
-      show: false,
-      hasShadow: false,
-      webPreferences: {
-        sandbox: true,
-        contextIsolation: true,
-        nodeIntegration: false,
-        backgroundThrottling: false,
-        ...(hasPreload ? { preload: preloadCandidate } : {}),
-      },
-    });
-    win.setAlwaysOnTop(true, 'floating');
+    const win = new BrowserWindow(
+      buildToastBrowserWindowOptions({
+        preloadPath: hasPreload ? preloadCandidate : undefined,
+        platform: process.platform,
+      }),
+    );
+    win.setAlwaysOnTop(true, process.platform === 'win32' ? 'screen-saver' : 'floating');
     win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+
+    // OS activation fallback: if a platform consumes the first click when activating
+    // the frameless toast window without delivering a DOM click, route based on cursor hit-test.
+    win.on('focus', () => {
+      if (this.items.length === 0) return;
+      this.clearFocusFallbackTimer();
+      this.focusFallbackTimer = setTimeout(() => {
+        this.focusFallbackTimer = null;
+        if (this.destroyed || !this.win || this.win.isDestroyed() || this.items.length === 0) return;
+        if (Date.now() - this.lastActionAtMs <= 250) return;
+        try {
+          const pt = screen.getCursorScreenPoint();
+          const bounds = this.win.getBounds();
+          const matchedId = pickToastIdFromScreenPoint(this.items, bounds, pt);
+          if (matchedId) {
+            this.handleAction('click', matchedId);
+          }
+        } catch {
+          // ignore if display/cursor API unavailable in headless test env
+        }
+      }, 120);
+      this.focusFallbackTimer.unref?.();
+    });
 
     // Compatibility fallback for both legacy (event, level, message) and Electron 35+/45+ object signature.
     win.webContents.on('console-message', (event, _level, message) => {
@@ -570,17 +733,30 @@ export class ToastWindowManager {
     this.positionWindow();
     if (!this.ready) return;
     const isDark = nativeTheme.shouldUseDarkColors;
+    const localeMeta = this.buildLocaleMeta();
     const publicItems = this.items.map((it) => ({
       id: it.id,
       title: it.title,
       body: it.body,
       avatarDataUrl: it.avatarDataUrl ?? null,
     }));
-    void this.win.webContents
-      .executeJavaScript(
-        `window.__setTheme(${JSON.stringify(isDark)});window.__setLocaleMeta(${JSON.stringify(this.buildLocaleMeta())});window.__renderToasts(${JSON.stringify(publicItems)});`,
-      )
-      .catch(() => undefined);
+    if (this.hasPreload) {
+      try {
+        this.win.webContents.send('rokbot:toast-render', {
+          isDark,
+          localeMeta,
+          items: publicItems,
+        });
+      } catch {
+        // ignore destroyed webContents
+      }
+    } else {
+      void this.win.webContents
+        .executeJavaScript(
+          `window.__setTheme(${JSON.stringify(isDark)});window.__setLocaleMeta(${JSON.stringify(localeMeta)});window.__renderToasts(${JSON.stringify(publicItems)});`,
+        )
+        .catch(() => undefined);
+    }
     if (!this.win.isVisible()) {
       this.win.showInactive();
     }
@@ -657,6 +833,8 @@ export class ToastWindowManager {
 
   destroy(): void {
     this.destroyed = true;
+    this.clearFocusFallbackTimer();
+    ipcMain.removeListener('rokbot:toast-ready', this.onIpcReady);
     ipcMain.removeListener('rokbot:toast-action', this.onIpcAction);
     for (const item of this.items) {
       if (item.timer) clearTimeout(item.timer);

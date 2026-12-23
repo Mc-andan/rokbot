@@ -683,6 +683,7 @@ const StreamingHeightBubble: React.FC<{
 
 const RESOLVED_IMAGE_CACHE_MAX = 120;
 const resolvedImageCache = new Map<string, string>();
+const resolvedImageDimsCache = new Map<string, { w: number; h: number }>();
 
 function setCachedImage(key: string, dataUrl: string): void {
   if (!key || !dataUrl) return;
@@ -695,26 +696,66 @@ function setCachedImage(key: string, dataUrl: string): void {
   resolvedImageCache.set(key, dataUrl);
 }
 
+function setCachedImageDims(key: string, w: number, h: number): void {
+  if (!key || !(w > 0) || !(h > 0)) return;
+  if (resolvedImageDimsCache.has(key)) {
+    resolvedImageDimsCache.delete(key);
+  } else if (resolvedImageDimsCache.size >= RESOLVED_IMAGE_CACHE_MAX) {
+    const oldestKey = resolvedImageDimsCache.keys().next().value;
+    if (oldestKey !== undefined) resolvedImageDimsCache.delete(oldestKey);
+  }
+  resolvedImageDimsCache.set(key, { w, h });
+}
+
+function computeConstrainedImageBox(
+  w?: number,
+  h?: number,
+  maxW = 340,
+  maxH = 360,
+): { width: number; height: number } | null {
+  if (!w || !h || w <= 0 || h <= 0) return null;
+  const scale = Math.min(1, maxW / w, maxH / h);
+  return {
+    width: Math.max(80, Math.round(w * scale)),
+    height: Math.max(80, Math.round(h * scale)),
+  };
+}
+
 const AttachmentImage: React.FC<{
   agentId: string;
   path?: string;
   src?: string;
   name: string;
+  width?: number;
+  height?: number;
   onClick: (resolvedSrc: string) => void;
   onContextMenu?: (e: React.MouseEvent, resolvedSrc: string) => void;
-}> = ({ agentId, path, src, name, onClick, onContextMenu }) => {
+}> = ({ agentId, path, src, name, width, height, onClick, onContextMenu }) => {
   const lang = useSessionStore((s) => s.lang);
   const cacheKey = path ? `${agentId}:${path}` : '';
+  const dimKey = cacheKey || src || '';
   const directDataOrBlob = src && /^(?:data:|blob:)/i.test(src) ? src : '';
-  const [dataUrl, setDataUrl] = useState<string>(
-    () => directDataOrBlob || (cacheKey ? (resolvedImageCache.get(cacheKey) ?? '') : '') || (!path && src ? api.transport.assetUrl(src) : ''),
+  const initialDataUrl =
+    directDataOrBlob ||
+    (cacheKey ? (resolvedImageCache.get(cacheKey) ?? '') : '') ||
+    (!path && src ? api.transport.assetUrl(src) : '');
+  const initialDims =
+    width && height && width > 0 && height > 0
+      ? { w: width, h: height }
+      : dimKey
+        ? resolvedImageDimsCache.get(dimKey) ?? null
+        : null;
+  const [dataUrl, setDataUrl] = useState<string>(() => initialDataUrl);
+  const [knownDims, setKnownDims] = useState<{ w: number; h: number } | null>(() => initialDims);
+  const [loaded, setLoaded] = useState<boolean>(
+    () => Boolean(initialDataUrl && dimKey && resolvedImageDimsCache.has(dimKey)),
   );
-  const [loaded, setLoaded] = useState(false);
   const [loadFailed, setLoadFailed] = useState(false);
   const [retryTick, setRetryTick] = useState(0);
   const triedRpcRef = useRef(false);
   const triedStreamRef = useRef(false);
   const triedChunkRef = useRef(false);
+  const placeholderBox = computeConstrainedImageBox(knownDims?.w, knownDims?.h);
 
   useEffect(() => {
     if (directDataOrBlob) {
@@ -891,7 +932,8 @@ const AttachmentImage: React.FC<{
         data-testid="attachment-image-loading"
         aria-busy="true"
         aria-label={bi('图片加载中', 'Loading image', lang)}
-        className="w-[220px] h-[160px] rounded-[14px] rok-shimmer border border-[var(--rok-border-subtle)]"
+        style={placeholderBox ? { width: placeholderBox.width, height: placeholderBox.height } : undefined}
+        className={`${placeholderBox ? '' : 'w-[220px] h-[160px] '}rounded-[14px] rok-shimmer border border-[var(--rok-border-subtle)]`}
       />
     );
   }
@@ -914,15 +956,36 @@ const AttachmentImage: React.FC<{
       {!loaded && (
         <div
           aria-hidden="true"
-          className="w-[220px] h-[160px] rok-shimmer"
+          style={placeholderBox ? { width: placeholderBox.width, height: placeholderBox.height } : undefined}
+          className={`${placeholderBox ? '' : 'w-[220px] h-[160px] '}rok-shimmer`}
         />
       )}
       <img
         key={`${retryTick}-${dataUrl.slice(0, 64)}`}
+        ref={(el) => {
+          if (el && el.complete && el.naturalWidth > 0) {
+            if (dimKey) setCachedImageDims(dimKey, el.naturalWidth, el.naturalHeight);
+            if (!knownDims || knownDims.w !== el.naturalWidth || knownDims.h !== el.naturalHeight) {
+              setKnownDims({ w: el.naturalWidth, h: el.naturalHeight });
+            }
+            if (!loaded) setLoaded(true);
+          }
+        }}
         src={dataUrl}
         alt={name}
         decoding="async"
-        onLoad={() => setLoaded(true)}
+        onLoad={(e) => {
+          const el = e.currentTarget;
+          if (el.naturalWidth > 0 && el.naturalHeight > 0) {
+            if (dimKey) setCachedImageDims(dimKey, el.naturalWidth, el.naturalHeight);
+            setKnownDims((prev) =>
+              prev && prev.w === el.naturalWidth && prev.h === el.naturalHeight
+                ? prev
+                : { w: el.naturalWidth, h: el.naturalHeight },
+            );
+          }
+          setLoaded(true);
+        }}
         onError={handleImageError}
         style={{ aspectRatio: 'auto' }}
         className={`max-w-[300px] max-h-[340px] sm:max-w-[360px] sm:max-h-[380px] min-w-[80px] min-h-[80px] object-contain block transition-transform duration-200 group-hover/img:scale-[1.01] ${
@@ -2406,6 +2469,8 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
               path={img.path}
               src={img.url}
               name={img.name}
+              width={img.width}
+              height={img.height}
               onClick={(resolvedSrc) => {
                 const gallery = resolveGalleryImages();
                 const idx = gallery.findIndex(

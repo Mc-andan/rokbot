@@ -979,8 +979,20 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
   const handleUploadFilesRef = useRef<(files: FileList | File[] | null) => Promise<void>>(
     async () => undefined,
   );
+  const dedupeFiles = (files: File[]): File[] => {
+    const seen = new Set<string>();
+    const out: File[] = [];
+    for (const f of files) {
+      const key = `${f.name}:${f.size}:${f.type}:${f.lastModified}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(f);
+    }
+    return out;
+  };
+
   const handleUploadFiles = async (files: FileList | File[] | null) => {
-    const fileArr = files ? Array.from(files) : [];
+    const fileArr = files ? dedupeFiles(Array.from(files)) : [];
     if (fileArr.length === 0) return;
     setAttachOpen(false);
     const curAtts = useChatStore.getState().draftByAgent[agent.id]?.attachments ?? draft.attachments;
@@ -2213,7 +2225,7 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
                 if (!e.clipboardData?.getData('text/plain')) {
                   e.preventDefault();
                 }
-                void handleUploadFiles(pastedFiles);
+                void handleUploadFiles(dedupeFiles(pastedFiles));
                 return;
               }
               const htmlFlavor = e.clipboardData?.getData('text/html');

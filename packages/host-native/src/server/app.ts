@@ -47,8 +47,10 @@ import { getPluginEngine } from '../plugins/engine.js';
 import {
   AGY_REMOTE_MOUNT_PREFIX,
   AgyRemoteEventBridge,
+  createAgyRuntimeContext,
   handleAgyRemoteHttp,
   handleAgyRemoteUpgrade,
+  type AgyRuntimeContext,
 } from '../plugins/agy-remote.js';
 import { handlePublicFederationIncoming } from './federation.js';
 import { LinkPreviewService, type DnsLookupFn } from './link-preview.js';
@@ -171,6 +173,7 @@ export class HostServer {
   readonly oauth: OAuthPkceManager;
   readonly linkPreview: LinkPreviewService;
   readonly updates: HostUpdatesService;
+  readonly agyRuntime: AgyRuntimeContext;
   private readonly agyBridge: AgyRemoteEventBridge;
   readonly rpc: RpcRouter;
   readonly httpServer: http.Server;
@@ -276,7 +279,12 @@ export class HostServer {
       lookupFn: opts.linkPreviewLookupFn,
       allowPrivateUpstream: opts.allowPrivateUpdateUpstream,
     });
-    this.agyBridge = new AgyRemoteEventBridge(this.db, this.bus, getPluginEngine(this.db, { bus: this.bus }));
+    this.agyRuntime = createAgyRuntimeContext({
+      tailcatStateDir: path.join(opts.dataDir, 'agy-tailcat'),
+    });
+    const pluginEngine = getPluginEngine(this.db, { bus: this.bus });
+    pluginEngine.attachAgyRuntime(this.agyRuntime);
+    this.agyBridge = new AgyRemoteEventBridge(this.db, this.bus, pluginEngine, this.agyRuntime);
     this.rpc = new RpcRouter({
       db: this.db,
       auth: this.auth,
@@ -308,11 +316,27 @@ export class HostServer {
         this.vnc.handleUpgrade(req, socket, head, url);
         return;
       }
+      if (normPath === '/local/plugins/agy-remote/tunnel') {
+        let authCtx = null;
+        try {
+          authCtx = this.auth.authenticateDeviceRequest(req);
+        } catch {
+          authCtx = null;
+        }
+        if (!authCtx) {
+          socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
+          socket.destroy();
+          return;
+        }
+        this.agyRuntime.tunnelHub.handleDesktopUpgrade(req, socket, head, url, authCtx);
+        return;
+      }
       if (normPath.startsWith(`${AGY_REMOTE_MOUNT_PREFIX}/`)) {
         void handleAgyRemoteUpgrade(req, socket, head, url, {
           db: this.db,
           engine: getPluginEngine(this.db, { bus: this.bus }),
           bus: this.bus,
+          runtime: this.agyRuntime,
           authenticate: (r) => {
             try {
               return this.auth.authenticateDeviceRequest(r);
@@ -411,6 +435,9 @@ export class HostServer {
     this.kernel.proactive.stop();
     this.updates.stop();
     this.agyBridge.stop();
+    this.agyRuntime.tunnelHub.closeAll();
+    this.agyRuntime.tailcatForwarder.closeAll();
+    await this.agyRuntime.localProxy.stop();
     await this.kernel.stopAll();
     this.bus.closeAll();
     this.voice.closeAll();
@@ -1162,6 +1189,7 @@ export class HostServer {
           db: this.db,
           engine: getPluginEngine(this.db, { bus: this.bus }),
           bus: this.bus,
+          runtime: this.agyRuntime,
         });
         if (handledAgy) return;
       }
@@ -1369,6 +1397,7 @@ export class HostServer {
             attachments: this.attachments,
             voice: this.voice,
             localExec: this.localExec,
+            agyRuntime: this.agyRuntime,
             oauth: this.oauth,
             modelOAuth: this.modelOAuth,
             linkPreview: this.linkPreview,

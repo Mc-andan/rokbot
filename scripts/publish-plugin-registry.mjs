@@ -11,7 +11,6 @@ const pluginsDir = path.join(repoRoot, 'plugins');
 const agyDir = path.join(pluginsDir, 'agy-remote-desktop');
 const registryOutPath = path.join(pluginsDir, 'registry.json');
 const bundleOutDir = path.join(pluginsDir, 'bundles');
-const bundleOutPath = path.join(bundleOutDir, 'agy-remote-1.0.0.json');
 
 const BUCKET = 'rokbot-updates';
 const PUBLIC_BASE = 'https://updates.rokbot.cosfoc.com';
@@ -33,6 +32,7 @@ function collectFiles(rootDir, curDir = rootDir, acc = []) {
 }
 
 const manifest = JSON.parse(readFileSync(path.join(agyDir, 'rokbot-plugin.json'), 'utf8'));
+const bundleOutPath = path.join(bundleOutDir, `agy-remote-${manifest.version}.json`);
 const files = collectFiles(agyDir);
 
 // Safety guard: never publish any real AGY fixed-domain key.

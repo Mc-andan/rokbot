@@ -19,6 +19,7 @@ import type { ConnectorsManager } from '../connectors/manager.js';
 import type { OAuthPkceManager } from '../connectors/oauth.js';
 import { handleConnectorRoutes } from '../connectors/routes.js';
 import { getPluginEngine } from '../plugins/engine.js';
+import type { AgyRuntimeContext } from '../plugins/agy-remote.js';
 import { handlePluginRoutes } from '../plugins/routes.js';
 import type { EventBus } from '../events/bus.js';
 import type { CuaRelay } from '../kernel/cua-relay.js';
@@ -70,6 +71,7 @@ export interface LocalDeps {
   attachments: AttachmentService;
   voice: VoiceGateway;
   localExec?: LocalExecBridge;
+  agyRuntime?: AgyRuntimeContext;
   oauth?: OAuthPkceManager;
   modelOAuth?: ModelOAuthManager;
   linkPreview: LinkPreviewService;
@@ -1787,6 +1789,7 @@ export async function handleLocalRoute(
       db: deps.db,
       bus: deps.bus,
       cuaRelay: deps.cuaRelay,
+      agyRuntime: deps.agyRuntime,
     });
     if (handled) return true;
   }

@@ -8902,6 +8902,9 @@ private struct ZoomableLightboxView: View {
     @State private var loadedImages: [String: UIImage] = [:]
     @State private var showChrome = true
     @State private var showMoreMenu = false
+    @State private var isSelectingMultiple = false
+    @State private var selectedItemIds: Set<String> = []
+    @State private var isBatchSaving = false
     @State private var showForwardSheet = false
     @State private var showCaptionEditor = false
     @State private var captionDraft = ""
@@ -9102,6 +9105,31 @@ private struct ZoomableLightboxView: View {
 
                             Spacer()
 
+                            if items.count > 1 {
+                                Button {
+                                    RokBotHaptics.tick()
+                                    if isSelectingMultiple {
+                                        isSelectingMultiple = false
+                                        selectedItemIds.removeAll()
+                                    } else {
+                                        isSelectingMultiple = true
+                                        if let activeItem {
+                                            selectedItemIds = [activeItem.id]
+                                        }
+                                    }
+                                } label: {
+                                    Text(isSelectingMultiple ? L10n.t("完成", "Done") : L10n.t("多选", "Select"))
+                                        .font(.system(size: 13, weight: .semibold))
+                                        .foregroundStyle(isSelectingMultiple ? Color.black : Color.white)
+                                        .padding(.horizontal, 12)
+                                        .frame(height: 36)
+                                        .background(isSelectingMultiple ? Color.white : Color.white.opacity(0.16))
+                                        .clipShape(Capsule())
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel(isSelectingMultiple ? L10n.t("完成", "Done") : L10n.t("多选", "Select"))
+                            }
+
                             Button {
                                 RokBotHaptics.tick()
                                 withAnimation(.spring(response: 0.22, dampingFraction: 0.86)) {
@@ -9141,26 +9169,90 @@ private struct ZoomableLightboxView: View {
                                 .lineLimit(1)
                                 .padding(.horizontal, 24)
 
+                            if items.count > 1 && isSelectingMultiple {
+                                let allSelected = selectedItemIds.count >= items.count
+                                HStack(spacing: 10) {
+                                    Button {
+                                        RokBotHaptics.tick()
+                                        if allSelected {
+                                            selectedItemIds.removeAll()
+                                        } else {
+                                            selectedItemIds = Set(items.map(\.id))
+                                        }
+                                    } label: {
+                                        Text(allSelected ? L10n.t("取消全选", "Clear") : L10n.t("全选", "Select all"))
+                                            .font(.system(size: 12.5, weight: .medium))
+                                            .foregroundStyle(.white)
+                                    }
+                                    .buttonStyle(.plain)
+
+                                    Text(L10n.t("已选 \(selectedItemIds.count)/\(items.count)", "\(selectedItemIds.count)/\(items.count)"))
+                                        .font(.system(size: 12.5, weight: .medium))
+                                        .monospacedDigit()
+                                        .foregroundStyle(.white.opacity(0.78))
+
+                                    Button {
+                                        RokBotHaptics.confirm()
+                                        let targets = items.filter { selectedItemIds.contains($0.id) }
+                                        saveMultipleItemsToPhotoLibrary(targets)
+                                    } label: {
+                                        Text(isBatchSaving
+                                            ? L10n.t("保存中…", "Saving…")
+                                            : L10n.t("保存 (\(selectedItemIds.count))", "Save (\(selectedItemIds.count))"))
+                                            .font(.system(size: 12.5, weight: .semibold))
+                                            .foregroundStyle(.black)
+                                            .padding(.horizontal, 12)
+                                            .padding(.vertical, 6)
+                                            .background(selectedItemIds.isEmpty || isBatchSaving ? Color.white.opacity(0.35) : Color.white)
+                                            .clipShape(Capsule())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .disabled(selectedItemIds.isEmpty || isBatchSaving)
+                                }
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 7)
+                                .background(.ultraThinMaterial, in: Capsule())
+                            }
+
                             if items.count > 1 {
                                 ScrollViewReader { thumbProxy in
                                     ScrollView(.horizontal, showsIndicators: false) {
                                         HStack(spacing: 8) {
                                             ForEach(Array(items.enumerated()), id: \.element.id) { idx, thumbItem in
                                                 let isSelected = idx == currentIndex
+                                                let isBatchChecked = isSelectingMultiple && selectedItemIds.contains(thumbItem.id)
                                                 Button {
                                                     RokBotHaptics.tick()
+                                                    if isSelectingMultiple {
+                                                        if selectedItemIds.contains(thumbItem.id) {
+                                                            selectedItemIds.remove(thumbItem.id)
+                                                        } else {
+                                                            selectedItemIds.insert(thumbItem.id)
+                                                        }
+                                                    }
                                                     withAnimation(.spring(response: 0.25, dampingFraction: 0.86)) {
                                                         currentIndex = idx
                                                     }
                                                 } label: {
-                                                    LightboxThumbnailCell(
-                                                        item: thumbItem,
-                                                        image: loadedImages[thumbItem.id] ?? thumbItem.initialImage,
-                                                        isSelected: isSelected,
-                                                        agentId: sourceAgentId,
-                                                        http: http
-                                                    ) { img in
-                                                        loadedImages[thumbItem.id] = img
+                                                    ZStack(alignment: .topTrailing) {
+                                                        LightboxThumbnailCell(
+                                                            item: thumbItem,
+                                                            image: loadedImages[thumbItem.id] ?? thumbItem.initialImage,
+                                                            isSelected: isSelected || isBatchChecked,
+                                                            agentId: sourceAgentId,
+                                                            http: http
+                                                        ) { img in
+                                                            loadedImages[thumbItem.id] = img
+                                                        }
+                                                        if isSelectingMultiple {
+                                                            Image(systemName: isBatchChecked ? "checkmark.circle.fill" : "circle")
+                                                                .font(.system(size: 16, weight: .semibold))
+                                                                .foregroundStyle(isBatchChecked ? Color.blue : Color.white)
+                                                                .background(
+                                                                    Circle().fill(isBatchChecked ? Color.white : Color.black.opacity(0.45))
+                                                                )
+                                                                .padding(2)
+                                                        }
                                                     }
                                                 }
                                                 .buttonStyle(.plain)
@@ -9354,8 +9446,57 @@ private struct ZoomableLightboxView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+
+            if items.count > 1 {
+                Divider().opacity(0.35)
+
+                Button {
+                    RokBotHaptics.lightClick()
+                    showMoreMenu = false
+                    saveMultipleItemsToPhotoLibrary(items)
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: "arrow.down.to.line.compact")
+                            .font(.system(size: 15, weight: .medium))
+                            .frame(width: 20)
+                        Text(L10n.t("保存全部 (\(items.count))", "Save All (\(items.count))"))
+                            .font(.system(size: 16, weight: .regular))
+                        Spacer()
+                    }
+                    .foregroundStyle(Color(rokHex: "#141414"))
+                    .padding(.horizontal, 16)
+                    .frame(height: 48)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                Divider().opacity(0.35)
+
+                Button {
+                    RokBotHaptics.tick()
+                    showMoreMenu = false
+                    isSelectingMultiple = true
+                    if let activeItem {
+                        selectedItemIds = [activeItem.id]
+                    }
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: "checkmark.circle")
+                            .font(.system(size: 15, weight: .medium))
+                            .frame(width: 20)
+                        Text(L10n.t("多选保存", "Select to Save"))
+                            .font(.system(size: 16, weight: .regular))
+                        Spacer()
+                    }
+                    .foregroundStyle(Color(rokHex: "#141414"))
+                    .padding(.horizontal, 16)
+                    .frame(height: 48)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
         }
-        .frame(width: 184)
+        .frame(width: 196)
         .background(Color.white)
         .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
         .shadow(color: Color.black.opacity(0.32), radius: 18, y: 8)
@@ -9428,6 +9569,50 @@ private struct ZoomableLightboxView: View {
             }) { success, _ in
                 DispatchQueue.main.async { onSaveStatus(success) }
             }
+        }
+    }
+
+    private func saveMultipleItemsToPhotoLibrary(_ targets: [LightboxImageItem]) {
+        guard !targets.isEmpty, !isBatchSaving else { return }
+        isBatchSaving = true
+        Task {
+            defer {
+                DispatchQueue.main.async {
+                    self.isBatchSaving = false
+                    if self.isSelectingMultiple {
+                        self.isSelectingMultiple = false
+                        self.selectedItemIds.removeAll()
+                    }
+                }
+            }
+            let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
+            guard status == .authorized || status == .limited else {
+                await MainActor.run { onSaveStatus(false) }
+                return
+            }
+            var imagesToSave: [UIImage] = []
+            for item in targets {
+                if let cached = loadedImages[item.id] ?? item.initialImage {
+                    imagesToSave.append(cached)
+                } else if let decoded = await loadLightboxAttachmentImage(att: item.attachment, agentId: sourceAgentId, http: http) {
+                    imagesToSave.append(decoded)
+                    await MainActor.run { loadedImages[item.id] = decoded }
+                }
+            }
+            guard !imagesToSave.isEmpty else {
+                await MainActor.run { onSaveStatus(false) }
+                return
+            }
+            let ok = await withCheckedContinuation { (cont: CheckedContinuation<Bool, Never>) in
+                PHPhotoLibrary.shared().performChanges({
+                    for img in imagesToSave {
+                        PHAssetChangeRequest.creationRequestForAsset(from: img)
+                    }
+                }) { success, _ in
+                    cont.resume(returning: success)
+                }
+            }
+            await MainActor.run { onSaveStatus(ok) }
         }
     }
 }

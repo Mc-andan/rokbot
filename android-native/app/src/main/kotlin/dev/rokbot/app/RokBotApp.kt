@@ -23,6 +23,8 @@ import dev.rokbot.nativeapp.AppContextHolder
 import dev.rokbot.nativeapp.Storage
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import okhttp3.ConnectionPool
+import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
 
@@ -45,7 +47,13 @@ class RokBotApp : Application(), SingletonImageLoader.Factory {
         super.onCreate()
         instance = this
 
+        val rpcDispatcher = Dispatcher().apply {
+            maxRequests = 64
+            maxRequestsPerHost = 24
+        }
         okHttpClient = OkHttpClient.Builder()
+            .dispatcher(rpcDispatcher)
+            .connectionPool(ConnectionPool(16, 5, TimeUnit.MINUTES))
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             .writeTimeout(30, TimeUnit.SECONDS)
@@ -103,7 +111,13 @@ class RokBotApp : Application(), SingletonImageLoader.Factory {
     }
 
     override fun newImageLoader(context: Context): ImageLoader {
+        val imageDispatcher = Dispatcher().apply {
+            maxRequests = 32
+            maxRequestsPerHost = 8
+        }
         val authClient = okHttpClient.newBuilder()
+            .dispatcher(imageDispatcher)
+            .connectionPool(ConnectionPool(8, 2, TimeUnit.MINUTES))
             .addInterceptor { chain ->
                 val req = chain.request()
                 val token = Storage.getToken(context)

@@ -329,6 +329,7 @@ public final class ChatViewModel {
     private var dismissedGhostDraft: String?
     private var suggestionDebounceTask: Task<Void, Never>?
     private var suggestionBusyRetryTask: Task<Void, Never>?
+    private var initialLoadRetryTask: Task<Void, Never>?
     private var suggestionRequestSeq: Int = 0
     private var inFlightSuggestionKey: String?
     private var dismissedSuggestionKey: String?
@@ -603,12 +604,32 @@ public final class ChatViewModel {
             recomputeBackgroundTasks()
         }
 
+        // Synchronously hydrate from in-memory SSE/prefetch cache on Frame 0 so newly arrived messages appear immediately.
+        if let memoryCached = session.cachedTranscriptTail(for: agentId), !memoryCached.isEmpty {
+            applyTranscriptList(memoryCached, replace: true)
+            computeFirstNewDivider()
+        }
+
+        session.registerChatListeners(
+            transcript: { [weak self] event in
+                self?.handleSSE(event)
+            },
+            extras: { _ in }
+        )
+        session.onOptimisticVoiceReceiptCreated = { [weak self] targetAgentId, receipt in
+            guard let self, targetAgentId == self.agentId else { return }
+            self.appendOptimisticVoiceCallReceipt(receipt)
+        }
+
+        // Launch server window fetch immediately in parallel with disk cache/draft/outbox hydration.
+        async let initialWindowTask: Void = loadInitialWindow()
+
         if !hostId.isEmpty {
             async let cachedTask = store.loadTail(hostId: hostId, agentId: agentId)
             async let draftTask = store.loadDraft(hostId: hostId, agentId: agentId)
             async let outboxTask = store.loadOutbox(hostId: hostId)
             let (cached, draft, loadedOutbox) = await (cachedTask, draftTask, outboxTask)
-            if !cached.isEmpty {
+            if entries.isEmpty && !cached.isEmpty {
                 applyTranscriptList(cached, replace: true)
                 computeFirstNewDivider()
             }
@@ -637,21 +658,11 @@ public final class ChatViewModel {
             mergeOutboxIntoEntries()
         }
 
+        await initialWindowTask
+
+        // Defer secondary metadata requests until after the chat window renders so openAgentWindowed has zero contention.
         let shouldCheckRemoteDraft = composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && quote == nil && attachments.isEmpty
-
-        session.registerChatListeners(
-            transcript: { [weak self] event in
-                self?.handleSSE(event)
-            },
-            extras: { _ in }
-        )
-        session.onOptimisticVoiceReceiptCreated = { [weak self] targetAgentId, receipt in
-            guard let self, targetAgentId == self.agentId else { return }
-            self.appendOptimisticVoiceCallReceipt(receipt)
-        }
-
         let shouldPrefetch = !isRunning
-        async let initialWindowTask: Void = loadInitialWindow()
         async let remoteDraftTask: RokBotHTTPClient.RemoteAgentDraft? = shouldCheckRemoteDraft ? (try? http.getAgentDraft(agentId: agentId)) : nil
         async let pluginRuntimeTask: Void = session.refreshPluginRuntime(agentId: agentId)
         async let prefetchSugTask: Void = { @MainActor in
@@ -660,7 +671,7 @@ public final class ChatViewModel {
             }
         }()
 
-        let (_, remoteDraft, _, _) = await (initialWindowTask, remoteDraftTask, pluginRuntimeTask, prefetchSugTask)
+        let (remoteDraft, _, _) = await (remoteDraftTask, pluginRuntimeTask, prefetchSugTask)
 
         if let remote = remoteDraft,
            !remote.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
@@ -699,6 +710,7 @@ public final class ChatViewModel {
         completionTask?.cancel()
         suggestionDebounceTask?.cancel()
         suggestionBusyRetryTask?.cancel()
+        initialLoadRetryTask?.cancel()
         streamFlushTask?.cancel()
         streamFlushTask = nil
         pendingReasoningDeltas.removeAll()
@@ -712,6 +724,7 @@ public final class ChatViewModel {
     // MARK: - Windowed Loading (§2.3)
 
     public func loadInitialWindow() async {
+        initialLoadRetryTask?.cancel()
         isLoadingInitial = entries.isEmpty
         isRefreshingInitial = true
         defer {
@@ -725,16 +738,30 @@ public final class ChatViewModel {
             windowReachesBoundary = page.windowReachesBoundary
             applyTranscriptList(page.entries, replace: true)
             computeFirstNewDivider()
+            let cleanTail = entries.filter { $0.localSendStatus == nil }
+            session.updateTranscriptTailCache(agentId: agentId, entries: cleanTail)
             try? await http.markAgentRead(id: agentId)
             if !hostId.isEmpty {
-                try? await store.saveTail(entries.filter { $0.localSendStatus == nil }, hostId: hostId, agentId: agentId)
+                try? await store.saveTail(cleanTail, hostId: hostId, agentId: agentId)
             }
         } catch {
-            // Keep cached tail when offline.
+            // Keep cached tail and schedule a single fast retry on transient failure.
+            scheduleInitialLoadRetry()
         }
     }
 
-    public func refreshTailOnResume() async {
+    private func scheduleInitialLoadRetry(attempt: Int = 0) {
+        guard attempt < 2 else { return }
+        initialLoadRetryTask?.cancel()
+        let delayNs: UInt64 = attempt == 0 ? 700_000_000 : 1_800_000_000
+        initialLoadRetryTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: delayNs)
+            guard let self, !Task.isCancelled else { return }
+            await self.refreshTailOnResume(allowRetry: attempt == 0, retryAttempt: attempt + 1)
+        }
+    }
+
+    public func refreshTailOnResume(allowRetry: Bool = true, retryAttempt: Int = 0) async {
         guard !isLoadingInitial else { return }
         do {
             let page = try await http.openAgentWindowed(id: agentId, limit: 80)
@@ -761,12 +788,16 @@ public final class ChatViewModel {
                 windowReachesBoundary = page.windowReachesBoundary
                 applyTranscriptList(page.entries, replace: true)
             }
+            let cleanTail = entries.filter { $0.localSendStatus == nil }
+            session.updateTranscriptTailCache(agentId: agentId, entries: cleanTail)
             try? await http.markAgentRead(id: agentId)
             if !hostId.isEmpty {
-                try? await store.saveTail(entries.filter { $0.localSendStatus == nil }, hostId: hostId, agentId: agentId)
+                try? await store.saveTail(cleanTail, hostId: hostId, agentId: agentId)
             }
         } catch {
-            // Keep currently rendered transcript when offline or transient failure occurs.
+            if allowRetry {
+                scheduleInitialLoadRetry(attempt: retryAttempt)
+            }
         }
     }
 

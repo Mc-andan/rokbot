@@ -140,10 +140,24 @@ class HostApiService(
     @Volatile
     private var activeCompletionCall: Call? = null
     private val gatewayLock = Mutex()
+    private val recoveryMutex = Mutex()
+    private val activeInteractiveCalls = ConcurrentHashMap.newKeySet<Call>()
+    private val fastTranscriptClient: OkHttpClient = okHttpClient.newBuilder()
+        .connectTimeout(5, TimeUnit.SECONDS)
+        .readTimeout(8, TimeUnit.SECONDS)
+        .build()
+    private val fastRetryClient: OkHttpClient = okHttpClient.newBuilder()
+        .connectTimeout(6, TimeUnit.SECONDS)
+        .readTimeout(12, TimeUnit.SECONDS)
+        .build()
     @Volatile
     private var cachedResolvedGateway: String? = null
     @Volatile
     private var cachedResolvedAtMs: Long = 0L
+    @Volatile
+    private var lastForegroundEvictAtMs: Long = 0L
+    @Volatile
+    private var lastRecoveryAtMs: Long = 0L
 
     suspend fun resolveGatewayUrl(forceRefresh: Boolean = false): String? = withContext(Dispatchers.IO) {
         gatewayUrlProvider?.let { return@withContext it()?.trimEnd('/')?.takeIf { u -> u.isNotBlank() } }
@@ -172,20 +186,51 @@ class HostApiService(
         cachedResolvedAtMs = 0L
     }
 
+    fun cancelInFlightInteractiveCalls() {
+        val snapshot = activeInteractiveCalls.toList()
+        activeInteractiveCalls.clear()
+        for (call in snapshot) {
+            runCatching { call.cancel() }
+        }
+    }
+
     fun onAppForeground() {
+        val now = System.currentTimeMillis()
+        if (now - lastForegroundEvictAtMs in 0L until 1_000L) {
+            return
+        }
+        lastForegroundEvictAtMs = now
         invalidateGatewayCache()
         runCatching { okHttpClient.connectionPool.evictAll() }
     }
 
-    private suspend fun recoverTransportAndRefreshGateway(): String? {
+    suspend fun prepareTransportForForegroundResume(longBackground: Boolean): String? = withContext(Dispatchers.IO) {
+        invalidateGatewayCache()
+        cancelInFlightInteractiveCalls()
+        runCatching { okHttpClient.connectionPool.evictAll() }
+        if (gatewayUrlProvider == null && Storage.isTailcatEnabled(context) && longBackground) {
+            runCatching {
+                dev.rokbot.nativeapp.TailcatManager.get().ensureReadyForForeground(context, true)
+            }
+        }
+        resolveGatewayUrl(forceRefresh = true)?.trimEnd('/')
+    }
+
+    private suspend fun recoverTransportAndRefreshGateway(): String? = recoveryMutex.withLock {
+        val now = System.currentTimeMillis()
+        if (now - lastRecoveryAtMs in 0L until 1_500L && !cachedResolvedGateway.isNullOrBlank()) {
+            return@withLock cachedResolvedGateway?.trimEnd('/')
+        }
         invalidateGatewayCache()
         runCatching { okHttpClient.connectionPool.evictAll() }
         if (gatewayUrlProvider == null && Storage.isTailcatEnabled(context)) {
             runCatching {
-                dev.rokbot.nativeapp.TailcatManager.get().probeAndRecover(context, 3500, false)
+                dev.rokbot.nativeapp.TailcatManager.get().ensureReadyForForeground(context, false)
             }
         }
-        return resolveGatewayUrl(forceRefresh = true)?.trimEnd('/')
+        val resolved = resolveGatewayUrl(forceRefresh = true)?.trimEnd('/')
+        lastRecoveryAtMs = System.currentTimeMillis()
+        resolved
     }
 
     fun currentGatewayUrl(): String? =
@@ -198,9 +243,12 @@ class HostApiService(
     suspend fun getHealthWithRoute(gatewayUrl: String? = null): Pair<HealthResponse, String?> = withContext(Dispatchers.IO) {
         var resolvedBase = (gatewayUrl ?: resolveGatewayUrl())?.trimEnd('/') ?: throw HostHttpException(0, "Not paired")
         for (attempt in 0..1) {
+            val client = if (attempt == 0) fastTranscriptClient else fastRetryClient
             val req = Request.Builder().url("$resolvedBase/health").get().build()
+            val call = client.newCall(req)
+            activeInteractiveCalls.add(call)
             try {
-                return@withContext okHttpClient.newCall(req).execute().use { resp ->
+                return@withContext call.execute().use { resp ->
                     val route = resp.header("X-RokBot-Route")
                     val bodyStr = resp.body?.string().orEmpty()
                     if (!resp.isSuccessful) throw HostHttpException(resp.code, parseErrorMessage(resp.code, bodyStr))
@@ -214,15 +262,17 @@ class HostApiService(
                     throw e
                 }
                 resolvedBase = recoverTransportAndRefreshGateway() ?: throw e
+            } finally {
+                activeInteractiveCalls.remove(call)
             }
         }
         throw HostHttpException(0, "Health check failed")
     }
 
-    suspend fun getConnectStatus(): ConnectStatusResponse = getJson("/connect/status")
+    suspend fun getConnectStatus(): ConnectStatusResponse = getJson("/connect/status", fastInteractive = true)
     suspend fun getLocalStatus(): LocalStatusResponse = getJson("/local/status")
     suspend fun getHostStatus(): HostStatusResponse = rpc("getHostStatus", JsonObject(emptyMap()))
-    suspend fun getHostSettings(): HostSettings = rpc("getHostSettings", JsonObject(emptyMap()))
+    suspend fun getHostSettings(): HostSettings = rpc("getHostSettings", JsonObject(emptyMap()), fastInteractive = true)
 
     suspend fun setHostSettings(patch: JsonObject): HostSettings {
         val raw = rpcRaw("setHostSettings", patch)
@@ -246,7 +296,7 @@ class HostApiService(
     // ---- Agents & Groups ----
 
     suspend fun listAgents(): List<AgentSummary> = withContext(Dispatchers.IO) {
-        val raw = rpcRaw("listAgents", JsonObject(emptyMap()))
+        val raw = rpcRaw("listAgents", JsonObject(emptyMap()), fastInteractive = true)
         val elem = json.parseToJsonElement(raw)
         val arr = when {
             elem is JsonArray -> elem
@@ -539,7 +589,7 @@ class HostApiService(
             put("id", id)
             if (beforeSeq != null) put("beforeSeq", beforeSeq)
             put("limit", limit)
-        })
+        }, timeoutSeconds = 10L, fastInteractive = true)
         return HostEventDecoder.decodeTranscriptWindowLenient(raw)
     }
 
@@ -548,7 +598,7 @@ class HostApiService(
             put("id", id)
             if (beforeSeq != null) put("beforeSeq", beforeSeq)
             put("limit", limit)
-        })
+        }, timeoutSeconds = 10L, fastInteractive = true)
         return HostEventDecoder.decodeTranscriptWindowLenient(raw)
     }
 
@@ -557,7 +607,7 @@ class HostApiService(
             put("id", id)
             if (beforeSeq != null) put("beforeSeq", beforeSeq)
             put("limit", limit)
-        })
+        }, timeoutSeconds = 10L, fastInteractive = true)
         return HostEventDecoder.decodeTranscriptWindowLenient(raw)
     }
 
@@ -3628,8 +3678,13 @@ class HostApiService(
 
     // ---- Core HTTP helpers ----
 
-    private suspend inline fun <reified T> rpc(method: String, args: JsonObject, timeoutSeconds: Long = 30L): T {
-        val raw = rpcRaw(method, args, timeoutSeconds)
+    private suspend inline fun <reified T> rpc(
+        method: String,
+        args: JsonObject,
+        timeoutSeconds: Long = 30L,
+        fastInteractive: Boolean = false
+    ): T {
+        val raw = rpcRaw(method, args, timeoutSeconds, fastInteractive)
         return json.decodeFromString(raw)
     }
 
@@ -3637,15 +3692,21 @@ class HostApiService(
         rpcRaw(method, args)
     }
 
-    private suspend fun rpcRaw(method: String, args: JsonObject, timeoutSeconds: Long = 30L): String =
-        requestRaw("POST", "/api/$method", args.toString(), timeoutSeconds)
+    private suspend fun rpcRaw(
+        method: String,
+        args: JsonObject,
+        timeoutSeconds: Long = 30L,
+        fastInteractive: Boolean = false
+    ): String =
+        requestRaw("POST", "/api/$method", args.toString(), timeoutSeconds, fastInteractive)
 
-    private suspend inline fun <reified T> getJson(path: String): T {
-        val raw = getRaw(path)
+    private suspend inline fun <reified T> getJson(path: String, fastInteractive: Boolean = false): T {
+        val raw = getRaw(path, fastInteractive)
         return json.decodeFromString(raw)
     }
 
-    private suspend fun getRaw(path: String): String = requestRaw("GET", path, null, 30L)
+    private suspend fun getRaw(path: String, fastInteractive: Boolean = false): String =
+        requestRaw("GET", path, null, 30L, fastInteractive)
 
     private suspend inline fun <reified T> postJson(path: String, body: JsonObject, timeoutSeconds: Long = 30L): T {
         val raw = postJsonRaw(path, body, timeoutSeconds)
@@ -3660,16 +3721,23 @@ class HostApiService(
         return json.decodeFromString(raw)
     }
 
-    private suspend fun requestRaw(method: String, path: String, jsonBody: String?, timeoutSeconds: Long): String =
+    private suspend fun requestRaw(
+        method: String,
+        path: String,
+        jsonBody: String?,
+        timeoutSeconds: Long,
+        fastInteractive: Boolean = false
+    ): String =
         withContext(Dispatchers.IO) {
             val token = tokenProvider?.invoke() ?: Storage.getToken(context) ?: throw HostHttpException(401, "Missing token")
-            val client = if (timeoutSeconds == 30L) {
-                okHttpClient
-            } else {
-                okHttpClient.newBuilder().readTimeout(timeoutSeconds, TimeUnit.SECONDS).build()
-            }
             var base = resolveGatewayUrl(forceRefresh = false)?.trimEnd('/') ?: throw HostHttpException(0, "Not paired")
             for (attempt in 0..1) {
+                val client = when {
+                    fastInteractive && attempt == 0 -> fastTranscriptClient
+                    fastInteractive -> fastRetryClient
+                    timeoutSeconds == 30L -> okHttpClient
+                    else -> okHttpClient.newBuilder().readTimeout(timeoutSeconds, TimeUnit.SECONDS).build()
+                }
                 val reqBuilder = Request.Builder()
                     .url("$base$path")
                     .header("Authorization", "Bearer $token")
@@ -3682,8 +3750,12 @@ class HostApiService(
                     "DELETE" -> reqBuilder.delete(jsonBody?.toRequestBody(jsonMediaType))
                     else -> reqBuilder.method(method, jsonBody?.toRequestBody(jsonMediaType))
                 }
+                val call = client.newCall(reqBuilder.build())
+                if (fastInteractive) {
+                    activeInteractiveCalls.add(call)
+                }
                 try {
-                    return@withContext client.newCall(reqBuilder.build()).execute().use { resp ->
+                    return@withContext call.execute().use { resp ->
                         val bodyStr = resp.body?.string().orEmpty()
                         if (!resp.isSuccessful) {
                             if (resp.code == 401) {
@@ -3701,6 +3773,10 @@ class HostApiService(
                     }
                     runCatching { dev.rokbot.nativeapp.TailcatManager.get().onRequestFailure(context) }
                     throw e
+                } finally {
+                    if (fastInteractive) {
+                        activeInteractiveCalls.remove(call)
+                    }
                 }
             }
             throw HostHttpException(0, "Request failed")

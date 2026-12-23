@@ -5,13 +5,19 @@ import type { CuaRelay } from '../kernel/cua-relay.js';
 import type { HostDatabase } from '../storage/db.js';
 import { badRequest, readJson, sendJson, unauthorized } from '../util/http.js';
 import { getPluginEngine } from './engine.js';
-import { AGY_REMOTE_MOUNT_PREFIX, AGY_REMOTE_PLUGIN_ID } from './agy-remote.js';
+import {
+  AGY_REMOTE_MOUNT_PREFIX,
+  AGY_REMOTE_PLUGIN_ID,
+  listAgyMachines,
+  type AgyRuntimeContext,
+} from './agy-remote.js';
 import { readInstalledPluginStaticAsset, validateRegistryUrl, type RemotePluginBundle } from './hot-plug.js';
 
 export interface PluginRouteDeps {
   db: HostDatabase;
   bus: EventBus;
   cuaRelay: CuaRelay;
+  agyRuntime?: AgyRuntimeContext;
 }
 
 function sendSandboxedHtml(res: ServerResponse, html: string, csp: string): void {
@@ -130,6 +136,12 @@ export async function handlePluginRoutes(
 
   if (pathname === '/local/plugins/events' && method === 'GET') {
     deps.bus.subscribeSimpleStream('plugins', res, auth.user.id);
+    return true;
+  }
+
+  if (pathname === '/local/plugins/agy-remote/machines' && method === 'GET') {
+    const machines = await listAgyMachines(deps.agyRuntime, auth.user.id);
+    sendJson(res, 200, { ok: true, machines });
     return true;
   }
 
@@ -261,6 +273,7 @@ export async function handlePluginRoutes(
       actionId: typeof body.actionId === 'string' ? body.actionId : undefined,
       slotId: typeof body.slotId === 'string' ? body.slotId : undefined,
       agentId: typeof body.agentId === 'string' ? body.agentId : undefined,
+      userId: auth.user.id,
       payload:
         body.payload && typeof body.payload === 'object' && !Array.isArray(body.payload)
           ? (body.payload as Record<string, unknown>)
@@ -322,7 +335,11 @@ export async function handlePluginRoutes(
     if (installed && installed.enabled) {
       const result = await engine.executeAction(pluginId, {
         actionId: command,
-        payload: body.args && typeof body.args === 'object' ? (body.args as Record<string, unknown>) : undefined,
+        userId: auth.user.id,
+        payload: {
+          ...(body.args && typeof body.args === 'object' ? (body.args as Record<string, unknown>) : {}),
+          ...(machineId && machineId !== 'local' ? { machineId } : {}),
+        },
       });
       sendJson(res, 200, { ok: result.ok, data: { machineId, pluginId, command, result } });
       return true;

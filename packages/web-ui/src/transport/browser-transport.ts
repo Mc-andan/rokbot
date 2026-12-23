@@ -602,4 +602,37 @@ export class BrowserTransport implements RokBotTransport {
     }, 1000);
     return defaultName;
   }
+
+  async saveFiles(
+    files: Array<{ defaultName: string; data: Uint8Array; mimeType?: string }>,
+  ): Promise<{ count: number; dirPath?: string } | null> {
+    if (files.length === 0) return { count: 0 };
+    if (typeof document === 'undefined' || typeof URL.createObjectURL !== 'function') {
+      return null;
+    }
+    const used = new Set<string>();
+    let count = 0;
+    const isTestEnv = typeof navigator !== 'undefined' && /jsdom/i.test(navigator.userAgent || '');
+    const staggerMs = isTestEnv ? 0 : 160;
+    for (let i = 0; i < files.length; i += 1) {
+      const f = files[i]!;
+      const rawName = (f.defaultName || `image-${i + 1}.png`).trim();
+      const dotIdx = rawName.lastIndexOf('.');
+      const stem = dotIdx > 0 ? rawName.slice(0, dotIdx) : rawName;
+      const ext = dotIdx > 0 ? rawName.slice(dotIdx) : '';
+      let unique = rawName;
+      let suffix = 2;
+      while (used.has(unique.toLowerCase())) {
+        unique = `${stem}-${suffix}${ext}`;
+        suffix += 1;
+      }
+      used.add(unique.toLowerCase());
+      const saved = await this.saveFile(unique, f.data, f.mimeType || 'application/octet-stream');
+      if (saved) count += 1;
+      if (staggerMs > 0 && i < files.length - 1) {
+        await new Promise((r) => setTimeout(r, staggerMs));
+      }
+    }
+    return { count };
+  }
 }

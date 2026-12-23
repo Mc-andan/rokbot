@@ -215,6 +215,18 @@ export const IPC_ARG_SCHEMAS = {
       .optional(),
   }),
 
+  [IPC.FILES_SAVE_BATCH]: z.object({
+    files: z
+      .array(
+        z.object({
+          defaultName: z.string().min(1).max(255),
+          dataBase64: z.string().max(150_000_000),
+        }),
+      )
+      .min(1)
+      .max(200),
+  }),
+
   [IPC.EXEC_RUN]: z.object({
     command: z.string().min(1).max(1024),
     args: z.array(z.string().max(32_768)).max(256).optional(),

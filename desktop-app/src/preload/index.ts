@@ -328,6 +328,7 @@ const bridge: RokBotDesktopBridge = {
 
   files: {
     save: (req) => ipcRenderer.invoke(IPC.FILES_SAVE, req),
+    saveBatch: (req) => ipcRenderer.invoke(IPC.FILES_SAVE_BATCH, req),
     getPathForFile: getPathForFileSafe,
   },
 

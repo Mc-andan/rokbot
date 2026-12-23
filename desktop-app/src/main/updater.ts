@@ -378,6 +378,189 @@ export async function stageDesktopUpdatePackage(options: {
 
 const WIN_UNINSTALL_GUID = '8b4e2f19-6c3a-4d7e-a915-2f0c8e7d4b31';
 
+export function toVbsStringExpr(str: string): string {
+  if (str.length === 0) return '""';
+  const parts: string[] = [];
+  let literal = '';
+  const flush = () => {
+    if (literal.length > 0) {
+      parts.push(`"${literal.replace(/"/g, '""')}"`);
+      literal = '';
+    }
+  };
+  for (let i = 0; i < str.length; i += 1) {
+    const code = str.charCodeAt(i);
+    if (code >= 32 && code <= 126) {
+      literal += str[i];
+    } else {
+      flush();
+      parts.push(`ChrW(${code})`);
+    }
+  }
+  flush();
+  return parts.join(' & ');
+}
+
+function buildVbsWaitAndTerminateBlock(parentPid: number, exePath: string): string[] {
+  return [
+    `Dim parentPid, exePath, wmi, waitCount, killed`,
+    `parentPid = ${Math.trunc(parentPid)}`,
+    `exePath = ${toVbsStringExpr(exePath)}`,
+    `Set wmi = GetObject("winmgmts:\\\\.\\root\\cimv2")`,
+    `Sub TerminateTree(targetPid, targetExe)`,
+    `  Dim procs, p, lowerExe`,
+    `  lowerExe = LCase(targetExe)`,
+    `  Set procs = wmi.ExecQuery("SELECT ProcessId, ParentProcessId, ExecutablePath FROM Win32_Process")`,
+    `  If Not IsObject(procs) Then Exit Sub`,
+    `  For Each p In procs`,
+    `    If p.ProcessId = targetPid Or p.ParentProcessId = targetPid Or (Len(lowerExe) > 0 And LCase(p.ExecutablePath & "") = lowerExe) Then`,
+    `      p.Terminate`,
+    `    End If`,
+    `  Next`,
+    `End Sub`,
+    `Function IsProcessRunning(targetPid, targetExe)`,
+    `  Dim procs, p, lowerExe`,
+    `  IsProcessRunning = False`,
+    `  lowerExe = LCase(targetExe)`,
+    `  Set procs = wmi.ExecQuery("SELECT ProcessId, ExecutablePath FROM Win32_Process")`,
+    `  If Not IsObject(procs) Then Exit Function`,
+    `  For Each p In procs`,
+    `    If p.ProcessId = targetPid Or (Len(lowerExe) > 0 And LCase(p.ExecutablePath & "") = lowerExe) Then`,
+    `      IsProcessRunning = True`,
+    `      Exit Function`,
+    `    End If`,
+    `  Next`,
+    `End Function`,
+    `killed = False`,
+    `For waitCount = 1 To 20`,
+    `  If Not IsProcessRunning(parentPid, exePath) Then Exit For`,
+    `  If waitCount >= 8 And Not killed Then`,
+    `    TerminateTree parentPid, exePath`,
+    `    killed = True`,
+    `  End If`,
+    `  WScript.Sleep 500`,
+    `Next`,
+  ];
+}
+
+export function buildWindowsSilentAsarUpdateVbs(params: {
+  parentPid: number;
+  stagedAsarPath: string;
+  installDir: string;
+  version: string;
+  exeName?: string;
+}): string {
+  const exeName = params.exeName ?? 'RokBot.exe';
+  const targetAsar = path.win32.join(params.installDir, 'resources', 'app.asar');
+  const backupAsar = `${targetAsar}.bak`;
+  const exePath = path.win32.join(params.installDir, exeName);
+  const unKey = `HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${WIN_UNINSTALL_GUID}\\`;
+  return [
+    'Option Explicit',
+    'On Error Resume Next',
+    'Dim fso, sh, stagedPath, targetPath, backupPath, unKey, verStr, displayName, tries, ok',
+    'Set fso = CreateObject("Scripting.FileSystemObject")',
+    'Set sh = CreateObject("WScript.Shell")',
+    `stagedPath = ${toVbsStringExpr(params.stagedAsarPath)}`,
+    `targetPath = ${toVbsStringExpr(targetAsar)}`,
+    `backupPath = ${toVbsStringExpr(backupAsar)}`,
+    `unKey = ${toVbsStringExpr(unKey)}`,
+    `verStr = ${toVbsStringExpr(params.version)}`,
+    `displayName = ${toVbsStringExpr(`RokBot ${params.version}`)}`,
+    ...buildVbsWaitAndTerminateBlock(params.parentPid, exePath),
+    'If fso.FileExists(targetPath) Then',
+    '  Err.Clear',
+    '  fso.CopyFile targetPath, backupPath, True',
+    'End If',
+    'ok = False',
+    'For tries = 1 To 15',
+    '  Err.Clear',
+    '  fso.CopyFile stagedPath, targetPath, True',
+    '  If Err.Number = 0 Then',
+    '    ok = True',
+    '    Exit For',
+    '  End If',
+    '  WScript.Sleep 500',
+    'Next',
+    'If ok Then',
+    '  If fso.FileExists(backupPath) Then fso.DeleteFile backupPath, True',
+    '  sh.RegWrite unKey & "DisplayVersion", verStr, "REG_SZ"',
+    '  sh.RegWrite unKey & "DisplayName", displayName, "REG_SZ"',
+    'Else',
+    '  If fso.FileExists(backupPath) Then fso.CopyFile backupPath, targetPath, True',
+    'End If',
+    'If fso.FileExists(stagedPath) Then fso.DeleteFile stagedPath, True',
+    'sh.Run """" & exePath & """", 1, False',
+    'fso.DeleteFile WScript.ScriptFullName, True',
+    '',
+  ].join('\r\n');
+}
+
+export function buildWindowsSilentZipUpdateVbs(params: {
+  parentPid: number;
+  stagedZipPath: string;
+  installDir: string;
+  extractDir: string;
+  baselineZipPath: string;
+  version: string;
+  exeName?: string;
+}): string {
+  const exeName = params.exeName ?? 'RokBot.exe';
+  const exePath = path.win32.join(params.installDir, exeName);
+  const unKey = `HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${WIN_UNINSTALL_GUID}\\`;
+  return [
+    'Option Explicit',
+    'On Error Resume Next',
+    'Dim fso, sh, shellApp, stagedPath, extractDir, installDir, baselinePath, unKey, verStr, displayName, srcItems, dstFolder, waitZip',
+    'Set fso = CreateObject("Scripting.FileSystemObject")',
+    'Set sh = CreateObject("WScript.Shell")',
+    'Set shellApp = CreateObject("Shell.Application")',
+    `stagedPath = ${toVbsStringExpr(params.stagedZipPath)}`,
+    `extractDir = ${toVbsStringExpr(params.extractDir)}`,
+    `installDir = ${toVbsStringExpr(params.installDir)}`,
+    `baselinePath = ${toVbsStringExpr(params.baselineZipPath)}`,
+    `unKey = ${toVbsStringExpr(unKey)}`,
+    `verStr = ${toVbsStringExpr(params.version)}`,
+    `displayName = ${toVbsStringExpr(`RokBot ${params.version}`)}`,
+    'Sub CopyTree(src, dst)',
+    '  Dim srcFolder, f, sf, targetSub',
+    '  If Not fso.FolderExists(dst) Then fso.CreateFolder dst',
+    '  Set srcFolder = fso.GetFolder(src)',
+    '  For Each f In srcFolder.Files',
+    '    Err.Clear',
+    '    fso.CopyFile f.Path, dst & "\\" & f.Name, True',
+    '  Next',
+    '  For Each sf In srcFolder.SubFolders',
+    '    targetSub = dst & "\\" & sf.Name',
+    '    CopyTree sf.Path, targetSub',
+    '  Next',
+    'End Sub',
+    ...buildVbsWaitAndTerminateBlock(params.parentPid, exePath),
+    'If fso.FolderExists(extractDir) Then fso.DeleteFolder extractDir, True',
+    'fso.CreateFolder extractDir',
+    'Set srcItems = shellApp.NameSpace(stagedPath).Items',
+    'Set dstFolder = shellApp.NameSpace(extractDir)',
+    'If IsObject(srcItems) And IsObject(dstFolder) Then',
+    '  dstFolder.CopyHere srcItems, 4 + 16 + 512 + 1024',
+    '  For waitZip = 1 To 120',
+    '    If dstFolder.Items.Count >= srcItems.Count Then Exit For',
+    '    WScript.Sleep 500',
+    '  Next',
+    '  If fso.FolderExists(extractDir) Then',
+    '    CopyTree extractDir, installDir',
+    '    If fso.FileExists(stagedPath) Then fso.CopyFile stagedPath, baselinePath, True',
+    '    sh.RegWrite unKey & "DisplayVersion", verStr, "REG_SZ"',
+    '    sh.RegWrite unKey & "DisplayName", displayName, "REG_SZ"',
+    '  End If',
+    'End If',
+    'If fso.FolderExists(extractDir) Then fso.DeleteFolder extractDir, True',
+    'If fso.FileExists(stagedPath) Then fso.DeleteFile stagedPath, True',
+    'sh.Run """" & exePath & """", 1, False',
+    'fso.DeleteFile WScript.ScriptFullName, True',
+    '',
+  ].join('\r\n');
+}
+
 export function buildWindowsAsarUpdateScript(params: {
   parentPid: number;
   stagedAsarPath: string;
@@ -404,7 +587,7 @@ export function buildWindowsAsarUpdateScript(params: {
     'tasklist /FI "PID eq %PARENT_PID%" 2>NUL | find /I "%PARENT_PID%" >NUL',
     'if not errorlevel 1 (',
     '  set /a WAIT+=1',
-    '  if !WAIT! GEQ 8 ( taskkill /F /PID %PARENT_PID% >NUL 2>&1 )',
+    '  if !WAIT! GEQ 8 ( taskkill /F /T /PID %PARENT_PID% >NUL 2>&1 )',
     '  if !WAIT! LSS 15 (',
     '    ping -n 2 127.0.0.1 >NUL',
     '    goto wait_exit',
@@ -466,7 +649,7 @@ export function buildWindowsZipUpdateScript(params: {
     'tasklist /FI "PID eq %PARENT_PID%" 2>NUL | find /I "%PARENT_PID%" >NUL',
     'if not errorlevel 1 (',
     '  set /a WAIT+=1',
-    '  if !WAIT! GEQ 8 ( taskkill /F /PID %PARENT_PID% >NUL 2>&1 )',
+    '  if !WAIT! GEQ 8 ( taskkill /F /T /PID %PARENT_PID% >NUL 2>&1 )',
     '  if !WAIT! LSS 15 (',
     '    ping -n 2 127.0.0.1 >NUL',
     '    goto wait_exit',
@@ -554,16 +737,16 @@ export async function applyStagedDesktopUpdate(params: {
 
   if (params.platform === 'win32') {
     const installDir = path.dirname(params.execPath);
-    const scriptPath = path.join(os.tmpdir(), `rokbot-update-${ts}.cmd`);
+    const scriptPath = path.join(os.tmpdir(), `rokbot-update-${ts}.vbs`);
     const script =
       params.updateKind === 'asar-delta' || params.updateKind === 'asar-full'
-        ? buildWindowsAsarUpdateScript({
+        ? buildWindowsSilentAsarUpdateVbs({
             parentPid: params.parentPid,
             stagedAsarPath: params.stagedPath,
             installDir,
             version: params.version,
           })
-        : buildWindowsZipUpdateScript({
+        : buildWindowsSilentZipUpdateVbs({
             parentPid: params.parentPid,
             stagedZipPath: params.stagedPath,
             installDir,
@@ -572,7 +755,12 @@ export async function applyStagedDesktopUpdate(params: {
             version: params.version,
           });
     await fs.writeFile(scriptPath, script, 'utf8');
-    const child = spawn('cmd.exe', ['/c', scriptPath], {
+    const wscriptPath = path.win32.join(
+      process.env.SystemRoot || 'C:\\Windows',
+      'System32',
+      'wscript.exe',
+    );
+    const child = spawn(wscriptPath, ['//B', '//NoLogo', scriptPath], {
       detached: true,
       stdio: 'ignore',
       windowsHide: true,
@@ -875,6 +1063,8 @@ export class UpdaterController {
   private restartDismissed = false;
   private inFlightCheck: Promise<DesktopUpdateInfo> | null = null;
   private inFlightDownload: Promise<DesktopUpdateInfo> | null = null;
+  private inFlightInstall: Promise<void> | null = null;
+  private installTriggered = false;
   private periodicTimer: ReturnType<typeof setInterval> | null = null;
 
   constructor(options: {
@@ -1145,37 +1335,53 @@ export class UpdaterController {
   }
 
   async quitAndInstall(): Promise<void> {
-    if (this.stagingDir) {
-      if (this.lastInfo.available && this.status !== 'downloaded') {
-        await this.downloadUpdate({ autoInstall: false });
-      }
-      const stagedPath = this.lastInfo.stagedPath;
-      const updateKind = this.lastInfo.updateKind;
-      if (this.applyUpdate && stagedPath && updateKind) {
-        this.status = 'installing';
-        this.lastInfo = { ...this.lastInfo, status: 'installing', progressPercent: 100 };
-        this.emitState();
-        await this.applyUpdate({
-          stagedPath,
-          updateKind,
-          version: this.lastInfo.latestVersion ?? this.currentVersion,
-        });
-        if (this.onExitForUpdate) {
-          this.onExitForUpdate();
-        } else {
-          this.onRelaunch?.();
+    if (this.installTriggered) return;
+    if (this.inFlightInstall) return this.inFlightInstall;
+    this.inFlightInstall = (async () => {
+      try {
+        if (this.stagingDir) {
+          if (this.lastInfo.available && this.status !== 'downloaded') {
+            await this.downloadUpdate({ autoInstall: false });
+          }
+          const stagedPath = this.lastInfo.stagedPath;
+          const updateKind = this.lastInfo.updateKind;
+          if (this.applyUpdate && stagedPath && updateKind) {
+            this.installTriggered = true;
+            this.status = 'installing';
+            this.lastInfo = { ...this.lastInfo, status: 'installing', progressPercent: 100 };
+            this.emitState();
+            await this.applyUpdate({
+              stagedPath,
+              updateKind,
+              version: this.lastInfo.latestVersion ?? this.currentVersion,
+            });
+            if (this.onExitForUpdate) {
+              this.onExitForUpdate();
+            } else {
+              this.onRelaunch?.();
+            }
+            return;
+          }
+        } else if (this.lastInfo.available && this.lastInfo.downloadUrl && this.status !== 'downloaded') {
+          await this.downloadUpdate();
         }
-        return;
+        this.installTriggered = true;
+        this.onRelaunch?.();
+      } catch (err) {
+        this.installTriggered = false;
+        throw err;
+      } finally {
+        this.inFlightInstall = null;
       }
-    } else if (this.lastInfo.available && this.lastInfo.downloadUrl && this.status !== 'downloaded') {
-      await this.downloadUpdate();
-    }
-    this.onRelaunch?.();
+    })();
+    return this.inFlightInstall;
   }
 
   /** Called when the app transitions to background/idle; applies update if `autoUpdateWhenIdle` is enabled. */
   async onAppIdle(): Promise<boolean> {
-    if (this.inFlightCheck || this.inFlightDownload) return false;
+    if (this.inFlightCheck || this.inFlightDownload || this.inFlightInstall || this.installTriggered) {
+      return false;
+    }
     const prefs = await this.prefsStore.load();
     if (!prefs.autoUpdateWhenIdle || this.restartDismissed) return false;
     if (this.status === 'downloaded') {

@@ -523,6 +523,10 @@ export interface RokBotDesktopBridge {
   files: {
     /** Native save dialog for generated content (ZIP of images, exports). Resolves to the saved path or null. */
     save(req: { defaultName: string; dataBase64: string; filters?: { name: string; extensions: string[] }[] }): Promise<string | null>;
+    /** Native directory picker to save multiple images/files directly without zipping. */
+    saveBatch?(req: {
+      files: Array<{ defaultName: string; dataBase64: string }>;
+    }): Promise<{ dirPath: string; savedPaths: string[]; count: number } | null>;
     /** Safely resolve local OS path for a dropped File object via Electron webUtils.getPathForFile. */
     getPathForFile?(file: File): string;
   };

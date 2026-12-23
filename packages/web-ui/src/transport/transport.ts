@@ -89,6 +89,9 @@ export interface RokBotTransport {
   assetUrl(path: string): string;
   resolveVncUrl?(path: string): Promise<string>;
   saveFile(defaultName: string, data: Uint8Array, mimeType?: string): Promise<string | null>;
+  saveFiles?(
+    files: Array<{ defaultName: string; data: Uint8Array; mimeType?: string }>,
+  ): Promise<{ count: number; dirPath?: string } | null>;
 }
 
 export function extractApiError(parsed: unknown, status: number): { message: string; code?: string } {

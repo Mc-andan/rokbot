@@ -4,17 +4,56 @@ import Foundation
 
 public protocol HTTPTransport: Sendable {
     func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse)
+    func resetConnections()
 }
 
-public final class URLSessionTransport: HTTPTransport {
-    private let session: URLSession
+public extension HTTPTransport {
+    func resetConnections() {}
+}
 
-    public init(session: URLSession = .shared) {
-        self.session = session
+public final class URLSessionTransport: HTTPTransport, @unchecked Sendable {
+    private let lock = NSLock()
+    private let ownsSession: Bool
+    private var session: URLSession
+
+    private static func makeDefaultSession() -> URLSession {
+        let cfg = URLSessionConfiguration.default
+        cfg.httpMaximumConnectionsPerHost = 12
+        cfg.timeoutIntervalForRequest = 10
+        cfg.timeoutIntervalForResource = 60
+        cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+        cfg.waitsForConnectivity = false
+        return URLSession(configuration: cfg)
+    }
+
+    public init(session: URLSession? = nil) {
+        if let session {
+            self.session = session
+            self.ownsSession = false
+        } else {
+            self.session = Self.makeDefaultSession()
+            self.ownsSession = true
+        }
+    }
+
+    private func currentSession() -> URLSession {
+        lock.lock()
+        defer { lock.unlock() }
+        return session
+    }
+
+    public func resetConnections() {
+        guard ownsSession else { return }
+        let old: URLSession
+        lock.lock()
+        old = session
+        session = Self.makeDefaultSession()
+        lock.unlock()
+        old.invalidateAndCancel()
     }
 
     public func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
-        let (data, response) = try await session.data(for: request)
+        let (data, response) = try await currentSession().data(for: request)
         guard let http = response as? HTTPURLResponse else {
             throw RokBotError.invalidResponse("Non-HTTP response")
         }
@@ -93,6 +132,10 @@ public actor RokBotHTTPClient {
     public func currentBaseURL() -> URL? { baseURL }
     public func currentToken() -> String? { token }
 
+    public func resetConnectionsForForegroundResume() {
+        transport.resetConnections()
+    }
+
     // MARK: - Connection & Pairing (§1)
 
     public func checkHealth(hostURL: URL) async throws -> HealthStatus {
@@ -120,7 +163,7 @@ public actor RokBotHTTPClient {
     }
 
     public func getConnectStatus() async throws -> ConnectStatus {
-        let json = try await getJSON("/connect/status")
+        let json = try await getJSON("/connect/status", timeout: 8, retryOnceOnTransportReset: true)
         return ConnectStatus(
             deviceId: json["deviceId"]?.string ?? "",
             deviceName: json["deviceName"]?.string ?? "",
@@ -135,17 +178,22 @@ public actor RokBotHTTPClient {
     // MARK: - Gateway RPC: POST /api/<method> (§2)
 
     @discardableResult
-    public func rpc(_ method: String, args: JSONValue = .object([:]), timeout: TimeInterval = 30) async throws -> JSONValue {
+    public func rpc(
+        _ method: String,
+        args: JSONValue = .object([:]),
+        timeout: TimeInterval = 30,
+        retryOnceOnTransportReset: Bool = false
+    ) async throws -> JSONValue {
         let data = try args.encoded()
         let req = try buildRequest(method: "POST", path: "/api/\(method)", body: data, timeout: timeout)
-        let (respData, _) = try await execute(req)
+        let (respData, _) = try await execute(req, retryOnceOnTransportReset: retryOnceOnTransportReset)
         return try JSONValue.decode(respData)
     }
 
     // MARK: - Roster & Agents
 
     public func listAgents() async throws -> [AgentSummary] {
-        let json = try await rpc("listAgents")
+        let json = try await rpc("listAgents", timeout: 8, retryOnceOnTransportReset: true)
         if let arr = json.array {
             return arr.compactMap(AgentSummary.init(json:))
         }
@@ -468,7 +516,18 @@ public actor RokBotHTTPClient {
         var args: [String: JSONValue] = ["id": .string(id)]
         if let beforeSeq { args["beforeSeq"] = .number(beforeSeq) }
         if let limit { args["limit"] = .number(Double(limit)) }
-        let json = try await rpc(method, args: .object(args))
+        let json: JSONValue
+        do {
+            json = try await rpc(method, args: .object(args), timeout: 10)
+        } catch let err as RokBotError {
+            if case .network = err {
+                transport.resetConnections()
+                try? await Task.sleep(nanoseconds: 150_000_000)
+                json = try await rpc(method, args: .object(args), timeout: 15)
+            } else {
+                throw err
+            }
+        }
         let entries = (json["entries"]?.array ?? []).compactMap { TranscriptNormaliser.normalise($0) }
         var counts: [String: Int] = [:]
         if let rawCounts = json["threadCounts"]?.object {
@@ -912,7 +971,7 @@ public actor RokBotHTTPClient {
     // MARK: - Host Settings, Computer, Automations (§2.3)
 
     public func getHostSettings() async throws -> HostSettings {
-        HostSettings(raw: try await rpc("getHostSettings"))
+        HostSettings(raw: try await rpc("getHostSettings", timeout: 8, retryOnceOnTransportReset: true))
     }
 
     public func setHostSettings(_ partial: [String: JSONValue]) async throws -> HostSettings {
@@ -2441,9 +2500,14 @@ public actor RokBotHTTPClient {
 
     // MARK: - Helpers
 
-    public func getJSON(_ path: String, includeAdmin: Bool = false) async throws -> JSONValue {
-        let req = try buildRequest(method: "GET", path: path, includeAdmin: includeAdmin)
-        let (data, _) = try await execute(req)
+    public func getJSON(
+        _ path: String,
+        includeAdmin: Bool = false,
+        timeout: TimeInterval = 30,
+        retryOnceOnTransportReset: Bool = false
+    ) async throws -> JSONValue {
+        let req = try buildRequest(method: "GET", path: path, includeAdmin: includeAdmin, timeout: timeout)
+        let (data, _) = try await execute(req, retryOnceOnTransportReset: retryOnceOnTransportReset)
         return try JSONValue.decode(data)
     }
 
@@ -2495,7 +2559,11 @@ public actor RokBotHTTPClient {
         return req
     }
 
-    private func execute(_ request: URLRequest, suppressUnauthorizedHook: Bool = false) async throws -> (Data, HTTPURLResponse) {
+    private func execute(
+        _ request: URLRequest,
+        suppressUnauthorizedHook: Bool = false,
+        retryOnceOnTransportReset: Bool = false
+    ) async throws -> (Data, HTTPURLResponse) {
         let data: Data
         let http: HTTPURLResponse
         do {
@@ -2503,9 +2571,28 @@ public actor RokBotHTTPClient {
         } catch is CancellationError {
             throw RokBotError.cancelled
         } catch {
+            if retryOnceOnTransportReset {
+                transport.resetConnections()
+                do {
+                    let (retryData, retryHttp) = try await transport.data(for: request)
+                    return try handleHTTPResponse(data: retryData, http: retryHttp, suppressUnauthorizedHook: suppressUnauthorizedHook)
+                } catch is CancellationError {
+                    throw RokBotError.cancelled
+                } catch let retryErr {
+                    throw RokBotError.network(retryErr.localizedDescription)
+                }
+            }
             throw RokBotError.network(error.localizedDescription)
         }
 
+        return try handleHTTPResponse(data: data, http: http, suppressUnauthorizedHook: suppressUnauthorizedHook)
+    }
+
+    private func handleHTTPResponse(
+        data: Data,
+        http: HTTPURLResponse,
+        suppressUnauthorizedHook: Bool
+    ) throws -> (Data, HTTPURLResponse) {
         if let route = http.value(forHTTPHeaderField: "X-RokBot-Route")?.lowercased() {
             lastRouteHeader = route
         }
@@ -2513,7 +2600,7 @@ public actor RokBotHTTPClient {
         guard (200...299).contains(http.statusCode) else {
             let err = RokBotError.fromResponse(status: http.statusCode, data: data)
             if err.isUnauthorized && !suppressUnauthorizedHook {
-                await onUnauthorized?()
+                Task { await onUnauthorized?() }
             }
             throw err
         }

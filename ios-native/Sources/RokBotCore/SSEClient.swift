@@ -140,7 +140,9 @@ public actor SSEStreamClient {
     public typealias StateHandler = @Sendable (SSEConnectionState) async -> Void
     public typealias UnauthorizedHandler = @Sendable () async -> Void
 
-    private let session: URLSession
+    private var session: URLSession
+    private let ownsSession: Bool
+    private let headerTimeoutSeconds: TimeInterval
     private var baseURL: URL
     private var token: String
     private let path: String
@@ -158,6 +160,14 @@ public actor SSEStreamClient {
     private let silenceTimeoutSeconds: TimeInterval
     private let frameDecoder = JSONDecoder()
 
+    private static func makeDefaultSession() -> URLSession {
+        let cfg = URLSessionConfiguration.default
+        cfg.timeoutIntervalForRequest = 55
+        cfg.timeoutIntervalForResource = 0
+        cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+        return URLSession(configuration: cfg)
+    }
+
     public init(
         baseURL: URL,
         token: String,
@@ -165,6 +175,7 @@ public actor SSEStreamClient {
         extraHeaders: [String: String] = [:],
         initialLastEventId: String? = nil,
         silenceTimeoutSeconds: TimeInterval = 45,
+        headerTimeoutSeconds: TimeInterval = 8,
         session: URLSession? = nil
     ) {
         self.baseURL = baseURL
@@ -174,15 +185,21 @@ public actor SSEStreamClient {
         self.lastEventId = initialLastEventId
         self.backoff = SSEBackoffPolicy(baseDelaySeconds: 1.0)
         self.silenceTimeoutSeconds = silenceTimeoutSeconds
+        self.headerTimeoutSeconds = headerTimeoutSeconds
         if let session {
             self.session = session
+            self.ownsSession = false
         } else {
-            let cfg = URLSessionConfiguration.default
-            cfg.timeoutIntervalForRequest = 65
-            cfg.timeoutIntervalForResource = 0
-            cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
-            self.session = URLSession(configuration: cfg)
+            self.session = Self.makeDefaultSession()
+            self.ownsSession = true
         }
+    }
+
+    private func rebuildSessionIfOwned() {
+        guard ownsSession else { return }
+        let old = session
+        session = Self.makeDefaultSession()
+        old.invalidateAndCancel()
     }
 
     public func setHandlers(
@@ -228,7 +245,10 @@ public actor SSEStreamClient {
         Task { await onState?(.paused) }
     }
 
-    public func resume() {
+    public func resume(resetSession: Bool = false) {
+        if resetSession {
+            rebuildSessionIfOwned()
+        }
         guard isRunning else {
             start()
             return
@@ -304,7 +324,26 @@ public actor SSEStreamClient {
             req.setValue(v, forHTTPHeaderField: k)
         }
 
-        let (bytes, response) = try await session.bytes(for: req)
+        let activeSession = session
+        let request = req
+        let headerTimeoutNs = UInt64(max(1.0, headerTimeoutSeconds) * 1_000_000_000)
+        let (bytes, response): (URLSession.AsyncBytes, URLResponse) = try await withThrowingTaskGroup(
+            of: (URLSession.AsyncBytes, URLResponse).self
+        ) { group in
+            group.addTask {
+                try await activeSession.bytes(for: request)
+            }
+            group.addTask {
+                try await Task.sleep(nanoseconds: headerTimeoutNs)
+                throw RokBotError.network("SSE header timeout")
+            }
+            guard let first = try await group.next() else {
+                group.cancelAll()
+                throw RokBotError.network("SSE header timeout")
+            }
+            group.cancelAll()
+            return first
+        }
         guard let http = response as? HTTPURLResponse else {
             throw RokBotError.invalidResponse("Non-HTTP response")
         }

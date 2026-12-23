@@ -43,6 +43,7 @@ import androidx.compose.material.icons.automirrored.rounded.Forward
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Call
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Download
@@ -303,6 +304,9 @@ fun MediaLightboxDialog(
     var isDismissing by remember { mutableStateOf(false) }
     var busyAction by remember { mutableStateOf(false) }
     var showMoreMenu by remember { mutableStateOf(false) }
+    var selectMode by remember { mutableStateOf(false) }
+    var selectedPages by remember(images) { mutableStateOf<Set<Int>>(emptySet()) }
+    var batchProgressText by remember { mutableStateOf<String?>(null) }
     var markupTargetUri by remember { mutableStateOf<Uri?>(null) }
     var markupTargetPage by remember { mutableIntStateOf(0) }
     var messageDraft by remember { mutableStateOf("") }
@@ -322,6 +326,45 @@ fun MediaLightboxDialog(
     }
     val cleanCaption = remember(activeItem) {
         cleanLightboxCaption(activeItem.caption, activeItem.name)
+    }
+    val saveAllProgressTemplate = tr("已保存 %d/%d 张到相册", "Saved %d/%d to Photos")
+    val saveMultipleItems: (List<Int>) -> Unit = { targetIndices ->
+        val validIndices = targetIndices.filter { it in images.indices }.distinct()
+        if (validIndices.isNotEmpty() && !busyAction) {
+            scope.launch {
+                busyAction = true
+                var savedCount = 0
+                validIndices.forEachIndexed { pos, idx ->
+                    batchProgressText = "${pos + 1}/${validIndices.size}"
+                    val rawItem = images[idx]
+                    val resolvedItem = editedImageUris[idx]?.let {
+                        rawItem.copy(source = it, headers = emptyMap(), lazyResolver = null)
+                    } ?: rawItem
+                    val exported = readItemBytesForExport(context, resolvedItem)
+                    if (exported != null) {
+                        val safeName = resolvedItem.name.ifBlank { "rokbot_${System.currentTimeMillis()}_${idx + 1}.png" }
+                        val ok = saveMediaBytesToDevice(
+                            context = context,
+                            bytes = exported.first,
+                            fileName = safeName,
+                            mimeType = exported.second
+                        )
+                        if (ok) savedCount += 1
+                    }
+                }
+                batchProgressText = null
+                busyAction = false
+                Toast.makeText(
+                    context,
+                    String.format(saveAllProgressTemplate, savedCount, validIndices.size),
+                    Toast.LENGTH_SHORT
+                ).show()
+                if (selectMode) {
+                    selectMode = false
+                    selectedPages = emptySet()
+                }
+            }
+        }
     }
 
     LaunchedEffect(activePage, rackViewportWidthPx, images.size) {
@@ -585,7 +628,37 @@ fun MediaLightboxDialog(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        if (!activeItem.isVideo) {
+                        if (images.size > 1) {
+                            Surface(
+                                onClick = {
+                                    if (selectMode) {
+                                        selectMode = false
+                                        selectedPages = emptySet()
+                                    } else {
+                                        selectMode = true
+                                        selectedPages = setOf(activePage)
+                                    }
+                                },
+                                enabled = !busyAction,
+                                shape = CircleShape,
+                                color = if (selectMode) Color.White else pillFill,
+                                border = pillBorder,
+                                modifier = Modifier.height(40.dp)
+                            ) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier.padding(horizontal = 14.dp)
+                                ) {
+                                    Text(
+                                        text = if (selectMode) tr("完成", "Done") else tr("多选", "Select"),
+                                        color = if (selectMode) Color.Black else Color.White,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                }
+                            }
+                        }
+                        if (!activeItem.isVideo && !selectMode) {
                             Surface(
                                 onClick = {
                                     scope.launch {
@@ -768,6 +841,53 @@ fun MediaLightboxDialog(
                                         }
                                     }
                                 )
+                                if (images.size > 1) {
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                tr("保存全部 (${images.size})", "Save all (${images.size})"),
+                                                color = Color.White,
+                                                fontSize = 15.sp,
+                                                fontWeight = FontWeight.Normal
+                                            )
+                                        },
+                                        leadingIcon = {
+                                            Icon(
+                                                Icons.Rounded.Download,
+                                                contentDescription = null,
+                                                tint = Color.White.copy(alpha = 0.78f),
+                                                modifier = Modifier.size(19.dp)
+                                            )
+                                        },
+                                        onClick = {
+                                            showMoreMenu = false
+                                            saveMultipleItems(images.indices.toList())
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                tr("多选保存", "Select to save"),
+                                                color = Color.White,
+                                                fontSize = 15.sp,
+                                                fontWeight = FontWeight.Normal
+                                            )
+                                        },
+                                        leadingIcon = {
+                                            Icon(
+                                                Icons.Rounded.Check,
+                                                contentDescription = null,
+                                                tint = Color.White.copy(alpha = 0.78f),
+                                                modifier = Modifier.size(19.dp)
+                                            )
+                                        },
+                                        onClick = {
+                                            showMoreMenu = false
+                                            selectMode = true
+                                            selectedPages = setOf(activePage)
+                                        }
+                                    )
+                                }
                             }
                         }
                     }
@@ -812,6 +932,59 @@ fun MediaLightboxDialog(
                             modifier = Modifier.padding(start = 24.dp, end = 24.dp, bottom = 10.dp)
                         )
                     }
+                    if (selectMode && images.size > 1) {
+                        val allSelected = selectedPages.size >= images.size
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = Color(0xFF1C1C1E).copy(alpha = 0.90f),
+                            border = BorderStroke(0.5.dp, Color.White.copy(alpha = 0.16f)),
+                            modifier = Modifier.padding(bottom = 10.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                            ) {
+                                TextButton(
+                                    onClick = {
+                                        selectedPages = if (allSelected) emptySet() else images.indices.toSet()
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                    modifier = Modifier.height(30.dp)
+                                ) {
+                                    Text(
+                                        text = if (allSelected) tr("取消全选", "Clear") else tr("全选", "Select all"),
+                                        color = Color.White,
+                                        fontSize = 12.5.sp
+                                    )
+                                }
+                                Text(
+                                    text = tr("已选 ${selectedPages.size}/${images.size}", "${selectedPages.size}/${images.size}"),
+                                    color = Color.White.copy(alpha = 0.80f),
+                                    fontSize = 12.5.sp
+                                )
+                                Button(
+                                    onClick = { saveMultipleItems(selectedPages.sorted()) },
+                                    enabled = !busyAction && selectedPages.isNotEmpty(),
+                                    shape = CircleShape,
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = Color.White,
+                                        contentColor = Color.Black,
+                                        disabledContainerColor = Color.White.copy(alpha = 0.25f),
+                                        disabledContentColor = Color.White.copy(alpha = 0.6f)
+                                    ),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                                    modifier = Modifier.height(30.dp)
+                                ) {
+                                    Text(
+                                        text = batchProgressText ?: tr("保存 (${selectedPages.size})", "Save (${selectedPages.size})"),
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+                        }
+                    }
                     if (images.size > 1) {
                         Box(
                             modifier = Modifier
@@ -836,6 +1009,7 @@ fun MediaLightboxDialog(
                                         thumbRaw.copy(source = it, headers = emptyMap(), lazyResolver = null)
                                     } ?: thumbRaw
                                     val selected = idx == pagerState.currentPage
+                                    val isBatchChecked = selectMode && idx in selectedPages
                                     val model = remember(thumb.source, thumb.headers) {
                                         if (thumb.headers.isNotEmpty() && thumb.source.startsWith("http", true)) {
                                             val nh = NetworkHeaders.Builder().apply {
@@ -851,17 +1025,28 @@ fun MediaLightboxDialog(
                                             .size(52.dp)
                                             .clip(RoundedCornerShape(10.dp))
                                             .then(
-                                                if (selected) {
-                                                    Modifier.border(
+                                                when {
+                                                    isBatchChecked -> Modifier.border(
+                                                        width = 2.dp,
+                                                        color = Color(0xFF0A84FF),
+                                                        shape = RoundedCornerShape(10.dp)
+                                                    )
+                                                    selected -> Modifier.border(
                                                         width = 2.dp,
                                                         color = Color.White.copy(alpha = 0.95f),
                                                         shape = RoundedCornerShape(10.dp)
                                                     )
-                                                } else {
-                                                    Modifier
+                                                    else -> Modifier
                                                 }
                                             )
                                             .clickable {
+                                                if (selectMode) {
+                                                    selectedPages = if (idx in selectedPages) {
+                                                        selectedPages - idx
+                                                    } else {
+                                                        selectedPages + idx
+                                                    }
+                                                }
                                                 scope.launch { pagerState.animateScrollToPage(idx) }
                                             },
                                         contentAlignment = Alignment.Center
@@ -874,8 +1059,32 @@ fun MediaLightboxDialog(
                                                 .size(48.dp)
                                                 .clip(RoundedCornerShape(8.dp))
                                                 .background(Color.White.copy(alpha = 0.08f))
-                                                .alpha(if (selected) 1f else 0.55f)
+                                                .alpha(if (selected || isBatchChecked) 1f else 0.55f)
                                         )
+                                        if (selectMode) {
+                                            Box(
+                                                contentAlignment = Alignment.Center,
+                                                modifier = Modifier
+                                                    .align(Alignment.TopEnd)
+                                                    .padding(4.dp)
+                                                    .size(16.dp)
+                                                    .clip(CircleShape)
+                                                    .background(
+                                                        if (isBatchChecked) Color(0xFF0A84FF)
+                                                        else Color.Black.copy(alpha = 0.5f)
+                                                    )
+                                                    .border(1.dp, Color.White.copy(alpha = 0.9f), CircleShape)
+                                            ) {
+                                                if (isBatchChecked) {
+                                                    Icon(
+                                                        Icons.Rounded.Check,
+                                                        contentDescription = null,
+                                                        tint = Color.White,
+                                                        modifier = Modifier.size(11.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }

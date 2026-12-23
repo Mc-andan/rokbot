@@ -92,7 +92,77 @@ export function isEntryRenderable(entry: TolerantTranscriptEntry): boolean {
   );
 }
 
-function mergeTranscriptEntries(
+function normalizeAttachmentDedupPath(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  return raw.trim().replace(/^file:\/\//i, '').replace(/^file:/i, '').replace(/\\/g, '/').toLowerCase();
+}
+
+function getUserAttachmentDedupKey(e: TolerantTranscriptEntry): string | null {
+  if (e.kind !== 'user-attachment') return null;
+  const rec = e as {
+    clientNonce?: unknown;
+    path?: unknown;
+    filePath?: unknown;
+    url?: unknown;
+    attachment?: { path?: unknown; filePath?: unknown; url?: unknown };
+  };
+  const nonce = typeof rec.clientNonce === 'string' ? rec.clientNonce.trim() : '';
+  if (!nonce) return null;
+  const p =
+    normalizeAttachmentDedupPath(rec.path) ||
+    normalizeAttachmentDedupPath(rec.filePath) ||
+    normalizeAttachmentDedupPath(rec.attachment?.path) ||
+    normalizeAttachmentDedupPath(rec.attachment?.filePath) ||
+    normalizeAttachmentDedupPath(rec.url) ||
+    normalizeAttachmentDedupPath(rec.attachment?.url);
+  if (!p) return null;
+  return `${nonce}::${p}`;
+}
+
+function hasRealEntryId(e: TolerantTranscriptEntry): boolean {
+  return typeof e.id === 'string' && e.id.trim().length > 0;
+}
+
+export function deriveTranscriptEntryKey(e: TolerantTranscriptEntry): string {
+  if (typeof e.id === 'string' && e.id.trim().length > 0) {
+    return e.id.trim();
+  }
+  const rec = e as {
+    role?: unknown;
+    clientNonce?: unknown;
+    path?: unknown;
+    filePath?: unknown;
+    url?: unknown;
+    name?: unknown;
+    content?: unknown;
+    text?: unknown;
+    attachment?: { path?: unknown; filePath?: unknown; url?: unknown; name?: unknown };
+  };
+  const parts = [
+    String(e.kind ?? 'entry'),
+    e.seq !== undefined ? `s${e.seq}` : 'sn',
+    e.timestampMs !== undefined ? `t${e.timestampMs}` : 'tn',
+    typeof rec.role === 'string' ? rec.role : '',
+    typeof rec.clientNonce === 'string' ? rec.clientNonce.trim() : '',
+    normalizeAttachmentDedupPath(rec.path ?? rec.filePath ?? rec.attachment?.path ?? rec.attachment?.filePath ?? rec.url ?? rec.attachment?.url),
+    typeof rec.name === 'string' ? rec.name : typeof rec.attachment?.name === 'string' ? rec.attachment.name : '',
+  ];
+  const textRaw =
+    typeof rec.content === 'string'
+      ? rec.content
+      : typeof rec.text === 'string'
+        ? rec.text
+        : '';
+  let h = 2166136261;
+  for (let i = 0; i < textRaw.length; i += 1) {
+    h ^= textRaw.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  parts.push(`h${(h >>> 0).toString(36)}`);
+  return `derived:${parts.join('|')}`;
+}
+
+export function mergeTranscriptEntries(
   existing: TolerantTranscriptEntry[],
   incoming: TolerantTranscriptEntry[],
   mode: 'prepend' | 'replace' | 'upsert',
@@ -103,6 +173,7 @@ function mergeTranscriptEntries(
   }
 
   const byId = new Map<string, TolerantTranscriptEntry>();
+  const attDedupToKey = new Map<string, string>();
   const order: string[] = [];
   const incomingVoiceCallIds = new Set<string>();
   for (const e of normalised) {
@@ -114,12 +185,36 @@ function mergeTranscriptEntries(
   }
 
   const pushOne = (e: TolerantTranscriptEntry, front = false) => {
-    const key = e.id ?? `${e.kind}-${e.seq ?? e.timestampMs ?? Math.random()}`;
+    const key = deriveTranscriptEntryKey(e);
     if (
       key.startsWith('opt-vcall-') &&
       incomingVoiceCallIds.has((e as { callId?: string }).callId ?? '')
     ) {
       return;
+    }
+    const attDedupKey = getUserAttachmentDedupKey(e);
+    if (attDedupKey) {
+      const existingKey = attDedupToKey.get(attDedupKey);
+      if (existingKey && existingKey !== key) {
+        const prev = byId.get(existingKey);
+        if (prev && hasRealEntryId(prev) && !hasRealEntryId(e)) {
+          return;
+        }
+        // Replace old entry in-place at its order slot (or update map with the newer/real-id entry)
+        const idx = order.indexOf(existingKey);
+        byId.delete(existingKey);
+        if (idx >= 0) {
+          order[idx] = key;
+        } else if (front) {
+          order.unshift(key);
+        } else {
+          order.push(key);
+        }
+        byId.set(key, e);
+        attDedupToKey.set(attDedupKey, key);
+        return;
+      }
+      attDedupToKey.set(attDedupKey, key);
     }
     if (!byId.has(key)) {
       if (front) order.unshift(key);
@@ -1101,9 +1196,15 @@ export const useChatStore = create<ChatState>((set, get) => ({
       set((s) => {
         const existing = s.entriesByAgent[agentId] ?? [];
         const merged = mergeTranscriptEntries(existing, res.entries, 'prepend');
+        const nextBefore =
+          res.entries.length === 0 ||
+          res.nextBeforeSeq === beforeSeq ||
+          merged.length <= existing.length
+            ? null
+            : (res.nextBeforeSeq ?? null);
         return {
           entriesByAgent: { ...s.entriesByAgent, [agentId]: merged },
-          nextBeforeSeqByAgent: { ...s.nextBeforeSeqByAgent, [agentId]: res.nextBeforeSeq ?? null },
+          nextBeforeSeqByAgent: { ...s.nextBeforeSeqByAgent, [agentId]: nextBefore },
           loadingOlderByAgent: { ...s.loadingOlderByAgent, [agentId]: false },
         };
       });

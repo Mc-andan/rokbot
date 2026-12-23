@@ -242,4 +242,26 @@ export class DesktopTransport implements RokBotTransport {
       ...(ext ? { filters: [{ name: ext.toUpperCase(), extensions: [ext] }] } : {}),
     });
   }
+
+  async saveFiles(
+    files: Array<{ defaultName: string; data: Uint8Array; mimeType?: string }>,
+  ): Promise<{ count: number; dirPath?: string } | null> {
+    if (files.length === 0) return { count: 0 };
+    if (typeof this.bridge.files.saveBatch === 'function') {
+      const res = await this.bridge.files.saveBatch({
+        files: files.map((f) => ({
+          defaultName: f.defaultName,
+          dataBase64: uint8ToBase64(f.data),
+        })),
+      });
+      if (!res) return null;
+      return { count: res.count, dirPath: res.dirPath };
+    }
+    let count = 0;
+    for (const f of files) {
+      const saved = await this.saveFile(f.defaultName, f.data);
+      if (saved) count += 1;
+    }
+    return count > 0 ? { count } : null;
+  }
 }

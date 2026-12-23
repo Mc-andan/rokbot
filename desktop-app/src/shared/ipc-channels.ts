@@ -88,6 +88,7 @@ export const IPC = {
   NAV_GO_FORWARD: 'rokbot:nav:go-forward',
 
   FILES_SAVE: 'rokbot:files:save',
+  FILES_SAVE_BATCH: 'rokbot:files:save-batch',
   EXEC_RUN: 'rokbot:exec:run',
 
   LOCAL_TOOL_GET_PERMISSION: 'rokbot:local-tool:get-permission',

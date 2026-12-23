@@ -220,6 +220,10 @@ public final class AppSessionViewModel {
     public private(set) var updatesConfigRevision: Int = 0
     private var lastUpdateCheckAt: Date?
     private var sessionEpoch: Int = 0
+    private var transcriptTailCache: [String: [TranscriptEntry]] = [:]
+    private var tailPrefetchTimestamps: [String: Date] = [:]
+    private var tailPrefetchInFlight: Set<String> = []
+    private var deferredRefreshTask: Task<Void, Never>?
 
     public var appearance: AppAppearance = .system
     public var language: AppLanguage = .system
@@ -265,10 +269,14 @@ public final class AppSessionViewModel {
     public let home: HomeViewModel
     public let voiceCall: VoiceCallEngine
 
+    public static let longBackgroundThresholdSeconds: TimeInterval = 30
+
     private var mainSSE: SSEStreamClient?
     private var notifSSE: SSEStreamClient?
     private var pathMonitor: NWPathMonitor?
     private var snapshotSaveTask: Task<Void, Never>?
+    private var foregroundRetryTask: Task<Void, Never>?
+    private var backgroundedAt: Date?
     private var pendingLastEventIds: [String: (hostId: String, id: String)] = [:]
     private var lastEventIdFlushTask: Task<Void, Never>?
     private var outboxTask: Task<Void, Never>?
@@ -509,6 +517,10 @@ public final class AppSessionViewModel {
         activityInbox = []
         activityInboxRevision += 1
         activeVoiceCallNudge = nil
+        transcriptTailCache.removeAll()
+        tailPrefetchTimestamps.removeAll()
+        tailPrefetchInFlight.removeAll()
+        deferredRefreshTask?.cancel()
 
         let deviceId = account.deviceId.isEmpty ? getOrCreateInstallId() : account.deviceId
         let user = PairUser(
@@ -618,6 +630,10 @@ public final class AppSessionViewModel {
         activityInbox = []
         activityInboxRevision += 1
         activeVoiceCallNudge = nil
+        transcriptTailCache.removeAll()
+        tailPrefetchTimestamps.removeAll()
+        tailPrefetchInFlight.removeAll()
+        deferredRefreshTask?.cancel()
         home.reset()
         notifications = []
         unreadNotificationIds = []
@@ -694,71 +710,230 @@ public final class AppSessionViewModel {
 
     // MARK: - Refresh & Lifecycle
 
+    public func cachedTranscriptTail(for agentId: String) -> [TranscriptEntry]? {
+        guard let list = transcriptTailCache[agentId], !list.isEmpty else { return nil }
+        return list
+    }
+
+    public func updateTranscriptTailCache(agentId: String, entries: [TranscriptEntry], maxEntries: Int = 80) {
+        let cleaned = entries.filter { !$0.id.hasPrefix("local-") }
+        guard !cleaned.isEmpty else { return }
+        let capped = cleaned.count > maxEntries ? Array(cleaned.suffix(maxEntries)) : cleaned
+        transcriptTailCache[agentId] = capped
+    }
+
+    func mergeTranscriptEventIntoCache(_ event: HostSSEEvent, maxEntries: Int = 80) {
+        let payload = event.payload
+        guard let agentId = payload["agentId"]?.text ?? payload["activeAgentId"]?.text, !agentId.isEmpty else {
+            return
+        }
+        let type = (payload["type"]?.text ?? "").lowercased()
+        let hostId = hostProfile?.hostId ?? ""
+        var updated: [TranscriptEntry]?
+
+        switch type {
+        case "snapshot":
+            if let arr = payload["entries"]?.array {
+                let parsed = arr.compactMap { TranscriptNormaliser.normalise($0) }.filter { !$0.id.hasPrefix("local-") }
+                let capped = parsed.count > maxEntries ? Array(parsed.suffix(maxEntries)) : parsed
+                transcriptTailCache[agentId] = capped
+                updated = capped
+            }
+        case "removed":
+            let ids = Set((payload["entryIds"]?.array ?? payload["ids"]?.array ?? []).compactMap(\.text))
+            if !ids.isEmpty, var existing = transcriptTailCache[agentId] {
+                existing.removeAll { ids.contains($0.id) }
+                transcriptTailCache[agentId] = existing
+                updated = existing
+            }
+        case "appended", "updated":
+            guard let entryJson = payload["entry"],
+                  let entry = TranscriptNormaliser.normalise(entryJson),
+                  !entry.id.hasPrefix("local-") else {
+                return
+            }
+            var list = (transcriptTailCache[agentId] ?? []).filter { !$0.id.hasPrefix("local-") }
+            if let idx = list.firstIndex(where: { $0.id == entry.id }) {
+                list[idx] = entry
+            } else {
+                list.append(entry)
+            }
+            list.sort { lhs, rhs in
+                let ls = lhs.seq ?? .infinity
+                let rs = rhs.seq ?? .infinity
+                if ls != rs { return ls < rs }
+                return lhs.timestampMs < rhs.timestampMs
+            }
+            if list.count > maxEntries {
+                list = Array(list.suffix(maxEntries))
+            }
+            transcriptTailCache[agentId] = list
+            updated = list
+        default:
+            break
+        }
+
+        if let updated, !hostId.isEmpty {
+            let storeRef = store
+            Task.detached(priority: .utility) {
+                try? await storeRef.saveTail(updated, hostId: hostId, agentId: agentId)
+            }
+        }
+    }
+
+    private func prefetchAgentTailReadOnlyIfStale(agent: AgentSummary) {
+        let agentId = agent.id
+        guard !agentId.isEmpty, agentId != activeChatAgentId, isPaired else { return }
+        let cached = transcriptTailCache[agentId] ?? []
+        let lastMsgAt = agent.lastMessageAt ?? 0
+        let newestCachedTs = cached.map(\.timestampMs).max() ?? 0
+        let isStale = agent.hasUnread
+            || agent.unreadCount > 0
+            || (lastMsgAt > 0 && (cached.isEmpty || lastMsgAt > newestCachedTs + 1000))
+        guard isStale else { return }
+        let now = Date()
+        if let prev = tailPrefetchTimestamps[agentId], now.timeIntervalSince(prev) < 4 {
+            return
+        }
+        guard tailPrefetchInFlight.insert(agentId).inserted else { return }
+        tailPrefetchTimestamps[agentId] = now
+        let reqEpoch = sessionEpoch
+        let hostId = hostProfile?.hostId ?? ""
+        Task { [weak self] in
+            guard let self else { return }
+            defer { self.tailPrefetchInFlight.remove(agentId) }
+            guard let page = try? await self.http.getAgentTranscriptWindow(id: agentId, limit: 30),
+                  !page.entries.isEmpty,
+                  self.sessionEpoch == reqEpoch else { return }
+            self.updateTranscriptTailCache(agentId: agentId, entries: page.entries)
+            if !hostId.isEmpty, let merged = self.transcriptTailCache[agentId] {
+                let storeRef = self.store
+                Task.detached(priority: .utility) {
+                    try? await storeRef.saveTail(merged, hostId: hostId, agentId: agentId)
+                }
+            }
+        }
+    }
+
     public func refreshAll() async {
         guard isPaired else { return }
         let reqEpoch = sessionEpoch
         do {
-            async let statusTask = http.getConnectStatus()
+            // Phase 1 (critical): fetch roster first; secondary status/settings timeouts must not drop agents.
             async let agentsTask = http.listAgents()
-            async let settingsTask = http.getHostSettings()
-            async let profileTask = try? http.getProfile()
-            async let notifsTask = try? http.getNotifications()
-            async let mainAgentTask = try? http.getMainAgentId()
+            async let statusTask = try? http.getConnectStatus()
+            async let settingsTask = try? http.getHostSettings()
 
-            let (status, agents, settings, prof, notifs, fetchedMainId) = try await (statusTask, agentsTask, settingsTask, profileTask, notifsTask, mainAgentTask)
+            let agents = try await agentsTask
+            let status = await statusTask
+            let settings = await settingsTask
             guard reqEpoch == sessionEpoch else { return }
-            self.needsModel = status.needsModel
+            foregroundRetryTask?.cancel()
+            foregroundRetryTask = nil
+            if let status {
+                self.needsModel = status.needsModel
+            }
             self.routeMode = await http.lastRouteHeader ?? self.routeMode
-            if let prof {
-                let unwrapped = prof["profile"] ?? prof
-                let resolvedDisplay = unwrapped["displayName"]?.text?.trimmingCharacters(in: .whitespacesAndNewlines)
-                let resolvedUsername = unwrapped["username"]?.text?.trimmingCharacters(in: .whitespacesAndNewlines)
-                let resolvedRole = unwrapped["role"]?.text?.trimmingCharacters(in: .whitespacesAndNewlines)
-                self.profileDisplayName = (resolvedDisplay?.isEmpty == false ? resolvedDisplay : nil)
-                    ?? hostProfile?.user?.displayName
-                self.profileAvatarDataUrl = unwrapped["avatarDataUrl"]?.text
-                if var hp = self.hostProfile {
-                    let prevUser = hp.user
-                    hp.user = PairUser(
-                        id: unwrapped["id"]?.text ?? prevUser?.id,
-                        username: (resolvedUsername?.isEmpty == false ? resolvedUsername : nil) ?? prevUser?.username,
-                        displayName: self.profileDisplayName ?? prevUser?.displayName,
-                        role: (resolvedRole?.isEmpty == false ? resolvedRole : nil) ?? prevUser?.role
-                    )
-                    self.hostProfile = hp
-                    try? await store.saveHostProfile(hp)
-                }
-            } else {
-                self.profileDisplayName = hostProfile?.user?.displayName
-            }
-            if let notifs {
-                self.notifications = notifs
-                for n in notifs where n.read != true && !isNotificationWatermarked(n) {
-                    unreadNotificationIds.insert(n.id)
-                }
-                pruneUnreadAgainstWatermark()
-            }
             self.isSnapshotStale = false
-            self.globalAvatarStyle = settings.defaultBotAvatarStyle
-            try? await store.saveGlobalAvatarStyle(settings.defaultBotAvatarStyle)
-            if let hostHaptics = settings.raw["hapticFeedbackEnabled"]?.bool {
-                self.hapticsEnabled = hostHaptics
-                RokBotHaptics.isEnabled = hostHaptics
-                try? await store.saveHapticsEnabled(hostHaptics)
+            if let settings {
+                self.globalAvatarStyle = settings.defaultBotAvatarStyle
+                try? await store.saveGlobalAvatarStyle(settings.defaultBotAvatarStyle)
+                if let hostHaptics = settings.raw["hapticFeedbackEnabled"]?.bool {
+                    self.hapticsEnabled = hostHaptics
+                    RokBotHaptics.isEnabled = hostHaptics
+                    try? await store.saveHapticsEnabled(hostHaptics)
+                }
+                if let hostBotColor = settings.raw["botColorInChatEnabled"]?.bool {
+                    self.botColorInChat = hostBotColor
+                    try? await store.saveBotColorInChat(hostBotColor)
+                }
+                let interimMainId = settings.raw["mainAgentId"]?.text
+                await home.applyFreshData(agents: agents, settings: settings, mainAgentId: interimMainId)
+            } else {
+                await home.applyFreshData(agents: agents, settings: home.settings, mainAgentId: home.mainAgentId)
             }
-            if let hostBotColor = settings.raw["botColorInChatEnabled"]?.bool {
-                self.botColorInChat = hostBotColor
-                try? await store.saveBotColorInChat(hostBotColor)
-            }
-            await home.applyFreshData(agents: agents, settings: settings, mainAgentId: fetchedMainId)
-            await syncCurrentAccountToStore()
-            await refreshPluginRuntime()
-            await loadModelSummary()
-            await loadActivityInbox()
             scheduleSnapshotSave()
-            await processOutboxQueue()
+
+            if activeChatAgentId == nil {
+                let topUnread = agents
+                    .filter { $0.hasUnread || $0.unreadCount > 0 }
+                    .sorted { ($0.lastMessageAt ?? 0) > ($1.lastMessageAt ?? 0) }
+                    .prefix(2)
+                for ag in topUnread {
+                    prefetchAgentTailReadOnlyIfStale(agent: ag)
+                }
+            }
+
+            // Phase 2 (deferred): secondary metadata loaded asynchronously without blocking chat opening.
+            deferredRefreshTask?.cancel()
+            deferredRefreshTask = Task { [weak self] in
+                try? await Task.sleep(nanoseconds: 180_000_000)
+                guard let self, !Task.isCancelled, self.sessionEpoch == reqEpoch, self.isPaired else { return }
+                async let profileTask = try? self.http.getProfile()
+                async let notifsTask = try? self.http.getNotifications()
+                async let mainAgentTask = try? self.http.getMainAgentId()
+
+                let (prof, notifs, fetchedMainId) = await (profileTask, notifsTask, mainAgentTask)
+                guard !Task.isCancelled, self.sessionEpoch == reqEpoch else { return }
+                if let prof {
+                    let unwrapped = prof["profile"] ?? prof
+                    let resolvedDisplay = unwrapped["displayName"]?.text?.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let resolvedUsername = unwrapped["username"]?.text?.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let resolvedRole = unwrapped["role"]?.text?.trimmingCharacters(in: .whitespacesAndNewlines)
+                    self.profileDisplayName = (resolvedDisplay?.isEmpty == false ? resolvedDisplay : nil)
+                        ?? self.hostProfile?.user?.displayName
+                    self.profileAvatarDataUrl = unwrapped["avatarDataUrl"]?.text
+                    if var hp = self.hostProfile {
+                        let prevUser = hp.user
+                        hp.user = PairUser(
+                            id: unwrapped["id"]?.text ?? prevUser?.id,
+                            username: (resolvedUsername?.isEmpty == false ? resolvedUsername : nil) ?? prevUser?.username,
+                            displayName: self.profileDisplayName ?? prevUser?.displayName,
+                            role: (resolvedRole?.isEmpty == false ? resolvedRole : nil) ?? prevUser?.role
+                        )
+                        self.hostProfile = hp
+                        try? await self.store.saveHostProfile(hp)
+                    }
+                } else {
+                    self.profileDisplayName = self.hostProfile?.user?.displayName
+                }
+                if let notifs {
+                    self.notifications = notifs
+                    for n in notifs where n.read != true && !self.isNotificationWatermarked(n) {
+                        self.unreadNotificationIds.insert(n.id)
+                    }
+                    self.pruneUnreadAgainstWatermark()
+                }
+                if let fetchedMainId {
+                    await self.home.applyFreshData(agents: self.home.agents, settings: self.home.settings, mainAgentId: fetchedMainId)
+                }
+                await self.syncCurrentAccountToStore()
+                await self.refreshPluginRuntime()
+                await self.loadModelSummary()
+                await self.loadActivityInbox()
+                self.scheduleSnapshotSave()
+                await self.processOutboxQueue()
+            }
         } catch {
-            // Keep cached snapshot on failure.
+            // Keep cached snapshot on failure and retry quickly if still foreground.
+            if isForegroundScene {
+                scheduleForegroundRefreshRetry()
+            }
+        }
+    }
+
+    private func scheduleForegroundRefreshRetry(attempt: Int = 0) {
+        guard attempt < 2 else { return }
+        foregroundRetryTask?.cancel()
+        let delayNs: UInt64 = attempt == 0 ? 800_000_000 : 2_000_000_000
+        let reqEpoch = sessionEpoch
+        foregroundRetryTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: delayNs)
+            guard let self, !Task.isCancelled, self.isForegroundScene, self.isPaired, self.sessionEpoch == reqEpoch else { return }
+            await self.refreshAll()
+            if self.isSnapshotStale && attempt == 0 {
+                self.scheduleForegroundRefreshRetry(attempt: 1)
+            }
         }
     }
 
@@ -766,16 +941,28 @@ public final class AppSessionViewModel {
         guard isPaired else { return }
         switch phase {
         case .active:
+            let wasLongBg = backgroundedAt.map { Date().timeIntervalSince($0) >= Self.longBackgroundThresholdSeconds } ?? false
+            backgroundedAt = nil
             isForegroundScene = true
-            Task {
-                try? await http.setWindowFocused(true)
-                await mainSSE?.resume()
-                await notifSSE?.setExtraHeaders(["x-rokbot-foreground": "1"], reconnect: true)
-                await notifSSE?.resume()
-                await refreshAll()
+            Task { [weak self] in
+                guard let self else { return }
+                if wasLongBg {
+                    await self.http.resetConnectionsForForegroundResume()
+                }
+                async let focusTask: Void = { _ = try? await self.http.setWindowFocused(true) }()
+                async let mainTask: Void = { await self.mainSSE?.resume(resetSession: wasLongBg) }()
+                async let notifTask: Void = {
+                    await self.notifSSE?.setExtraHeaders(["x-rokbot-foreground": "1"], reconnect: false)
+                    await self.notifSSE?.resume(resetSession: wasLongBg)
+                }()
+                await self.refreshAll()
+                _ = await (focusTask, mainTask, notifTask)
             }
         case .background:
             isForegroundScene = false
+            backgroundedAt = Date()
+            foregroundRetryTask?.cancel()
+            foregroundRetryTask = nil
             flushLastEventIdsNow()
             Task {
                 try? await http.setWindowFocused(false)
@@ -1417,11 +1604,15 @@ public final class AppSessionViewModel {
             if let agentJson = event.payload["agent"] ?? Optional(event.payload),
                let agent = AgentSummary(json: agentJson) {
                 home.upsertAgent(agent)
+                if agent.id != activeChatAgentId, (agent.hasUnread || agent.unreadCount > 0 || (agent.lastMessageAt ?? 0) > 0) {
+                    prefetchAgentTailReadOnlyIfStale(agent: agent)
+                }
                 scheduleSnapshotSave()
             }
 
         case "agent-deleted":
             if let id = event.payload["id"]?.text {
+                transcriptTailCache.removeValue(forKey: id)
                 home.removeAgent(id: id)
                 if let hostId = hostProfile?.hostId {
                     await store.purgeAgentData(hostId: hostId, agentId: id)
@@ -1468,7 +1659,11 @@ public final class AppSessionViewModel {
         case "box-disk-pressure":
             diskPressureWarning = Self.parseDiskPressureWarning(event.payload)
 
-        case "transcript", "reasoning", "task-progress":
+        case "transcript":
+            mergeTranscriptEventIntoCache(event)
+            activeTranscriptListener?(event)
+
+        case "reasoning", "task-progress":
             activeTranscriptListener?(event)
 
         case "notifications-read":

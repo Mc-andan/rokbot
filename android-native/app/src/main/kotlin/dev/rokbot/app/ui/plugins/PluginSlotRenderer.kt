@@ -5,8 +5,10 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -322,7 +324,8 @@ fun PluginSlotHost(
             }
         }
         if (result.widget != null) {
-            if (openInSheet || slotKey == null) {
+            val widgetType = result.widget["type"]?.jsonPrimitive?.contentOrNull
+            if (openInSheet || slotKey == null || widgetType == "markdown") {
                 sheetWidgetState = Triple(pluginId, title, result.widget)
             } else {
                 widgetOverrides[slotKey] = result.widget
@@ -730,6 +733,10 @@ fun PluginWebPanelDialog(
                     modifier = Modifier.fillMaxSize().imePadding(),
                     factory = { ctx ->
                         WebView(ctx).apply {
+                            layoutParams = ViewGroup.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.MATCH_PARENT
+                            )
                             settings.javaScriptEnabled = true
                             settings.domStorageEnabled = true
                             settings.databaseEnabled = true
@@ -741,13 +748,20 @@ fun PluginWebPanelDialog(
                             settings.displayZoomControls = false
                             CookieManager.getInstance().setAcceptCookie(true)
                             CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
-                            webViewClient = WebViewClient()
+                            webViewClient = object : WebViewClient() {
+                                override fun shouldOverrideUrlLoading(
+                                    view: WebView?,
+                                    request: WebResourceRequest?
+                                ): Boolean = false
+                            }
                             webChromeClient = WebChromeClient()
+                            tag = url
                             loadUrl(url)
                         }
                     },
                     update = { view ->
-                        if (view.url != url) {
+                        if (view.tag != url) {
+                            view.tag = url
                             view.loadUrl(url)
                         }
                     }
@@ -1054,7 +1068,15 @@ fun PluginWidgetRenderer(
                                 codeBackground = colors.bgCodeBlock,
                                 inlineCodeBackground = colors.bgCodeBlock
                             ),
-                            typography = markdownTypography()
+                            typography = markdownTypography(
+                                h1 = MaterialTheme.typography.titleMedium.copy(fontSize = 17.sp, lineHeight = 22.sp, fontWeight = FontWeight.SemiBold),
+                                h2 = MaterialTheme.typography.titleSmall.copy(fontSize = 15.5.sp, lineHeight = 21.sp, fontWeight = FontWeight.SemiBold),
+                                h3 = MaterialTheme.typography.titleSmall.copy(fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.SemiBold),
+                                h4 = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.5.sp, lineHeight = 19.sp, fontWeight = FontWeight.SemiBold),
+                                text = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.5.sp, lineHeight = 20.sp),
+                                bullet = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.5.sp, lineHeight = 20.sp),
+                                code = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 17.sp, fontFamily = FontFamily.Monospace)
+                            )
                         )
                     }
                 }

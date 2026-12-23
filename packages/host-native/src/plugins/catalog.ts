@@ -123,10 +123,10 @@ export const BUILTIN_PLUGIN_CATALOG: PluginManifest[] = [
     id: 'agy-remote',
     name: { zh: '反重力远程 (Antigravity Remote)', en: 'Antigravity Remote' },
     description: {
-      zh: '通过 RokBot 内网穿透/Host 通道直接转发本机 Antigravity 桌面端界面，完整保留中文汉化、/__lan/ 局域网网关、WebSocket、Mac 防休眠与任务完成通知。',
-      en: 'Proxies your local Antigravity Desktop UI directly through RokBot Host / Tailcat tunnel with Chinese i18n, /__lan/ gateway, WebSockets, Mac caffeinate, and task notifications.',
+      zh: '自动发现被控电脑上的 Antigravity 端口并自动托管代理，优先经由 Tailcat P2P 或现有 RokBot 连接安全转发，无需手动运行 proxy.mjs 或配置独立域名。',
+      en: 'Automatically discovers Antigravity Desktop on controlled machines, hosts an embedded proxy, and forwards HTTP/WebSocket traffic via Tailcat P2P or the existing RokBot Host connection.',
     },
-    version: '1.0.0',
+    version: '1.1.0',
     author: 'RokBot Official',
     category: 'development',
     icon: 'monitor',

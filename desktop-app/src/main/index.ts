@@ -36,6 +36,7 @@ import type {
 import { IPC } from '../shared/ipc-channels.js';
 import { serializeRpcFailure } from '../shared/ipc-envelope.js';
 import { handleCanvasProtocolRequest, mimeTypeForPath } from './canvas-protocol.js';
+import { pickAvailableBatchPath, sanitizeBatchFileName } from './batch-save.js';
 import { probeCodexCli } from './codex-bridge.js';
 import { CodingWorkbenchService } from './coding-workbench/index.js';
 import { attachWebContentsContextMenu, showProgrammaticContextMenu } from './context-menu.js';
@@ -52,6 +53,7 @@ import {
   readWindowsAutoStartRegistry,
   syncWindowsAutoStartRegistry,
 } from './desktop-settings.js';
+import { DesktopAgyRemoteService } from './agy-remote.js';
 import { createClientDeviceId, HostBridge } from './host-bridge.js';
 import { serveAttachmentViaRpcChunks } from './legacy-media-stream.js';
 import { fetchDesktopLinkPreview } from './link-preview.js';
@@ -557,6 +559,7 @@ async function main(): Promise<void> {
 
   let cuaDriverRef: CuaDriver | null = null;
   let cuaRelayRef: CuaHostRelay | null = null;
+  let agyRemoteServiceRef: DesktopAgyRemoteService | null = null;
   let updaterRef: UpdaterController | null = null;
 
   let dockMenuSyncedRef: (() => void) | null = null;
@@ -790,9 +793,14 @@ async function main(): Promise<void> {
     },
     onExitForUpdate: () => {
       isQuitting = true;
+      if (blurIdleTimer) {
+        clearTimeout(blurIdleTimer);
+        blurIdleTimer = null;
+      }
       try {
         updater.stopPeriodicChecks();
         cuaRelay.stop();
+        void agyRemoteServiceRef?.stop();
         hostBridge.stopAllStreams();
         void pluginHost.closeAll();
         toastManager.destroy();
@@ -963,6 +971,18 @@ async function main(): Promise<void> {
     permissionStore: localPermissions,
   });
   cuaRelayRef = cuaRelay;
+
+  const agyRemoteService = new DesktopAgyRemoteService({
+    stateDir: path.join(userDataDir, 'agy-remote'),
+    machineId: clientDeviceId,
+    getAccount: async () => {
+      const creds = await credentialStore.getCredentials();
+      if (!creds) return null;
+      return { id: creds.account.id, gatewayUrl: creds.account.gatewayUrl, token: creds.token };
+    },
+    getTailcatBaseUrl: () => tailcat.getLocalBaseUrl(),
+  });
+  agyRemoteServiceRef = agyRemoteService;
 
   const webDistDir = await resolveWebDistDir();
 
@@ -1594,6 +1614,7 @@ async function main(): Promise<void> {
           void cuaRelay.registerNow().catch(() => undefined);
           cuaRelay.start();
         }
+        void agyRemoteService.start().catch(() => undefined);
         return { ok: true, value: account };
       } catch (err) {
         return serializeRpcFailure(err);
@@ -1614,6 +1635,7 @@ async function main(): Promise<void> {
         void cuaRelay.registerNow().catch(() => undefined);
         cuaRelay.start();
       }
+      agyRemoteService.reconnect();
       return account;
     },
   );
@@ -1627,7 +1649,12 @@ async function main(): Promise<void> {
       resetAccountTrayState();
       hostBridge.restartStreams();
       broadcastToAllRenderers(IPC.ACCOUNTS_CHANGED, nextActive);
-      if (!nextActive) cuaRelay.stop();
+      if (!nextActive) {
+        cuaRelay.stop();
+        void agyRemoteService.stop().catch(() => undefined);
+      } else {
+        agyRemoteService.reconnect();
+      }
     },
   );
 
@@ -1967,6 +1994,27 @@ async function main(): Promise<void> {
     return result.filePath;
   });
 
+  secureIpc.handleValidated(IPC.FILES_SAVE_BATCH, IPC_ARG_SCHEMAS[IPC.FILES_SAVE_BATCH], async (event, req) => {
+    const win = BrowserWindow.fromWebContents(event.sender) ?? mainWindow;
+    if (!win || win.isDestroyed()) return null;
+    const result = await dialog.showOpenDialog(win, {
+      properties: ['openDirectory', 'createDirectory'],
+    });
+    if (result.canceled || result.filePaths.length === 0) return null;
+    const chosenDir = result.filePaths[0]!;
+    await fs.mkdir(chosenDir, { recursive: true });
+    const usedNames = new Set<string>();
+    const savedPaths: string[] = [];
+    for (let i = 0; i < req.files.length; i += 1) {
+      const item = req.files[i]!;
+      const safeName = sanitizeBatchFileName(item.defaultName, usedNames, i);
+      const outPath = await pickAvailableBatchPath(chosenDir, safeName);
+      await fs.writeFile(outPath, Buffer.from(item.dataBase64, 'base64'));
+      savedPaths.push(outPath);
+    }
+    return { dirPath: chosenDir, savedPaths, count: savedPaths.length };
+  });
+
   secureIpc.handleValidated(IPC.EXEC_RUN, IPC_ARG_SCHEMAS[IPC.EXEC_RUN], (_event, req) =>
     executeLocalCommand(req, { userDataDir, permissionStore: localPermissions }),
   );
@@ -2127,6 +2175,7 @@ async function main(): Promise<void> {
 
   tailcat.setOnReady(() => {
     hostBridge.restartStreams();
+    agyRemoteService.reconnect();
   });
 
   await pluginHost.reload();
@@ -2563,6 +2612,7 @@ async function main(): Promise<void> {
       if (acc) {
         void cuaRelay.registerNow().catch(() => undefined);
         cuaRelay.start();
+        void agyRemoteService.start().catch(() => undefined);
       }
     });
   }
@@ -2579,6 +2629,7 @@ async function main(): Promise<void> {
     }
     updater.stopPeriodicChecks();
     cuaRelay.stop();
+    void agyRemoteService.stop();
     hostBridge.stopAllStreams();
     void pluginHost.closeAll();
     toastManager.destroy();

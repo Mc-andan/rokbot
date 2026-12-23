@@ -25,6 +25,8 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Call
+import okhttp3.ConnectionPool
+import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.BufferedReader
@@ -41,6 +43,9 @@ enum class StreamConnectionState {
     RECONNECTING,
     PAUSED_BACKGROUND
 }
+
+internal const val SSE_HEADER_TIMEOUT_MS = 6_000L
+internal const val SSE_READ_TIMEOUT_SECONDS = 50L
 
 internal fun shouldEmitReconnectingState(attemptAfterFailure: Int): Boolean =
     attemptAfterFailure >= 2
@@ -67,8 +72,15 @@ class HostEventStream(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private val sseClient: OkHttpClient = baseClient.newBuilder()
-        .readTimeout(0, TimeUnit.MILLISECONDS)
-        .connectTimeout(15, TimeUnit.SECONDS)
+        .dispatcher(
+            Dispatcher().apply {
+                maxRequests = 16
+                maxRequestsPerHost = 8
+            }
+        )
+        .connectionPool(ConnectionPool(4, 5, TimeUnit.MINUTES))
+        .readTimeout(SSE_READ_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+        .connectTimeout(8, TimeUnit.SECONDS)
         .build()
 
     private val _connectionState = MutableStateFlow(StreamConnectionState.DISCONNECTED)
@@ -141,7 +153,6 @@ class HostEventStream(
     private fun evictConnectionPoolsAsync() {
         scope.launch(Dispatchers.IO) {
             runCatching { sseClient.connectionPool.evictAll() }
-            runCatching { baseClient.connectionPool.evictAll() }
         }
     }
 
@@ -269,8 +280,15 @@ class HostEventStream(
             val call = sseClient.newCall(reqBuilder.build())
             activeEventsCall = call
             var watchdogJob: Job? = null
+            var headerTimeoutJob: Job? = null
             try {
+                headerTimeoutJob = scope.launch {
+                    delay(SSE_HEADER_TIMEOUT_MS)
+                    call.cancel()
+                }
                 val resp = call.execute()
+                headerTimeoutJob.cancel()
+                headerTimeoutJob = null
                 resp.use { r ->
                     if (!r.isSuccessful) {
                         streamFailed = true
@@ -322,6 +340,7 @@ class HostEventStream(
             } catch (_: Throwable) {
                 streamFailed = true
             } finally {
+                headerTimeoutJob?.cancel()
                 watchdogJob?.cancel()
                 if (activeEventsCall === call) activeEventsCall = null
             }
@@ -389,8 +408,15 @@ class HostEventStream(
             activeNotifCall = call
             val connectedAtMs = System.currentTimeMillis()
             var notifWatchdog: Job? = null
+            var notifHeaderTimeoutJob: Job? = null
             try {
+                notifHeaderTimeoutJob = scope.launch {
+                    delay(SSE_HEADER_TIMEOUT_MS)
+                    call.cancel()
+                }
                 val resp = call.execute()
+                notifHeaderTimeoutJob.cancel()
+                notifHeaderTimeoutJob = null
                 resp.use { r ->
                     val body = r.body
                     if (r.isSuccessful && body != null) {
@@ -445,6 +471,7 @@ class HostEventStream(
                 notifForceRefresh = true
                 // Reconnect with backoff
             } finally {
+                notifHeaderTimeoutJob?.cancel()
                 notifWatchdog?.cancel()
                 if (activeNotifCall === call) activeNotifCall = null
             }

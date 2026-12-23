@@ -455,8 +455,7 @@ class MainActivity : ComponentActivity() {
             PushManager.getInstance(this).syncDeviceAsync(true, false)
             resumeRefreshJob?.cancel()
             resumeRefreshJob = lifecycleScope.launch(Dispatchers.IO) {
-                launch { runCatching { repository.refreshHomeFromHost() } }
-                launch { runCatching { repository.refreshActiveChat() } }
+                repository.performForegroundResumeRefresh()
             }
         }
     }
@@ -533,6 +532,7 @@ class MainActivity : ComponentActivity() {
         if (host == "agent") {
             val agentId = AppContextHolder.parseAgentId(parsed) ?: parsed.pathSegments.firstOrNull()
             if (!agentId.isNullOrBlank()) {
+                repository.primeChatFromMemoryCache(agentId)
                 navController.navigate("home") {
                     popUpTo(navController.graph.startDestinationId) { inclusive = false }
                     launchSingleTop = true

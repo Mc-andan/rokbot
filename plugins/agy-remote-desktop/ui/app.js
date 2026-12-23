@@ -41,11 +41,10 @@ async function resolveMachineId() {
   if (!res.ok) throw new Error(`获取设备列表失败 (HTTP ${res.status})`);
   const data = await res.json();
   const machines = Array.isArray(data?.machines) ? data.machines : [];
-  const withPlugin = machines.find((m) =>
-    Array.isArray(m?.plugins) && m.plugins.some((p) => p?.id === 'agy-remote' && p?.enabled !== false),
-  ) || machines.find((m) =>
-    Array.isArray(m?.plugins) && m.plugins.some((p) => p?.id === 'agy-remote'),
-  ) || machines[0];
+  const withPlugin =
+    machines.find((m) => Array.isArray(m?.plugins) && m.plugins.some((p) => p?.id === 'agy-remote' && p?.enabled !== false)) ||
+    machines.find((m) => Array.isArray(m?.plugins) && m.plugins.some((p) => p?.id === 'agy-remote')) ||
+    machines[0];
   if (!withPlugin?.machineId) {
     throw new Error('未检测到在线且已安装 AGY Remote 插件的桌面设备');
   }
@@ -72,6 +71,13 @@ function openExternal(url) {
   window.open(url, '_blank', 'noopener,noreferrer');
 }
 
+function transportText(t) {
+  if (t === 'tunnel') return 'RokBot 反向通道';
+  if (t === 'tailcat') return 'Tailcat P2P';
+  if (t === 'local-lan') return '本机/局域网托管';
+  return '离线';
+}
+
 function renderStatus() {
   const s = state.status;
   const dot = el('status-dot');
@@ -81,34 +87,46 @@ function renderStatus() {
     return;
   }
   dot.classList.add(s.online ? 'is-online' : 'is-offline');
-  el('val-proxy').textContent = s.online ? '在线' : '离线';
+  el('val-proxy').textContent = s.online ? transportText(s.transport) : '离线';
   el('meta-proxy').textContent = s.online
-    ? `版本 ${s.version || 'local'} · 运行中任务 ${s.runningCount ?? 0}`
-    : (s.error || '本机代理未启动');
+    ? `v${s.version || '1.1.0'} · ${s.tunnelConnected ? 'Host 通道已连接' : s.tailcatLink ? 'Tailcat 已就绪' : '局域网直连'}`
+    : (s.error || '托管代理未启动');
 
-  el('val-hub').textContent = s.hubOnline ? '已连接' : '未检测到';
-  el('meta-hub').textContent = s.hubPid ? `PID ${s.hubPid}` : 'Antigravity 桌面端';
+  el('val-hub').textContent = s.hubOnline ? '已发现' : '等待启动';
+  el('meta-hub').textContent = s.hubOnline
+    ? `PID ${s.hubPid ?? '-'} · 端口 :${s.hubPort ?? '-'}`
+    : '打开 Antigravity 桌面端后自动连接';
 
   const caffOn = Boolean(s.caffeinate?.enabled);
   el('val-caff').textContent = caffOn ? '已开启' : '已关闭';
-  el('meta-caff').textContent = caffOn && s.caffeinate?.pid
-    ? `PID ${s.caffeinate.pid}`
-    : '防止 Mac 自动休眠';
+  el('meta-caff').textContent = caffOn && s.caffeinate?.pid ? `PID ${s.caffeinate.pid}` : '防止 Mac 自动休眠';
   const toggle = el('toggle-caff');
   toggle.checked = caffOn;
   toggle.disabled = !s.online;
 
+  const tcEl = el('meta-tailcat');
+  if (s.tailcatLink) {
+    tcEl.hidden = false;
+    tcEl.textContent = `Tailcat: ${s.tailcatLink}`;
+  } else {
+    tcEl.hidden = true;
+    tcEl.textContent = '';
+  }
+
   el('btn-test-push').disabled = !s.online;
-  el('subtitle').textContent = s.online
-    ? '反重力本机远程代理已连接'
-    : '代理离线，请确认本机 proxy.mjs 正在运行';
+  el('subtitle').textContent = s.hubOnline
+    ? `已自动发现 Antigravity 端口 :${s.hubPort ?? '-'} (${transportText(s.transport)})`
+    : '托管代理已就绪，等待本机 Antigravity 启动';
 }
 
 function renderOpenButtons() {
   const info = state.openInfo;
-  el('btn-open-public').disabled = !info?.publicUrl;
-  el('btn-open-lan').disabled = !(info?.lanUrl || info?.localUrl);
-  el('btn-open-console').disabled = !(info?.publicUrl || info?.lanUrl || info?.localUrl);
+  const hostPath = info?.hostPath;
+  const lanOrLocal = info?.lanUrl || info?.localUrl;
+  el('btn-open-tunnel').disabled = !hostPath;
+  el('btn-open-lan').disabled = !lanOrLocal;
+  el('btn-copy-tailcat').disabled = !info?.tailcatLink;
+  el('btn-open-console').disabled = !(hostPath || lanOrLocal);
 }
 
 function renderPorts() {
@@ -118,7 +136,7 @@ function renderPorts() {
   if (list.length === 0) {
     const empty = document.createElement('div');
     empty.className = 'empty-state';
-    empty.textContent = state.status?.online ? '未发现可访问的本地服务端口' : '代理离线，无法扫描端口';
+    empty.textContent = state.status?.online ? '未发现可访问的本地服务端口' : '托管代理离线，无法扫描端口';
     container.appendChild(empty);
     return;
   }
@@ -139,8 +157,8 @@ function renderPorts() {
     openBtn.type = 'button';
     openBtn.className = 'btn btn-secondary btn-sm';
     openBtn.textContent = '打开';
-    const targetUrl = state.openInfo?.publicUrl && item.url
-      ? item.url
+    const targetUrl = state.openInfo?.hostPath
+      ? `/plugins/agy-remote${item.url}`
       : (item.url || `http://127.0.0.1:${item.port}`);
     openBtn.addEventListener('click', () => openExternal(targetUrl));
 
@@ -152,10 +170,7 @@ function renderPorts() {
 async function refreshAll() {
   showBanner('');
   try {
-    const [status, openInfo] = await Promise.all([
-      runCommand('status'),
-      runCommand('openInfo'),
-    ]);
+    const [status, openInfo] = await Promise.all([runCommand('status'), runCommand('openInfo')]);
     state.status = status;
     state.openInfo = openInfo;
     renderStatus();
@@ -171,7 +186,7 @@ async function refreshPorts() {
     const res = await runCommand('ports');
     state.ports = Array.isArray(res?.ports) ? res.ports : [];
     renderPorts();
-  } catch (err) {
+  } catch {
     state.ports = [];
     renderPorts();
   }
@@ -181,11 +196,20 @@ el('btn-refresh').addEventListener('click', refreshAll);
 el('btn-refresh-ports').addEventListener('click', refreshPorts);
 
 el('btn-open-console').addEventListener('click', () => {
-  const url = state.openInfo?.publicUrl || state.openInfo?.lanUrl || state.openInfo?.localUrl;
-  openExternal(url);
+  openExternal(state.openInfo?.hostPath || state.openInfo?.lanUrl || state.openInfo?.localUrl);
 });
-el('btn-open-public').addEventListener('click', () => openExternal(state.openInfo?.publicUrl));
+el('btn-open-tunnel').addEventListener('click', () => openExternal(state.openInfo?.hostPath));
 el('btn-open-lan').addEventListener('click', () => openExternal(state.openInfo?.lanUrl || state.openInfo?.localUrl));
+el('btn-copy-tailcat').addEventListener('click', async () => {
+  const link = state.openInfo?.tailcatLink;
+  if (!link) return;
+  try {
+    await navigator.clipboard.writeText(link);
+    showToast('已复制 Tailcat 链接');
+  } catch {
+    showToast(link);
+  }
+});
 
 el('toggle-caff').addEventListener('change', async (e) => {
   const enabled = Boolean(e.target.checked);

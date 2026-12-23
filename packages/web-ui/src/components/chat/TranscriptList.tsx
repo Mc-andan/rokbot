@@ -63,14 +63,26 @@ const VIRTUOSO_COMPONENTS = {
   Footer: TranscriptVirtuosoFooter,
 };
 
-function computeVirtuosoItemKey(index: number, item: VirtuosoRowItem): string {
+export function computeVirtuosoItemKey(index: number, item: VirtuosoRowItem): string {
   if (item.kind === 'optimistic') {
     return `nonce:${item.message.clientNonce}`;
   }
   if (item.kind === 'entry') {
-    const nonce = (item.entry as { clientNonce?: string }).clientNonce;
-    if (nonce) return `nonce:${nonce}`;
-    return item.entry.id || `entry-${index}`;
+    const entry = item.entry as {
+      id?: string;
+      kind?: string;
+      role?: string;
+      seq?: number;
+      clientNonce?: string;
+    };
+    const nonce = entry.clientNonce;
+    if (entry.kind === 'message' && entry.role === 'user' && nonce) {
+      return `nonce:${nonce}`;
+    }
+    if (typeof entry.id === 'string' && entry.id.length > 0) {
+      return `${entry.kind ?? 'entry'}:${entry.id}`;
+    }
+    return `${entry.kind ?? 'entry'}:${nonce ?? entry.seq ?? index}:${index}`;
   }
   return item.id;
 }
@@ -549,6 +561,30 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
   renderItemsRef.current = renderItems;
   allImagesRef.current = allImages;
 
+  const rowKeys = useMemo(() => {
+    const seen = new Map<string, number>();
+    return renderItems.map((item, i) => {
+      const base = computeVirtuosoItemKey(i, item);
+      const count = seen.get(base) ?? 0;
+      seen.set(base, count + 1);
+      return count === 0 ? base : `${base}::dup-${i}`;
+    });
+  }, [renderItems]);
+
+  const initialTopMostRef = useRef<{
+    agentId: string;
+    value: { index: number; align: 'end' };
+  } | null>(null);
+  if (
+    renderItems.length > 0 &&
+    (!initialTopMostRef.current || initialTopMostRef.current.agentId !== agentId)
+  ) {
+    initialTopMostRef.current = {
+      agentId,
+      value: { index: Math.max(0, renderItems.length - 1), align: 'end' },
+    };
+  }
+
   const entryById = useMemo(() => {
     const map = new Map<string, TolerantTranscriptEntry>();
     for (const e of entries) {
@@ -896,9 +932,7 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
     prevComposerSuggestionsRef.current = composerSuggestionsVisible;
 
     const hasUpIntent = Date.now() - lastUserUpIntentAtRef.current < 600;
-    const nearBottomBefore =
-      scrollModeRef.current === 'pinned-bottom' ||
-      (!hasUpIntent && lastKnownDistFromBottomRef.current <= 180);
+    const nearBottomBefore = scrollModeRef.current === 'pinned-bottom';
 
     if (
       (grew || tailSwapped || tailContentGrew || suggestionsOpened) &&
@@ -908,9 +942,6 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
       !pointerDownOnScrollbarRef.current &&
       !hasActiveTextSelection(scrollerElRef.current)
     ) {
-      if (scrollModeRef.current !== 'pinned-bottom') {
-        updateScrollMode('pinned-bottom');
-      }
       forcePinUntilRef.current = Date.now() + 900;
       pinToBottom({ settleMs: 900 });
     }
@@ -973,6 +1004,9 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
         cancelBottomSettle();
         lastUserUpIntentAtRef.current = Date.now();
         forcePinUntilRef.current = 0;
+        if (scrollModeRef.current !== 'free') {
+          updateScrollMode('free');
+        }
       } else if (e.deltaY > 1) {
         const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
         if (distFromBottom <= 32) {
@@ -990,6 +1024,9 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
         cancelBottomSettle();
         lastUserUpIntentAtRef.current = Date.now();
         forcePinUntilRef.current = 0;
+        if (scrollModeRef.current !== 'free') {
+          updateScrollMode('free');
+        }
       }
     };
     const onKeyDown = (e: KeyboardEvent) => {
@@ -997,6 +1034,9 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
         cancelBottomSettle();
         lastUserUpIntentAtRef.current = Date.now();
         forcePinUntilRef.current = 0;
+        if (scrollModeRef.current !== 'free') {
+          updateScrollMode('free');
+        }
       }
     };
     const onPointerDown = (e: PointerEvent) => {
@@ -1023,13 +1063,16 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
         cancelBottomSettle();
         lastUserUpIntentAtRef.current = now;
         forcePinUntilRef.current = 0;
+        if (scrollModeRef.current !== 'free') {
+          updateScrollMode('free');
+        }
       }
 
       const recentUpIntent = now - lastUserUpIntentAtRef.current < 450 || pointerDownOnScrollbarRef.current;
       const isFarFromBottom = distFromBottom >= 340;
       setScrolledFarFromBottom((prev) => (prev === isFarFromBottom ? prev : isFarFromBottom));
 
-      if (distFromBottom <= 32 && now - lastUserUpIntentAtRef.current > 200) {
+      if (distFromBottom <= 16 && !scrolledUp && now - lastUserUpIntentAtRef.current > 400) {
         if (scrollModeRef.current !== 'pinned-bottom') {
           updateScrollMode('pinned-bottom');
         }
@@ -1101,10 +1144,25 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
       viewportRo.observe(el);
 
       ro = new ResizeObserver(() => {
-        if (roRafId || scrollModeRef.current !== 'pinned-bottom') return;
+        if (
+          roRafId ||
+          scrollModeRef.current !== 'pinned-bottom' ||
+          Date.now() - lastUserWheelAtRef.current < 350 ||
+          pointerDownInScrollerRef.current ||
+          pointerDownOnScrollbarRef.current
+        ) {
+          return;
+        }
         roRafId = requestAnimationFrame(() => {
           roRafId = 0;
-          if (scrollModeRef.current !== 'pinned-bottom') return;
+          if (
+            scrollModeRef.current !== 'pinned-bottom' ||
+            Date.now() - lastUserWheelAtRef.current < 350 ||
+            pointerDownInScrollerRef.current ||
+            pointerDownOnScrollbarRef.current
+          ) {
+            return;
+          }
           applyMonotonicBottomPin(el, false);
         });
       });
@@ -1269,9 +1327,15 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
           className="flex-1 rok-transcript-scroller overflow-x-hidden"
           data={renderItems}
           context={virtuosoContext}
-          computeItemKey={computeVirtuosoItemKey}
+          computeItemKey={(virtIdx, item) =>
+            rowKeys[virtIdx - firstItemIndex] ?? computeVirtuosoItemKey(virtIdx, item)
+          }
           firstItemIndex={firstItemIndex}
-          initialTopMostItemIndex={{ index: Math.max(0, renderItems.length - 1), align: 'end' }}
+          initialTopMostItemIndex={
+            initialTopMostRef.current?.agentId === agentId
+              ? initialTopMostRef.current.value
+              : { index: Math.max(0, renderItems.length - 1), align: 'end' }
+          }
           increaseViewportBy={{ top: 600, bottom: 800 }}
           alignToBottom
           followOutput={false}

@@ -6,6 +6,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Copy,
+  Download,
   FolderDown,
   Forward,
   Layers,
@@ -47,7 +48,7 @@ import { PluginSlotRenderer } from '@/components/plugins/PluginSlotRenderer';
 import { AgentExchangeDrawer } from './AgentExchangeDrawer';
 import { ChatFindBar } from './ChatFindBar';
 import { Composer } from './Composer';
-import { downloadImagesAsZip } from './LightboxModal';
+import { downloadImagesAsZip, downloadImagesDirectly } from './LightboxModal';
 import { ToolDetailDrawer, RunInspectorDrawer, type RunInspectorStep } from './ToolDetailDrawer';
 import { TranscriptList } from './TranscriptList';
 import {
@@ -943,20 +944,56 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
                   </button>
                 )}
                 {chatImages.length >= 2 && (
-                  <button
-                    type="button"
-                    data-testid="chat-batch-zip-btn"
-                    onClick={() => {
-                      setMenuOpen(false);
-                      void downloadImagesAsZip(chatImages, `${agent.name}-images.zip`)
-                        .then(() => pushToast(bi('已导出图片 ZIP', 'Images exported as ZIP', lang), 'success'))
-                        .catch(() => pushToast(bi('导出失败', 'Export failed', lang), 'danger'));
-                    }}
-                    className="w-full px-3.5 py-2 flex items-center gap-2.5 hover:bg-[var(--rok-bg-surface-2)] text-left cursor-pointer"
-                  >
-                    <FolderDown className="w-4 h-4" />
-                    <span>{bi('打包下载图片', 'Export images ZIP', lang)}</span>
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      data-testid="chat-batch-download-btn"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        void downloadImagesDirectly(chatImages)
+                          .then((res) => {
+                            if (!res) return;
+                            pushToast(
+                              res.dirPath
+                                ? bi(`已保存 ${res.count} 张图片到 ${res.dirPath}`, `Saved ${res.count} images to ${res.dirPath}`, lang)
+                                : bi(`已保存 ${res.count} 张图片`, `Saved ${res.count} images`, lang),
+                              'success',
+                            );
+                          })
+                          .catch(() => pushToast(bi('批量下载失败', 'Batch download failed', lang), 'danger'));
+                      }}
+                      className="w-full px-3.5 py-2 flex items-center gap-2.5 hover:bg-[var(--rok-bg-surface-2)] text-left cursor-pointer"
+                    >
+                      <Download className="w-4 h-4" />
+                      <span>{bi(`下载全部图片 (${chatImages.length})`, `Download all images (${chatImages.length})`, lang)}</span>
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="chat-select-images-btn"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        useUiStore.getState().openLightbox(chatImages, 0, { selectMode: true });
+                      }}
+                      className="w-full px-3.5 py-2 flex items-center gap-2.5 hover:bg-[var(--rok-bg-surface-2)] text-left cursor-pointer"
+                    >
+                      <SquareCheck className="w-4 h-4" />
+                      <span>{bi('多选图片下载', 'Select images to download', lang)}</span>
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="chat-batch-zip-btn"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        void downloadImagesAsZip(chatImages, `${agent.name}-images.zip`)
+                          .then(() => pushToast(bi('已导出图片 ZIP', 'Images exported as ZIP', lang), 'success'))
+                          .catch(() => pushToast(bi('导出失败', 'Export failed', lang), 'danger'));
+                      }}
+                      className="w-full px-3.5 py-2 flex items-center gap-2.5 hover:bg-[var(--rok-bg-surface-2)] text-left cursor-pointer"
+                    >
+                      <FolderDown className="w-4 h-4" />
+                      <span>{bi('打包下载图片 (ZIP)', 'Export images ZIP', lang)}</span>
+                    </button>
+                  </>
                 )}
                 <button
                   type="button"

@@ -29,7 +29,7 @@ import { loadAttachmentBlobUrlViaChunks } from '@/lib/legacy-media-fallback';
 import { useChatStore, generateNonce } from '@/stores/chat-store';
 import { useRosterStore } from '@/stores/roster-store';
 import { useSessionStore } from '@/stores/session-store';
-import { useUiStore } from '@/stores/ui-store';
+import { useUiStore, type LightboxImageItem } from '@/stores/ui-store';
 import { api } from '@/transport';
 import { getDesktopBridge, isMacDesktopFrameless, isWindowsDesktopOverlay } from '@/transport/desktop-bridge';
 import { MediaContextMenu, type MediaContextMenuItem } from './MediaContextMenu';
@@ -102,32 +102,92 @@ export async function convertImageBlobToPng(blob: Blob): Promise<Blob> {
   }
 }
 
+export function dedupeBatchFilename(name: string, used: Set<string>, index: number): string {
+  const cleaned = (name || '')
+    .replace(/\\/g, '/')
+    .split('/')
+    .pop()
+    ?.replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_')
+    .trim();
+  const base = cleaned && cleaned !== '.' && cleaned !== '..' ? cleaned : `image-${index + 1}.png`;
+  const dotIdx = base.lastIndexOf('.');
+  const stem = dotIdx > 0 ? base.slice(0, dotIdx) : base;
+  const ext = dotIdx > 0 ? base.slice(dotIdx) : '';
+  let candidate = base;
+  let suffix = 2;
+  while (used.has(candidate.toLowerCase())) {
+    candidate = `${stem}-${suffix}${ext}`;
+    suffix += 1;
+  }
+  used.add(candidate.toLowerCase());
+  return candidate;
+}
+
+export async function resolveImageItemBytes(
+  img: { src: string; name: string; path?: string; agentId?: string },
+  index: number,
+): Promise<{ bytes: Uint8Array; filename: string; mimeType: string }> {
+  let src = img.src;
+  if (!src.startsWith('data:') && img.path) {
+    try {
+      const res = await api.readAttachmentImage(img.path, img.agentId);
+      src = res.dataUrl;
+    } catch {
+      // fallback to fetching url
+    }
+  }
+  let bytes: Uint8Array;
+  let headerMime: string | null = null;
+  if (src.startsWith('data:')) {
+    bytes = decodeDataUrlBytes(src);
+  } else {
+    const resp = await fetch(src, { credentials: 'include' });
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    headerMime = resp.headers?.get?.('content-type') ?? null;
+    bytes = new Uint8Array(await resp.arrayBuffer());
+  }
+  const filename = img.name || `image-${index + 1}.png`;
+  const mimeType = inferImageMime(filename, src, headerMime);
+  return { bytes, filename, mimeType };
+}
+
+export async function downloadImagesDirectly(
+  images: Array<{ src: string; name: string; path?: string; agentId?: string }>,
+  onProgress?: (done: number, total: number) => void,
+): Promise<{ count: number; dirPath?: string } | null> {
+  if (images.length === 0) return { count: 0 };
+  const used = new Set<string>();
+  const resolved: Array<{ defaultName: string; data: Uint8Array; mimeType: string }> = [];
+  for (let i = 0; i < images.length; i += 1) {
+    const { bytes, filename, mimeType } = await resolveImageItemBytes(images[i]!, i);
+    resolved.push({
+      defaultName: dedupeBatchFilename(filename, used, i),
+      data: bytes,
+      mimeType,
+    });
+    onProgress?.(i + 1, images.length);
+  }
+
+  if (typeof api.transport.saveFiles === 'function') {
+    return api.transport.saveFiles(resolved);
+  }
+  let count = 0;
+  for (const item of resolved) {
+    const saved = await api.transport.saveFile(item.defaultName, item.data, item.mimeType);
+    if (saved) count += 1;
+  }
+  return count > 0 ? { count } : null;
+}
+
 export async function downloadImagesAsZip(
   images: Array<{ src: string; name: string; path?: string; agentId?: string }>,
   zipFilename = 'rokbot-images.zip',
 ): Promise<void> {
   const entries: Record<string, Uint8Array> = {};
+  const used = new Set<string>();
   for (let i = 0; i < images.length; i += 1) {
-    const img = images[i]!;
-    let src = img.src;
-    if (!src.startsWith('data:') && img.path) {
-      try {
-        const res = await api.readAttachmentImage(img.path, img.agentId);
-        src = res.dataUrl;
-      } catch {
-        // fallback to fetching url
-      }
-    }
-    let bytes: Uint8Array;
-    if (src.startsWith('data:')) {
-      bytes = decodeDataUrlBytes(src);
-    } else {
-      const resp = await fetch(src, { credentials: 'include' });
-      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-      bytes = new Uint8Array(await resp.arrayBuffer());
-    }
-    const safeName = img.name || `image-${i + 1}.png`;
-    const uniqueName = entries[safeName] ? `${i + 1}-${safeName}` : safeName;
+    const { bytes, filename } = await resolveImageItemBytes(images[i]!, i);
+    const uniqueName = dedupeBatchFilename(filename, used, i);
     entries[uniqueName] = bytes;
   }
 
@@ -266,6 +326,9 @@ export const LightboxModal: React.FC = () => {
   const [slideEnterOffsetX, setSlideEnterOffsetX] = useState(0);
   const [naturalSize, setNaturalSize] = useState<{ w: number; h: number } | null>(null);
   const [downloading, setDownloading] = useState(false);
+  const [selectMode, setSelectMode] = useState(false);
+  const [selectedIndices, setSelectedIndices] = useState<Set<number>>(() => new Set());
+  const [batchProgress, setBatchProgress] = useState<{ done: number; total: number } | null>(null);
   const [copiedImg, setCopiedImg] = useState(false);
   const [chromeVisible, setChromeVisible] = useState(true);
   const [quickPrompt, setQuickPrompt] = useState('');
@@ -286,6 +349,14 @@ export const LightboxModal: React.FC = () => {
     () => agents.filter((a) => !a.isHiddenFromSidebar && !a.isGroup),
     [agents],
   );
+  const selectableImageIndices = useMemo(() => {
+    if (!lightbox) return [] as number[];
+    const list: number[] = [];
+    lightbox.images.forEach((item, i) => {
+      if (item.kind !== 'video') list.push(i);
+    });
+    return list;
+  }, [lightbox]);
 
   const viewportRef = useRef<HTMLDivElement>(null);
   const mediaRef = useRef<HTMLImageElement>(null);
@@ -340,6 +411,18 @@ export const LightboxModal: React.FC = () => {
     setVideoSettingsOpen(false);
     setMediaMenu(null);
     setVideoFillMode('contain');
+    setBatchProgress(null);
+    if (lightbox?.selectMode) {
+      setSelectMode(true);
+      const imageIdxs = new Set<number>();
+      lightbox.images.forEach((item, i) => {
+        if (item.kind !== 'video') imageIdxs.add(i);
+      });
+      setSelectedIndices(imageIdxs);
+    } else {
+      setSelectMode(false);
+      setSelectedIndices(new Set());
+    }
     resetTransform(false);
   }, [lightbox, resetTransform]);
 
@@ -760,11 +843,69 @@ export const LightboxModal: React.FC = () => {
     }
   };
 
-  const handleBatchZip = async () => {
+  const handleToggleSelectMode = () => {
+    if (selectMode) {
+      setSelectMode(false);
+      setSelectedIndices(new Set());
+      return;
+    }
+    setSelectMode(true);
+    setSelectedIndices(
+      selectableImageIndices.includes(currentIdx)
+        ? new Set([currentIdx])
+        : new Set(selectableImageIndices.slice(0, 1)),
+    );
+  };
+
+  const handleToggleSelectAll = () => {
+    if (selectedIndices.size >= selectableImageIndices.length) {
+      setSelectedIndices(new Set());
+    } else {
+      setSelectedIndices(new Set(selectableImageIndices));
+    }
+  };
+
+  const handleDirectDownload = async (targetImages: LightboxImageItem[]) => {
+    if (targetImages.length === 0) return;
+    setDownloading(true);
+    setBatchProgress({ done: 0, total: targetImages.length });
+    try {
+      const res = await downloadImagesDirectly(targetImages, (done, total) => {
+        setBatchProgress({ done, total });
+      });
+      if (!res) {
+        return;
+      }
+      if (res.dirPath) {
+        pushToast(
+          bi(`已保存 ${res.count} 张图片到 ${res.dirPath}`, `Saved ${res.count} images to ${res.dirPath}`, lang),
+          'success',
+        );
+      } else {
+        pushToast(bi(`已保存 ${res.count} 张图片`, `Saved ${res.count} images`, lang), 'success');
+      }
+      if (selectMode) {
+        setSelectMode(false);
+        setSelectedIndices(new Set());
+      }
+    } catch {
+      pushToast(bi('批量下载失败', 'Batch download failed', lang), 'danger');
+    } finally {
+      setDownloading(false);
+      setBatchProgress(null);
+    }
+  };
+
+  const handleBatchZip = async (targetImages: LightboxImageItem[] = lightbox.images) => {
+    if (targetImages.length === 0) return;
     setDownloading(true);
     try {
-      await downloadImagesAsZip(lightbox.images);
+      await downloadImagesAsZip(targetImages);
       pushToast(bi('已打包下载 ZIP', 'ZIP downloaded', lang), 'success');
+      if (selectMode) {
+        setSelectMode(false);
+        setSelectedIndices(new Set());
+      }
     } catch {
       pushToast(bi('ZIP 打包失败', 'ZIP export failed', lang), 'danger');
     } finally {
@@ -1234,18 +1375,52 @@ export const LightboxModal: React.FC = () => {
             </button>
 
             {totalImages >= 2 && !isVideo && (
-              <button
-                type="button"
-                data-testid="lightbox-zip-btn"
-                disabled={downloading}
-                onClick={() => void handleBatchZip()}
-                aria-label={bi('全部打包 ZIP', 'Download ZIP', lang)}
-                title={bi('全部打包 ZIP', 'Download ZIP', lang)}
-                className="h-8 px-2.5 rounded-full bg-black/[0.06] hover:bg-black/[0.12] dark:bg-white/[0.11] dark:hover:bg-white/[0.20] text-[#1C1C1E] dark:text-white/95 backdrop-blur-md inline-flex items-center gap-1.5 text-[12px] font-medium cursor-pointer transition"
-              >
-                <FolderDown className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">{downloading ? '…' : 'ZIP'}</span>
-              </button>
+              <>
+                <button
+                  type="button"
+                  data-testid="lightbox-select-toggle-btn"
+                  disabled={downloading}
+                  onClick={handleToggleSelectMode}
+                  aria-label={selectMode ? bi('完成', 'Done', lang) : bi('多选', 'Select', lang)}
+                  title={selectMode ? bi('完成', 'Done', lang) : bi('多选图片下载', 'Select multiple images', lang)}
+                  className={`h-8 px-2.5 rounded-full backdrop-blur-md inline-flex items-center gap-1.5 text-[12px] font-medium cursor-pointer transition ${
+                    selectMode
+                      ? 'bg-[#1C1C1E] text-white dark:bg-white dark:text-[#1C1C1E]'
+                      : 'bg-black/[0.06] hover:bg-black/[0.12] dark:bg-white/[0.11] dark:hover:bg-white/[0.20] text-[#1C1C1E] dark:text-white/95'
+                  }`}
+                >
+                  <Check className="w-3.5 h-3.5" />
+                  <span>{selectMode ? bi('完成', 'Done', lang) : bi('多选', 'Select', lang)}</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="lightbox-download-all-btn"
+                  disabled={downloading}
+                  onClick={() => void handleDirectDownload(lightbox.images.filter((item) => item.kind !== 'video'))}
+                  aria-label={bi('保存全部', 'Save all', lang)}
+                  title={bi('逐张保存全部图片', 'Save all images directly', lang)}
+                  className="h-8 px-2.5 rounded-full bg-black/[0.06] hover:bg-black/[0.12] dark:bg-white/[0.11] dark:hover:bg-white/[0.20] text-[#1C1C1E] dark:text-white/95 backdrop-blur-md inline-flex items-center gap-1.5 text-[12px] font-medium cursor-pointer transition"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">
+                    {batchProgress
+                      ? `${batchProgress.done}/${batchProgress.total}`
+                      : bi('保存全部', 'Save all', lang)}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="lightbox-zip-btn"
+                  disabled={downloading}
+                  onClick={() => void handleBatchZip(lightbox.images)}
+                  aria-label={bi('全部打包 ZIP', 'Download ZIP', lang)}
+                  title={bi('全部打包 ZIP', 'Download ZIP', lang)}
+                  className="h-8 px-2.5 rounded-full bg-black/[0.06] hover:bg-black/[0.12] dark:bg-white/[0.11] dark:hover:bg-white/[0.20] text-[#1C1C1E] dark:text-white/95 backdrop-blur-md inline-flex items-center gap-1.5 text-[12px] font-medium cursor-pointer transition"
+                >
+                  <FolderDown className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">{downloading && !batchProgress ? '…' : 'ZIP'}</span>
+                </button>
+              </>
             )}
 
             <button
@@ -1469,7 +1644,74 @@ export const LightboxModal: React.FC = () => {
             </div>
           )}
 
-          {targetAgentId && (
+          {selectMode && totalImages >= 2 && (
+            <div
+              data-testid="lightbox-batch-bar"
+              className="pointer-events-auto flex flex-wrap items-center justify-center gap-2 px-3 py-2 rounded-full bg-white/90 dark:bg-[#1C1C1E]/90 border border-black/[0.08] dark:border-white/[0.14] shadow-[0_6px_24px_rgba(0,0,0,0.12)] backdrop-blur-md text-[12px]"
+            >
+              <button
+                type="button"
+                data-testid="lightbox-select-all-btn"
+                onClick={handleToggleSelectAll}
+                className="h-7 px-2.5 rounded-full bg-black/[0.06] hover:bg-black/[0.12] dark:bg-white/[0.11] dark:hover:bg-white/[0.20] text-[#1C1C1E] dark:text-white font-medium cursor-pointer transition"
+              >
+                {selectedIndices.size >= selectableImageIndices.length
+                  ? bi('取消全选', 'Clear all', lang)
+                  : bi('全选', 'Select all', lang)}
+              </button>
+              <span className="text-[#3A3A3C] dark:text-white/80 font-medium tabular-nums px-1">
+                {bi(
+                  `已选 ${selectedIndices.size}/${selectableImageIndices.length} 张`,
+                  `${selectedIndices.size}/${selectableImageIndices.length} selected`,
+                  lang,
+                )}
+              </span>
+              <button
+                type="button"
+                data-testid="lightbox-download-selected-btn"
+                disabled={downloading || selectedIndices.size === 0}
+                onClick={() =>
+                  void handleDirectDownload(
+                    lightbox.images.filter((_, i) => selectedIndices.has(i)),
+                  )
+                }
+                className="h-7 px-3 rounded-full bg-[#1C1C1E] text-white dark:bg-white dark:text-[#1C1C1E] font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-40 transition"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>
+                  {batchProgress
+                    ? `${batchProgress.done}/${batchProgress.total}`
+                    : bi(`直接下载 (${selectedIndices.size})`, `Download (${selectedIndices.size})`, lang)}
+                </span>
+              </button>
+              <button
+                type="button"
+                data-testid="lightbox-zip-selected-btn"
+                disabled={downloading || selectedIndices.size === 0}
+                onClick={() =>
+                  void handleBatchZip(
+                    lightbox.images.filter((_, i) => selectedIndices.has(i)),
+                  )
+                }
+                className="h-7 px-2.5 rounded-full bg-black/[0.06] hover:bg-black/[0.12] dark:bg-white/[0.11] dark:hover:bg-white/[0.20] text-[#1C1C1E] dark:text-white font-medium inline-flex items-center gap-1 cursor-pointer disabled:opacity-40 transition"
+              >
+                <FolderDown className="w-3.5 h-3.5" />
+                <span>{bi(`打包 ZIP (${selectedIndices.size})`, `ZIP (${selectedIndices.size})`, lang)}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectMode(false);
+                  setSelectedIndices(new Set());
+                }}
+                className="h-7 px-2.5 rounded-full hover:bg-black/[0.06] dark:hover:bg-white/[0.12] text-[#3A3A3C] dark:text-white/80 font-medium cursor-pointer transition"
+              >
+                {bi('完成', 'Done', lang)}
+              </button>
+            </div>
+          )}
+
+          {targetAgentId && !selectMode && (
             <form
               data-testid="lightbox-quick-message-bar"
               onSubmit={handleSendQuickMessage}
@@ -1505,18 +1747,34 @@ export const LightboxModal: React.FC = () => {
                 const key = `${item.id}:${item.path ?? item.src}`;
                 const thumb = resolvedMap[key] || item.src;
                 const active = idx === currentIdx;
+                const isSelected = selectMode && selectedIndices.has(idx);
+                const isVideoItem = item.kind === 'video';
                 return (
                   <button
                     key={key}
                     ref={active ? activeThumbRef : null}
                     type="button"
+                    data-testid={`lightbox-thumb-${idx}`}
                     aria-label={item.name}
                     aria-current={active || undefined}
-                    onClick={() => navigateToIndex(idx)}
+                    aria-pressed={selectMode ? isSelected : undefined}
+                    onClick={() => {
+                      if (selectMode && !isVideoItem) {
+                        setSelectedIndices((prev) => {
+                          const next = new Set(prev);
+                          if (next.has(idx)) next.delete(idx);
+                          else next.add(idx);
+                          return next;
+                        });
+                      }
+                      navigateToIndex(idx);
+                    }}
                     className={`relative w-12 h-12 rounded-[8px] overflow-hidden transition shrink-0 cursor-pointer bg-black/[0.06] dark:bg-white/[0.08] ${
-                      active
-                        ? 'ring-2 ring-[#1C1C1E] dark:ring-white ring-offset-2 ring-offset-[#F6F6F8] dark:ring-offset-[#161618] scale-[1.04]'
-                        : 'opacity-55 hover:opacity-90'
+                      selectMode && isSelected
+                        ? 'ring-2 ring-[#0A84FF] ring-offset-2 ring-offset-[#F6F6F8] dark:ring-offset-[#161618] scale-[1.04]'
+                        : active
+                          ? 'ring-2 ring-[#1C1C1E] dark:ring-white ring-offset-2 ring-offset-[#F6F6F8] dark:ring-offset-[#161618] scale-[1.04]'
+                          : 'opacity-55 hover:opacity-90'
                     }`}
                   >
                     {thumb ? (
@@ -1524,7 +1782,19 @@ export const LightboxModal: React.FC = () => {
                     ) : (
                       <span className="w-full h-full block rok-shimmer" aria-hidden="true" />
                     )}
-                    {active && minimapRect && (
+                    {selectMode && !isVideoItem && (
+                      <span
+                        aria-hidden="true"
+                        className={`absolute top-1 right-1 w-4 h-4 rounded-full flex items-center justify-center border transition ${
+                          isSelected
+                            ? 'bg-[#0A84FF] border-white text-white shadow-xs'
+                            : 'bg-black/45 border-white/80 text-transparent'
+                        }`}
+                      >
+                        <Check className="w-2.5 h-2.5 stroke-[3]" />
+                      </span>
+                    )}
+                    {active && minimapRect && !selectMode && (
                       <span
                         aria-hidden="true"
                         data-testid="lightbox-minimap-frame"

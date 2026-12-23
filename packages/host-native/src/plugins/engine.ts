@@ -26,6 +26,7 @@ import {
   invalidateAgyUpstreamCache,
   testAgyPush,
   toggleAgyCaffeinate,
+  type AgyRuntimeContext,
 } from './agy-remote.js';
 import {
   PLUGIN_CATEGORIES,
@@ -90,6 +91,7 @@ function defaultConfigFromSchema(manifest: PluginManifest): Record<string, unkno
 export class PluginEngine {
   private readonly tickets = new Map<string, UiTicketEntry>();
   private bus?: EventBus;
+  private agyRuntime?: AgyRuntimeContext;
   private fetchImpl: FetchLike;
 
   constructor(
@@ -125,6 +127,10 @@ export class PluginEngine {
 
   attachBus(bus: EventBus): void {
     this.bus = bus;
+  }
+
+  attachAgyRuntime(runtime: AgyRuntimeContext): void {
+    this.agyRuntime = runtime;
   }
 
   setFetchImpl(fetchImpl: FetchLike): void {
@@ -770,8 +776,8 @@ export class PluginEngine {
 
     if (toolName === 'plugin_agy_remote_status') {
       const [health, portsRes] = await Promise.all([
-        fetchAgyHealth(match.plugin.config),
-        discoverAgyLanPorts(match.plugin.config),
+        fetchAgyHealth(match.plugin.config, this.agyRuntime, _userId),
+        discoverAgyLanPorts(match.plugin.config, this.agyRuntime, _userId),
       ]);
       return {
         output: {
@@ -788,7 +794,7 @@ export class PluginEngine {
 
     if (toolName === 'plugin_agy_remote_caffeinate') {
       const desired = typeof args.enabled === 'boolean' ? args.enabled : undefined;
-      const res = await toggleAgyCaffeinate(match.plugin.config, desired);
+      const res = await toggleAgyCaffeinate(match.plugin.config, desired, this.agyRuntime, _userId);
       return {
         output: res,
         isError: !res.ok,
@@ -933,6 +939,7 @@ export class PluginEngine {
       actionId?: string;
       slotId?: string;
       agentId?: string;
+      userId?: string;
       payload?: Record<string, unknown>;
     },
   ): Promise<PluginActionResult> {
@@ -941,25 +948,28 @@ export class PluginEngine {
     if (!plugin.enabled) throw forbidden(`plugin "${pluginId}" is disabled`);
 
     const agentId = input.agentId?.trim() || 'main';
+    const userId = input.userId?.trim() || undefined;
     const payload = input.payload ?? {};
+    const machineId = typeof payload.machineId === 'string' && payload.machineId.trim() ? payload.machineId.trim() : null;
     const actionId = input.actionId?.trim() || '';
 
     if (pluginId === AGY_REMOTE_PLUGIN_ID) {
       if (actionId === 'open-remote' || !actionId) {
-        const ticketRes = this.issueUiTicket(pluginId, 'action');
+        const ticketRes = this.issueUiTicket(pluginId, userId ?? 'action');
+        const url = machineId ? `${ticketRes.url}&machine=${encodeURIComponent(machineId)}` : ticketRes.url;
         return {
           ok: true,
           toast: {
             zh: '正在通过 RokBot 通道打开反重力远程…',
             en: 'Opening Antigravity Remote via RokBot tunnel…',
           },
-          openPanelUrl: ticketRes.url,
-          data: { url: ticketRes.url, ticket: ticketRes.ticket },
+          openPanelUrl: url,
+          data: { url, ticket: ticketRes.ticket },
         };
       }
       if (actionId === 'toggle-caffeinate') {
         const desired = typeof payload.enabled === 'boolean' ? payload.enabled : undefined;
-        const caff = await toggleAgyCaffeinate(plugin.config, desired);
+        const caff = await toggleAgyCaffeinate(plugin.config, desired, this.agyRuntime, userId, machineId);
         return {
           ok: caff.ok,
           toast: caff.ok
@@ -975,7 +985,7 @@ export class PluginEngine {
         };
       }
       if (actionId === 'test-push') {
-        const pushRes = await testAgyPush(plugin.config);
+        const pushRes = await testAgyPush(plugin.config, this.agyRuntime, userId, machineId);
         return {
           ok: pushRes.ok,
           toast: pushRes.ok
@@ -985,33 +995,48 @@ export class PluginEngine {
         };
       }
       const [health, portsRes] = await Promise.all([
-        fetchAgyHealth(plugin.config),
-        discoverAgyLanPorts(plugin.config),
+        fetchAgyHealth(plugin.config, this.agyRuntime, userId, machineId),
+        discoverAgyLanPorts(plugin.config, this.agyRuntime, userId, machineId),
       ]);
+      const transportLabel =
+        health.transport === 'tailcat'
+          ? 'Tailcat P2P 直连'
+          : health.transport === 'tunnel'
+            ? 'RokBot 反向通道'
+            : health.transport === 'local-hub'
+              ? 'Host 本机自动发现'
+              : health.transport === 'legacy-proxy'
+                ? '外部代理'
+                : '未连接';
       const portLines = portsRes.ports.slice(0, 12).map((p) => {
         const label = p.label || p.command || `:${p.port}`;
         return `- **${label}** (\`:${p.port}\`) — \`${AGY_REMOTE_MOUNT_PREFIX}${p.url}\``;
       });
+      const machineLines = (health.machines ?? []).map((m) =>
+        `- **${m.label}** (\`${m.machineId}\`, ${m.transport}) — Hub ${m.hubOnline ? `在线 :${m.hubPort ?? '-'}` : '离线'}${m.tailcatLink ? ' · Tailcat 已就绪' : ''}`,
+      );
       return {
         ok: health.online,
         toast: health.online
           ? {
-              zh: health.hubOnline ? '反重力远程在线' : '反代在线，等待桌面端启动',
-              en: health.hubOnline ? 'Antigravity Remote online' : 'Proxy online, waiting for Desktop Hub',
+              zh: health.hubOnline ? `反重力远程在线 (${transportLabel})` : '托管端在线，等待 Antigravity 启动',
+              en: health.hubOnline ? `Antigravity Remote online (${health.transport})` : 'Host ready, waiting for Antigravity',
             }
           : {
-              zh: '未检测到 agy-remote 反代 (55999)',
-              en: 'agy-remote proxy (55999) unreachable',
+              zh: '未检测到在线的反重力托管端或本机 Hub',
+              en: 'No Antigravity Remote host or local hub detected',
             },
         widget: {
           type: 'markdown',
           title: { zh: '反重力远程状态与本地端口', en: 'Antigravity Remote Status & Ports' },
           content: [
-            `- **反代状态**: ${health.online ? '在线' : '离线'}${health.upstreamUrl ? ` (\`${health.upstreamUrl}\`)` : ''}`,
-            `- **桌面端 Hub**: ${health.hubOnline ? `在线 (PID ${health.hubPid ?? '-'})` : '未运行'}`,
+            `- **连接状态**: ${health.online ? '在线' : '离线'} · **转发模式**: ${transportLabel}`,
+            `- **桌面端 Hub**: ${health.hubOnline ? `在线 (PID ${health.hubPid ?? '-'}, 端口 :${health.hubPort ?? '-'})` : '未运行'}`,
             `- **运行中任务**: ${health.runningCount}`,
             `- **Mac 防休眠**: ${health.caffeinate.enabled ? '已开启' : '未开启'}`,
-            ...(health.error ? [`- **错误**: ${health.error}`] : []),
+            ...(health.tailcatLink ? [`- **Tailcat 链接**: \`${health.tailcatLink}\``] : []),
+            ...(health.error ? [`- **提示**: ${health.error}`] : []),
+            ...(machineLines.length > 0 ? ['', '### 已发现的设备', ...machineLines] : []),
             '',
             '### 可通过 RokBot 转发的本地端口',
             ...(portLines.length > 0 ? portLines : ['- 暂无发现的本地开发服务端口']),
@@ -1190,14 +1215,19 @@ export class PluginEngine {
   }
 
   verifyUiTicket(pluginId: string, ticket: string | null | undefined): boolean {
-    if (!ticket) return false;
+    return Boolean(this.verifyUiTicketDetails(pluginId, ticket));
+  }
+
+  verifyUiTicketDetails(pluginId: string, ticket: string | null | undefined): UiTicketEntry | null {
+    if (!ticket) return null;
     const entry = this.tickets.get(ticket);
-    if (!entry) return false;
+    if (!entry) return null;
     if (entry.expiresAtMs <= Date.now()) {
       this.tickets.delete(ticket);
-      return false;
+      return null;
     }
-    return entry.pluginId === pluginId;
+    if (entry.pluginId !== pluginId) return null;
+    return entry;
   }
 
   renderPluginUiHtml(pluginId: string, theme: 'light' | 'dark' = 'light'): { html: string; csp: string } {

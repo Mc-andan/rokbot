@@ -89,6 +89,7 @@ export interface LightboxImageItem {
 export interface LightboxState {
   images: LightboxImageItem[];
   index: number;
+  selectMode?: boolean;
 }
 
 export type VoiceCallPhase = 'idle' | 'connecting' | 'live' | 'reconnecting' | 'ending' | 'failed';
@@ -237,7 +238,7 @@ interface UiState {
   setComposerSuggestionsVisible: (visible: boolean) => void;
   setBotColorInChatEnabled: (enabled: boolean) => void;
   setDefaultBotAvatarStyle: (style: BotAvatarStyleId) => void;
-  openLightbox: (images: LightboxImageItem[], index?: number) => void;
+  openLightbox: (images: LightboxImageItem[], index?: number, opts?: { selectMode?: boolean }) => void;
   closeLightbox: () => void;
   openComputerModal: (
     agentId: string,
@@ -455,7 +456,14 @@ export const useUiStore = create<UiState>((set, get) => ({
     }
     set({ defaultBotAvatarStyle });
   },
-  openLightbox: (images, index = 0) => set({ lightbox: { images, index } }),
+  openLightbox: (images, index = 0, opts) =>
+    set({
+      lightbox: {
+        images,
+        index,
+        ...(opts?.selectMode !== undefined ? { selectMode: opts.selectMode } : {}),
+      },
+    }),
   closeLightbox: () => set({ lightbox: null }),
   openComputerModal: (agentId, opts) =>
     set({

@@ -25,7 +25,9 @@ import dev.rokbot.nativeapp.UiChrome
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.*
 import java.io.InputStream
@@ -36,6 +38,10 @@ import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.min
 
 internal const val FOREGROUND_OFFLINE_GRACE_MS = 4_000L
+internal const val LONG_BACKGROUND_THRESHOLD_MS = 30_000L
+
+internal fun isLongBackgroundResume(backgroundedAtMs: Long, nowMs: Long): Boolean =
+    backgroundedAtMs > 0L && (nowMs - backgroundedAtMs) >= LONG_BACKGROUND_THRESHOLD_MS
 
 internal fun computeEffectiveOfflineState(
     streamState: StreamConnectionState,
@@ -202,6 +208,14 @@ class ChatRepository(
     private val botDetailCache = ConcurrentHashMap<String, BotDetailCacheEntry>()
     @Volatile private var cachedNotificationFrequency: String = "every-reply"
     private val prewarmTimestamps = ConcurrentHashMap<String, Long>()
+    private val tailPrefetchTimestamps = ConcurrentHashMap<String, Long>()
+    private val tailPrefetchInFlight = ConcurrentHashMap.newKeySet<String>()
+    private val tailPrefetchSemaphore = Semaphore(2)
+    private val backgroundTailPersistJobs = ConcurrentHashMap<String, Job>()
+    private var openChatRetryJob: Job? = null
+    private var activeChatRefreshJob: Job? = null
+    private var deferredHomePhase2Job: Job? = null
+    @Volatile private var openChatInitialInFlightAgentId: String? = null
     private val explicitlyUnreadAgents = ConcurrentHashMap.newKeySet<String>()
     private val localReadWatermarks = ConcurrentHashMap<String, Long>()
     private val lastMarkReadSentAt = ConcurrentHashMap<String, Long>()
@@ -234,6 +248,10 @@ class ChatRepository(
     private var lastActiveChatRefreshAgentId: String? = null
     @Volatile
     private var lastForegroundResumeAtMs: Long = 0L
+    @Volatile
+    private var backgroundedAtMs: Long = 0L
+    @Volatile
+    private var lastResumeWasLongBackground: Boolean = false
     private var offlineGraceCheckJob: Job? = null
     private var foregroundRetryRefreshJob: Job? = null
 
@@ -897,94 +915,32 @@ class ChatRepository(
         _homeState.update { it.copy(isLoading = true) }
         try {
             coroutineScope {
+                // Phase 1 (critical): fetch roster & core status first so chat entry and Home are uncontested.
                 val agentsDeferred = async { api.listAgents() }
                 val settingsDeferred = async { runCatching { api.getHostSettings() }.getOrNull() }
                 val statusDeferred = async { runCatching { api.getConnectStatus() }.getOrNull() }
-                val localStatusDeferred = async { runCatching { api.getLocalStatus() }.getOrNull() }
-                val profileDeferred = async { runCatching { api.getProfile() }.getOrNull() }
-                val notifsDeferred = async { runCatching { api.getNotifications() }.getOrNull() }
                 val healthDeferred = async { runCatching { api.getHealthWithRoute() }.getOrNull() }
-                val pluginRuntimeDeferred = async {
-                    runCatching { api.getPluginRuntime(activeAgentId ?: "main") }.getOrNull()
-                }
-                val mainAgentDeferred = async { runCatching { api.getMainAgentId() }.getOrNull() }
-                val traysDeferred = async { runCatching { api.listTrays() }.getOrNull() }
-                val modelSummaryDeferred = async { runCatching { api.getModelSummary() }.getOrNull() }
-                val activityInboxDeferred = async { runCatching { api.getActivityInbox(limit = 50) }.getOrNull() }
 
                 val agents = agentsDeferred.await()
                 val settings = settingsDeferred.await() ?: _homeState.value.hostSettings
                 val status = statusDeferred.await()
-                val localStatus = localStatusDeferred.await()
-                val fetchedProfile = profileDeferred.await()
-                val statusUser = localStatus?.user
-                val baseProfile = fetchedProfile ?: _homeState.value.profile
-                val mergedDisplayName = baseProfile.displayName.takeIf { it.isNotBlank() }
-                    ?: statusUser?.displayName?.takeIf { it.isNotBlank() }
-                    ?: Storage.getAccountDisplayName(context).orEmpty()
-                val mergedUsername = baseProfile.username?.takeIf { it.isNotBlank() }
-                    ?: statusUser?.username?.takeIf { it.isNotBlank() }
-                    ?: Storage.getAccountUsername(context).orEmpty()
-                val mergedRole = baseProfile.role?.takeIf { it.isNotBlank() }
-                    ?: localStatus?.role?.takeIf { it.isNotBlank() }
-                    ?: statusUser?.role?.takeIf { it.isNotBlank() }
-                    ?: Storage.getAccountRole(context).orEmpty()
-                val profile = baseProfile.copy(
-                    id = baseProfile.id ?: statusUser?.id,
-                    displayName = mergedDisplayName,
-                    username = mergedUsername.takeIf { it.isNotBlank() },
-                    role = mergedRole.takeIf { it.isNotBlank() },
-                    avatarDataUrl = fetchedProfile?.avatarDataUrl ?: baseProfile.avatarDataUrl
-                )
-                val notifs = notifsDeferred.await() ?: _homeState.value.notifications
                 val route = healthDeferred.await()?.second
-                val pluginRuntime = pluginRuntimeDeferred.await() ?: _homeState.value.pluginRuntime
-                val serverMainId = mainAgentDeferred.await()
-                    ?: settings.mainAgentId?.takeIf { it.isNotBlank() }
-                val localMainRaw = localMainAgentRaw(currentHostId)
-                val fetchedMainId = when {
-                    serverMainId != null -> serverMainId
-                    localMainRaw == LOCAL_MAIN_CLEARED -> null
-                    !localMainRaw.isNullOrBlank() -> localMainRaw
-                    else -> agents.firstOrNull { it.isMain }?.id
-                }
-                val trays = traysDeferred.await() ?: _homeState.value.trays
-                val modelSummary = modelSummaryDeferred.await() ?: _homeState.value.modelSummary
-                val activityRes = activityInboxDeferred.await()
 
                 if (expectedEpoch != sessionEpoch.get()) return@coroutineScope
 
-                pluginRuntime?.let { PluginThemeTokenBridge.update(it.themeTokens) }
-                runCatching {
-                    val uid = profile.id?.takeIf { it.isNotBlank() } ?: Storage.getAccountUserId(context).orEmpty()
-                    val cid = Storage.getActiveClientDeviceId(context).orEmpty()
-                    Storage.setAccountMeta(
-                        context,
-                        uid,
-                        mergedUsername,
-                        mergedDisplayName,
-                        mergedRole,
-                        cid
-                    )
-                    SavedAccountStore.upsertCurrent(
-                        context = context,
-                        username = mergedUsername,
-                        displayName = mergedDisplayName,
-                        role = mergedRole,
-                        avatarDataUrl = profile.avatarDataUrl
-                    )
-                    if (!profile.avatarDataUrl.isNullOrBlank()) {
-                        SavedAccountStore.updateAvatarForCurrent(context, profile.avatarDataUrl, clear = false)
-                    }
-                    ConnectionHistory.recordCurrent(context)
+                val localMainRaw = localMainAgentRaw(currentHostId)
+                val settingsMainId = settings.mainAgentId?.takeIf { it.isNotBlank() }
+                val phase1MainId = when {
+                    settingsMainId != null -> settingsMainId
+                    localMainRaw == LOCAL_MAIN_CLEARED -> null
+                    !localMainRaw.isNullOrBlank() -> localMainRaw
+                    else -> agents.firstOrNull { it.isMain }?.id ?: _homeState.value.mainAgentId
                 }
-                val savedAccounts = runCatching { SavedAccountStore.load(context) }.getOrDefault(_homeState.value.savedAccounts)
-
                 val cleanedAgents = agents.map {
-                    val base = if (serverMainId == null && !localMainRaw.isNullOrBlank()) {
-                        it.copy(isMain = fetchedMainId != null && it.id == fetchedMainId)
-                    } else if (serverMainId != null) {
-                        it.copy(isMain = it.id == serverMainId)
+                    val base = if (settingsMainId == null && !localMainRaw.isNullOrBlank()) {
+                        it.copy(isMain = phase1MainId != null && it.id == phase1MainId)
+                    } else if (settingsMainId != null) {
+                        it.copy(isMain = it.id == settingsMainId)
                     } else {
                         it
                     }
@@ -1007,30 +963,136 @@ class ChatRepository(
                         isLoading = false,
                         isOffline = false,
                         isStaleSnapshot = false,
-                        needsModel = status?.needsModel ?: localStatus?.needsModel ?: it.needsModel,
+                        needsModel = status?.needsModel ?: it.needsModel,
                         agents = cleanedAgents,
                         hostSettings = reconcileHostSettingsNotifications(settings, localNotificationOverride(currentHostId)),
-                        profile = profile,
-                        notifications = notifs,
                         routeLabel = route ?: it.routeLabel,
-                        pluginRuntime = pluginRuntime,
-                        savedAccounts = savedAccounts,
-                        mainAgentId = fetchedMainId,
-                        trays = trays,
-                        modelSummary = modelSummary,
-                        activityInbox = activityRes?.items ?: it.activityInbox,
-                        unreadActivityCount = activityRes?.unreadCount ?: it.unreadActivityCount
+                        mainAgentId = phase1MainId
                     )
                 }
                 scheduleHomeSnapshotSave()
-                scope.launch(Dispatchers.IO) {
-                    refreshSuggestionSettingsIfStale()
-                }
+
                 val curActiveId = activeAgentId
                 if (!curActiveId.isNullOrBlank()) {
                     val activeAg = cleanedAgents.find { it.id == curActiveId }
                     if (activeAg != null && isActiveChatTranscriptStale(activeAg, _chatState.value.entries)) {
                         scope.launch { refreshActiveChat(curActiveId) }
+                    }
+                } else {
+                    // Proactively warm up to 2 unread stale chats read-only so tapping opens instantly.
+                    val staleUnread = cleanedAgents
+                        .filter { (it.hasUnread || it.unreadCount > 0) && isActiveChatTranscriptStale(it, agentTranscriptCache[it.id].orEmpty()) }
+                        .sortedByDescending { it.lastMessageAt ?: it.lastActivityAt }
+                        .take(2)
+                    staleUnread.forEach { ag ->
+                        prefetchAgentTailReadOnlyIfStale(ag)
+                    }
+                }
+
+                // Phase 2 (deferred): non-critical metadata fetched after a short yield so openChat runs uncontested.
+                deferredHomePhase2Job?.cancel()
+                deferredHomePhase2Job = scope.launch(Dispatchers.IO) {
+                    delay(200L)
+                    if (expectedEpoch != sessionEpoch.get()) return@launch
+                    coroutineScope {
+                        val localStatusDeferred = async { runCatching { api.getLocalStatus() }.getOrNull() }
+                        val profileDeferred = async { runCatching { api.getProfile() }.getOrNull() }
+                        val notifsDeferred = async { runCatching { api.getNotifications() }.getOrNull() }
+                        val pluginRuntimeDeferred = async {
+                            runCatching { api.getPluginRuntime(activeAgentId ?: "main") }.getOrNull()
+                        }
+                        val mainAgentDeferred = async { runCatching { api.getMainAgentId() }.getOrNull() }
+                        val traysDeferred = async { runCatching { api.listTrays() }.getOrNull() }
+                        val modelSummaryDeferred = async { runCatching { api.getModelSummary() }.getOrNull() }
+                        val activityInboxDeferred = async { runCatching { api.getActivityInbox(limit = 50) }.getOrNull() }
+
+                        val localStatus = localStatusDeferred.await()
+                        val fetchedProfile = profileDeferred.await()
+                        val statusUser = localStatus?.user
+                        val baseProfile = fetchedProfile ?: _homeState.value.profile
+                        val mergedDisplayName = baseProfile.displayName.takeIf { it.isNotBlank() }
+                            ?: statusUser?.displayName?.takeIf { it.isNotBlank() }
+                            ?: Storage.getAccountDisplayName(context).orEmpty()
+                        val mergedUsername = baseProfile.username?.takeIf { it.isNotBlank() }
+                            ?: statusUser?.username?.takeIf { it.isNotBlank() }
+                            ?: Storage.getAccountUsername(context).orEmpty()
+                        val mergedRole = baseProfile.role?.takeIf { it.isNotBlank() }
+                            ?: localStatus?.role?.takeIf { it.isNotBlank() }
+                            ?: statusUser?.role?.takeIf { it.isNotBlank() }
+                            ?: Storage.getAccountRole(context).orEmpty()
+                        val profile = baseProfile.copy(
+                            id = baseProfile.id ?: statusUser?.id,
+                            displayName = mergedDisplayName,
+                            username = mergedUsername.takeIf { it.isNotBlank() },
+                            role = mergedRole.takeIf { it.isNotBlank() },
+                            avatarDataUrl = fetchedProfile?.avatarDataUrl ?: baseProfile.avatarDataUrl
+                        )
+                        val notifs = notifsDeferred.await() ?: _homeState.value.notifications
+                        val pluginRuntime = pluginRuntimeDeferred.await() ?: _homeState.value.pluginRuntime
+                        val serverMainId = mainAgentDeferred.await()
+                            ?: _homeState.value.hostSettings.mainAgentId?.takeIf { it.isNotBlank() }
+                        val fetchedMainId = when {
+                            serverMainId != null -> serverMainId
+                            localMainRaw == LOCAL_MAIN_CLEARED -> null
+                            !localMainRaw.isNullOrBlank() -> localMainRaw
+                            else -> _homeState.value.agents.firstOrNull { it.isMain }?.id
+                        }
+                        val trays = traysDeferred.await() ?: _homeState.value.trays
+                        val modelSummary = modelSummaryDeferred.await() ?: _homeState.value.modelSummary
+                        val activityRes = activityInboxDeferred.await()
+
+                        if (expectedEpoch != sessionEpoch.get()) return@coroutineScope
+
+                        pluginRuntime?.let { PluginThemeTokenBridge.update(it.themeTokens) }
+                        runCatching {
+                            val uid = profile.id?.takeIf { it.isNotBlank() } ?: Storage.getAccountUserId(context).orEmpty()
+                            val cid = Storage.getActiveClientDeviceId(context).orEmpty()
+                            Storage.setAccountMeta(
+                                context,
+                                uid,
+                                mergedUsername,
+                                mergedDisplayName,
+                                mergedRole,
+                                cid
+                            )
+                            SavedAccountStore.upsertCurrent(
+                                context = context,
+                                username = mergedUsername,
+                                displayName = mergedDisplayName,
+                                role = mergedRole,
+                                avatarDataUrl = profile.avatarDataUrl
+                            )
+                            if (!profile.avatarDataUrl.isNullOrBlank()) {
+                                SavedAccountStore.updateAvatarForCurrent(context, profile.avatarDataUrl, clear = false)
+                            }
+                            ConnectionHistory.recordCurrent(context)
+                        }
+                        val savedAccounts = runCatching { SavedAccountStore.load(context) }.getOrDefault(_homeState.value.savedAccounts)
+
+                        _homeState.update { st ->
+                            val updatedAgents = if (serverMainId != null || (!localMainRaw.isNullOrBlank() && serverMainId == null)) {
+                                st.agents.map { it.copy(isMain = fetchedMainId != null && it.id == fetchedMainId) }
+                            } else {
+                                st.agents
+                            }
+                            st.copy(
+                                needsModel = status?.needsModel ?: localStatus?.needsModel ?: st.needsModel,
+                                agents = updatedAgents,
+                                profile = profile,
+                                notifications = notifs,
+                                pluginRuntime = pluginRuntime,
+                                savedAccounts = savedAccounts,
+                                mainAgentId = fetchedMainId,
+                                trays = trays,
+                                modelSummary = modelSummary,
+                                activityInbox = activityRes?.items ?: st.activityInbox,
+                                unreadActivityCount = activityRes?.unreadCount ?: st.unreadActivityCount
+                            )
+                        }
+                        scheduleHomeSnapshotSave()
+                        scope.launch(Dispatchers.IO) {
+                            refreshSuggestionSettingsIfStale()
+                        }
                     }
                 }
             }
@@ -1060,25 +1122,54 @@ class ChatRepository(
         }
     }
 
-    private fun scheduleForegroundRetryRefresh() {
+    private fun scheduleForegroundRetryRefresh(attempt: Int = 0) {
         if (foregroundRetryRefreshJob?.isActive == true) return
+        val delayMs = if (attempt <= 0) 800L else 2_000L
         foregroundRetryRefreshJob = scope.launch(Dispatchers.IO) {
-            delay(1200L)
+            delay(delayMs)
             if (AppContextHolder.isForeground() && Storage.isPaired(context)) {
-                runCatching { refreshHomeFromHost() }
+                launch { runCatching { refreshHomeFromHost() } }
+                val curActiveId = activeAgentId
+                if (!curActiveId.isNullOrBlank()) {
+                    launch { runCatching { refreshActiveChat(curActiveId, force = true) } }
+                }
+                if (attempt == 0 && _homeState.value.isOffline) {
+                    scheduleForegroundRetryRefresh(attempt = 1)
+                }
+            }
+        }
+    }
+
+    suspend fun performForegroundResumeRefresh() {
+        val longBg = lastResumeWasLongBackground
+        lastResumeWasLongBackground = false
+        if (longBg) {
+            api.prepareTransportForForegroundResume(longBackground = true)
+            eventStream.triggerReconnect(forceRefresh = true)
+        }
+        coroutineScope {
+            launch { runCatching { refreshHomeFromHost() } }
+            val curActiveId = activeAgentId
+            if (!curActiveId.isNullOrBlank()) {
+                launch { runCatching { refreshActiveChat(curActiveId, force = longBg) } }
             }
         }
     }
 
     fun onAppForeground() {
-        lastForegroundResumeAtMs = System.currentTimeMillis()
+        val now = System.currentTimeMillis()
+        lastResumeWasLongBackground = isLongBackgroundResume(backgroundedAtMs, now)
+        backgroundedAtMs = 0L
+        lastForegroundResumeAtMs = now
         offlineGraceCheckJob?.cancel()
         foregroundRetryRefreshJob?.cancel()
+        api.cancelInFlightInteractiveCalls()
         scope.launch(Dispatchers.IO) { api.onAppForeground() }
         eventStream.setForeground(true)
     }
 
     fun onAppBackground() {
+        backgroundedAtMs = System.currentTimeMillis()
         offlineGraceCheckJob?.cancel()
         foregroundRetryRefreshJob?.cancel()
         eventStream.setForeground(false)
@@ -1086,6 +1177,10 @@ class ChatRepository(
 
     fun markForegroundActivityResumed() {
         val now = System.currentTimeMillis()
+        if (isLongBackgroundResume(backgroundedAtMs, now)) {
+            lastResumeWasLongBackground = true
+            backgroundedAtMs = 0L
+        }
         val shouldRefreshGrace = lastForegroundResumeAtMs == 0L ||
             (now - lastForegroundResumeAtMs) > 1500L ||
             _homeState.value.isOffline
@@ -1103,16 +1198,18 @@ class ChatRepository(
 
     fun onTransportChanged(recovered: Boolean) {
         api.invalidateGatewayCache()
+        api.cancelInFlightInteractiveCalls()
         scope.launch(Dispatchers.IO) {
             runCatching { api.okHttpClient.connectionPool.evictAll() }
         }
         eventStream.triggerReconnect(forceRefresh = true)
         if (recovered && AppContextHolder.isForeground() && Storage.isPaired(context)) {
-            if (_homeState.value.isOffline || eventStream.connectionState.value != StreamConnectionState.CONNECTED) {
-                lastForegroundResumeAtMs = System.currentTimeMillis()
-                scope.launch(Dispatchers.IO) {
-                    launch { runCatching { refreshHomeFromHost() } }
-                    launch { runCatching { refreshActiveChat() } }
+            val curActiveId = activeAgentId
+            lastForegroundResumeAtMs = System.currentTimeMillis()
+            scope.launch(Dispatchers.IO) {
+                launch { runCatching { refreshHomeFromHost() } }
+                if (!curActiveId.isNullOrBlank()) {
+                    launch { runCatching { refreshActiveChat(curActiveId, force = true) } }
                 }
             }
         }
@@ -2060,6 +2157,89 @@ class ChatRepository(
         }
     }
 
+    private fun scheduleBackgroundTailPersist(agentId: String, tail: List<TranscriptEntry>) {
+        backgroundTailPersistJobs.remove(agentId)?.cancel()
+        val job = scope.launch(Dispatchers.IO) {
+            delay(600L)
+            runCatching { persistTranscriptTail(agentId, tail) }
+        }
+        backgroundTailPersistJobs[agentId] = job
+    }
+
+    /**
+     * Read-only background tail prefetch for stale non-active bots.
+     * Strictly uses getAgentTranscriptWindow (never openAgentWindowed) so server unread state is preserved.
+     */
+    private fun prefetchAgentTailReadOnlyIfStale(agent: AgentSummary) {
+        val agentId = agent.id
+        if (agentId.isBlank() || agentId == activeAgentId || !Storage.isPaired(context)) return
+        if (openChatInitialInFlightAgentId != null) return
+        val existing = agentTranscriptCache[agentId].orEmpty()
+        if (!isActiveChatTranscriptStale(agent, existing)) return
+        val now = System.currentTimeMillis()
+        val prevAt = tailPrefetchTimestamps[agentId] ?: 0L
+        if (now - prevAt < 4_000L) return
+        if (!tailPrefetchInFlight.add(agentId)) return
+        tailPrefetchTimestamps[agentId] = now
+        val expectedEpoch = sessionEpoch.get()
+        scope.launch(Dispatchers.IO) {
+            try {
+                tailPrefetchSemaphore.withPermit {
+                    if (expectedEpoch != sessionEpoch.get() || activeAgentId == agentId || !Storage.isPaired(context)) {
+                        return@withPermit
+                    }
+                    val window = if (isTranscriptMethodKnownUnsupported(currentHostId, "getAgentTranscriptWindow")) {
+                        runCatching { api.getAgentTranscriptTail(agentId, limit = 30) }.getOrNull()
+                    } else {
+                        runCatching { api.getAgentTranscriptWindow(agentId, limit = 30) }
+                            .onFailure { err ->
+                                if (isUnsupportedTranscriptRpc(err)) {
+                                    markTranscriptMethodUnsupported(currentHostId, "getAgentTranscriptWindow")
+                                }
+                            }
+                            .getOrNull()
+                            ?: if (isTranscriptMethodKnownUnsupported(currentHostId, "getAgentTranscriptWindow")) {
+                                runCatching { api.getAgentTranscriptTail(agentId, limit = 30) }.getOrNull()
+                            } else null
+                    } ?: return@withPermit
+                    if (window.entries.isEmpty() || expectedEpoch != sessionEpoch.get()) return@withPermit
+                    var merged = agentTranscriptCache[agentId].orEmpty()
+                    for (e in window.entries) {
+                        merged = upsertCachedTranscriptEntry(merged, e, maxEntries = 80)
+                    }
+                    if (merged.isEmpty()) return@withPermit
+                    val counts = agentThreadCountsCache[agentId].orEmpty() + window.threadCounts
+                    agentThreadCountsCache[agentId] = counts
+                    val normalized = TranscriptNormalizer.normalizeTranscript(merged, threadCounts = counts)
+                    agentTranscriptCache[agentId] = merged
+                    agentNormalizedCache[agentId] = normalized
+                    if (activeAgentId == agentId) {
+                        val currentEntries = _chatState.value.entries
+                        if (isActiveChatTranscriptStale(agent, currentEntries)) {
+                            scope.launch { refreshActiveChat(agentId) }
+                        }
+                    } else {
+                        runCatching { persistTranscriptTail(agentId, merged) }
+                    }
+                }
+            } finally {
+                tailPrefetchInFlight.remove(agentId)
+            }
+        }
+    }
+
+    private fun scheduleOpenChatRetry(agentId: String, delayMs: Long = 750L) {
+        openChatRetryJob?.cancel()
+        val expectedEpoch = sessionEpoch.get()
+        openChatRetryJob = scope.launch(Dispatchers.IO) {
+            delay(delayMs)
+            if (expectedEpoch != sessionEpoch.get() || activeAgentId != agentId || !Storage.isPaired(context)) return@launch
+            if (!_chatState.value.hasLoadedServerWindow || _chatState.value.agentId != agentId) {
+                refreshActiveChat(agentId, force = false)
+            }
+        }
+    }
+
     /**
      * Touch-down prewarm helper called when user presses down on a Home bot row.
      * Hydrates in-memory transcript + normalized caches from Room on IO immediately and
@@ -2320,13 +2500,170 @@ class ChatRepository(
                 }
             }
 
-            // When memory cache already primed Frame 0 for an already-read chat, yield briefly so slide-in frames stay unobstructed.
-            if (sameEntriesAlreadyShown && withOutbox.isNotEmpty() && !agentActuallyUnread) {
-                delay(120L)
-                if (activeAgentId != agentId) return@withContext
+        openChatRetryJob?.cancel()
+        openChatInitialInFlightAgentId = agentId
+        // When memory cache already primed Frame 0 for an already-read & non-stale chat, yield briefly so slide-in frames stay unobstructed.
+        val isCachedStale = agent != null && isActiveChatTranscriptStale(agent, withOutbox)
+        if (sameEntriesAlreadyShown && withOutbox.isNotEmpty() && !agentActuallyUnread && !isCachedStale) {
+            delay(120L)
+            if (activeAgentId != agentId) {
+                if (openChatInitialInFlightAgentId == agentId) openChatInitialInFlightAgentId = null
+                return@withContext
+            }
+        }
+
+        try {
+            val expectsHistory = agent != null && (
+                !agent.lastMessagePreview.isNullOrBlank() ||
+                    !agent.lastMessageId.isNullOrBlank() ||
+                    !agent.newestEntryId.isNullOrBlank() ||
+                    agent.lastEntry != null
+                )
+            var lastPrimaryErr: Throwable? = null
+            var primaryUnsupported = isTranscriptMethodKnownUnsupported(currentHostId, "openAgentWindowed")
+            var window = if (primaryUnsupported) {
+                null
+            } else {
+                runCatching { api.openAgentWindowed(agentId, limit = 80) }
+                    .onFailure { err ->
+                        lastPrimaryErr = err
+                        if (isUnsupportedTranscriptRpc(err)) {
+                            primaryUnsupported = true
+                            markTranscriptMethodUnsupported(currentHostId, "openAgentWindowed")
+                        }
+                        android.util.Log.w("ChatRepository", "openAgentWindowed failed for $agentId: ${err.message}")
+                    }
+                    .getOrNull()
+            }
+            if (shouldFallbackTranscriptRpc(lastPrimaryErr, window, expectsHistory, primaryUnsupported)) {
+                val fallbackCalls = listOf<Pair<String, suspend () -> TranscriptWindowResponse>>(
+                    "getAgentTranscriptWindow" to { api.getAgentTranscriptWindow(agentId, limit = 80) },
+                    "getAgentTranscriptTail" to { api.getAgentTranscriptTail(agentId, limit = 80) },
+                    "getAgentTranscript" to { api.getAgentTranscript(agentId) }
+                )
+                for ((label, call) in fallbackCalls) {
+                    if (label != "getAgentTranscript" && isTranscriptMethodKnownUnsupported(currentHostId, label)) {
+                        continue
+                    }
+                    var callErr: Throwable? = null
+                    var callUnsupported = false
+                    val alt = runCatching { call() }
+                        .onFailure { err ->
+                            callErr = err
+                            if (label != "getAgentTranscript" && isUnsupportedTranscriptRpc(err)) {
+                                callUnsupported = true
+                                markTranscriptMethodUnsupported(currentHostId, label)
+                            }
+                            android.util.Log.w("ChatRepository", "$label failed for $agentId: ${err.message}")
+                        }
+                        .getOrNull()
+                    if (alt != null && (window == null || alt.entries.isNotEmpty())) {
+                        window = alt
+                        if (alt.entries.isNotEmpty()) break
+                    } else if (callErr != null && !callUnsupported) {
+                        // Do not cascade across remaining RPCs on a pure transport/timeout failure.
+                        lastPrimaryErr = callErr
+                        break
+                    }
+                }
+            }
+            if (window == null && lastPrimaryErr != null) {
+                if (activeAgentId == agentId) {
+                    _chatState.update { it.copy(isLoadingInitial = false, hasLoadedServerWindow = false) }
+                    scheduleOpenChatRetry(agentId, 750L)
+                }
+                return@withContext
+            }
+            val resolvedWindow = window ?: TranscriptWindowResponse()
+            var windowEntries = resolvedWindow.entries
+            var nextBeforeSeq = resolvedWindow.nextBeforeSeq
+            var threadCounts = resolvedWindow.threadCounts
+
+            // Auto-backfill if the newest tail window only contains hidden tool/telemetry entries
+            var backfillAttempts = 0
+            while (nextBeforeSeq != null && backfillAttempts < 3) {
+                val visibleCount = TranscriptNormalizer.normalizeTranscript(windowEntries, threadCounts = threadCounts)
+                    .count { it !is NormalizedChatItem.ToolGroup || TranscriptNormalizer.extractCuaScreenshots(it).isNotEmpty() }
+                if (visibleCount > 0) break
+                val older = if (isTranscriptMethodKnownUnsupported(currentHostId, "getAgentTranscriptWindow")) {
+                    runCatching { api.getAgentTranscriptTail(agentId, beforeSeq = nextBeforeSeq, limit = 80) }.getOrNull()
+                } else {
+                    runCatching { api.getAgentTranscriptWindow(agentId, beforeSeq = nextBeforeSeq, limit = 80) }
+                        .onFailure { err ->
+                            if (isUnsupportedTranscriptRpc(err)) {
+                                markTranscriptMethodUnsupported(currentHostId, "getAgentTranscriptWindow")
+                            }
+                        }
+                        .getOrElse { runCatching { api.getAgentTranscriptTail(agentId, beforeSeq = nextBeforeSeq, limit = 80) }.getOrNull() }
+                } ?: break
+                if (older.entries.isEmpty()) break
+                val seenIds = windowEntries.map { it.id }.toHashSet()
+                windowEntries = older.entries.filter { it.id !in seenIds } + windowEntries
+                nextBeforeSeq = older.nextBeforeSeq
+                if (older.threadCounts.isNotEmpty()) {
+                    threadCounts = threadCounts + older.threadCounts
+                }
+                backfillAttempts++
             }
 
-            // Prefetch suggestions (HTTP 200 payload into client cache), settings, and plugin runtime in parallel
+            if (activeAgentId != agentId) return@withContext
+            val merged = mergeOutboxEntries(agentId, windowEntries)
+            synchronized(pendingEntriesLock) {
+                pendingTranscriptMap.clear()
+                merged.forEach { pendingTranscriptMap[it.id] = it }
+            }
+            val tail = windowEntries.takeLast(80)
+            val normalizedMerged = TranscriptNormalizer.normalizeTranscript(merged, threadCounts = threadCounts)
+            agentThreadCountsCache[agentId] = threadCounts
+            val normalizedTail = if (merged == tail) normalizedMerged else null
+            cacheTranscriptTail(agentId, tail, threadCounts, normalizedTail)
+            val isExplicitUnreadNow = agentId in explicitlyUnreadAgents
+            val mergedLatestUserTs = merged.lastOrNull { it.role == "user" || it.kind == "user-attachment" }?.effectiveTimestampMs ?: 0L
+            val resolvedInitialLastViewedAt = if (agentActuallyUnread) {
+                if (isExplicitUnreadNow) effectiveLastViewedAt else maxOf(effectiveLastViewedAt, mergedLatestUserTs)
+            } else 0L
+            val reachesBoundary = TranscriptNormalizer.windowReachesBoundary(merged, nextBeforeSeq, resolvedInitialLastViewedAt)
+            val resolvedAnchor = if (agentActuallyUnread) {
+                val existingExplicitAnchor = if (isExplicitUnreadNow) {
+                    _chatState.value.unreadAnchorEntryId?.takeIf { id -> merged.any { it.id == id } }
+                } else null
+                existingExplicitAnchor ?: resolveUnreadAnchorFromLastRead(
+                    entries = merged,
+                    lastReadEntryId = persistedPos.lastReadEntryId,
+                    lastViewedAtMs = resolvedInitialLastViewedAt,
+                    isExplicitUnread = isExplicitUnreadNow
+                )
+            } else {
+                null
+            }
+            _chatState.update { cur ->
+                val unchanged = cur.agentId == agentId &&
+                    cur.entries == merged &&
+                    cur.threadCounts == threadCounts &&
+                    cur.unreadAnchorEntryId == resolvedAnchor &&
+                    cur.initialLastViewedAt == resolvedInitialLastViewedAt
+                if (unchanged) {
+                    cur.copy(
+                        nextBeforeSeq = nextBeforeSeq,
+                        windowReachesBoundary = reachesBoundary,
+                        isLoadingInitial = false,
+                        hasLoadedServerWindow = true
+                    )
+                } else {
+                    cur.copy(
+                        entries = merged,
+                        normalizedItems = normalizedMerged,
+                        nextBeforeSeq = nextBeforeSeq,
+                        threadCounts = threadCounts,
+                        initialLastViewedAt = resolvedInitialLastViewedAt,
+                        windowReachesBoundary = reachesBoundary,
+                        unreadAnchorEntryId = resolvedAnchor,
+                        isLoadingInitial = false,
+                        hasLoadedServerWindow = true
+                    )
+                }
+            }
+            // Secondary metadata runs AFTER the chat window is already rendered so openAgentWindowed has zero contention.
             scope.launch(Dispatchers.IO) {
                 refreshSuggestionSettingsIfStale()
             }
@@ -2339,176 +2676,48 @@ class ChatRepository(
             scope.launch(Dispatchers.IO) {
                 refreshPluginRuntime(agentId)
             }
-
-            try {
-                val expectsHistory = agent != null && (
-                    !agent.lastMessagePreview.isNullOrBlank() ||
-                        !agent.lastMessageId.isNullOrBlank() ||
-                        !agent.newestEntryId.isNullOrBlank() ||
-                        agent.lastEntry != null
+            scope.launch(Dispatchers.IO) {
+                persistTranscriptTail(agentId, tail)
+                val latestServerEntryId = windowEntries.lastOrNull()?.id
+                val latestEntryTs = windowEntries.maxOfOrNull { it.effectiveTimestampMs } ?: 0L
+                val settledWatermark = maxOf(System.currentTimeMillis(), latestEntryTs, localReadWatermarks[agentId] ?: 0L)
+                if (agentId !in explicitlyUnreadAgents) {
+                    localReadWatermarks[agentId] = settledWatermark
+                    savePersistedChatPosition(
+                        agentId = agentId,
+                        lastReadEntryId = latestServerEntryId,
+                        unreadCount = 0
                     )
-                var window = if (isTranscriptMethodKnownUnsupported(currentHostId, "openAgentWindowed")) {
-                    null
-                } else {
-                    runCatching { api.openAgentWindowed(agentId, limit = 80) }
-                        .onFailure { err ->
-                            if (isUnsupportedTranscriptRpc(err)) {
-                                markTranscriptMethodUnsupported(currentHostId, "openAgentWindowed")
+                    runCatching { api.markAgentViewed(agentId) }
+                    runCatching { api.markAgentRead(agentId) }
+                    _homeState.update { st ->
+                        st.copy(
+                            agents = st.agents.map {
+                                if (it.id == agentId) {
+                                    it.copy(
+                                        hasUnread = false,
+                                        unreadCount = 0,
+                                        lastViewedAt = maxOf(it.lastViewedAt, settledWatermark)
+                                    )
+                                } else it
                             }
-                            android.util.Log.w("ChatRepository", "openAgentWindowed failed for $agentId: ${err.message}")
-                        }
-                        .getOrNull()
-                }
-                if (window == null || (window.entries.isEmpty() && expectsHistory)) {
-                    val fallbackCalls = listOf<Pair<String, suspend () -> TranscriptWindowResponse>>(
-                        "getAgentTranscriptWindow" to { api.getAgentTranscriptWindow(agentId, limit = 80) },
-                        "getAgentTranscriptTail" to { api.getAgentTranscriptTail(agentId, limit = 80) },
-                        "getAgentTranscript" to { api.getAgentTranscript(agentId) }
-                    )
-                    for ((label, call) in fallbackCalls) {
-                        if (label != "getAgentTranscript" && isTranscriptMethodKnownUnsupported(currentHostId, label)) {
-                            continue
-                        }
-                        val alt = runCatching { call() }
-                            .onFailure { err ->
-                                if (label != "getAgentTranscript" && isUnsupportedTranscriptRpc(err)) {
-                                    markTranscriptMethodUnsupported(currentHostId, label)
-                                }
-                                android.util.Log.w("ChatRepository", "$label failed for $agentId: ${err.message}")
-                            }
-                            .getOrNull()
-                        if (alt != null && (window == null || alt.entries.isNotEmpty())) {
-                            window = alt
-                            if (alt.entries.isNotEmpty()) break
-                        }
-                    }
-                }
-                val resolvedWindow = window ?: TranscriptWindowResponse()
-                var windowEntries = resolvedWindow.entries
-                var nextBeforeSeq = resolvedWindow.nextBeforeSeq
-                var threadCounts = resolvedWindow.threadCounts
-
-                // Auto-backfill if the newest tail window only contains hidden tool/telemetry entries
-                var backfillAttempts = 0
-                while (nextBeforeSeq != null && backfillAttempts < 3) {
-                    val visibleCount = TranscriptNormalizer.normalizeTranscript(windowEntries, threadCounts = threadCounts)
-                        .count { it !is NormalizedChatItem.ToolGroup || TranscriptNormalizer.extractCuaScreenshots(it).isNotEmpty() }
-                    if (visibleCount > 0) break
-                    val older = if (isTranscriptMethodKnownUnsupported(currentHostId, "getAgentTranscriptWindow")) {
-                        runCatching { api.getAgentTranscriptTail(agentId, beforeSeq = nextBeforeSeq, limit = 80) }.getOrNull()
-                    } else {
-                        runCatching { api.getAgentTranscriptWindow(agentId, beforeSeq = nextBeforeSeq, limit = 80) }
-                            .onFailure { err ->
-                                if (isUnsupportedTranscriptRpc(err)) {
-                                    markTranscriptMethodUnsupported(currentHostId, "getAgentTranscriptWindow")
-                                }
-                            }
-                            .getOrElse { runCatching { api.getAgentTranscriptTail(agentId, beforeSeq = nextBeforeSeq, limit = 80) }.getOrNull() }
-                    } ?: break
-                    if (older.entries.isEmpty()) break
-                    val seenIds = windowEntries.map { it.id }.toHashSet()
-                    windowEntries = older.entries.filter { it.id !in seenIds } + windowEntries
-                    nextBeforeSeq = older.nextBeforeSeq
-                    if (older.threadCounts.isNotEmpty()) {
-                        threadCounts = threadCounts + older.threadCounts
-                    }
-                    backfillAttempts++
-                }
-
-                if (activeAgentId != agentId) return@withContext
-                val merged = mergeOutboxEntries(agentId, windowEntries)
-                synchronized(pendingEntriesLock) {
-                    pendingTranscriptMap.clear()
-                    merged.forEach { pendingTranscriptMap[it.id] = it }
-                }
-                val tail = windowEntries.takeLast(80)
-                val normalizedMerged = TranscriptNormalizer.normalizeTranscript(merged, threadCounts = threadCounts)
-                agentThreadCountsCache[agentId] = threadCounts
-                val normalizedTail = if (merged == tail) normalizedMerged else null
-                cacheTranscriptTail(agentId, tail, threadCounts, normalizedTail)
-                val isExplicitUnreadNow = agentId in explicitlyUnreadAgents
-                val mergedLatestUserTs = merged.lastOrNull { it.role == "user" || it.kind == "user-attachment" }?.effectiveTimestampMs ?: 0L
-                val resolvedInitialLastViewedAt = if (agentActuallyUnread) {
-                    if (isExplicitUnreadNow) effectiveLastViewedAt else maxOf(effectiveLastViewedAt, mergedLatestUserTs)
-                } else 0L
-                val reachesBoundary = TranscriptNormalizer.windowReachesBoundary(merged, nextBeforeSeq, resolvedInitialLastViewedAt)
-                val resolvedAnchor = if (agentActuallyUnread) {
-                    val existingExplicitAnchor = if (isExplicitUnreadNow) {
-                        _chatState.value.unreadAnchorEntryId?.takeIf { id -> merged.any { it.id == id } }
-                    } else null
-                    existingExplicitAnchor ?: resolveUnreadAnchorFromLastRead(
-                        entries = merged,
-                        lastReadEntryId = persistedPos.lastReadEntryId,
-                        lastViewedAtMs = resolvedInitialLastViewedAt,
-                        isExplicitUnread = isExplicitUnreadNow
-                    )
-                } else {
-                    null
-                }
-                _chatState.update { cur ->
-                    val unchanged = cur.agentId == agentId &&
-                        cur.entries == merged &&
-                        cur.threadCounts == threadCounts &&
-                        cur.unreadAnchorEntryId == resolvedAnchor &&
-                        cur.initialLastViewedAt == resolvedInitialLastViewedAt
-                    if (unchanged) {
-                        cur.copy(
-                            nextBeforeSeq = nextBeforeSeq,
-                            windowReachesBoundary = reachesBoundary,
-                            isLoadingInitial = false,
-                            hasLoadedServerWindow = true
-                        )
-                    } else {
-                        cur.copy(
-                            entries = merged,
-                            normalizedItems = normalizedMerged,
-                            nextBeforeSeq = nextBeforeSeq,
-                            threadCounts = threadCounts,
-                            initialLastViewedAt = resolvedInitialLastViewedAt,
-                            windowReachesBoundary = reachesBoundary,
-                            unreadAnchorEntryId = resolvedAnchor,
-                            isLoadingInitial = false,
-                            hasLoadedServerWindow = true
                         )
                     }
+                    scheduleHomeSnapshotSave()
                 }
-                scope.launch(Dispatchers.IO) {
-                    persistTranscriptTail(agentId, tail)
-                    val latestServerEntryId = windowEntries.lastOrNull()?.id
-                    val latestEntryTs = windowEntries.maxOfOrNull { it.effectiveTimestampMs } ?: 0L
-                    val settledWatermark = maxOf(System.currentTimeMillis(), latestEntryTs, localReadWatermarks[agentId] ?: 0L)
-                    if (agentId !in explicitlyUnreadAgents) {
-                        localReadWatermarks[agentId] = settledWatermark
-                        savePersistedChatPosition(
-                            agentId = agentId,
-                            lastReadEntryId = latestServerEntryId,
-                            unreadCount = 0
-                        )
-                        runCatching { api.markAgentViewed(agentId) }
-                        runCatching { api.markAgentRead(agentId) }
-                        _homeState.update { st ->
-                            st.copy(
-                                agents = st.agents.map {
-                                    if (it.id == agentId) {
-                                        it.copy(
-                                            hasUnread = false,
-                                            unreadCount = 0,
-                                            lastViewedAt = maxOf(it.lastViewedAt, settledWatermark)
-                                        )
-                                    } else it
-                                }
-                            )
-                        }
-                        scheduleHomeSnapshotSave()
-                    }
-                    if (activeAgentId == agentId) {
-                        loadSuggestions(agentId)
-                    }
+                if (activeAgentId == agentId) {
+                    loadSuggestions(agentId)
                 }
-            } catch (e: Throwable) {
-                android.util.Log.w("ChatRepository", "openChat failed for $agentId", e)
-                _chatState.update { it.copy(isLoadingInitial = false, hasLoadedServerWindow = true) }
             }
+        } catch (e: Throwable) {
+            android.util.Log.w("ChatRepository", "openChat failed for $agentId", e)
+            _chatState.update { it.copy(isLoadingInitial = false, hasLoadedServerWindow = false) }
+            scheduleOpenChatRetry(agentId, 750L)
+        } finally {
+            if (openChatInitialInFlightAgentId == agentId) {
+                openChatInitialInFlightAgentId = null
+            }
+        }
         }
     }
 
@@ -3584,7 +3793,12 @@ class ChatRepository(
     suspend fun refreshActiveChat(targetAgentId: String? = null, force: Boolean = false) {
         val agentId = targetAgentId?.takeIf { it.isNotBlank() } ?: activeAgentId ?: return
         if (activeAgentId != agentId || !Storage.isPaired(context)) return
-        withContext(Dispatchers.IO) {
+        if (force) {
+            openChatRetryJob?.cancel()
+            activeChatRefreshJob?.cancel()
+            api.cancelInFlightInteractiveCalls()
+        }
+        val job = scope.launch(Dispatchers.IO) {
             activeChatRefreshMutex.withLock {
                 if (activeAgentId != agentId || !Storage.isPaired(context)) return@withLock
                 val now = System.currentTimeMillis()
@@ -3598,19 +3812,23 @@ class ChatRepository(
                         !agent.newestEntryId.isNullOrBlank() ||
                         agent.lastEntry != null
                     )
-                var window = if (isTranscriptMethodKnownUnsupported(currentHostId, "openAgentWindowed")) {
+                var lastPrimaryErr: Throwable? = null
+                var primaryUnsupported = isTranscriptMethodKnownUnsupported(currentHostId, "openAgentWindowed")
+                var window = if (primaryUnsupported) {
                     null
                 } else {
                     runCatching { api.openAgentWindowed(agentId, limit = 80) }
                         .onFailure { err ->
+                            lastPrimaryErr = err
                             if (isUnsupportedTranscriptRpc(err)) {
+                                primaryUnsupported = true
                                 markTranscriptMethodUnsupported(currentHostId, "openAgentWindowed")
                             }
                             android.util.Log.w("ChatRepository", "refreshActiveChat openAgentWindowed failed for $agentId: ${err.message}")
                         }
                         .getOrNull()
                 }
-                if (window == null || (window.entries.isEmpty() && expectsHistory)) {
+                if (shouldFallbackTranscriptRpc(lastPrimaryErr, window, expectsHistory, primaryUnsupported)) {
                     val fallbackCalls = listOf<Pair<String, suspend () -> TranscriptWindowResponse>>(
                         "getAgentTranscriptWindow" to { api.getAgentTranscriptWindow(agentId, limit = 80) },
                         "getAgentTranscriptTail" to { api.getAgentTranscriptTail(agentId, limit = 80) },
@@ -3620,9 +3838,13 @@ class ChatRepository(
                         if (label != "getAgentTranscript" && isTranscriptMethodKnownUnsupported(currentHostId, label)) {
                             continue
                         }
+                        var callErr: Throwable? = null
+                        var callUnsupported = false
                         val alt = runCatching { call() }
                             .onFailure { err ->
+                                callErr = err
                                 if (label != "getAgentTranscript" && isUnsupportedTranscriptRpc(err)) {
+                                    callUnsupported = true
                                     markTranscriptMethodUnsupported(currentHostId, label)
                                 }
                                 android.util.Log.w("ChatRepository", "refreshActiveChat $label failed for $agentId: ${err.message}")
@@ -3631,6 +3853,8 @@ class ChatRepository(
                         if (alt != null && (window == null || alt.entries.isNotEmpty())) {
                             window = alt
                             if (alt.entries.isNotEmpty()) break
+                        } else if (callErr != null && !callUnsupported) {
+                            break
                         }
                     }
                 }
@@ -3746,6 +3970,8 @@ class ChatRepository(
                 }
             }
         }
+        activeChatRefreshJob = job
+        job.join()
     }
 
     fun dismissSuggestions(agentId: String, stateKey: String? = null) {
@@ -3978,6 +4204,12 @@ class ChatRepository(
                         }
                         if (currentActiveId == sanitized.id && isActiveChatTranscriptStale(sanitized, _chatState.value.entries)) {
                             scope.launch { refreshActiveChat(sanitized.id) }
+                        } else if (
+                            currentActiveId != sanitized.id &&
+                            (sanitized.hasUnread || sanitized.unreadCount > 0 || (sanitized.lastMessageAt ?: 0L) > 0L) &&
+                            isActiveChatTranscriptStale(sanitized, agentTranscriptCache[sanitized.id].orEmpty())
+                        ) {
+                            prefetchAgentTailReadOnlyIfStale(sanitized)
                         }
                         scheduleHomeSnapshotSave()
                     }
@@ -4017,24 +4249,43 @@ class ChatRepository(
                                 }
                                 syncMarkReadToHost(ev.agentId)
                             }
-                        } else if (!ev.entry.id.startsWith("local-") && ev.entry.role != "user") {
-                            val updatedPos = ChatReadStateStore.update(context, currentHostId, ev.agentId) { pos ->
-                                pos.copy(unreadCount = pos.unreadCount + 1)
-                            }
-                            _homeState.update { st ->
-                                st.copy(
-                                    agents = st.agents.map { ag ->
-                                        if (ag.id == ev.agentId) {
-                                            ag.copy(hasUnread = true, unreadCount = maxOf(ag.unreadCount, updatedPos.unreadCount))
-                                        } else ag
-                                    }
-                                )
+                        } else if (!ev.entry.id.startsWith("local-")) {
+                            val updatedTail = upsertCachedTranscriptEntry(
+                                existing = agentTranscriptCache[ev.agentId].orEmpty(),
+                                entry = ev.entry,
+                                maxEntries = 80
+                            )
+                            agentTranscriptCache[ev.agentId] = updatedTail
+                            agentNormalizedCache.remove(ev.agentId)
+                            scheduleBackgroundTailPersist(ev.agentId, updatedTail)
+                            if (ev.entry.role != "user") {
+                                val updatedPos = ChatReadStateStore.update(context, currentHostId, ev.agentId) { pos ->
+                                    pos.copy(unreadCount = pos.unreadCount + 1)
+                                }
+                                _homeState.update { st ->
+                                    st.copy(
+                                        agents = st.agents.map { ag ->
+                                            if (ag.id == ev.agentId) {
+                                                ag.copy(hasUnread = true, unreadCount = maxOf(ag.unreadCount, updatedPos.unreadCount))
+                                            } else ag
+                                        }
+                                    )
+                                }
                             }
                         }
                     }
                     is HostEvent.TranscriptUpdated -> {
                         if (activeAgentId == ev.agentId) {
                             applyEntryToActiveTranscript(ev.entry, coalesce = true)
+                        } else if (!ev.entry.id.startsWith("local-")) {
+                            val updatedTail = upsertCachedTranscriptEntry(
+                                existing = agentTranscriptCache[ev.agentId].orEmpty(),
+                                entry = ev.entry,
+                                maxEntries = 80
+                            )
+                            agentTranscriptCache[ev.agentId] = updatedTail
+                            agentNormalizedCache.remove(ev.agentId)
+                            scheduleBackgroundTailPersist(ev.agentId, updatedTail)
                         }
                     }
                     is HostEvent.ReasoningDelta -> {
@@ -4078,6 +4329,14 @@ class ChatRepository(
                     is HostEvent.TranscriptRemoved -> {
                         if (activeAgentId == ev.agentId) {
                             removeEntriesLocally(ev.entryIds)
+                        } else {
+                            val existing = agentTranscriptCache[ev.agentId]
+                            if (!existing.isNullOrEmpty()) {
+                                val next = removeCachedTranscriptEntries(existing, ev.entryIds)
+                                agentTranscriptCache[ev.agentId] = next
+                                agentNormalizedCache.remove(ev.agentId)
+                                scheduleBackgroundTailPersist(ev.agentId, next)
+                            }
                         }
                     }
                     is HostEvent.HostSettingsChanged -> {
@@ -4354,6 +4613,44 @@ internal fun mergeRefreshedTranscriptWindow(
     } else {
         freshWindowEntries to freshNextBeforeSeq
     }
+}
+
+internal fun upsertCachedTranscriptEntry(
+    existing: List<TranscriptEntry>,
+    entry: TranscriptEntry,
+    maxEntries: Int = 80
+): List<TranscriptEntry> {
+    if (entry.id.startsWith("local-")) return existing
+    val cleaned = existing.filterNot { it.id.startsWith("local-") }.toMutableList()
+    val idx = cleaned.indexOfFirst { it.id == entry.id }
+    if (idx >= 0) {
+        cleaned[idx] = entry
+    } else {
+        cleaned.add(entry)
+    }
+    cleaned.sortWith(compareBy<TranscriptEntry> { if (it.seq > 0L) it.seq else Long.MAX_VALUE }.thenBy { it.effectiveTimestampMs })
+    return if (cleaned.size > maxEntries) cleaned.takeLast(maxEntries) else cleaned
+}
+
+internal fun removeCachedTranscriptEntries(
+    existing: List<TranscriptEntry>,
+    ids: Collection<String>
+): List<TranscriptEntry> {
+    if (ids.isEmpty()) return existing
+    val dropSet = ids.toHashSet()
+    return existing.filterNot { it.id in dropSet }
+}
+
+internal fun shouldFallbackTranscriptRpc(
+    err: Throwable?,
+    window: TranscriptWindowResponse?,
+    expectsHistory: Boolean,
+    isUnsupported: Boolean
+): Boolean {
+    if (isUnsupported) return true
+    if (window != null && window.entries.isEmpty() && expectsHistory) return true
+    if (err != null) return false
+    return false
 }
 
 internal fun isActiveChatTranscriptStale(

@@ -11,8 +11,9 @@ import java.util.Objects;
  */
 final class TailcatReconnectStateMachine {
     static final long[] BACKOFF_DELAYS_MS = new long[] {
-            1_000L, 2_000L, 5_000L, 10_000L, 20_000L, 30_000L
+            500L, 1_000L, 2_500L, 5_000L, 10_000L, 20_000L
     };
+    static final long LONG_BACKGROUND_THRESHOLD_MS = 30_000L;
     static final long FOREGROUND_WATCHDOG_MS = 15_000L;
     static final long FOREGROUND_RESUME_THROTTLE_MS = 10_000L;
     static final long NETWORK_LOST_RECHECK_MS = 2_000L;
@@ -113,6 +114,7 @@ final class TailcatReconnectStateMachine {
     private long mGeneration = 0L;
     private long mLastProbeSuccessMs = -1L;
     private long mLastAttemptCompletedMs = -1L;
+    private long mLastBackgroundAtMs = -1L;
     private boolean mProbing = false;
     private boolean mReprobeQueued = false;
     private boolean mResetBackoffOnReprobe = false;
@@ -311,6 +313,11 @@ final class TailcatReconnectStateMachine {
 
     void onAppForeground() {
         synchronized (mLock) {
+            long now = mClock.nowMs();
+            if (mLastBackgroundAtMs >= 0L && (now - mLastBackgroundAtMs) >= LONG_BACKGROUND_THRESHOLD_MS) {
+                mHadUnhealthyState = true;
+            }
+            mLastBackgroundAtMs = -1L;
             mForeground = true;
             mBackoffAttempt = 0;
             scheduleForegroundWatchdogLocked();
@@ -321,11 +328,15 @@ final class TailcatReconnectStateMachine {
     void onForegroundResumed() {
         boolean shouldProbe;
         synchronized (mLock) {
+            long now = mClock.nowMs();
+            if (mLastBackgroundAtMs >= 0L && (now - mLastBackgroundAtMs) >= LONG_BACKGROUND_THRESHOLD_MS) {
+                mHadUnhealthyState = true;
+            }
+            mLastBackgroundAtMs = -1L;
             mForeground = true;
             if (mForegroundWatchdog == null) {
                 scheduleForegroundWatchdogLocked();
             }
-            long now = mClock.nowMs();
             shouldProbe = mState != State.HEALTHY
                     || mLastProbeSuccessMs < 0L
                     || (now - mLastProbeSuccessMs) >= FOREGROUND_RESUME_THROTTLE_MS;
@@ -341,6 +352,7 @@ final class TailcatReconnectStateMachine {
     void onAppBackground() {
         synchronized (mLock) {
             mForeground = false;
+            mLastBackgroundAtMs = mClock.nowMs();
             cancelForegroundWatchdogLocked();
         }
     }

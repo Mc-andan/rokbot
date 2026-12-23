@@ -46,6 +46,7 @@ import {
   buildOfficialBotSections,
   classifyAgentGroup,
   groupAgentsForSidebar,
+  selectPinnedAgentsForSidebar,
   useRosterStore,
   type RosterGroupKey,
 } from '@/stores/roster-store';
@@ -569,6 +570,11 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
     return m;
   }, [agents]);
 
+  const pinnedAgents = useMemo(
+    () => selectPinnedAgentsForSidebar(agents, pinnedIds, sidebarFilter),
+    [agents, pinnedIds, sidebarFilter],
+  );
+
   const grouped = useMemo(
     () =>
       isGrouped
@@ -585,13 +591,13 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
     [isGrouped, agents, pinnedIds, sidebarSections, sidebarFilter],
   );
   const pinnedIdSet = useMemo(
-    () => new Set(isGrouped ? pinnedIds : officialSections.pinned.map((a) => a.id)),
-    [isGrouped, pinnedIds, officialSections.pinned],
+    () => new Set(pinnedAgents.map((a) => a.id)),
+    [pinnedAgents],
   );
 
   const totalVisible = isGrouped
     ? grouped.pending.length + grouped.running.length + grouped.unread.length + grouped.read.length
-    : officialSections.pinned.length +
+    : pinnedAgents.length +
       officialSections.custom.reduce((sum, s) => sum + s.items.length, 0) +
       officialSections.others.length;
 
@@ -854,7 +860,7 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
             livingState={groupKey === 'running' || agent.isRunning || agent.isComposingMessage ? 'working' : undefined}
             idleAnimated={false}
             dimmed={offline}
-            size={pinnedIds.length >= 4 ? 56 : 80}
+            size={pinnedAgents.length >= 4 ? 56 : 80}
             className="max-w-full h-auto"
           />
           {isAgentMain(agent) && (
@@ -1524,7 +1530,7 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
           </div>
         ) : (
           <>
-            {officialSections.pinned.length > 0 && (
+            {pinnedAgents.length > 0 && (
               <section
                 data-testid="sidebar-section-pinned"
                 onDragOver={(e) => {
@@ -1546,13 +1552,13 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
               >
                 <div
                   data-testid="sidebar-pinned-grid"
-                  data-cols={Math.min(4, Math.max(1, officialSections.pinned.length))}
+                  data-cols={Math.min(4, Math.max(1, pinnedAgents.length))}
                   style={{
-                    gridTemplateColumns: `repeat(${Math.min(4, Math.max(1, officialSections.pinned.length))}, minmax(0, 104px))`,
+                    gridTemplateColumns: `repeat(${Math.min(4, Math.max(1, pinnedAgents.length))}, minmax(0, 104px))`,
                   }}
                   className="grid justify-center gap-2 px-1 pb-2"
                 >
-                  {officialSections.pinned.map(renderPinnedTile)}
+                  {pinnedAgents.map(renderPinnedTile)}
                 </div>
               </section>
             )}
@@ -1858,7 +1864,7 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
             {officialSections.others.length > 0 && (() => {
               const othersCollapsed = Boolean(collapsedSections.custom?.['__others__']);
               const hasTopSections =
-                officialSections.pinned.length > 0 || officialSections.custom.length > 0;
+                pinnedAgents.length > 0 || officialSections.custom.length > 0;
               const othersLabel = hasTopSections
                 ? bi('其他 Bot', 'All Bots', lang)
                 : bi('全部 Bot', 'All Bots', lang);

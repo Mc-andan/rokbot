@@ -173,6 +173,38 @@ export interface OfficialBotSections {
   others: AgentSummary[];
 }
 
+export function selectPinnedAgentsForSidebar(
+  agents: readonly AgentSummary[],
+  pinnedIds: readonly string[],
+  filterQuery = '',
+): AgentSummary[] {
+  const q = filterQuery.trim().toLowerCase();
+  const visibleById = new Map<string, AgentSummary>();
+  for (const a of agents) {
+    if (a.isHiddenFromSidebar) continue;
+    if (
+      q &&
+      !a.name.toLowerCase().includes(q) &&
+      !(a.title ?? '').toLowerCase().includes(q) &&
+      !(a.lastMessagePreview ?? '').toLowerCase().includes(q)
+    ) {
+      continue;
+    }
+    visibleById.set(a.id, a);
+  }
+  const pinned: AgentSummary[] = [];
+  const seen = new Set<string>();
+  for (const id of pinnedIds) {
+    if (seen.has(id)) continue;
+    const found = visibleById.get(id);
+    if (found) {
+      seen.add(id);
+      pinned.push(found);
+    }
+  }
+  return pinned;
+}
+
 export function buildOfficialBotSections(
   agents: readonly AgentSummary[],
   pinnedIds: readonly string[],
@@ -194,11 +226,7 @@ export function buildOfficialBotSections(
   for (const a of visible) visibleById.set(a.id, a);
 
   const pinnedSet = new Set(pinnedIds);
-  const pinned: AgentSummary[] = [];
-  for (const id of pinnedIds) {
-    const found = visibleById.get(id);
-    if (found) pinned.push(found);
-  }
+  const pinned = selectPinnedAgentsForSidebar(agents, pinnedIds, filterQuery);
 
   const assignedIds = new Set<string>(pinned.map((a) => a.id));
   const custom = sidebarSections.map((section) => {

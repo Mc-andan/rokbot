@@ -1448,56 +1448,86 @@ fun ChatScreen(
         chatState.normalizedItems.associateBy { it.entryId }
     }
 
-    // Conversation-wide image gallery for MediaLightbox lazy sibling navigation
-    val conversationGallery = remember(chatState.normalizedItems, agentId) {
-        buildList {
-            chatState.normalizedItems.forEach { item ->
-                when (item) {
-                    is NormalizedChatItem.MessageBubble -> item.attachments.forEach { ref ->
-                        if (isImageAttachment(ref)) {
-                            add(
-                                MediaLightboxItem(
-                                    source = ref.dataUrl ?: ref.resolvedPath.orEmpty(),
-                                    name = ref.resolvedName,
-                                    mimeType = ref.resolvedMime ?: "image/png",
-                                    lazyResolver = {
-                                        resolveAttachmentImageSource(ref, agentId, repository, context = context)
-                                            ?: resolveAttachmentImageSource(ref, agentId, repository, forceRpcFallback = true, context = context)
-                                    }
-                                )
+    // Build a fresh conversation-wide image gallery hydrated from in-memory and disk caches
+    fun buildConversationGallery(): List<MediaLightboxItem> = buildList {
+        chatState.normalizedItems.forEach { item ->
+            when (item) {
+                is NormalizedChatItem.MessageBubble -> item.attachments
+                    .filter { isImageAttachment(it) }
+                    .forEachIndexed { imgIdx, ref ->
+                        val peeked = peekResolvedAttachmentImageSource(ref, agentId, context)
+                        add(
+                            MediaLightboxItem(
+                                source = peeked?.first.orEmpty(),
+                                name = ref.resolvedName,
+                                mimeType = ref.resolvedMime ?: "image/png",
+                                headers = peeked?.second ?: emptyMap(),
+                                attachmentKey = makeAttachmentLightboxKey(item.entryId, ref, imgIdx),
+                                rawPath = ref.resolvedPath,
+                                lazyResolver = {
+                                    resolveAttachmentImageSource(ref, agentId, repository, context = context)
+                                        ?: resolveAttachmentImageSource(ref, agentId, repository, forceRpcFallback = true, context = context)
+                                },
+                                fallbackResolver = {
+                                    markImageStreamUnsupported(repository)
+                                    evictResolvedAttachmentImageSource(agentId, ref)
+                                    resolveAttachmentImageSource(ref, agentId, repository, forceRpcFallback = true, context = context)
+                                }
                             )
-                        }
-                    }
-                    is NormalizedChatItem.UserAttachmentTile -> {
-                        val ref = AttachmentRef(
-                            path = item.filePath,
-                            fileName = item.fileName,
-                            mimeType = item.mimeType
                         )
-                        if (isImageAttachment(ref)) {
+                    }
+                is NormalizedChatItem.UserAttachmentTile -> {
+                    val refs = if (item.attachments.isNotEmpty()) {
+                        item.attachments
+                    } else {
+                        listOf(
+                            AttachmentRef(
+                                path = item.filePath,
+                                fileName = item.fileName,
+                                mimeType = item.mimeType
+                            )
+                        )
+                    }
+                    refs.filter { isImageAttachment(it) }
+                        .forEachIndexed { imgIdx, ref ->
+                            val peeked = peekResolvedAttachmentImageSource(ref, agentId, context)
                             add(
                                 MediaLightboxItem(
-                                    source = ref.resolvedPath.orEmpty(),
+                                    source = peeked?.first.orEmpty(),
                                     name = ref.resolvedName,
                                     mimeType = ref.resolvedMime ?: "image/png",
+                                    headers = peeked?.second ?: emptyMap(),
+                                    attachmentKey = makeAttachmentLightboxKey(item.entryId, ref, imgIdx),
+                                    rawPath = ref.resolvedPath,
                                     lazyResolver = {
                                         resolveAttachmentImageSource(ref, agentId, repository, context = context)
                                             ?: resolveAttachmentImageSource(ref, agentId, repository, forceRpcFallback = true, context = context)
+                                    },
+                                    fallbackResolver = {
+                                        markImageStreamUnsupported(repository)
+                                        evictResolvedAttachmentImageSource(agentId, ref)
+                                        resolveAttachmentImageSource(ref, agentId, repository, forceRpcFallback = true, context = context)
                                     }
                                 )
                             )
                         }
-                    }
-                    else -> Unit
                 }
+                else -> Unit
             }
         }
     }
 
     fun openGalleryAtSource(src: String) {
-        val idx = conversationGallery.indexOfFirst { it.source == src }
+        val freshGallery = buildConversationGallery()
+        val idx = freshGallery.indexOfFirst {
+            (src.isNotBlank() && it.source == src) || (src.isNotBlank() && it.rawPath == src)
+        }
         if (idx >= 0) {
-            lightboxTarget = conversationGallery to idx
+            val merged = freshGallery.toMutableList()
+            if (isDirectlyLoadableMediaSource(src) && !isDirectlyLoadableMediaSource(merged[idx].source)) {
+                merged[idx] = merged[idx].copy(source = src)
+            }
+            lightboxTarget = merged to idx
         } else {
             val resolvedName = src.substringAfterLast('/').substringBefore('?')
                 .takeIf { it.isNotBlank() && !src.startsWith("data:", ignoreCase = true) }
@@ -1507,25 +1537,9 @@ fun ChatScreen(
     }
 
     fun openGalleryFromItems(galleryItems: List<MediaLightboxItem>, localIdx: Int) {
-        val clicked = galleryItems.getOrNull(localIdx)
-        if (clicked != null && conversationGallery.size > 1) {
-            val convIdx = conversationGallery.indexOfFirst {
-                (clicked.source.isNotBlank() && it.source == clicked.source) ||
-                    (clicked.name.isNotBlank() && it.name == clicked.name)
-            }
-            if (convIdx >= 0) {
-                val merged = conversationGallery.toMutableList()
-                merged[convIdx] = merged[convIdx].copy(
-                    source = clicked.source.ifBlank { merged[convIdx].source },
-                    headers = clicked.headers.ifEmpty { merged[convIdx].headers }
-                )
-                lightboxTarget = merged to convIdx
-                return
-            }
-        }
-        if (galleryItems.isNotEmpty()) {
-            lightboxTarget = galleryItems to localIdx.coerceIn(0, galleryItems.lastIndex)
-        }
+        if (galleryItems.isEmpty()) return
+        val freshGallery = buildConversationGallery()
+        lightboxTarget = mergeGalleryItemsIntoConversation(freshGallery, galleryItems, localIdx)
     }
 
     // Failed outbox summary for sticky FailedSendsBanner

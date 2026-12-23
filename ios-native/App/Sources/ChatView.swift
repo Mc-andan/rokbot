@@ -1222,6 +1222,9 @@ private struct ChatContentView: View {
                                 : L10n.t("保存失败，请检查相册权限", "Failed to save to Photos")
                         )
                     },
+                    onSaveMessage: { message in
+                        session.showToast(message)
+                    },
                     onForwardImage: { targetAgent, item, image in
                         Task {
                             await forwardLightboxImage(image: image, item: item, to: targetAgent)
@@ -1351,7 +1354,9 @@ private struct ChatContentView: View {
                         entryId: entry.id,
                         attachment: att,
                         displayName: LightboxImageItem.cleanDisplayName(from: att.name),
-                        initialImage: isTapped ? tappedImage : nil
+                        initialImage: isTapped
+                            ? tappedImage
+                            : ChatAttachmentImageCache.shared.bestImage(agentId: agentId, attachment: att)
                     )
                 )
             }
@@ -8894,17 +8899,20 @@ private struct ZoomableLightboxView: View {
     let http: RokBotHTTPClient
     let memberAvatars: (AgentSummary) -> [AgentSummary]
     let onSaveStatus: (Bool) -> Void
+    let onSaveMessage: ((String) -> Void)?
     let onForwardImage: (AgentSummary, LightboxImageItem, UIImage) -> Void
     let onSendReply: (LightboxImageItem, String) -> Void
     let onDismiss: () -> Void
 
     @State private var currentIndex: Int
     @State private var loadedImages: [String: UIImage] = [:]
+    @State private var fullResLoadedIds: Set<String> = []
     @State private var showChrome = true
     @State private var showMoreMenu = false
     @State private var isSelectingMultiple = false
     @State private var selectedItemIds: Set<String> = []
     @State private var isBatchSaving = false
+    @State private var batchProgressText: String? = nil
     @State private var showForwardSheet = false
     @State private var showCaptionEditor = false
     @State private var captionDraft = ""
@@ -8924,6 +8932,7 @@ private struct ZoomableLightboxView: View {
         http: RokBotHTTPClient,
         memberAvatars: @escaping (AgentSummary) -> [AgentSummary],
         onSaveStatus: @escaping (Bool) -> Void,
+        onSaveMessage: ((String) -> Void)? = nil,
         onForwardImage: @escaping (AgentSummary, LightboxImageItem, UIImage) -> Void,
         onSendReply: @escaping (LightboxImageItem, String) -> Void,
         onDismiss: @escaping () -> Void
@@ -8936,18 +8945,24 @@ private struct ZoomableLightboxView: View {
         self.http = http
         self.memberAvatars = memberAvatars
         self.onSaveStatus = onSaveStatus
+        self.onSaveMessage = onSaveMessage
         self.onForwardImage = onForwardImage
         self.onSendReply = onSendReply
         self.onDismiss = onDismiss
         let clamped = min(max(0, initialIndex), max(0, items.count - 1))
         _currentIndex = State(initialValue: clamped)
         var initialMap: [String: UIImage] = [:]
+        var initialFullIds: Set<String> = []
         for item in items {
-            if let img = item.initialImage {
+            if let full = ChatAttachmentImageCache.shared.fullImage(agentId: sourceAgentId, attachment: item.attachment) {
+                initialMap[item.id] = full
+                initialFullIds.insert(item.id)
+            } else if let img = item.initialImage ?? ChatAttachmentImageCache.shared.bestImage(agentId: sourceAgentId, attachment: item.attachment) {
                 initialMap[item.id] = img
             }
         }
         _loadedImages = State(initialValue: initialMap)
+        _fullResLoadedIds = State(initialValue: initialFullIds)
     }
 
     private var activeItem: LightboxImageItem? {
@@ -8979,11 +8994,15 @@ private struct ZoomableLightboxView: View {
                         LightboxZoomablePage(
                             item: item,
                             image: loadedImages[item.id] ?? item.initialImage,
+                            isFullResLoaded: fullResLoadedIds.contains(item.id),
                             agentId: sourceAgentId,
                             http: http,
                             dismissDragY: idx == currentIndex ? dismissDragY : 0,
-                            onLoaded: { img in
+                            onLoaded: { img, isFull in
                                 loadedImages[item.id] = img
+                                if isFull {
+                                    fullResLoadedIds.insert(item.id)
+                                }
                             },
                             onZoomChanged: { zoomed in
                                 if idx == currentIndex {
@@ -9169,6 +9188,21 @@ private struct ZoomableLightboxView: View {
                                 .lineLimit(1)
                                 .padding(.horizontal, 24)
 
+                            if isBatchSaving && !isSelectingMultiple, let progress = batchProgressText {
+                                HStack(spacing: 8) {
+                                    ProgressView()
+                                        .scaleEffect(0.75)
+                                        .tint(.white)
+                                    Text(L10n.t("正在保存 \(progress)…", "Saving \(progress)…"))
+                                        .font(.system(size: 12.5, weight: .medium))
+                                        .monospacedDigit()
+                                        .foregroundStyle(.white)
+                                }
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 7)
+                                .background(.ultraThinMaterial, in: Capsule())
+                            }
+
                             if items.count > 1 && isSelectingMultiple {
                                 let allSelected = selectedItemIds.count >= items.count
                                 HStack(spacing: 10) {
@@ -9241,8 +9275,11 @@ private struct ZoomableLightboxView: View {
                                                             isSelected: isSelected || isBatchChecked,
                                                             agentId: sourceAgentId,
                                                             http: http
-                                                        ) { img in
+                                                        ) { img, isFull in
                                                             loadedImages[thumbItem.id] = img
+                                                            if isFull {
+                                                                fullResLoadedIds.insert(thumbItem.id)
+                                                            }
                                                         }
                                                         if isSelectingMultiple {
                                                             Image(systemName: isBatchChecked ? "checkmark.circle.fill" : "circle")
@@ -9261,6 +9298,9 @@ private struct ZoomableLightboxView: View {
                                         }
                                         .padding(.horizontal, 20)
                                         .frame(minWidth: UIScreen.main.bounds.width)
+                                    }
+                                    .onAppear {
+                                        thumbProxy.scrollTo(currentIndex, anchor: .center)
                                     }
                                     .onChange(of: currentIndex) { _, next in
                                         withAnimation(.easeOut(duration: 0.2)) {
@@ -9336,6 +9376,9 @@ private struct ZoomableLightboxView: View {
             }
         }
         .animation(.easeOut(duration: 0.14), value: isDraggingToDismiss)
+        .task(id: items.map(\.id)) {
+            await preloadGalleryItemsPrioritized()
+        }
         .sheet(isPresented: $showForwardSheet) {
             forwardTargetSheet
         }
@@ -9572,13 +9615,77 @@ private struct ZoomableLightboxView: View {
         }
     }
 
+    private func preloadGalleryItemsPrioritized() async {
+        guard !items.isEmpty else { return }
+        let start = min(max(0, currentIndex), items.count - 1)
+        var ordered: [LightboxImageItem] = []
+        var seen: Set<String> = []
+        func push(_ idx: Int) {
+            guard idx >= 0, idx < items.count else { return }
+            let item = items[idx]
+            if seen.insert(item.id).inserted {
+                ordered.append(item)
+            }
+        }
+        push(start)
+        for delta in 1...items.count {
+            push(start - delta)
+            push(start + delta)
+        }
+        let pending = ordered.filter { !fullResLoadedIds.contains($0.id) }
+        guard !pending.isEmpty else { return }
+        let agentIdCopy = sourceAgentId
+        let httpClient = http
+        let maxConcurrent = 3
+        await withTaskGroup(of: (String, UIImage, Bool)?.self) { group in
+            var nextIdx = 0
+            func enqueueNext() {
+                while nextIdx < pending.count {
+                    let target = pending[nextIdx]
+                    nextIdx += 1
+                    group.addTask {
+                        if let cachedFull = ChatAttachmentImageCache.shared.fullImage(agentId: agentIdCopy, attachment: target.attachment) {
+                            return (target.id, cachedFull, true)
+                        }
+                        if let decoded = await loadLightboxAttachmentImage(att: target.attachment, agentId: agentIdCopy, http: httpClient) {
+                            let isFull = ChatAttachmentImageCache.shared.fullImage(agentId: agentIdCopy, attachment: target.attachment) != nil
+                            return (target.id, decoded, isFull)
+                        }
+                        return nil
+                    }
+                    return
+                }
+            }
+            for _ in 0..<min(maxConcurrent, pending.count) {
+                enqueueNext()
+            }
+            for await result in group {
+                if let (id, img, isFull) = result {
+                    await MainActor.run {
+                        if isFull || loadedImages[id] == nil {
+                            loadedImages[id] = img
+                        }
+                        if isFull {
+                            fullResLoadedIds.insert(id)
+                        }
+                    }
+                }
+                if !Task.isCancelled {
+                    enqueueNext()
+                }
+            }
+        }
+    }
+
     private func saveMultipleItemsToPhotoLibrary(_ targets: [LightboxImageItem]) {
         guard !targets.isEmpty, !isBatchSaving else { return }
         isBatchSaving = true
+        batchProgressText = "1/\(targets.count)"
         Task {
             defer {
                 DispatchQueue.main.async {
                     self.isBatchSaving = false
+                    self.batchProgressText = nil
                     if self.isSelectingMultiple {
                         self.isSelectingMultiple = false
                         self.selectedItemIds.removeAll()
@@ -9591,12 +9698,27 @@ private struct ZoomableLightboxView: View {
                 return
             }
             var imagesToSave: [UIImage] = []
-            for item in targets {
-                if let cached = loadedImages[item.id] ?? item.initialImage {
-                    imagesToSave.append(cached)
+            for (pos, item) in targets.enumerated() {
+                await MainActor.run {
+                    batchProgressText = "\(pos + 1)/\(targets.count)"
+                }
+                if let full = ChatAttachmentImageCache.shared.fullImage(agentId: sourceAgentId, attachment: item.attachment) {
+                    imagesToSave.append(full)
+                    await MainActor.run {
+                        loadedImages[item.id] = full
+                        fullResLoadedIds.insert(item.id)
+                    }
                 } else if let decoded = await loadLightboxAttachmentImage(att: item.attachment, agentId: sourceAgentId, http: http) {
+                    let isFull = ChatAttachmentImageCache.shared.fullImage(agentId: sourceAgentId, attachment: item.attachment) != nil
                     imagesToSave.append(decoded)
-                    await MainActor.run { loadedImages[item.id] = decoded }
+                    await MainActor.run {
+                        loadedImages[item.id] = decoded
+                        if isFull {
+                            fullResLoadedIds.insert(item.id)
+                        }
+                    }
+                } else if let fallback = loadedImages[item.id] ?? item.initialImage ?? ChatAttachmentImageCache.shared.bestImage(agentId: sourceAgentId, attachment: item.attachment) {
+                    imagesToSave.append(fallback)
                 }
             }
             guard !imagesToSave.isEmpty else {
@@ -9612,7 +9734,18 @@ private struct ZoomableLightboxView: View {
                     cont.resume(returning: success)
                 }
             }
-            await MainActor.run { onSaveStatus(ok) }
+            await MainActor.run {
+                if ok, let onSaveMessage {
+                    onSaveMessage(
+                        L10n.t(
+                            "已保存 \(imagesToSave.count)/\(targets.count) 张到相册",
+                            "Saved \(imagesToSave.count)/\(targets.count) to Photos"
+                        )
+                    )
+                } else {
+                    onSaveStatus(ok)
+                }
+            }
         }
     }
 }
@@ -9620,10 +9753,11 @@ private struct ZoomableLightboxView: View {
 private struct LightboxZoomablePage: View {
     let item: LightboxImageItem
     let image: UIImage?
+    let isFullResLoaded: Bool
     let agentId: String
     let http: RokBotHTTPClient
     let dismissDragY: CGFloat
-    let onLoaded: (UIImage) -> Void
+    let onLoaded: (UIImage, Bool) -> Void
     let onZoomChanged: (Bool) -> Void
     let onSingleTap: () -> Void
     let onDismissDragChanged: (CGFloat) -> Void
@@ -9815,9 +9949,10 @@ private struct LightboxZoomablePage: View {
                 }
         )
         .task(id: item.id) {
-            if image != nil { return }
+            if isFullResLoaded && image != nil { return }
             if let decoded = await loadLightboxAttachmentImage(att: item.attachment, agentId: agentId, http: http) {
-                onLoaded(decoded)
+                let isFull = ChatAttachmentImageCache.shared.fullImage(agentId: agentId, attachment: item.attachment) != nil
+                onLoaded(decoded, isFull)
             }
         }
     }
@@ -9829,7 +9964,7 @@ private struct LightboxThumbnailCell: View {
     let isSelected: Bool
     let agentId: String
     let http: RokBotHTTPClient
-    let onLoaded: (UIImage) -> Void
+    let onLoaded: (UIImage, Bool) -> Void
 
     var body: some View {
         ZStack {
@@ -9853,7 +9988,8 @@ private struct LightboxThumbnailCell: View {
         .task(id: item.id) {
             if image != nil { return }
             if let decoded = await loadLightboxAttachmentImage(att: item.attachment, agentId: agentId, http: http) {
-                onLoaded(decoded)
+                let isFull = ChatAttachmentImageCache.shared.fullImage(agentId: agentId, attachment: item.attachment) != nil
+                onLoaded(decoded, isFull)
             }
         }
     }
@@ -9864,22 +10000,40 @@ private func loadLightboxAttachmentImage(
     agentId: String,
     http: RokBotHTTPClient
 ) async -> UIImage? {
-    if let urlStr = att.dataUrl, let img = DataURLImageDecoder.decode(urlStr) {
-        return img
+    if let cachedFull = ChatAttachmentImageCache.shared.fullImage(agentId: agentId, attachment: att) {
+        return cachedFull
     }
-    if let path = att.path, let dataUrl = try? await http.readAttachmentImage(path: path, agentId: agentId),
-       let img = DataURLImageDecoder.decode(dataUrl) {
+    if let urlStr = att.dataUrl, let img = DataURLImageDecoder.decode(urlStr) {
+        ChatAttachmentImageCache.shared.storeFull(img, agentId: agentId, attachment: att)
         return img
     }
     if let spec = await resolveAttachmentStreamRequest(att: att, agentId: agentId, http: http) {
         var req = URLRequest(url: spec.url)
         spec.headers.forEach { req.setValue($1, forHTTPHeaderField: $0) }
-        if let (data, _) = try? await URLSession.shared.data(for: req),
+        if let (data, resp) = try? await URLSession.shared.data(for: req),
+           (resp as? HTTPURLResponse).map({ (200...299).contains($0.statusCode) }) ?? true,
            let img = UIImage(data: data) {
+            ChatAttachmentImageCache.shared.storeFull(img, agentId: agentId, attachment: att)
             return img
         }
     }
-    return nil
+    if let path = att.path, !path.isEmpty {
+        var candidates: [String] = [path]
+        if path.lowercased().hasPrefix("file://"),
+           let fileUrl = URL(string: path),
+           !fileUrl.path.isEmpty,
+           fileUrl.path != path {
+            candidates.append(fileUrl.path)
+        }
+        for candidate in candidates {
+            if let dataUrl = try? await http.readAttachmentImage(path: candidate, agentId: agentId),
+               let img = DataURLImageDecoder.decode(dataUrl) {
+                ChatAttachmentImageCache.shared.storeFull(img, agentId: agentId, attachment: att)
+                return img
+            }
+        }
+    }
+    return ChatAttachmentImageCache.shared.bestImage(agentId: agentId, attachment: att)
 }
 
 private struct AttachmentBubbleList: View {
@@ -10753,14 +10907,67 @@ private final class ChatAttachmentImageCache: @unchecked Sendable {
         c.countLimit = 80
         return c
     }()
+    private let bestCache: NSCache<NSString, UIImage> = {
+        let c = NSCache<NSString, UIImage>()
+        c.totalCostLimit = 48 * 1024 * 1024
+        c.countLimit = 80
+        return c
+    }()
+    private let fullCache: NSCache<NSString, UIImage> = {
+        let c = NSCache<NSString, UIImage>()
+        c.totalCostLimit = 96 * 1024 * 1024
+        c.countLimit = 48
+        return c
+    }()
+
+    static func canonicalKey(agentId: String, attachment: AttachmentRef) -> String {
+        if let path = attachment.path, !path.isEmpty {
+            return "\(agentId)|\(path)"
+        }
+        return "inline|\(attachment.name)|\(attachment.dataUrl?.count ?? 0)"
+    }
+
+    private static func pixelCost(_ image: UIImage) -> Int {
+        let area = Int(image.size.width * image.size.height * image.scale * image.scale)
+        return max(1, area * 4)
+    }
+
+    private static func pixelArea(_ image: UIImage) -> CGFloat {
+        image.size.width * image.scale * image.size.height * image.scale
+    }
 
     func image(forKey key: String) -> UIImage? {
         cache.object(forKey: key as NSString)
     }
 
     func store(_ image: UIImage, forKey key: String) {
-        let cost = Int(image.size.width * image.size.height * image.scale * image.scale * 4)
-        cache.setObject(image, forKey: key as NSString, cost: max(1, cost))
+        cache.setObject(image, forKey: key as NSString, cost: Self.pixelCost(image))
+    }
+
+    func bestImage(agentId: String, attachment: AttachmentRef) -> UIImage? {
+        let key = Self.canonicalKey(agentId: agentId, attachment: attachment) as NSString
+        return fullCache.object(forKey: key) ?? bestCache.object(forKey: key)
+    }
+
+    func fullImage(agentId: String, attachment: AttachmentRef) -> UIImage? {
+        let key = Self.canonicalKey(agentId: agentId, attachment: attachment) as NSString
+        return fullCache.object(forKey: key)
+    }
+
+    func storeBest(_ image: UIImage, agentId: String, attachment: AttachmentRef) {
+        let key = Self.canonicalKey(agentId: agentId, attachment: attachment) as NSString
+        if let existing = bestCache.object(forKey: key),
+           Self.pixelArea(existing) > Self.pixelArea(image) {
+            return
+        }
+        bestCache.setObject(image, forKey: key, cost: Self.pixelCost(image))
+    }
+
+    func storeFull(_ image: UIImage, agentId: String, attachment: AttachmentRef) {
+        let key = Self.canonicalKey(agentId: agentId, attachment: attachment) as NSString
+        let cost = Self.pixelCost(image)
+        fullCache.setObject(image, forKey: key, cost: cost)
+        bestCache.setObject(image, forKey: key, cost: cost)
     }
 
     static func decodeDownsampled(data: Data, maxPixelSize: CGFloat = 960) -> UIImage? {
@@ -10817,7 +11024,9 @@ private struct RemoteAttachmentImage: View {
 
     var body: some View {
         let box = targetSize
-        let cachedHit = image ?? ChatAttachmentImageCache.shared.image(forKey: cacheKey)
+        let cachedHit = image
+            ?? ChatAttachmentImageCache.shared.image(forKey: cacheKey)
+            ?? ChatAttachmentImageCache.shared.bestImage(agentId: agentId, attachment: att)
         ZStack {
             if let displayImg = cachedHit {
                 Button {
@@ -10861,7 +11070,9 @@ private struct RemoteAttachmentImage: View {
         .task(id: "\(att.path ?? att.name)|\(retryNonce)") {
             loadFailed = false
             let key = cacheKey
-            if retryNonce == 0, let cached = ChatAttachmentImageCache.shared.image(forKey: key) {
+            if retryNonce == 0,
+               let cached = ChatAttachmentImageCache.shared.image(forKey: key)
+                    ?? ChatAttachmentImageCache.shared.bestImage(agentId: agentId, attachment: att) {
                 image = cached
                 return
             }
@@ -10871,6 +11082,7 @@ private struct RemoteAttachmentImage: View {
                 }.value
                 if let img = decoded {
                     ChatAttachmentImageCache.shared.store(img, forKey: key)
+                    ChatAttachmentImageCache.shared.storeBest(img, agentId: agentId, attachment: att)
                     image = img
                     return
                 }
@@ -10885,6 +11097,7 @@ private struct RemoteAttachmentImage: View {
                     }.value
                     if let img = decoded {
                         ChatAttachmentImageCache.shared.store(img, forKey: key)
+                        ChatAttachmentImageCache.shared.storeBest(img, agentId: agentId, attachment: att)
                         image = img
                         return
                     }
@@ -10896,6 +11109,7 @@ private struct RemoteAttachmentImage: View {
                 }.value
                 if let img = decoded {
                     ChatAttachmentImageCache.shared.store(img, forKey: key)
+                    ChatAttachmentImageCache.shared.storeBest(img, agentId: agentId, attachment: att)
                     image = img
                     return
                 }

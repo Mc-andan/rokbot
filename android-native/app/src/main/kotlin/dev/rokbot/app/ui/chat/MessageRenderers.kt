@@ -676,7 +676,8 @@ fun MessageBubbleView(
                                     gatewayUrl = gatewayUrl,
                                     repository = repository,
                                     onOpenImage = onOpenImage,
-                                    onOpenImageGallery = onOpenImageGallery
+                                    onOpenImageGallery = onOpenImageGallery,
+                                    entryId = item.entryId
                                 )
                             }
                         }
@@ -1489,21 +1490,33 @@ private fun AttachmentListSection(
 
     fun openGalleryAt(imageRefs: List<AttachmentRef>, resolvedMap: Map<Int, Pair<String, Map<String, String>>>, index: Int, resolvedSrc: String) {
         val galleryItems = imageRefs.mapIndexed { idx, refItem ->
-            val entry = resolvedMap[idx]
+            val cachedPair = resolvedMap[idx]?.takeIf { isDirectlyLoadableMediaSource(it.first) }
+                ?: if (idx == index && isDirectlyLoadableMediaSource(resolvedSrc)) {
+                    resolvedSrc to emptyMap()
+                } else {
+                    peekResolvedAttachmentImageSource(refItem, agentId, context)
+                }
             MediaLightboxItem(
-                source = entry?.first ?: (if (idx == index) resolvedSrc else refItem.dataUrl.orEmpty()),
+                source = cachedPair?.first.orEmpty(),
                 name = refItem.resolvedName,
                 mimeType = refItem.resolvedMime ?: "image/png",
-                headers = entry?.second ?: emptyMap(),
+                headers = cachedPair?.second ?: emptyMap(),
+                attachmentKey = makeAttachmentLightboxKey(entryId, refItem, idx),
+                rawPath = refItem.resolvedPath,
                 lazyResolver = {
                     resolveAttachmentImageSource(refItem, agentId, repository, context = context)
                         ?: resolveAttachmentImageSource(refItem, agentId, repository, forceRpcFallback = true, context = context)
+                },
+                fallbackResolver = {
+                    markImageStreamUnsupported(repository)
+                    evictResolvedAttachmentImageSource(agentId, refItem)
+                    resolveAttachmentImageSource(refItem, agentId, repository, forceRpcFallback = true, context = context)
                 }
             )
         }
         if (onOpenImageGallery != null) {
             onOpenImageGallery(galleryItems, index)
-        } else if (imageRefs.size == 1 && galleryItems.first().headers.isEmpty() && galleryItems.first().source.isNotBlank()) {
+        } else if (imageRefs.size == 1 && galleryItems.first().headers.isEmpty() && isDirectlyLoadableMediaSource(galleryItems.first().source)) {
             onOpenImage(galleryItems.first().source)
         } else {
             lightboxGallery = galleryItems to index
@@ -2147,9 +2160,76 @@ fun FileAttachmentCardView(
     }
 }
 
-private val resolvedImageSourceCache = object : LruCache<String, Pair<String, Map<String, String>>>(64) {}
+private val resolvedImageSourceCache = object : LruCache<String, Pair<String, Map<String, String>>>(256) {}
 private val imageStreamUnsupportedHosts: MutableSet<String> =
     java.util.Collections.synchronizedSet(mutableSetOf<String>())
+
+private val ATT_IMG_CACHE_EXTENSIONS = listOf("png", "jpg", "webp", "gif", "avif", "bmp")
+
+internal fun markImageStreamUnsupported(repository: ChatRepository) {
+    val hostKey = repository.api.currentGatewayUrl()?.trimEnd('/').orEmpty()
+    if (hostKey.isNotEmpty()) {
+        imageStreamUnsupportedHosts.add(hostKey)
+    }
+}
+
+internal fun evictResolvedAttachmentImageSource(agentId: String, ref: AttachmentRef) {
+    val p = ref.resolvedPath?.takeIf { it.isNotBlank() } ?: return
+    resolvedImageSourceCache.remove("$agentId|$p")
+}
+
+internal fun makeAttachmentLightboxKey(
+    entryId: String?,
+    ref: AttachmentRef,
+    indexInMessage: Int
+): String = "${entryId.orEmpty()}|${ref.resolvedPath.orEmpty()}|${ref.resolvedName}|$indexInMessage"
+
+private fun findCachedDiskImageUri(context: Context, cacheKey: String): String? {
+    val dir = File(context.cacheDir, "att_img_cache")
+    if (!dir.exists() || !dir.isDirectory) return null
+    val prefix = cacheKey.hashCode().toUInt().toString(16)
+    for (ext in ATT_IMG_CACHE_EXTENSIONS) {
+        val file = File(dir, "$prefix.$ext")
+        if (file.exists() && file.isFile && file.canRead() && file.length() > 0L) {
+            return Uri.fromFile(file).toString()
+        }
+    }
+    return null
+}
+
+internal fun peekResolvedAttachmentImageSource(
+    ref: AttachmentRef,
+    agentId: String,
+    context: Context? = null
+): Pair<String, Map<String, String>>? {
+    ref.dataUrl?.takeIf { it.isNotBlank() }?.let { return it to emptyMap() }
+    val p = ref.resolvedPath?.takeIf { it.isNotBlank() } ?: return null
+    val cacheKey = "$agentId|$p"
+    resolvedImageSourceCache.get(cacheKey)?.let { hit ->
+        if (isDirectlyLoadableMediaSource(hit.first)) {
+            return hit
+        }
+        resolvedImageSourceCache.remove(cacheKey)
+    }
+    if (p.startsWith("data:", true) || p.startsWith("content:", true) || isExistingLocalFileUri(p)) {
+        val result: Pair<String, Map<String, String>> = p to emptyMap()
+        resolvedImageSourceCache.put(cacheKey, result)
+        return result
+    }
+    if (p.startsWith("/") && isDirectlyLoadableMediaSource(p)) {
+        val result: Pair<String, Map<String, String>> = p to emptyMap()
+        resolvedImageSourceCache.put(cacheKey, result)
+        return result
+    }
+    if (context != null) {
+        findCachedDiskImageUri(context, cacheKey)?.let { diskUri ->
+            val result: Pair<String, Map<String, String>> = diskUri to emptyMap()
+            resolvedImageSourceCache.put(cacheKey, result)
+            return result
+        }
+    }
+    return null
+}
 
 internal fun stripFileSchemePath(raw: String): String {
     val trimmed = raw.trim()
@@ -2235,7 +2315,7 @@ internal suspend fun resolveAttachmentImageSource(
     val p = ref.resolvedPath?.takeIf { it.isNotBlank() } ?: return null
     val cacheKey = "$agentId|$p"
     if (!forceRpcFallback) {
-        resolvedImageSourceCache.get(cacheKey)?.let { return it }
+        peekResolvedAttachmentImageSource(ref, agentId, context)?.let { return it }
     }
 
     if (p.startsWith("data:", true) || p.startsWith("content:", true)) {
@@ -3232,7 +3312,8 @@ fun ToolGroupView(
         gatewayUrl = gatewayUrl,
         repository = repository,
         onOpenImage = onOpenImage,
-        onOpenImageGallery = onOpenImageGallery
+        onOpenImageGallery = onOpenImageGallery,
+        entryId = item.entryId
     )
 }
 

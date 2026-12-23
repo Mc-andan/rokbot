@@ -2,7 +2,9 @@ package dev.rokbot.app.ui.chat
 
 import android.content.Context
 import android.content.Intent
+import android.graphics.BitmapFactory
 import android.net.Uri
+import android.util.Base64
 import android.view.TextureView
 import android.view.ViewGroup
 import android.widget.Toast
@@ -108,8 +110,18 @@ import dev.rokbot.app.ui.theme.tr
 import dev.rokbot.design.tokens.RokBotMotion
 import dev.rokbot.nativeapp.ImageViewerMath
 import dev.rokbot.nativeapp.ZoomImageView
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -127,8 +139,206 @@ data class MediaLightboxItem(
     val headers: Map<String, String> = emptyMap(),
     val isVideo: Boolean = false,
     val durationMs: Long? = null,
-    val lazyResolver: (suspend () -> Pair<String, Map<String, String>>?)? = null
+    val attachmentKey: String? = null,
+    val rawPath: String? = null,
+    val lazyResolver: (suspend () -> Pair<String, Map<String, String>>?)? = null,
+    val fallbackResolver: (suspend () -> Pair<String, Map<String, String>>?)? = null
 )
+
+internal fun isDirectlyLoadableMediaSource(source: String): Boolean {
+    val s = source.trim()
+    if (s.isEmpty()) return false
+    if (s.startsWith("http://", ignoreCase = true) ||
+        s.startsWith("https://", ignoreCase = true) ||
+        s.startsWith("data:", ignoreCase = true) ||
+        s.startsWith("content://", ignoreCase = true)
+    ) {
+        return true
+    }
+    if (s.startsWith("file:", ignoreCase = true)) {
+        val decoded = stripFileSchemePath(s)
+        if (decoded.isBlank()) return false
+        return runCatching {
+            val f = File(decoded)
+            f.exists() && f.isFile && f.canRead() && f.length() > 0L
+        }.getOrDefault(false)
+    }
+    if (s.startsWith("/")) {
+        return runCatching {
+            val f = File(s)
+            f.exists() && f.isFile && f.canRead() && f.length() > 0L
+        }.getOrDefault(false)
+    }
+    return false
+}
+
+internal fun mergeGalleryItemsIntoConversation(
+    conversationGallery: List<MediaLightboxItem>,
+    galleryItems: List<MediaLightboxItem>,
+    localIdx: Int
+): Pair<List<MediaLightboxItem>, Int> {
+    if (galleryItems.isEmpty()) {
+        return conversationGallery to 0
+    }
+    val clampedLocal = localIdx.coerceIn(0, galleryItems.lastIndex)
+    if (conversationGallery.size <= 1) {
+        return galleryItems to clampedLocal
+    }
+
+    val merged = conversationGallery.toMutableList()
+    val usedConvIndices = mutableSetOf<Int>()
+    val matchedIndices = IntArray(galleryItems.size) { -1 }
+
+    galleryItems.forEachIndexed { gIdx, gItem ->
+        val gKey = gItem.attachmentKey?.takeIf { it.isNotBlank() }
+        val gRawPath = gItem.rawPath?.takeIf { it.isNotBlank() }
+        val gSrc = gItem.source.takeIf { it.isNotBlank() }
+        val gSrcLoadable = gSrc != null && isDirectlyLoadableMediaSource(gSrc)
+        val gName = gItem.name.takeIf { it.isNotBlank() }
+
+        var convIdx = -1
+        if (gKey != null) {
+            convIdx = (merged.indices).firstOrNull { i ->
+                i !in usedConvIndices && merged[i].attachmentKey == gKey
+            } ?: -1
+        }
+        if (convIdx < 0 && gRawPath != null) {
+            convIdx = (merged.indices).firstOrNull { i ->
+                i !in usedConvIndices && merged[i].rawPath == gRawPath
+            } ?: -1
+        }
+        if (convIdx < 0 && gSrcLoadable) {
+            convIdx = (merged.indices).firstOrNull { i ->
+                i !in usedConvIndices && merged[i].source == gSrc
+            } ?: -1
+        }
+        if (convIdx < 0 && gName != null && gKey == null && gRawPath == null) {
+            val candidates = merged.indices.filter { i ->
+                i !in usedConvIndices && merged[i].name == gName
+            }
+            if (candidates.size == 1) {
+                convIdx = candidates.first()
+            }
+        }
+        if (convIdx < 0 && gName != null) {
+            val candidates = merged.indices.filter { i ->
+                i !in usedConvIndices && merged[i].name == gName
+            }
+            if (candidates.size == 1) {
+                convIdx = candidates.first()
+            }
+        }
+
+        if (convIdx >= 0) {
+            usedConvIndices.add(convIdx)
+            matchedIndices[gIdx] = convIdx
+            val existing = merged[convIdx]
+            val existingLoadable = isDirectlyLoadableMediaSource(existing.source)
+            val shouldUpdateSource = gSrcLoadable || (!existingLoadable && gSrc != null)
+            merged[convIdx] = existing.copy(
+                source = if (shouldUpdateSource) gSrc.orEmpty() else existing.source,
+                headers = when {
+                    gSrcLoadable -> gItem.headers
+                    gItem.headers.isNotEmpty() -> gItem.headers
+                    else -> existing.headers
+                },
+                attachmentKey = existing.attachmentKey ?: gItem.attachmentKey,
+                rawPath = existing.rawPath ?: gItem.rawPath,
+                lazyResolver = existing.lazyResolver ?: gItem.lazyResolver,
+                fallbackResolver = existing.fallbackResolver ?: gItem.fallbackResolver
+            )
+        }
+    }
+
+    val targetConvIdx = matchedIndices.getOrNull(clampedLocal) ?: -1
+    return if (targetConvIdx >= 0) {
+        merged to targetConvIdx
+    } else {
+        galleryItems to clampedLocal
+    }
+}
+
+internal fun deduplicateBatchFileNames(
+    names: List<String>,
+    fallbackPrefix: String = "rokbot_image"
+): List<String> {
+    val usedCounts = mutableMapOf<String, Int>()
+    return names.mapIndexed { idx, rawName ->
+        val cleaned = rawName.trim().ifBlank { "${fallbackPrefix}_${idx + 1}.png" }
+        val dot = cleaned.lastIndexOf('.')
+        val hasExt = dot > 0 && dot < cleaned.lastIndex
+        val stem = if (hasExt) cleaned.substring(0, dot) else cleaned
+        val ext = if (hasExt) cleaned.substring(dot) else ""
+        val key = cleaned.lowercase()
+        val seen = usedCounts[key] ?: 0
+        if (seen == 0) {
+            usedCounts[key] = 1
+            cleaned
+        } else {
+            var nextNum = seen + 1
+            var candidate = "${stem}_${nextNum}${ext}"
+            while (usedCounts.containsKey(candidate.lowercase())) {
+                nextNum += 1
+                candidate = "${stem}_${nextNum}${ext}"
+            }
+            usedCounts[key] = nextNum
+            usedCounts[candidate.lowercase()] = 1
+            candidate
+        }
+    }
+}
+
+internal suspend fun resolveExportSourceWithFallback(
+    item: MediaLightboxItem,
+    resolvedOverride: Pair<String, Map<String, String>>? = null,
+    reader: suspend (String, Map<String, String>) -> ByteArray?
+): Pair<Pair<String, Map<String, String>>, ByteArray>? {
+    val primaryCandidate: Pair<String, Map<String, String>>? = when {
+        resolvedOverride != null && isDirectlyLoadableMediaSource(resolvedOverride.first) -> resolvedOverride
+        isDirectlyLoadableMediaSource(item.source) -> item.source to item.headers
+        else -> null
+    }
+    var usedLazy = false
+    val candidate1 = primaryCandidate ?: run {
+        usedLazy = true
+        item.lazyResolver?.invoke()?.takeIf { isDirectlyLoadableMediaSource(it.first) }
+    }
+    if (candidate1 != null) {
+        val bytes = try {
+            reader(candidate1.first, candidate1.second)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            null
+        }
+        if (bytes != null && bytes.isNotEmpty()) {
+            return candidate1 to bytes
+        }
+    }
+    val fallbackFn = item.fallbackResolver ?: if (!usedLazy) item.lazyResolver else null
+    if (fallbackFn != null) {
+        val candidate2 = try {
+            fallbackFn.invoke()?.takeIf { isDirectlyLoadableMediaSource(it.first) }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            null
+        }
+        if (candidate2 != null && candidate2.first != candidate1?.first) {
+            val bytes = try {
+                reader(candidate2.first, candidate2.second)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                null
+            }
+            if (bytes != null && bytes.isNotEmpty()) {
+                return candidate2 to bytes
+            }
+        }
+    }
+    return null
+}
 
 data class LightboxActionBridge(
     val onSendMessageAboutImage: ((item: MediaLightboxItem, text: String) -> Unit)? = null,
@@ -141,25 +351,49 @@ val LocalLightboxActionBridge = compositionLocalOf<LightboxActionBridge?> { null
 private val lightboxHttpClient: OkHttpClient
     get() = RokBotApp.instance.okHttpClient
 
+private fun isValidImageFile(file: File): Boolean {
+    if (!file.exists() || !file.isFile || file.length() <= 0L) return false
+    return runCatching {
+        val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath, opts)
+        opts.outWidth > 0 && opts.outHeight > 0
+    }.getOrDefault(false)
+}
+
 private suspend fun resolveHttpImageToCache(
     context: Context,
     url: String,
-    headers: Map<String, String>
+    headers: Map<String, String>,
+    isVideo: Boolean = false
 ): File? = withContext(Dispatchers.IO) {
     runCatching {
         val key = ImageViewerMath.sourceKey(url)
         val outFile = File(context.cacheDir, "viewer_http_$key.img")
-        if (outFile.exists() && outFile.length() > 0L) return@runCatching outFile
+        if (outFile.exists() && outFile.length() > 0L) {
+            if (isVideo || isValidImageFile(outFile)) {
+                return@runCatching outFile
+            }
+            outFile.delete()
+        }
         val reqBuilder = Request.Builder().url(url).get()
         headers.forEach { (k, v) -> reqBuilder.header(k, v) }
         lightboxHttpClient.newCall(reqBuilder.build()).execute().use { resp ->
             if (!resp.isSuccessful) return@runCatching null
+            if (!isVideo) {
+                val contentType = resp.header("Content-Type")?.lowercase().orEmpty()
+                if (contentType.startsWith("text/html") ||
+                    contentType.startsWith("application/json") ||
+                    contentType.startsWith("text/plain")
+                ) {
+                    return@runCatching null
+                }
+            }
             val body = resp.body ?: return@runCatching null
             val tmp = File(context.cacheDir, "viewer_http_${key}_.tmp")
             body.byteStream().use { input ->
                 FileOutputStream(tmp).use { output -> input.copyTo(output) }
             }
-            if (tmp.length() <= 0L) {
+            if (tmp.length() <= 0L || (!isVideo && !isValidImageFile(tmp))) {
                 tmp.delete()
                 return@runCatching null
             }
@@ -172,46 +406,83 @@ private suspend fun resolveHttpImageToCache(
     }.getOrNull()
 }
 
-private suspend fun readItemBytesForExport(
+private suspend fun readMediaBytesFromLoadableSource(
     context: Context,
-    item: MediaLightboxItem
-): Pair<ByteArray, String>? = withContext(Dispatchers.IO) {
+    src: String,
+    headers: Map<String, String>,
+    isVideo: Boolean
+): ByteArray? = withContext(Dispatchers.IO) {
     runCatching {
-        val resolvedPair = if (item.source.isBlank() && item.lazyResolver != null) {
-            item.lazyResolver.invoke()
-        } else {
-            item.source to item.headers
+        if (src.startsWith("data:", true)) {
+            val comma = src.indexOf(',')
+            if (comma >= 0 && src.substring(0, comma).contains("base64", ignoreCase = true)) {
+                val payloadStart = ImageViewerMath.base64PayloadStart(src)
+                if (payloadStart >= 0) {
+                    val out = java.io.ByteArrayOutputStream()
+                    ImageViewerMath.decodeBase64(src, payloadStart, out)
+                    return@runCatching out.toByteArray().takeIf { it.isNotEmpty() }
+                }
+                return@runCatching Base64.decode(src.substring(comma + 1), Base64.DEFAULT)
+                    .takeIf { it.isNotEmpty() }
+            }
+            return@runCatching null
         }
-        val src = resolvedPair?.first?.takeIf { it.isNotBlank() } ?: return@runCatching null
-        val headers = resolvedPair.second
-        val mime = inferMimeFromFile(item.name, item.mimeType)
-        if (src.startsWith("content://", true) || src.startsWith("file://", true)) {
+        if (src.startsWith("content://", true)) {
             val uri = Uri.parse(src)
             context.contentResolver.openInputStream(uri)?.use { input ->
-                return@runCatching input.readBytes() to mime
+                return@runCatching input.readBytes().takeIf { it.isNotEmpty() }
+            }
+        }
+        if (src.startsWith("file://", true)) {
+            val decodedPath = stripFileSchemePath(src)
+            val localFile = File(decodedPath)
+            if (localFile.exists() && localFile.isFile && localFile.canRead() && localFile.length() > 0L) {
+                return@runCatching localFile.readBytes().takeIf { it.isNotEmpty() }
+            }
+            val uri = Uri.parse(src)
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                return@runCatching input.readBytes().takeIf { it.isNotEmpty() }
             }
         }
         val localFile = File(src)
-        if (localFile.exists() && localFile.canRead()) {
-            return@runCatching localFile.readBytes() to mime
+        if (localFile.exists() && localFile.isFile && localFile.canRead() && localFile.length() > 0L) {
+            return@runCatching localFile.readBytes().takeIf { it.isNotEmpty() }
         }
-        val cached = if (item.isVideo) {
+        val cached = if (isVideo) {
             if (src.startsWith("http://", true) || src.startsWith("https://", true)) {
-                resolveHttpImageToCache(context, src, headers)
+                resolveHttpImageToCache(context, src, headers, isVideo = true)
             } else null
         } else {
             prepareViewerImageSource(context, src)?.let { File(it.path) }
                 ?: if (src.startsWith("http://", true) || src.startsWith("https://", true)) {
-                    resolveHttpImageToCache(context, src, headers)
+                    resolveHttpImageToCache(context, src, headers, isVideo = false)
                 } else {
                     null
                 }
         }
         if (cached != null && cached.exists()) {
-            return@runCatching cached.readBytes() to mime
+            return@runCatching cached.readBytes().takeIf { it.isNotEmpty() }
         }
         null
     }.getOrNull()
+}
+
+private suspend fun readItemBytesForExport(
+    context: Context,
+    item: MediaLightboxItem,
+    resolvedOverride: Pair<String, Map<String, String>>? = null,
+    onResolvedUpdate: ((Pair<String, Map<String, String>>) -> Unit)? = null
+): Pair<ByteArray, String>? = withContext(Dispatchers.IO) {
+    val mime = inferMimeFromFile(item.name, item.mimeType)
+    val result = resolveExportSourceWithFallback(
+        item = item,
+        resolvedOverride = resolvedOverride,
+        reader = { src, headers ->
+            readMediaBytesFromLoadableSource(context, src, headers, item.isVideo)
+        }
+    ) ?: return@withContext null
+    onResolvedUpdate?.invoke(result.first)
+    result.second to mime
 }
 
 private fun inferMimeFromFile(name: String, fallback: String): String {
@@ -229,29 +500,73 @@ private fun inferMimeFromFile(name: String, fallback: String): String {
     }
 }
 
-private suspend fun resolveItemUriForMarkup(
+private suspend fun resolveItemUriFromLoadableSource(
     context: Context,
-    item: MediaLightboxItem
+    src: String,
+    headers: Map<String, String>
 ): Uri? = withContext(Dispatchers.IO) {
     runCatching {
-        val resolvedPair = if (item.source.isBlank() && item.lazyResolver != null) {
-            item.lazyResolver.invoke()
-        } else {
-            item.source to item.headers
-        }
-        val src = resolvedPair?.first?.takeIf { it.isNotBlank() } ?: return@runCatching null
-        val headers = resolvedPair.second
-        if (src.startsWith("content://", true) || src.startsWith("file://", true)) {
+        if (src.startsWith("content://", true)) {
             return@runCatching Uri.parse(src)
+        }
+        if (src.startsWith("file://", true)) {
+            val decoded = stripFileSchemePath(src)
+            val localFile = File(decoded)
+            if (localFile.exists() && localFile.isFile && localFile.canRead() && localFile.length() > 0L) {
+                return@runCatching Uri.fromFile(localFile)
+            }
         }
         val local = prepareViewerImageSource(context, src)?.let { File(it.path) }
             ?: if (src.startsWith("http://", true) || src.startsWith("https://", true)) {
-                resolveHttpImageToCache(context, src, headers)
+                resolveHttpImageToCache(context, src, headers, isVideo = false)
             } else {
-                File(src).takeIf { it.exists() && it.canRead() }
+                File(src).takeIf { it.exists() && it.isFile && it.canRead() && it.length() > 0L }
             }
         local?.let { Uri.fromFile(it) }
     }.getOrNull()
+}
+
+private suspend fun resolveItemUriForMarkup(
+    context: Context,
+    item: MediaLightboxItem,
+    resolvedOverride: Pair<String, Map<String, String>>? = null,
+    onResolvedUpdate: ((Pair<String, Map<String, String>>) -> Unit)? = null
+): Uri? = withContext(Dispatchers.IO) {
+    val primary = when {
+        resolvedOverride != null && isDirectlyLoadableMediaSource(resolvedOverride.first) -> resolvedOverride
+        isDirectlyLoadableMediaSource(item.source) -> item.source to item.headers
+        else -> null
+    }
+    var usedLazy = false
+    val candidate1 = primary ?: run {
+        usedLazy = true
+        item.lazyResolver?.invoke()?.takeIf { isDirectlyLoadableMediaSource(it.first) }
+    }
+    if (candidate1 != null) {
+        val uri = resolveItemUriFromLoadableSource(context, candidate1.first, candidate1.second)
+        if (uri != null) {
+            onResolvedUpdate?.invoke(candidate1)
+            return@withContext uri
+        }
+    }
+    val fallbackFn = item.fallbackResolver ?: if (!usedLazy) item.lazyResolver else null
+    if (fallbackFn != null) {
+        val candidate2 = try {
+            fallbackFn.invoke()?.takeIf { isDirectlyLoadableMediaSource(it.first) }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            null
+        }
+        if (candidate2 != null && candidate2.first != candidate1?.first) {
+            val uri = resolveItemUriFromLoadableSource(context, candidate2.first, candidate2.second)
+            if (uri != null) {
+                onResolvedUpdate?.invoke(candidate2)
+                return@withContext uri
+            }
+        }
+    }
+    null
 }
 
 internal fun cleanLightboxCaption(rawCaption: String?, fileName: String): String? {
@@ -311,22 +626,148 @@ fun MediaLightboxDialog(
     var markupTargetPage by remember { mutableIntStateOf(0) }
     var messageDraft by remember { mutableStateOf("") }
     val editedImageUris = remember(images) { mutableStateMapOf<Int, String>() }
+    val resolvedSources = remember(images) {
+        mutableStateMapOf<Int, Pair<String, Map<String, String>>>().apply {
+            images.forEachIndexed { idx, item ->
+                if (isDirectlyLoadableMediaSource(item.source)) {
+                    put(idx, item.source to item.headers)
+                }
+            }
+        }
+    }
+    val resolvingPages = remember(images) { mutableStateMapOf<Int, Boolean>() }
+    val failedPages = remember(images) { mutableStateMapOf<Int, Boolean>() }
+    val inflightLock = remember(images) { Mutex() }
+    val inflightResolvers = remember(images) { mutableMapOf<Int, Deferred<Pair<String, Map<String, String>>?>>() }
+    val fallbackAttemptedPages = remember(images) { mutableStateMapOf<Int, Boolean>() }
     val messageFocusRequester = remember { FocusRequester() }
     val viewConfig = LocalViewConfiguration.current
 
-    val activePage = pagerState.currentPage.coerceIn(0, images.lastIndex)
-    val rawActiveItem = images[activePage]
-    val activeItem = remember(rawActiveItem, editedImageUris[activePage]) {
-        val edited = editedImageUris[activePage]
+    fun effectiveItem(index: Int): MediaLightboxItem {
+        val raw = images[index]
+        val edited = editedImageUris[index]
         if (!edited.isNullOrBlank()) {
-            rawActiveItem.copy(source = edited, headers = emptyMap(), lazyResolver = null)
+            return raw.copy(source = edited, headers = emptyMap(), lazyResolver = null, fallbackResolver = null)
+        }
+        val resolved = resolvedSources[index]
+        if (resolved != null && isDirectlyLoadableMediaSource(resolved.first)) {
+            return raw.copy(source = resolved.first, headers = resolved.second)
+        }
+        return if (isDirectlyLoadableMediaSource(raw.source)) {
+            raw
         } else {
-            rawActiveItem
+            raw.copy(source = "", headers = emptyMap())
         }
     }
+
+    suspend fun ensureResolved(
+        index: Int,
+        forceFallback: Boolean = false
+    ): Pair<String, Map<String, String>>? {
+        if (index !in images.indices) return null
+        val edited = editedImageUris[index]
+        if (!edited.isNullOrBlank()) return edited to emptyMap()
+        val raw = images[index]
+        if (!forceFallback) {
+            resolvedSources[index]?.takeIf { isDirectlyLoadableMediaSource(it.first) }?.let { return it }
+            if (isDirectlyLoadableMediaSource(raw.source)) {
+                val pair = raw.source to raw.headers
+                resolvedSources[index] = pair
+                failedPages[index] = false
+                return pair
+            }
+        }
+        val resolver = if (forceFallback) {
+            raw.fallbackResolver ?: raw.lazyResolver
+        } else {
+            raw.lazyResolver ?: raw.fallbackResolver
+        } ?: run {
+            if (!isDirectlyLoadableMediaSource(raw.source)) {
+                failedPages[index] = true
+            }
+            return null
+        }
+
+        val deferred = inflightLock.withLock {
+            if (forceFallback) {
+                inflightResolvers.remove(index)?.cancel()
+                resolvedSources.remove(index)
+                failedPages[index] = false
+            } else {
+                inflightResolvers[index]?.takeIf { it.isActive }?.let { return@withLock it }
+            }
+            resolvingPages[index] = true
+            failedPages[index] = false
+            val created = scope.async(Dispatchers.IO) {
+                try {
+                    resolver.invoke()?.takeIf { isDirectlyLoadableMediaSource(it.first) }
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Throwable) {
+                    null
+                }
+            }
+            inflightResolvers[index] = created
+            created
+        }
+
+        val result = try {
+            deferred.await()
+        } catch (ce: CancellationException) {
+            throw ce
+        } finally {
+            withContext(NonCancellable) {
+                inflightLock.withLock {
+                    if (inflightResolvers[index] === deferred) {
+                        inflightResolvers.remove(index)
+                        resolvingPages[index] = false
+                    }
+                }
+            }
+        }
+        if (result != null) {
+            resolvedSources[index] = result
+            failedPages[index] = false
+        } else if (!resolvedSources.containsKey(index)) {
+            failedPages[index] = true
+        }
+        return result
+    }
+
+    val activePage = pagerState.currentPage.coerceIn(0, images.lastIndex)
+    val activeItem = effectiveItem(activePage)
     val cleanCaption = remember(activeItem) {
         cleanLightboxCaption(activeItem.caption, activeItem.name)
     }
+
+    // Prioritized background preloader: active page -> immediate neighbors -> remaining thumbnails
+    LaunchedEffect(images, activePage) {
+        if (images.isEmpty()) return@LaunchedEffect
+        val orderedIndices = buildList {
+            add(activePage)
+            for (delta in 1..images.size) {
+                val prev = activePage - delta
+                val next = activePage + delta
+                if (prev in images.indices) add(prev)
+                if (next in images.indices) add(next)
+            }
+        }.distinct()
+        val sem = Semaphore(3)
+        coroutineScope {
+            orderedIndices.map { idx ->
+                async {
+                    val alreadyResolved = editedImageUris.containsKey(idx) ||
+                        resolvedSources[idx]?.let { isDirectlyLoadableMediaSource(it.first) } == true
+                    if (!alreadyResolved) {
+                        sem.withPermit {
+                            ensureResolved(idx, forceFallback = false)
+                        }
+                    }
+                }
+            }.awaitAll()
+        }
+    }
+
     val saveAllProgressTemplate = tr("已保存 %d/%d 张到相册", "Saved %d/%d to Photos")
     val saveMultipleItems: (List<Int>) -> Unit = { targetIndices ->
         val validIndices = targetIndices.filter { it in images.indices }.distinct()
@@ -334,15 +775,26 @@ fun MediaLightboxDialog(
             scope.launch {
                 busyAction = true
                 var savedCount = 0
+                val dedupedNames = deduplicateBatchFileNames(
+                    validIndices.map { idx ->
+                        images[idx].name.ifBlank { "rokbot_${System.currentTimeMillis()}_${idx + 1}.png" }
+                    }
+                )
                 validIndices.forEachIndexed { pos, idx ->
                     batchProgressText = "${pos + 1}/${validIndices.size}"
-                    val rawItem = images[idx]
-                    val resolvedItem = editedImageUris[idx]?.let {
-                        rawItem.copy(source = it, headers = emptyMap(), lazyResolver = null)
-                    } ?: rawItem
-                    val exported = readItemBytesForExport(context, resolvedItem)
+                    val currentOverride = ensureResolved(idx, forceFallback = false) ?: resolvedSources[idx]
+                    val resolvedItem = effectiveItem(idx)
+                    val exported = readItemBytesForExport(
+                        context = context,
+                        item = resolvedItem,
+                        resolvedOverride = currentOverride,
+                        onResolvedUpdate = { resolvedPair ->
+                            resolvedSources[idx] = resolvedPair
+                            failedPages[idx] = false
+                        }
+                    )
                     if (exported != null) {
-                        val safeName = resolvedItem.name.ifBlank { "rokbot_${System.currentTimeMillis()}_${idx + 1}.png" }
+                        val safeName = dedupedNames[pos]
                         val ok = saveMediaBytesToDevice(
                             context = context,
                             bytes = exported.first,
@@ -395,7 +847,12 @@ fun MediaLightboxDialog(
         }
         val shareFailedMsg = if (java.util.Locale.getDefault().language.startsWith("zh")) "无法分享此图片" else "Unable to share image"
         busyAction = true
-        val exported = readItemBytesForExport(context, activeItem)
+        val exported = readItemBytesForExport(
+            context = context,
+            item = activeItem,
+            resolvedOverride = resolvedSources[activePage],
+            onResolvedUpdate = { resolvedSources[activePage] = it }
+        )
         if (exported != null) {
             val shareFile = withContext(Dispatchers.IO) {
                 val dir = File(context.cacheDir, "shared_images").apply { mkdirs() }
@@ -556,21 +1013,25 @@ fun MediaLightboxDialog(
                         }
                     }
             ) { page ->
-                val rawPageItem = images[page]
-                val item = editedImageUris[page]?.let { editedUri ->
-                    rawPageItem.copy(source = editedUri, headers = emptyMap(), lazyResolver = null)
-                } ?: rawPageItem
+                val item = effectiveItem(page)
+                val isResolvingPage = resolvingPages[page] == true
+                val hasFailedPage = failedPages[page] == true
                 if (item.isVideo) {
                     LightboxVideoPageContent(
                         item = item,
                         hasMultiStrip = images.size > 1,
                         chromeVisible = chromeVisible,
                         dragChromeAlpha = dragChromeAlpha,
-                        onToggleChrome = { chromeVisible = !chromeVisible }
+                        onToggleChrome = { chromeVisible = !chromeVisible },
+                        onRequestResolve = { forceFallback -> ensureResolved(page, forceFallback) }
                     )
                 } else {
                     LightboxPageContent(
                         item = item,
+                        pageKey = item.attachmentKey ?: "$page:${item.name}",
+                        isResolving = isResolvingPage,
+                        hasFailed = hasFailedPage,
+                        onRequestResolve = { forceFallback -> ensureResolved(page, forceFallback) },
                         onToggleChrome = { chromeVisible = !chromeVisible },
                         onZoomChanged = { zoomed ->
                             if (page == pagerState.currentPage) isCurrentZoomed = zoomed
@@ -663,7 +1124,12 @@ fun MediaLightboxDialog(
                                 onClick = {
                                     scope.launch {
                                         busyAction = true
-                                        val uri = resolveItemUriForMarkup(context, activeItem)
+                                        val uri = resolveItemUriForMarkup(
+                                            context = context,
+                                            item = activeItem,
+                                            resolvedOverride = resolvedSources[activePage],
+                                            onResolvedUpdate = { resolvedSources[activePage] = it }
+                                        )
                                         busyAction = false
                                         if (uri != null) {
                                             markupTargetPage = activePage
@@ -766,7 +1232,12 @@ fun MediaLightboxDialog(
                                             showMoreMenu = false
                                             scope.launch {
                                                 busyAction = true
-                                                val exported = readItemBytesForExport(context, activeItem)
+                                                val exported = readItemBytesForExport(
+            context = context,
+            item = activeItem,
+            resolvedOverride = resolvedSources[activePage],
+            onResolvedUpdate = { resolvedSources[activePage] = it }
+        )
                                                 val ok = exported != null && copyImageBytesToClipboard(
                                                     context = context,
                                                     bytes = exported.first,
@@ -825,7 +1296,12 @@ fun MediaLightboxDialog(
                                         showMoreMenu = false
                                         scope.launch {
                                             busyAction = true
-                                            val exported = readItemBytesForExport(context, activeItem)
+                                            val exported = readItemBytesForExport(
+            context = context,
+            item = activeItem,
+            resolvedOverride = resolvedSources[activePage],
+            onResolvedUpdate = { resolvedSources[activePage] = it }
+        )
                                             val ok = exported != null && saveMediaBytesToDevice(
                                                 context = context,
                                                 bytes = exported.first,
@@ -932,6 +1408,32 @@ fun MediaLightboxDialog(
                             modifier = Modifier.padding(start = 24.dp, end = 24.dp, bottom = 10.dp)
                         )
                     }
+                    if (batchProgressText != null && !selectMode) {
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = Color(0xFF1C1C1E).copy(alpha = 0.90f),
+                            border = BorderStroke(0.5.dp, Color.White.copy(alpha = 0.16f)),
+                            modifier = Modifier.padding(bottom = 10.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
+                            ) {
+                                CircularProgressIndicator(
+                                    color = Color.White,
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = tr("正在保存 $batchProgressText…", "Saving $batchProgressText…"),
+                                    color = Color.White,
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
+                        }
+                    }
                     if (selectMode && images.size > 1) {
                         val allSelected = selectedPages.size >= images.size
                         Surface(
@@ -1002,22 +1504,33 @@ fun MediaLightboxDialog(
                             ) {
                                 itemsIndexed(
                                     items = images,
-                                    key = { idx, item -> "$idx:${item.source}" },
+                                    key = { idx, item -> item.attachmentKey ?: "$idx:${item.name}" },
                                     contentType = { _, item -> if (item.isVideo) "video_thumb" else "image_thumb" }
                                 ) { idx, thumbRaw ->
-                                    val thumb = editedImageUris[idx]?.let {
-                                        thumbRaw.copy(source = it, headers = emptyMap(), lazyResolver = null)
-                                    } ?: thumbRaw
+                                    val thumb = effectiveItem(idx)
+                                    val hasLoadableSrc = isDirectlyLoadableMediaSource(thumb.source)
+                                    val isThumbResolving = resolvingPages[idx] == true
+                                    LaunchedEffect(idx, hasLoadableSrc) {
+                                        if (!hasLoadableSrc && failedPages[idx] != true) {
+                                            ensureResolved(idx, forceFallback = false)
+                                        }
+                                    }
                                     val selected = idx == pagerState.currentPage
                                     val isBatchChecked = selectMode && idx in selectedPages
                                     val model = remember(thumb.source, thumb.headers) {
-                                        if (thumb.headers.isNotEmpty() && thumb.source.startsWith("http", true)) {
-                                            val nh = NetworkHeaders.Builder().apply {
-                                                thumb.headers.forEach { (k, v) -> set(k, v) }
-                                            }.build()
-                                            ImageRequest.Builder(context).data(thumb.source).httpHeaders(nh).build()
+                                        if (!hasLoadableSrc) {
+                                            null
                                         } else {
-                                            thumb.source
+                                            val builder = ImageRequest.Builder(context)
+                                                .data(thumb.source)
+                                                .size(160, 160)
+                                            if (thumb.headers.isNotEmpty() && thumb.source.startsWith("http", true)) {
+                                                val nh = NetworkHeaders.Builder().apply {
+                                                    thumb.headers.forEach { (k, v) -> set(k, v) }
+                                                }.build()
+                                                builder.httpHeaders(nh)
+                                            }
+                                            builder.build()
                                         }
                                     }
                                     Box(
@@ -1051,16 +1564,44 @@ fun MediaLightboxDialog(
                                             },
                                         contentAlignment = Alignment.Center
                                     ) {
-                                        AsyncImage(
-                                            model = model,
-                                            contentDescription = thumb.name,
-                                            contentScale = ContentScale.Crop,
-                                            modifier = Modifier
-                                                .size(48.dp)
-                                                .clip(RoundedCornerShape(8.dp))
-                                                .background(Color.White.copy(alpha = 0.08f))
-                                                .alpha(if (selected || isBatchChecked) 1f else 0.55f)
-                                        )
+                                        if (model != null) {
+                                            AsyncImage(
+                                                model = model,
+                                                contentDescription = thumb.name,
+                                                contentScale = ContentScale.Crop,
+                                                onError = {
+                                                    if (thumb.source.startsWith("http", true) &&
+                                                        fallbackAttemptedPages[idx] != true
+                                                    ) {
+                                                        fallbackAttemptedPages[idx] = true
+                                                        scope.launch {
+                                                            ensureResolved(idx, forceFallback = true)
+                                                        }
+                                                    }
+                                                },
+                                                modifier = Modifier
+                                                    .size(48.dp)
+                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .background(Color.White.copy(alpha = 0.08f))
+                                                    .alpha(if (selected || isBatchChecked) 1f else 0.55f)
+                                            )
+                                        } else {
+                                            Box(
+                                                contentAlignment = Alignment.Center,
+                                                modifier = Modifier
+                                                    .size(48.dp)
+                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .background(Color.White.copy(alpha = 0.10f))
+                                            ) {
+                                                if (isThumbResolving) {
+                                                    CircularProgressIndicator(
+                                                        color = Color.White.copy(alpha = 0.72f),
+                                                        strokeWidth = 1.5.dp,
+                                                        modifier = Modifier.size(14.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
                                         if (selectMode) {
                                             Box(
                                                 contentAlignment = Alignment.Center,
@@ -1213,7 +1754,8 @@ private fun LightboxVideoPageContent(
     hasMultiStrip: Boolean,
     chromeVisible: Boolean,
     dragChromeAlpha: Float,
-    onToggleChrome: () -> Unit
+    onToggleChrome: () -> Unit,
+    onRequestResolve: suspend (forceFallback: Boolean) -> Pair<String, Map<String, String>>? = { null }
 ) {
     val context = LocalContext.current
     val haptics = rememberRokBotHaptics()
@@ -1226,16 +1768,18 @@ private fun LightboxVideoPageContent(
     }
     var resolvedPair by remember(item.source) {
         mutableStateOf<Pair<String, Map<String, String>>?>(
-            item.source.takeIf { it.isNotBlank() }?.let { it to item.headers }
+            item.source.takeIf { isDirectlyLoadableMediaSource(it) }?.let { it to item.headers }
         )
     }
     var fallbackTried by remember(item.source) { mutableStateOf(false) }
     var needsFallbackResolve by remember(item.source) { mutableStateOf(false) }
     LaunchedEffect(item, needsFallbackResolve) {
-        if ((resolvedPair == null || needsFallbackResolve) && item.lazyResolver != null) {
-            val resolved = item.lazyResolver.invoke()
+        if (resolvedPair == null || needsFallbackResolve) {
+            val forceFallback = needsFallbackResolve
             needsFallbackResolve = false
-            if (resolved != null) {
+            val resolved = onRequestResolve(forceFallback)
+                ?: if (forceFallback) (item.fallbackResolver ?: item.lazyResolver)?.invoke() else item.lazyResolver?.invoke()
+            if (resolved != null && isDirectlyLoadableMediaSource(resolved.first)) {
                 resolvedPair = resolved
             }
         }
@@ -1451,41 +1995,60 @@ private fun LightboxVideoPageContent(
 @Composable
 private fun LightboxPageContent(
     item: MediaLightboxItem,
+    pageKey: String,
+    isResolving: Boolean,
+    hasFailed: Boolean,
+    onRequestResolve: suspend (forceFallback: Boolean) -> Pair<String, Map<String, String>>?,
     onToggleChrome: () -> Unit,
     onZoomChanged: (Boolean) -> Unit,
     onPageStep: (Int) -> Unit
 ) {
     val context = LocalContext.current
-    var resolvedSrc by remember(item.source) { mutableStateOf(item.source) }
-    var resolvedHeaders by remember(item.source, item.headers) { mutableStateOf(item.headers) }
-    var prepared by remember(resolvedSrc) { mutableStateOf<ZoomImageView.Source?>(null) }
-    var prepareDone by remember(resolvedSrc) { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    val effectiveSrc = item.source
+    val effectiveHeaders = item.headers
+    val hasLoadableSrc = isDirectlyLoadableMediaSource(effectiveSrc)
+    var prepared by remember(pageKey, effectiveSrc) { mutableStateOf<ZoomImageView.Source?>(null) }
+    var prepareDone by remember(pageKey, effectiveSrc) { mutableStateOf(false) }
+    var triedFallback by remember(pageKey) { mutableStateOf(false) }
 
-    LaunchedEffect(item) {
-        if (resolvedSrc.isBlank() && item.lazyResolver != null) {
-            item.lazyResolver.invoke()?.let { (s, h) ->
-                resolvedSrc = s
-                resolvedHeaders = h
-            }
+    LaunchedEffect(pageKey, hasLoadableSrc, hasFailed) {
+        if (!hasLoadableSrc && !hasFailed) {
+            onRequestResolve(false)
         }
     }
 
-    LaunchedEffect(resolvedSrc, resolvedHeaders) {
-        if (resolvedSrc.isBlank()) return@LaunchedEffect
+    LaunchedEffect(pageKey, effectiveSrc, effectiveHeaders) {
+        if (!hasLoadableSrc) {
+            prepared = null
+            prepareDone = false
+            return@LaunchedEffect
+        }
         prepared = null
         prepareDone = false
-        prepared = withContext(Dispatchers.IO) {
-            val local = prepareViewerImageSource(context, resolvedSrc)
+        val preparedResult = withContext(Dispatchers.IO) {
+            val local = prepareViewerImageSource(context, effectiveSrc)
             if (local != null) {
                 local
-            } else if (resolvedSrc.startsWith("http://", true) || resolvedSrc.startsWith("https://", true)) {
-                resolveHttpImageToCache(context, resolvedSrc, resolvedHeaders)?.let { cachedFile ->
+            } else if (effectiveSrc.startsWith("http://", true) || effectiveSrc.startsWith("https://", true)) {
+                resolveHttpImageToCache(context, effectiveSrc, effectiveHeaders, isVideo = false)?.let { cachedFile ->
                     prepareViewerImageSource(context, cachedFile.absolutePath)
                 }
             } else {
                 null
             }
         }
+        if (preparedResult == null &&
+            (effectiveSrc.startsWith("http://", true) || effectiveSrc.startsWith("https://", true)) &&
+            !triedFallback
+        ) {
+            triedFallback = true
+            val upgraded = onRequestResolve(true)
+            if (upgraded != null && upgraded.first != effectiveSrc) {
+                return@LaunchedEffect
+            }
+        }
+        prepared = preparedResult
         prepareDone = true
     }
 
@@ -1514,15 +2077,54 @@ private fun LightboxPageContent(
                 modifier = Modifier.fillMaxSize()
             )
         }
-        !prepareDone -> {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        !hasLoadableSrc && hasFailed && !isResolving -> {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clickable {
+                        triedFallback = true
+                        scope.launch { onRequestResolve(true) }
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = tr("图片无法加载", "Media unavailable"),
+                        color = Color.White.copy(alpha = 0.78f),
+                        fontSize = 14.sp
+                    )
+                    Surface(
+                        shape = CircleShape,
+                        color = Color.White.copy(alpha = 0.16f)
+                    ) {
+                        Text(
+                            text = tr("点按重试", "Tap to retry"),
+                            color = Color.White,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                        )
+                    }
+                }
+            }
+        }
+        !hasLoadableSrc || !prepareDone -> {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(pageKey) { detectTapGestures(onTap = { onToggleChrome() }) },
+                contentAlignment = Alignment.Center
+            ) {
                 CircularProgressIndicator(color = Color.White)
             }
         }
         else -> {
             ComposePinchZoomImage(
-                source = resolvedSrc,
-                headers = resolvedHeaders,
+                source = effectiveSrc,
+                headers = effectiveHeaders,
                 onTap = onToggleChrome,
                 onZoomChanged = onZoomChanged
             )

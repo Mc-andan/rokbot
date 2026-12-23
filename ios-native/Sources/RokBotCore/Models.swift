@@ -4178,6 +4178,7 @@ public struct MarketplacePlugin: Sendable, Identifiable, Hashable {
     public var builtin: Bool
     public var installed: Bool
     public var enabled: Bool
+    public var machineId: String?
     public var permissions: [String]
     public var config: [String: JSONValue]
     public var configSchema: [PluginConfigField]
@@ -4197,7 +4198,8 @@ public struct MarketplacePlugin: Sendable, Identifiable, Hashable {
         self.category = json["category"]?.text ?? "productivity"
         self.builtin = json["builtin"]?.bool ?? false
         self.installed = json["installed"]?.bool ?? false
-        self.enabled = json["enabled"]?.bool ?? false
+        self.enabled = json["enabled"]?.bool ?? self.installed
+        self.machineId = json["machineId"]?.text
         self.permissions = (json["permissions"]?.array ?? []).compactMap(\.text)
         self.config = json["config"]?.object ?? [:]
         self.configSchema = (json["configSchema"]?.array ?? []).compactMap(PluginConfigField.init(json:))

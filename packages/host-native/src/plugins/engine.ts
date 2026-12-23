@@ -7,11 +7,17 @@ import type { HostDatabase } from '../storage/db.js';
 import { badRequest, forbidden, notFound } from '../util/http.js';
 import { newToken, uuid } from '../util/ids.js';
 import {
-  AURORA_PRESETS,
   BUILTIN_PLUGIN_CATALOG,
   BUILTIN_PLUGIN_MAP,
-  PROMPT_STUDIO_TEMPLATES,
 } from './catalog.js';
+import {
+  fetchAndVerifyRemoteBundle,
+  fetchRemoteRegistryItems,
+  installBundleToDisk,
+  removePluginFromDisk,
+  type RemotePluginBundle,
+  type RemoteRegistryEntry,
+} from './hot-plug.js';
 import {
   AGY_REMOTE_MOUNT_PREFIX,
   AGY_REMOTE_PLUGIN_ID,
@@ -47,25 +53,14 @@ interface UiTicketEntry {
   expiresAtMs: number;
 }
 
-const PHRASE_GLOSSARY: Record<string, Record<string, string>> = {
-  hello: { zh: '你好', ja: 'こんにちは', es: 'Hola', fr: 'Bonjour', de: 'Hallo', en: 'Hello' },
-  'hello world': { zh: '你好，世界', ja: 'こんにちは、世界', es: 'Hola, mundo', fr: 'Bonjour le monde', de: 'Hallo Welt', en: 'Hello world' },
-  'thank you': { zh: '谢谢', ja: 'ありがとうございます', es: 'Gracias', fr: 'Merci', de: 'Danke', en: 'Thank you' },
-  'good morning': { zh: '早上好', ja: 'おはようございます', es: 'Buenos días', fr: 'Bonjour', de: 'Guten Morgen', en: 'Good morning' },
-  '你好': { en: 'Hello', ja: 'こんにちは', es: 'Hola', fr: 'Bonjour', de: 'Hallo', zh: '你好' },
-  '谢谢': { en: 'Thank you', ja: 'ありがとうございます', es: 'Gracias', fr: 'Merci', de: 'Danke', zh: '谢谢' },
-  '早上好': { en: 'Good morning', ja: 'おはようございます', es: 'Buenos días', fr: 'Bonjour', de: 'Guten Morgen', zh: '早上好' },
-  '部署成功': { en: 'Deployment succeeded', ja: 'デプロイが成功しました', es: 'Despliegue exitoso', fr: 'Déploiement réussi', de: 'Bereitstellung erfolgreich', zh: '部署成功' },
-};
-
-const LANG_LABEL: Record<string, string> = {
-  zh: '中文',
-  en: 'English',
-  ja: '日本語',
-  es: 'Español',
-  fr: 'Français',
-  de: 'Deutsch',
-};
+const REMOVED_LEGACY_PLUGIN_IDS = [
+  'ui-aurora-theme',
+  'prompt-studio',
+  'workspace-metrics',
+  'quick-translate',
+  'hello-world',
+  'workspace-notes',
+] as const;
 
 function safeJsonParse<T>(raw: unknown, fallback: T): T {
   if (typeof raw !== 'string' || !raw.trim()) return fallback;
@@ -92,61 +87,6 @@ function defaultConfigFromSchema(manifest: PluginManifest): Record<string, unkno
   return out;
 }
 
-function detectLanguage(text: string): string {
-  if (/[\u4e00-\u9fff]/.test(text)) return 'zh';
-  if (/[\u3040-\u30ff]/.test(text)) return 'ja';
-  return 'en';
-}
-
-function translateOffline(
-  text: string,
-  targetLang: string,
-  sourceLangInput?: string,
-): { sourceLang: string; targetLang: string; translatedText: string } {
-  const trimmed = text.trim();
-  const sourceLang = sourceLangInput && sourceLangInput !== 'auto' ? sourceLangInput.toLowerCase() : detectLanguage(trimmed);
-  const target = (targetLang || 'en').toLowerCase();
-  if (!trimmed) {
-    return { sourceLang, targetLang: target, translatedText: '' };
-  }
-  if (sourceLang === target) {
-    return { sourceLang, targetLang: target, translatedText: trimmed };
-  }
-  const exact = PHRASE_GLOSSARY[trimmed.toLowerCase()] ?? PHRASE_GLOSSARY[trimmed];
-  if (exact?.[target]) {
-    return { sourceLang, targetLang: target, translatedText: exact[target]! };
-  }
-
-  // Word-level phrase replacement for mixed sentences when exact phrase is absent
-  const wordDict: Record<string, Record<string, string>> = {
-    status: { zh: '状态', ja: 'ステータス', es: 'estado', fr: 'statut', de: 'Status' },
-    report: { zh: '报告', ja: 'レポート', es: 'informe', fr: 'rapport', de: 'Bericht' },
-    summary: { zh: '总结', ja: '要約', es: 'resumen', fr: 'résumé', de: 'Zusammenfassung' },
-    success: { zh: '成功', ja: '成功', es: 'éxito', fr: 'succès', de: 'Erfolg' },
-    error: { zh: '错误', ja: 'エラー', es: 'error', fr: 'erreur', de: 'Fehler' },
-    build: { zh: '构建', ja: 'ビルド', es: 'compilación', fr: 'compilation', de: 'Build' },
-    test: { zh: '测试', ja: 'テスト', es: 'prueba', fr: 'test', de: 'Test' },
-  };
-  let translated = trimmed;
-  let replacedAny = false;
-  for (const [word, map] of Object.entries(wordDict)) {
-    const rep = map[target];
-    if (rep && new RegExp(`\\b${word}\\b`, 'i').test(translated)) {
-      translated = translated.replace(new RegExp(`\\b${word}\\b`, 'gi'), rep);
-      replacedAny = true;
-    }
-  }
-  if (replacedAny && translated !== trimmed) {
-    return { sourceLang, targetLang: target, translatedText: translated };
-  }
-  const tag = LANG_LABEL[target] ?? target.toUpperCase();
-  return {
-    sourceLang,
-    targetLang: target,
-    translatedText: `[${tag}] ${trimmed}`,
-  };
-}
-
 export class PluginEngine {
   private readonly tickets = new Map<string, UiTicketEntry>();
   private bus?: EventBus;
@@ -162,6 +102,12 @@ export class PluginEngine {
   }
 
   private ensureDefaultSeededPlugins(): void {
+    try {
+      const placeholders = REMOVED_LEGACY_PLUGIN_IDS.map(() => '?').join(',');
+      this.db.db.prepare(`DELETE FROM plugins WHERE id IN (${placeholders})`).run(...REMOVED_LEGACY_PLUGIN_IDS);
+    } catch {
+      // ignore on read-only or uninitialized DB
+    }
     try {
       const seeded = this.db.getJsonScope<boolean>('agy_remote_seeded', false);
       if (seeded) return;
@@ -338,6 +284,132 @@ export class PluginEngine {
       registries,
       categories: ['all', ...PLUGIN_CATEGORIES],
     };
+  }
+
+  async listMarketplaceWithRemote(
+    query = '',
+    category = 'all',
+    opts: { allowLocalHttp?: boolean } = {},
+  ): Promise<{
+    items: MarketplacePluginItem[];
+    registries: unknown[];
+    categories: string[];
+    errors: Array<{ url: string; error: string }>;
+  }> {
+    const base = this.listMarketplace(query, category);
+    const registries = this.db.getJsonScope<RemoteRegistryEntry[]>('plugin_registries', []);
+    if (!Array.isArray(registries) || registries.length === 0) {
+      return { ...base, errors: [] };
+    }
+    const q = query.trim().toLowerCase();
+    const cat = category.trim().toLowerCase();
+    const installedMap = new Map(this.listInstalled().map((p) => [p.id, p]));
+    const { items: remoteItems, errors } = await fetchRemoteRegistryItems(registries, {
+      fetchImpl: this.fetchImpl,
+      allowLocalHttp: opts.allowLocalHttp,
+    });
+
+    const byId = new Map<string, MarketplacePluginItem>(base.items.map((i) => [i.id, i]));
+    for (const remote of remoteItems) {
+      if (byId.has(remote.id)) continue;
+      if (cat && cat !== 'all' && remote.category.toLowerCase() !== cat) continue;
+      if (q) {
+        const hay = `${remote.id} ${remote.name.en} ${remote.name.zh} ${remote.description.en} ${remote.description.zh} ${remote.category}`.toLowerCase();
+        if (!hay.includes(q)) continue;
+      }
+      const installed = installedMap.get(remote.id);
+      const copy: MarketplacePluginItem & { source?: string; registryUrl?: string; bundleUrl?: string; sha256?: string } = {
+        ...remote,
+        installed: Boolean(installed),
+        enabled: installed?.enabled ?? false,
+        builtin: false,
+      };
+      delete (copy as { bundle?: unknown }).bundle;
+      byId.set(remote.id, copy);
+    }
+
+    return {
+      items: Array.from(byId.values()),
+      registries,
+      categories: base.categories,
+      errors,
+    };
+  }
+
+  async installRemoteOrBundlePlugin(
+    input: {
+      pluginId?: string;
+      manifest?: unknown;
+      config?: Record<string, unknown>;
+      machineId?: string;
+      bundle?: RemotePluginBundle;
+      registryUrl?: string;
+    },
+    opts: { allowLocalHttp?: boolean } = {},
+  ): Promise<InstalledPluginRecord> {
+    if (input.bundle && input.bundle.manifest && Array.isArray(input.bundle.files)) {
+      const normalized = validatePluginManifest({
+        ...input.bundle.manifest,
+        category: input.bundle.manifest.category ?? 'productivity',
+      });
+      await installBundleToDisk({
+        dataDir: this.db.dataDir,
+        pluginId: normalized.id,
+        manifest: input.bundle.manifest,
+        files: input.bundle.files,
+        registryUrl: input.registryUrl ?? null,
+      });
+      return this.upsertManifestPlugin(normalized, {
+        source: 'custom',
+        config: input.config,
+        machineId: input.machineId,
+      });
+    }
+
+    const pluginId = String(input.pluginId ?? '').trim().toLowerCase();
+    if (!pluginId || input.manifest !== undefined || pluginId === 'cua-driver' || BUILTIN_PLUGIN_MAP.has(pluginId)) {
+      return this.installPlugin(input);
+    }
+
+    const registries = this.db.getJsonScope<RemoteRegistryEntry[]>('plugin_registries', []);
+    const { items: remoteItems } = await fetchRemoteRegistryItems(registries, {
+      fetchImpl: this.fetchImpl,
+      allowLocalHttp: opts.allowLocalHttp,
+    });
+    const match = remoteItems.find((i) => i.id === pluginId);
+    if (!match) {
+      throw notFound(`unknown marketplace plugin: ${pluginId}`);
+    }
+    const bundle =
+      match.bundle?.manifest && Array.isArray(match.bundle.files)
+        ? match.bundle
+        : match.bundleUrl
+          ? await fetchAndVerifyRemoteBundle({
+              bundleUrl: match.bundleUrl,
+              expectedSha256: match.sha256,
+              fetchImpl: this.fetchImpl,
+              allowLocalHttp: opts.allowLocalHttp,
+            })
+          : null;
+    if (!bundle) {
+      throw badRequest(`Plugin "${pluginId}" does not contain an installable bundle`);
+    }
+    const normalized = validatePluginManifest({
+      ...bundle.manifest,
+      category: bundle.manifest.category ?? match.category ?? 'productivity',
+    });
+    await installBundleToDisk({
+      dataDir: this.db.dataDir,
+      pluginId: normalized.id,
+      manifest: bundle.manifest,
+      files: bundle.files,
+      registryUrl: match.registryUrl,
+    });
+    return this.upsertManifestPlugin(normalized, {
+      source: 'custom',
+      config: input.config,
+      machineId: input.machineId,
+    });
   }
 
   private upsertManifestPlugin(
@@ -542,194 +614,16 @@ export class PluginEngine {
       throw forbidden(`builtin plugin "${pluginId}" cannot be uninstalled; disable it instead`);
     }
     this.db.db.prepare('DELETE FROM plugins WHERE id = ?').run(pluginId);
+    void removePluginFromDisk(this.db.dataDir, pluginId);
     this.emitPluginEvent({ type: 'uninstalled', ok: true, pluginId, uninstalled: pluginId });
   }
 
-  private resolveAuroraState(config: Record<string, unknown>): {
-    presetKey: string;
-    accentHex: string;
-    paperHex: string;
-    label: I18nText;
-    showBannerBadge: boolean;
-  } {
-    const presetKey = typeof config.accentPreset === 'string' && AURORA_PRESETS[config.accentPreset]
-      ? config.accentPreset
-      : 'aurora-cyan';
-    const preset = AURORA_PRESETS[presetKey]!;
-    const rawHex = typeof config.accentHex === 'string' ? config.accentHex.trim() : '';
-    const customHex = /^#[0-9a-fA-F]{3,8}$/.test(rawHex) ? rawHex : '';
-    // Explicit custom hex overrides default preset only if user changed it from default or selected custom
-    const accentHex =
-      customHex && (presetKey === 'aurora-cyan' || customHex !== '#0EA5E9')
-        ? customHex
-        : preset.accentHex;
-    return {
-      presetKey,
-      accentHex,
-      paperHex: preset.paperHex,
-      label: preset.label,
-      showBannerBadge: config.showBannerBadge !== false,
-    };
-  }
-
-  private queryWorkspaceMetrics(agentId: string, goalRaw: unknown): {
-    totalAgents: number;
-    totalMessages: number;
-    totalTools: number;
-    totalTokens: number;
-    dailyGoal: number;
-    agentMessages: number;
-    agentToolCalls: number;
-    agentTasksDone: number;
-    agentTasksTotal: number;
-  } {
-    const agentsCount = (this.db.db.prepare('SELECT COUNT(*) AS c FROM agents').get() as { c: number }).c;
-    const msgCount = (this.db.db.prepare('SELECT COUNT(*) AS c FROM transcript_entries').get() as { c: number }).c;
-    const tokenRow = this.db.db
-      .prepare('SELECT COALESCE(SUM(input_tokens + output_tokens), 0) AS total FROM token_usage_events')
-      .get() as { total: number };
-    const agentMsgCount = (
-      this.db.db.prepare('SELECT COUNT(*) AS c FROM transcript_entries WHERE agent_id = ?').get(agentId) as { c: number }
-    ).c;
-    const agentToolCount = (
-      this.db.db
-        .prepare("SELECT COUNT(*) AS c FROM transcript_entries WHERE agent_id = ? AND kind IN ('tool-call', 'tool-use')")
-        .get(agentId) as { c: number }
-    ).c;
-    const taskTotal = (
-      this.db.db.prepare('SELECT COUNT(*) AS c FROM agent_tasks WHERE agent_id = ?').get(agentId) as { c: number }
-    ).c;
-    const taskDone = (
-      this.db.db.prepare('SELECT COUNT(*) AS c FROM agent_tasks WHERE agent_id = ? AND done = 1').get(agentId) as { c: number }
-    ).c;
-
-    const pluginToolCount = this.listEnabledTools().length;
-    const connectorRows = this.db.db
-      .prepare('SELECT tools_json FROM connectors WHERE enabled = 1')
-      .all() as { tools_json: string }[];
-    let connectorToolCount = 0;
-    for (const r of connectorRows) {
-      connectorToolCount += safeJsonParse<unknown[]>(r.tools_json, []).length;
-    }
-    const cuaEnabled = this.getInstalled('cua-driver')?.enabled ? 13 : 0;
-    // 11 core kernel tools + cua + connectors + plugin tools
-    const totalTools = 11 + cuaEnabled + connectorToolCount + pluginToolCount;
-
-    const parsedGoal = Number(goalRaw);
-    const dailyGoal = Number.isFinite(parsedGoal) && parsedGoal > 0 ? Math.round(parsedGoal) : 50;
-
-    return {
-      totalAgents: agentsCount,
-      totalMessages: msgCount,
-      totalTools,
-      totalTokens: Number(tokenRow.total ?? 0),
-      dailyGoal,
-      agentMessages: agentMsgCount,
-      agentToolCalls: agentToolCount,
-      agentTasksDone: taskDone,
-      agentTasksTotal: taskTotal,
-    };
-  }
-
-  private hydrateSlotDefs(plugin: InstalledPluginRecord, agentId: string): PluginSlotDef[] {
+  private hydrateSlotDefs(plugin: InstalledPluginRecord, _agentId: string): PluginSlotDef[] {
     const slots = plugin.manifest?.ui?.slots ?? [];
     if (plugin.id === AGY_REMOTE_PLUGIN_ID) {
       const showHome = plugin.config.showHomeShortcut !== false;
       return showHome ? slots : slots.filter((s) => s.slot !== 'home.banner');
     }
-
-    if (plugin.id === 'ui-aurora-theme') {
-      const aurora = this.resolveAuroraState(plugin.config);
-      if (!aurora.showBannerBadge) return [];
-      return slots.map((s) =>
-        s.id === 'aurora-chat-banner'
-          ? {
-              ...s,
-              badgeText: aurora.label,
-              widget: {
-                type: 'kv_list',
-                title: { zh: '极光主题配置', en: 'Aurora Theme' },
-                items: [
-                  { key: { zh: '当前预设', en: 'Preset' }, value: aurora.presetKey },
-                  { key: { zh: '强调色', en: 'Accent' }, value: aurora.accentHex },
-                ],
-              },
-            }
-          : s,
-      );
-    }
-
-    if (plugin.id === 'workspace-metrics') {
-      const m = this.queryWorkspaceMetrics(agentId, plugin.config.dailyMessageGoal);
-      const showBot = plugin.config.showBotBreakdown !== false;
-      const out: PluginSlotDef[] = [];
-      for (const s of slots) {
-        if (s.slot === 'botDetail.sections' && !showBot) continue;
-        if (s.id === 'workspace-metrics-home-stats') {
-          out.push({
-            ...s,
-            widget: {
-              type: 'stat_grid',
-              title: { zh: '工作区实时统计', en: 'Live Workspace Metrics' },
-              items: [
-                { label: { zh: '智能体', en: 'Bots' }, value: m.totalAgents, tone: 'accent' },
-                { label: { zh: '总消息', en: 'Messages' }, value: m.totalMessages, tone: 'default' },
-                { label: { zh: '可用工具', en: 'Tools' }, value: m.totalTools, tone: 'success' },
-                { label: { zh: 'Tokens', en: 'Tokens' }, value: m.totalTokens, tone: 'default' },
-              ],
-            },
-          });
-        } else if (s.id === 'workspace-metrics-home-progress') {
-          out.push({
-            ...s,
-            widget: {
-              type: 'progress',
-              label: { zh: '对话消息目标', en: 'Conversation Activity' },
-              value: Math.min(m.totalMessages, m.dailyGoal),
-              max: m.dailyGoal,
-              unit: 'msgs',
-              hint: {
-                zh: `${m.totalMessages} / ${m.dailyGoal} 条消息`,
-                en: `${m.totalMessages} / ${m.dailyGoal} messages`,
-              },
-            },
-          });
-        } else if (s.id === 'workspace-metrics-bot-stats') {
-          out.push({
-            ...s,
-            widget: {
-              type: 'stat_grid',
-              title: { zh: '当前 Bot 统计', en: 'Bot Telemetry' },
-              items: [
-                { label: { zh: '会话消息', en: 'Messages' }, value: m.agentMessages, tone: 'accent' },
-                { label: { zh: '工具调用', en: 'Tool Calls' }, value: m.agentToolCalls, tone: 'default' },
-                { label: { zh: '可用工具', en: 'Tools' }, value: m.totalTools, tone: 'success' },
-              ],
-            },
-          });
-        } else if (s.id === 'workspace-metrics-bot-progress') {
-          const maxTasks = Math.max(1, m.agentTasksTotal);
-          out.push({
-            ...s,
-            widget: {
-              type: 'progress',
-              label: { zh: '任务完成进度', en: 'Task Completion' },
-              value: m.agentTasksDone,
-              max: maxTasks,
-              unit: 'tasks',
-              hint: {
-                zh: `${m.agentTasksDone} / ${m.agentTasksTotal} 已完成`,
-                en: `${m.agentTasksDone} / ${m.agentTasksTotal} completed`,
-              },
-            },
-          });
-        } else {
-          out.push(s);
-        }
-      }
-      return out;
-    }
-
     return slots;
   }
 
@@ -751,12 +645,7 @@ export class PluginEngine {
     const tools: PluginRuntimePayload['tools'] = [];
 
     for (const plugin of enabledPlugins) {
-      if (plugin.id === 'ui-aurora-theme') {
-        const aurora = this.resolveAuroraState(plugin.config);
-        themeTokens['--rok-blue-accent'] = aurora.accentHex;
-        themeTokens['--rok-bg-paper'] = aurora.paperHex;
-        themeTokens.accentHex = aurora.accentHex;
-      } else if (plugin.manifest?.ui?.themeTokens) {
+      if (plugin.manifest?.ui?.themeTokens) {
         Object.assign(themeTokens, plugin.manifest.ui.themeTokens);
       }
 
@@ -820,14 +709,7 @@ export class PluginEngine {
   }> {
     return this.listInstalled().map((p) => {
       const hydratedSlots = p.enabled ? this.hydrateSlotDefs(p, 'main') : p.manifest?.ui?.slots ?? [];
-      const themeTokens =
-        p.id === 'ui-aurora-theme'
-          ? {
-              '--rok-blue-accent': this.resolveAuroraState(p.config).accentHex,
-              '--rok-bg-paper': this.resolveAuroraState(p.config).paperHex,
-              accentHex: this.resolveAuroraState(p.config).accentHex,
-            }
-          : p.manifest?.ui?.themeTokens ?? {};
+      const themeTokens = p.manifest?.ui?.themeTokens ?? {};
       return {
         id: p.id,
         name: p.name,
@@ -876,30 +758,6 @@ export class PluginEngine {
     const match = this.findEnabledTool(toolName);
     if (!match) {
       return { output: { error: `Plugin tool "${toolName}" is not installed or enabled` }, isError: true };
-    }
-
-    if (toolName === 'plugin_translate_text') {
-      const text = typeof args.text === 'string' ? args.text : String(args.text ?? '');
-      if (!text.trim()) {
-        return { output: { error: 'text is required for plugin_translate_text' }, isError: true };
-      }
-      const defaultLang = String(match.plugin.config.defaultTargetLang ?? 'en');
-      const targetLang = typeof args.targetLang === 'string' && args.targetLang.trim() ? args.targetLang.trim() : defaultLang;
-      const sourceLang = typeof args.sourceLang === 'string' ? args.sourceLang.trim() : undefined;
-      const tone = typeof args.tone === 'string' ? args.tone : 'neutral';
-      const result = translateOffline(text, targetLang, sourceLang);
-      return {
-        output: {
-          ok: true,
-          pluginId: match.plugin.id,
-          sourceLang: result.sourceLang,
-          targetLang: result.targetLang,
-          tone,
-          originalText: text,
-          translatedText: result.translatedText,
-          engine: 'host-builtin-translator',
-        },
-      };
     }
 
     if (toolName === 'plugin_fire_webhook') {
@@ -1160,143 +1018,6 @@ export class PluginEngine {
           ].join('\n'),
         },
         data: { health, ports: portsRes.ports },
-      };
-    }
-
-    if (pluginId === 'ui-aurora-theme') {
-      const presetKeys = Object.keys(AURORA_PRESETS);
-      const current = this.resolveAuroraState(plugin.config).presetKey;
-      const requested = typeof payload.preset === 'string' && AURORA_PRESETS[payload.preset] ? payload.preset : '';
-      const nextPreset = requested || presetKeys[(presetKeys.indexOf(current) + 1) % presetKeys.length]!;
-      const nextConfig = AURORA_PRESETS[nextPreset]!;
-      const updated = this.updateConfig(pluginId, {
-        accentPreset: nextPreset,
-        accentHex: nextConfig.accentHex,
-      });
-      const aurora = this.resolveAuroraState(updated.config);
-      return {
-        ok: true,
-        toast: {
-          zh: `已切换极光预设：${aurora.label.zh}`,
-          en: `Switched theme preset: ${aurora.label.en}`,
-        },
-        widget: {
-          type: 'kv_list',
-          title: { zh: '极光主题已更新', en: 'Aurora Theme Updated' },
-          items: [
-            { key: { zh: '预设', en: 'Preset' }, value: aurora.presetKey },
-            { key: { zh: '强调色', en: 'Accent' }, value: aurora.accentHex },
-            { key: { zh: '纸张底色', en: 'Paper' }, value: aurora.paperHex },
-          ],
-        },
-        data: {
-          themeTokens: {
-            '--rok-blue-accent': aurora.accentHex,
-            '--rok-bg-paper': aurora.paperHex,
-            accentHex: aurora.accentHex,
-          },
-        },
-      };
-    }
-
-    if (pluginId === 'prompt-studio') {
-      if (actionId === 'apply-template') {
-        const templateId =
-          typeof payload.templateId === 'string' && payload.templateId
-            ? payload.templateId
-            : String(plugin.config.defaultTemplateId ?? 'code-review');
-        const found = PROMPT_STUDIO_TEMPLATES.find((t) => t.id === templateId) ?? PROMPT_STUDIO_TEMPLATES[0]!;
-        const text = typeof payload.text === 'string' && payload.text.trim() ? payload.text : found.text;
-        return {
-          ok: true,
-          toast: {
-            zh: `已插入模板：${found.label.zh}`,
-            en: `Inserted template: ${found.label.en}`,
-          },
-          insertText: text,
-          data: { templateId: found.id },
-        };
-      }
-      return {
-        ok: true,
-        toast: { zh: '请选择提示词模板', en: 'Choose a prompt template' },
-        widget: {
-          type: 'button_row',
-          title: { zh: '精选提示词模板', en: 'Prompt Studio Templates' },
-          buttons: PROMPT_STUDIO_TEMPLATES.map((t) => ({
-            id: t.id,
-            label: t.label,
-            actionId: 'apply-template',
-            payload: { templateId: t.id },
-            style: 'secondary',
-            insertText: t.text,
-          })),
-        },
-      };
-    }
-
-    if (pluginId === 'workspace-metrics') {
-      const m = this.queryWorkspaceMetrics(agentId, plugin.config.dailyMessageGoal);
-      return {
-        ok: true,
-        toast: { zh: '工作区指标已刷新', en: 'Workspace metrics refreshed' },
-        widget: {
-          type: 'stat_grid',
-          title: { zh: '工作区实时统计', en: 'Live Workspace Metrics' },
-          items: [
-            { label: { zh: '智能体', en: 'Bots' }, value: m.totalAgents, tone: 'accent' },
-            { label: { zh: '总消息', en: 'Messages' }, value: m.totalMessages, tone: 'default' },
-            { label: { zh: '可用工具', en: 'Tools' }, value: m.totalTools, tone: 'success' },
-            { label: { zh: '当前 Bot 消息', en: 'Bot Messages' }, value: m.agentMessages, tone: 'default' },
-          ],
-        },
-        data: m,
-      };
-    }
-
-    if (pluginId === 'quick-translate') {
-      if (actionId === 'open-translate-form' && typeof payload.text !== 'string') {
-        return {
-          ok: true,
-          widget: {
-            type: 'form',
-            title: { zh: '快速翻译', en: 'Quick Translate' },
-            actionId: 'translate',
-            submitLabel: { zh: '立即翻译', en: 'Translate' },
-            fields: [
-              { key: 'text', label: { zh: '待翻译文本', en: 'Text' }, type: 'string', required: true },
-              {
-                key: 'targetLang',
-                label: { zh: '目标语言', en: 'Target Language' },
-                type: 'select',
-                options: ['en', 'zh', 'ja', 'es', 'fr', 'de'],
-                defaultValue: plugin.config.defaultTargetLang ?? 'en',
-              },
-            ],
-          },
-        };
-      }
-      const text = typeof payload.text === 'string' ? payload.text : '';
-      if (!text.trim()) throw badRequest('payload.text is required for translate action');
-      const targetLang =
-        typeof payload.targetLang === 'string' && payload.targetLang.trim()
-          ? payload.targetLang.trim()
-          : String(plugin.config.defaultTargetLang ?? 'en');
-      const res = translateOffline(text, targetLang, typeof payload.sourceLang === 'string' ? payload.sourceLang : undefined);
-      return {
-        ok: true,
-        toast: { zh: '翻译完成', en: 'Translation complete' },
-        insertText: res.translatedText,
-        widget: {
-          type: 'kv_list',
-          title: { zh: '翻译结果', en: 'Translation' },
-          items: [
-            { key: { zh: '源语言', en: 'Source' }, value: res.sourceLang },
-            { key: { zh: '目标语言', en: 'Target' }, value: res.targetLang },
-            { key: { zh: '译文', en: 'Result' }, value: res.translatedText },
-          ],
-        },
-        data: res,
       };
     }
 

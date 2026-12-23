@@ -2738,7 +2738,105 @@ class HostApiService(
     ): PluginMarketplaceResponse {
         val q = encodeSegment(query.trim())
         val cat = encodeSegment(category.trim().ifBlank { "all" })
-        return getJson("/local/plugins/marketplace?q=$q&category=$cat")
+        val resp: PluginMarketplaceResponse = getJson("/local/plugins/marketplace?q=$q&category=$cat")
+        val hiddenIds = setOf(
+            "hello-world",
+            "workspace-notes",
+            "quick-translate",
+            "ui-aurora-theme",
+            "prompt-studio",
+            "workspace-metrics"
+        )
+        // Legacy hosts omit `enabled` on marketplace entries and may have stale marketplace caches;
+        // merge per-machine state and metadata from /local/plugins.
+        val machineStateByPlugin = mutableMapOf<String, Pair<Boolean, String?>>()
+        val machineMetaByPlugin = mutableMapOf<String, MarketplacePluginItem>()
+        val pluginsRaw = runCatching { getRaw("/local/plugins") }.getOrNull()
+        if (!pluginsRaw.isNullOrBlank()) {
+            runCatching {
+                val root = json.parseToJsonElement(pluginsRaw).jsonObject
+                val machines = root["machines"]?.jsonArray.orEmpty()
+                for (mEl in machines) {
+                    val mObj = mEl as? JsonObject ?: continue
+                    val mid = mObj["machineId"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                    val list = mObj["plugins"]?.jsonArray.orEmpty()
+                    for (pEl in list) {
+                        val pObj = pEl as? JsonObject ?: continue
+                        val pid = pObj["id"]?.jsonPrimitive?.contentOrNull ?: continue
+                        if (pid in hiddenIds || pid.startsWith("mcp-") || pid == "cua-driver") continue
+                        val pEnabled = pObj["enabled"]?.jsonPrimitive?.booleanOrNull ?: continue
+                        val prev = machineStateByPlugin[pid]
+                        if (prev == null || (!prev.first && pEnabled)) {
+                            machineStateByPlugin[pid] = pEnabled to mid
+                        }
+                        if (pid !in machineMetaByPlugin) {
+                            fun i18nOf(el: JsonElement?, fallback: String): PluginI18nText {
+                                return when (el) {
+                                    is JsonObject -> PluginI18nText(
+                                        zh = el["zh"]?.jsonPrimitive?.contentOrNull ?: el["en"]?.jsonPrimitive?.contentOrNull ?: fallback,
+                                        en = el["en"]?.jsonPrimitive?.contentOrNull ?: el["zh"]?.jsonPrimitive?.contentOrNull ?: fallback
+                                    )
+                                    is JsonPrimitive -> {
+                                        val s = el.contentOrNull ?: fallback
+                                        PluginI18nText(zh = s, en = s)
+                                    }
+                                    else -> PluginI18nText(zh = fallback, en = fallback)
+                                }
+                            }
+                            machineMetaByPlugin[pid] = MarketplacePluginItem(
+                                id = pid,
+                                name = i18nOf(pObj["name"], pid),
+                                description = i18nOf(pObj["description"], ""),
+                                version = pObj["version"]?.jsonPrimitive?.contentOrNull?.ifBlank { "1.0.0" } ?: "1.0.0",
+                                author = pObj["author"]?.jsonPrimitive?.contentOrNull ?: "Community",
+                                icon = pObj["icon"]?.jsonPrimitive?.contentOrNull ?: "puzzle",
+                                category = pObj["category"]?.jsonPrimitive?.contentOrNull ?: "development",
+                                builtin = pObj["builtin"]?.jsonPrimitive?.booleanOrNull ?: false,
+                                installed = true,
+                                enabled = pEnabled,
+                                machineId = mid,
+                                hasUi = pObj["ui"] is JsonObject || (pObj["hasUi"]?.jsonPrimitive?.booleanOrNull == true)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        val cleaned = resp.items
+            .filterNot { it.id in hiddenIds }
+            .map { item ->
+                val state = machineStateByPlugin[item.id]
+                val effectiveInstalled = item.installed || state != null
+                val effectiveEnabled = state?.first ?: item.enabled
+                val renamed = if (item.id == "coding-agents") {
+                    item.copy(
+                        name = PluginI18nText(zh = "编码工作台", en = "Coding Workbench"),
+                        description = PluginI18nText(
+                            zh = "在本机并行驱动 Codex、Claude Code、Antigravity 编码会话：Git Worktree 隔离、实时流式输出、命令/文件改动审批、行级 Diff 与内置终端，可在手机端接力。",
+                            en = "Run local Codex, Claude Code, and Antigravity coding sessions in parallel with Git Worktree isolation, live streaming, command/file approvals, inline diff review, built-in terminal, and mobile handoff."
+                        )
+                    )
+                } else item
+                renamed.copy(
+                    installed = effectiveInstalled,
+                    enabled = effectiveEnabled,
+                    machineId = state?.second ?: item.machineId
+                )
+            }
+            .toMutableList()
+        val existingIds = cleaned.mapTo(mutableSetOf()) { it.id }
+        for ((pid, synthetic) in machineMetaByPlugin) {
+            if (pid !in existingIds) {
+                val state = machineStateByPlugin[pid]
+                cleaned.add(
+                    synthetic.copy(
+                        enabled = state?.first ?: synthetic.enabled,
+                        machineId = state?.second ?: synthetic.machineId
+                    )
+                )
+            }
+        }
+        return resp.copy(items = cleaned)
     }
 
     suspend fun installMarketplacePlugin(pluginId: String): PluginMutationResponse {
@@ -2753,10 +2851,15 @@ class HostApiService(
         })
     }
 
-    suspend fun toggleMarketplacePlugin(pluginId: String, enabled: Boolean): PluginMutationResponse {
+    suspend fun toggleMarketplacePlugin(
+        pluginId: String,
+        enabled: Boolean,
+        machineId: String? = null
+    ): PluginMutationResponse {
         return postJson("/local/plugins/marketplace/toggle", buildJsonObject {
             put("pluginId", pluginId)
             put("enabled", enabled)
+            if (!machineId.isNullOrBlank()) put("machineId", machineId)
         })
     }
 

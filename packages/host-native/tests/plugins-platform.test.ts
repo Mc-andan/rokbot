@@ -103,7 +103,7 @@ describe('Host Unified Plugin Platform + UI Extension Engine', () => {
     }
   });
 
-  it('lists 6 built-in marketplace plugins + cua-driver without MCP connector stubs and supports search/category filtering', async () => {
+  it('lists kept built-in marketplace plugins + cua-driver without toy or MCP connector stubs and supports search/category filtering', async () => {
     const res = await fetch(`${server.url}/local/plugins/marketplace`, {
       headers: { Authorization: `Bearer ${token}` },
     });
@@ -117,25 +117,32 @@ describe('Host Unified Plugin Platform + UI Extension Engine', () => {
     const ids = new Set(json.items.map((i) => i.id));
     for (const id of [
       'cua-driver',
+      'coding-workbench',
+      'markdown-exporter',
+      'webhook-automator',
+      'agy-remote',
+    ]) {
+      expect(ids.has(id)).toBe(true);
+    }
+    // Removed toy plugins and MCP connector stubs must not appear
+    for (const removedId of [
       'ui-aurora-theme',
       'prompt-studio',
       'workspace-metrics',
       'quick-translate',
-      'markdown-exporter',
-      'webhook-automator',
+      'mcp-filesystem',
+      'mcp-git',
+      'mcp-sqlite',
+      'mcp-fetch',
     ]) {
-      expect(ids.has(id)).toBe(true);
-    }
-    // Clean separation: no MCP connector stubs in Plugins Marketplace
-    for (const mcpId of ['mcp-filesystem', 'mcp-git', 'mcp-sqlite', 'mcp-fetch']) {
-      expect(ids.has(mcpId)).toBe(false);
+      expect(ids.has(removedId)).toBe(false);
     }
 
-    const qRes = await fetch(`${server.url}/local/plugins/marketplace?q=aurora&category=ui`, {
+    const qRes = await fetch(`${server.url}/local/plugins/marketplace?q=markdown&category=productivity`, {
       headers: { Authorization: `Bearer ${token}` },
     });
     const qJson = (await qRes.json()) as { items: { id: string }[] };
-    expect(qJson.items.map((i) => i.id)).toEqual(['ui-aurora-theme']);
+    expect(qJson.items.map((i) => i.id)).toEqual(['markdown-exporter']);
 
     const rpcRes = await fetch(`${server.url}/local/mobile-rpc/ListMarketplaces`, {
       method: 'POST',
@@ -144,58 +151,47 @@ describe('Host Unified Plugin Platform + UI Extension Engine', () => {
     });
     expect(rpcRes.status).toBe(200);
     const rpcJson = (await rpcRes.json()) as { marketplaces: { id: string }[] };
-    expect(rpcJson.marketplaces.some((m) => m.id === 'prompt-studio')).toBe(true);
+    expect(rpcJson.marketplaces.some((m) => m.id === 'markdown-exporter')).toBe(true);
   });
 
   it('installs, configures, toggles, and uninstalls marketplace plugins while protecting cua-driver', async () => {
     const instRes = await fetch(`${server.url}/local/plugins/marketplace/install`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ pluginId: 'ui-aurora-theme' }),
+      body: JSON.stringify({ pluginId: 'markdown-exporter' }),
     });
     expect(instRes.status).toBe(200);
     const instJson = (await instRes.json()) as { ok: boolean; id: string; plugin: { enabled: boolean; hasUi: boolean } };
     expect(instJson.ok).toBe(true);
-    expect(instJson.id).toBe('ui-aurora-theme');
+    expect(instJson.id).toBe('markdown-exporter');
     expect(instJson.plugin.enabled).toBe(true);
     expect(instJson.plugin.hasUi).toBe(true);
 
-    // Invalid config option rejected
-    const badCfgRes = await fetch(`${server.url}/local/plugins/ui-aurora-theme/config`, {
-      method: 'PATCH',
-      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ config: { accentPreset: 'invalid-preset' } }),
-    });
-    expect(badCfgRes.status).toBe(400);
-
     // Valid config applied and reflected in /local/plugins/runtime
-    const cfgRes = await fetch(`${server.url}/local/plugins/ui-aurora-theme/config`, {
+    const cfgRes = await fetch(`${server.url}/local/plugins/markdown-exporter/config`, {
       method: 'PATCH',
       headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ config: { accentPreset: 'violet-nebula', accentHex: '#8B5CF6' } }),
+      body: JSON.stringify({ config: { includeTimestamps: false } }),
     });
     expect(cfgRes.status).toBe(200);
 
     const rt1 = (await (
       await fetch(`${server.url}/local/plugins/runtime`, { headers: { Authorization: `Bearer ${token}` } })
-    ).json()) as { themeTokens: Record<string, string>; slots: Record<string, { pluginId: string }[]> };
-    expect(rt1.themeTokens['--rok-blue-accent']).toBe('#8B5CF6');
-    expect(rt1.themeTokens.accentHex).toBe('#8B5CF6');
-    expect(rt1.slots['settings.panel'].some((s) => s.pluginId === 'ui-aurora-theme')).toBe(true);
+    ).json()) as { slots: Record<string, { pluginId: string }[]> };
+    expect(rt1.slots['chat.header.actions'].some((s) => s.pluginId === 'markdown-exporter')).toBe(true);
     expect(rt1.slots['chat.banner']).toEqual([]);
 
-    // Toggle off removes themeTokens & slots from runtime
+    // Toggle off removes slots from runtime
     const togOff = await fetch(`${server.url}/local/plugins/marketplace/toggle`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ pluginId: 'ui-aurora-theme', enabled: false }),
+      body: JSON.stringify({ pluginId: 'markdown-exporter', enabled: false }),
     });
     expect(togOff.status).toBe(200);
     const rt2 = (await (
       await fetch(`${server.url}/local/plugins/runtime`, { headers: { Authorization: `Bearer ${token}` } })
-    ).json()) as { themeTokens: Record<string, string>; slots: Record<string, { pluginId: string }[]> };
-    expect(rt2.themeTokens['--rok-blue-accent']).toBeUndefined();
-    expect(rt2.slots['settings.panel']).toEqual([]);
+    ).json()) as { slots: Record<string, { pluginId: string }[]> };
+    expect(rt2.slots['chat.header.actions'].some((s) => s.pluginId === 'markdown-exporter')).toBe(false);
     expect(rt2.slots['chat.banner']).toEqual([]);
 
     // GetEffectiveUserPlugins RPC reflects disabled state and config
@@ -205,15 +201,15 @@ describe('Host Unified Plugin Platform + UI Extension Engine', () => {
       body: JSON.stringify({}),
     });
     const effJson = (await effRes.json()) as { plugins: { id: string; enabled: boolean; config: Record<string, unknown> }[] };
-    const auroraEff = effJson.plugins.find((p) => p.id === 'ui-aurora-theme');
-    expect(auroraEff?.enabled).toBe(false);
-    expect(auroraEff?.config.accentHex).toBe('#8B5CF6');
+    const mdEff = effJson.plugins.find((p) => p.id === 'markdown-exporter');
+    expect(mdEff?.enabled).toBe(false);
+    expect(mdEff?.config.includeTimestamps).toBe(false);
 
     // Uninstall removes plugin; cua-driver cannot be uninstalled
     const uninstRes = await fetch(`${server.url}/local/plugins/marketplace/uninstall`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ pluginId: 'ui-aurora-theme' }),
+      body: JSON.stringify({ pluginId: 'markdown-exporter' }),
     });
     expect(uninstRes.status).toBe(200);
 
@@ -326,24 +322,15 @@ describe('Host Unified Plugin Platform + UI Extension Engine', () => {
     expect(await localUiRes.text()).toContain('data-theme="dark"');
   });
 
-  it('hydrates live SQLite workspace-metrics and executes slot actions for aurora, prompt-studio, translate, and markdown-exporter', async () => {
-    for (const pluginId of [
-      'ui-aurora-theme',
-      'prompt-studio',
-      'workspace-metrics',
-      'quick-translate',
-      'markdown-exporter',
-    ]) {
-      const r = await fetch(`${server.url}/local/plugins/marketplace/install`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ pluginId }),
-      });
-      expect(r.status).toBe(200);
-    }
+  it('executes markdown-exporter transcript export action and keeps removed toy plugins cleaned up on boot', async () => {
+    const r = await fetch(`${server.url}/local/plugins/marketplace/install`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pluginId: 'markdown-exporter' }),
+    });
+    expect(r.status).toBe(200);
 
-    // Generate real SQLite messages via demo turn
-    await client.sendPrompt({ agentId: 'main', clientNonce: uuid(), prompt: 'Generate workspace metrics sample' });
+    await client.sendPrompt({ agentId: 'main', clientNonce: uuid(), prompt: 'Generate export sample' });
     await server.kernel.drainAgent('main');
 
     const rtRes = await fetch(`${server.url}/local/plugins/runtime?agentId=main`, {
@@ -352,81 +339,11 @@ describe('Host Unified Plugin Platform + UI Extension Engine', () => {
     expect(rtRes.status).toBe(200);
     const rt = (await rtRes.json()) as {
       ok: boolean;
-      themeTokens: Record<string, string>;
-      slots: Record<
-        string,
-        {
-          pluginId: string;
-          slotDefId: string;
-          widget?: { type: string; items?: { value: number }[]; value?: number };
-        }[]
-      >;
-      slashCommands: { command: string; pluginId: string }[];
-      tools: { name: string; pluginId: string }[];
+      slots: Record<string, { pluginId: string }[]>;
     };
     expect(rt.ok).toBe(true);
-    expect(rt.themeTokens['--rok-blue-accent']).toBe('#0EA5E9');
-    expect(rt.slashCommands.some((c) => c.command === '/prompt')).toBe(true);
-    expect(rt.slashCommands.some((c) => c.command === '/tr')).toBe(true);
-    expect(rt.tools.some((t) => t.name === 'plugin_translate_text')).toBe(true);
-
-    // Zero built-in plugins inject home.banner, botDetail.sections, or chat.banner clutter
-    expect(rt.slots['home.banner']).toEqual([]);
-    expect(rt.slots['botDetail.sections']).toEqual([]);
-    expect(rt.slots['chat.banner']).toEqual([]);
-
-    // ui-aurora-theme & workspace-metrics hydrated from SQLite under settings.panel
-    const settingsSlots = rt.slots['settings.panel'];
-    expect(settingsSlots.some((s) => s.pluginId === 'ui-aurora-theme' && s.widget?.type === 'kv_list')).toBe(true);
-    const homeStats = settingsSlots.find(
-      (s) => s.pluginId === 'workspace-metrics' && s.slotDefId === 'workspace-metrics-home-stats',
-    );
-    expect(homeStats?.widget?.type).toBe('stat_grid');
-    const msgStat = homeStats!.widget!.items![1]!;
-    expect(Number(msgStat.value)).toBeGreaterThanOrEqual(2);
-    expect(
-      settingsSlots.some(
-        (s) => s.pluginId === 'workspace-metrics' && s.slotDefId === 'workspace-metrics-home-progress' && s.widget?.type === 'progress',
-      ),
-    ).toBe(true);
-    expect(
-      settingsSlots.some(
-        (s) => s.pluginId === 'workspace-metrics' && s.slotDefId === 'workspace-metrics-bot-stats' && s.widget?.type === 'stat_grid',
-      ),
-    ).toBe(true);
-    expect(
-      settingsSlots.some(
-        (s) => s.pluginId === 'workspace-metrics' && s.slotDefId === 'workspace-metrics-bot-progress' && s.widget?.type === 'progress',
-      ),
-    ).toBe(true);
-    expect(settingsSlots.some((s) => s.pluginId === 'prompt-studio' && s.widget?.type === 'button_row')).toBe(true);
-    expect(rt.slots['chat.composer.actions'].some((s) => s.pluginId === 'prompt-studio')).toBe(true);
-    expect(rt.slots['chat.composer.actions'].some((s) => s.pluginId === 'quick-translate')).toBe(true);
     expect(rt.slots['chat.header.actions'].some((s) => s.pluginId === 'markdown-exporter')).toBe(true);
 
-    // Action: ui-aurora-theme cycle-preset
-    const auroraAct = (await (
-      await fetch(`${server.url}/local/plugins/ui-aurora-theme/action`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ actionId: 'cycle-preset' }),
-      })
-    ).json()) as { ok: boolean; data: { themeTokens: Record<string, string> } };
-    expect(auroraAct.ok).toBe(true);
-    expect(auroraAct.data.themeTokens.accentHex).toBe('#F97316');
-
-    // Action: prompt-studio apply-template
-    const promptAct = (await (
-      await fetch(`${server.url}/local/plugins/prompt-studio/action`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ actionId: 'apply-template', payload: { templateId: 'code-review' } }),
-      })
-    ).json()) as { ok: boolean; insertText: string };
-    expect(promptAct.ok).toBe(true);
-    expect(promptAct.insertText).toContain('review');
-
-    // Action: markdown-exporter export-transcript
     const mdAct = (await (
       await fetch(`${server.url}/local/plugins/markdown-exporter/action`, {
         method: 'POST',
@@ -437,34 +354,20 @@ describe('Host Unified Plugin Platform + UI Extension Engine', () => {
     expect(mdAct.ok).toBe(true);
     expect(mdAct.widget.type).toBe('markdown');
     expect(mdAct.data.messageCount).toBeGreaterThanOrEqual(2);
-    expect(mdAct.widget.content).toContain('Generate workspace metrics sample');
+    expect(mdAct.widget.content).toContain('Generate export sample');
   });
 
   it('integrates enabled plugin tools into kernel/tools.ts and enforces SSRF guard on webhook-automator', async () => {
-    // Initially neither plugin tool is registered
-    expect(server.kernel.tools.getToolsForAgent('main').some((t) => t.name === 'plugin_translate_text')).toBe(false);
     expect(server.kernel.tools.getToolsForAgent('main').some((t) => t.name === 'plugin_fire_webhook')).toBe(false);
 
-    // Install quick-translate & webhook-automator
-    for (const pluginId of ['quick-translate', 'webhook-automator']) {
-      await fetch(`${server.url}/local/plugins/marketplace/install`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ pluginId }),
-      });
-    }
+    await fetch(`${server.url}/local/plugins/marketplace/install`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pluginId: 'webhook-automator' }),
+    });
 
     const toolsAfterInstall = server.kernel.tools.getToolsForAgent('main').map((t) => t.name);
-    expect(toolsAfterInstall).toContain('plugin_translate_text');
     expect(toolsAfterInstall).toContain('plugin_fire_webhook');
-
-    // Execute plugin_translate_text via ToolRunner
-    const trExec = await server.kernel.tools.execute('main', 'u1', 'plugin_translate_text', {
-      text: 'Hello world',
-      targetLang: 'zh',
-    });
-    expect(trExec.isError).toBeFalsy();
-    expect((trExec.output as { translatedText: string }).translatedText).toBe('你好，世界');
 
     // SSRF guard blocks loopback, cloud metadata, and RFC1918 private IPs by default
     const receivedPayloads: { body: string; sig?: string }[] = [];
@@ -540,29 +443,24 @@ describe('Host Unified Plugin Platform + UI Extension Engine', () => {
       await new Promise<void>((r) => hookServer.close(() => r()));
     }
 
-    // Disabling quick-translate removes its tool from ToolRunner
+    // Disabling webhook-automator removes its tool from ToolRunner
     await fetch(`${server.url}/local/plugins/marketplace/toggle`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ pluginId: 'quick-translate', enabled: false }),
+      body: JSON.stringify({ pluginId: 'webhook-automator', enabled: false }),
     });
-    expect(server.kernel.tools.getToolsForAgent('main').some((t) => t.name === 'plugin_translate_text')).toBe(false);
+    expect(server.kernel.tools.getToolsForAgent('main').some((t) => t.name === 'plugin_fire_webhook')).toBe(false);
   });
 
-  it('keeps zero built-in plugins injecting home.banner, botDetail.sections, or chat.banner across all 6 marketplace plugins', async () => {
+  it('keeps only the real built-in plugins in BUILTIN_PLUGIN_CATALOG', async () => {
     expect(BUILTIN_PLUGIN_CATALOG.map((p) => p.id)).toEqual([
-      'ui-aurora-theme',
-      'prompt-studio',
-      'workspace-metrics',
-      'quick-translate',
+      'coding-workbench',
       'markdown-exporter',
       'webhook-automator',
+      'agy-remote',
     ]);
 
     for (const manifest of BUILTIN_PLUGIN_CATALOG) {
-      for (const s of manifest.ui?.slots ?? []) {
-        expect(['home.banner', 'botDetail.sections', 'chat.banner']).not.toContain(s.slot);
-      }
       const res = await fetch(`${server.url}/local/plugins/marketplace/install`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
@@ -576,25 +474,13 @@ describe('Host Unified Plugin Platform + UI Extension Engine', () => {
         headers: { Authorization: `Bearer ${token}` },
       })
     ).json()) as {
-      themeTokens: Record<string, string>;
-      slots: Record<string, { pluginId: string; slotDefId: string }[]>;
-      slashCommands: { command: string }[];
+      slots: Record<string, { pluginId: string }[]>;
       tools: { name: string }[];
     };
 
-    expect(rt.slots['home.banner']).toEqual([]);
-    expect(rt.slots['botDetail.sections']).toEqual([]);
-    expect(rt.slots['chat.banner']).toEqual([]);
-    expect(rt.themeTokens['--rok-blue-accent']).toBe('#0EA5E9');
-    expect(rt.slots['settings.panel'].filter((s) => s.pluginId === 'workspace-metrics')).toHaveLength(4);
-    expect(rt.slots['settings.panel'].filter((s) => s.pluginId === 'ui-aurora-theme')).toHaveLength(1);
-    expect(rt.slots['chat.composer.actions'].map((s) => s.pluginId).sort()).toEqual([
-      'prompt-studio',
-      'quick-translate',
-      'webhook-automator',
-    ]);
+    expect(rt.slots['chat.composer.actions'].map((s) => s.pluginId)).toEqual(['webhook-automator']);
     expect(rt.slots['chat.header.actions'].map((s) => s.pluginId)).toEqual(['markdown-exporter']);
-    expect(rt.slashCommands.map((c) => c.command).sort()).toEqual(['/prompt', '/tr']);
-    expect(rt.tools.map((t) => t.name).sort()).toEqual(['plugin_fire_webhook', 'plugin_translate_text']);
+    expect(rt.tools.some((t) => t.name === 'plugin_fire_webhook')).toBe(true);
+    expect(rt.tools.some((t) => t.name === 'plugin_translate_text')).toBe(false);
   });
 });

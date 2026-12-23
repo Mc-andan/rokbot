@@ -378,7 +378,9 @@ describe('Round 14: Free Model Presets, Webhooks, Admin UI & Performance', () =>
     const mktJson = (await mktRes.json()) as { items: Array<{ id: string }> };
     expect(mktJson.items.some((i) => i.id.startsWith('mcp-'))).toBe(false);
     expect(mktJson.items.some((i) => i.id === 'gmail')).toBe(false);
-    expect(mktJson.items.some((i) => i.id === 'ui-aurora-theme')).toBe(true);
+    expect(mktJson.items.some((i) => i.id === 'markdown-exporter')).toBe(true);
+    expect(mktJson.items.some((i) => i.id === 'coding-workbench')).toBe(true);
+    expect(mktJson.items.some((i) => i.id === 'ui-aurora-theme')).toBe(false);
 
     // Custom plugin JSON install strips inline script XSS
     const customRes = await fetch(`${server.url}/admin/api/plugins/custom`, {

@@ -127,12 +127,16 @@ data class AgentMentionEntry(
     val name: String,
     val avatarUrl: String?,
     val avatarColor: String,
-    val avatarShape: String
+    val avatarShape: String,
+    val avatarDataUrl: String? = null,
+    val avatarVersion: String? = null
 ) {
     fun toSummary(): AgentSummary = AgentSummary(
         id = id,
         name = name,
         avatarUrl = avatarUrl,
+        avatarDataUrl = avatarDataUrl,
+        avatarVersion = avatarVersion,
         avatarColor = avatarColor,
         avatarShape = avatarShape
     )
@@ -165,7 +169,9 @@ data class AgentMentionLookup(
                     name = ag.name,
                     avatarUrl = ag.avatarUrl,
                     avatarColor = ag.avatarColor,
-                    avatarShape = ag.avatarShape
+                    avatarShape = ag.avatarShape,
+                    avatarDataUrl = ag.avatarDataUrl,
+                    avatarVersion = ag.avatarVersion
                 )
             }
             val sorted = entries.filter { it.name.isNotBlank() }.sortedByDescending { it.name.length }

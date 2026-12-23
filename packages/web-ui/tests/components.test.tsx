@@ -1223,13 +1223,13 @@ describe('UI components', () => {
       ok: true,
       items: [
         {
-          id: 'ui-aurora-theme',
-          name: { zh: '极光主题引擎', en: 'Aurora UI Theme' },
-          description: { zh: '主题', en: 'Theme' },
-          version: '1.2.0',
+          id: 'markdown-exporter',
+          name: { zh: 'Markdown 会话导出', en: 'Markdown Exporter' },
+          description: { zh: '导出对话', en: 'Export transcript' },
+          version: '1.0.0',
           author: 'RokBot',
-          icon: 'palette',
-          category: 'ui',
+          icon: 'download',
+          category: 'productivity',
           installed: false,
           enabled: false,
         },
@@ -1260,7 +1260,7 @@ describe('UI components', () => {
       </>,
     );
 
-    await waitFor(() => expect(screen.getByTestId('plugin-card-ui-aurora-theme')).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByTestId('plugin-card-markdown-exporter')).toBeInTheDocument());
     expect(screen.queryByTestId('plugin-card-mcp-filesystem')).not.toBeInTheDocument();
 
     // Custom plugin studio submit

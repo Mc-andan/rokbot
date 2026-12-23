@@ -6,6 +6,7 @@ import type { HostDatabase } from '../storage/db.js';
 import { badRequest, readJson, sendJson, unauthorized } from '../util/http.js';
 import { getPluginEngine } from './engine.js';
 import { AGY_REMOTE_MOUNT_PREFIX, AGY_REMOTE_PLUGIN_ID } from './agy-remote.js';
+import { readInstalledPluginStaticAsset, validateRegistryUrl, type RemotePluginBundle } from './hot-plug.js';
 
 export interface PluginRouteDeps {
   db: HostDatabase;
@@ -52,8 +53,52 @@ export async function handlePluginRoutes(
       return true;
     }
     const theme = url.searchParams.get('theme') === 'dark' ? 'dark' : 'light';
+    const diskEntry = await readInstalledPluginStaticAsset({
+      dataDir: deps.db.dataDir,
+      pluginId,
+      requestedPath: '/',
+    });
+    if (diskEntry) {
+      res.writeHead(200, {
+        'Content-Type': diskEntry.contentType,
+        'Cache-Control': 'no-store',
+        'X-Content-Type-Options': 'nosniff',
+        'Content-Security-Policy': "sandbox allow-scripts allow-forms allow-popups; frame-ancestors 'self'",
+      });
+      res.end(diskEntry.data);
+      return true;
+    }
     const { html, csp } = engine.renderPluginUiHtml(pluginId, theme);
     sendSandboxedHtml(res, html, csp);
+    return true;
+  }
+
+  /* ---------------------- /plugin-ui/:pluginId/:assetPath ---------------------- */
+  const pluginAssetMatch = /^\/plugin-ui\/([^/]+)\/(.+)$/.exec(pathname);
+  if (pluginAssetMatch && method === 'GET') {
+    const pluginId = decodeURIComponent(pluginAssetMatch[1]!);
+    const assetPath = decodeURIComponent(pluginAssetMatch[2]!);
+    const ticket = url.searchParams.get('ticket');
+    const ticketOk = engine.verifyUiTicket(pluginId, ticket);
+    if (!ticketOk && !auth) {
+      throw unauthorized('valid plugin UI ticket or authentication required');
+    }
+    const asset = await readInstalledPluginStaticAsset({
+      dataDir: deps.db.dataDir,
+      pluginId,
+      requestedPath: assetPath,
+    });
+    if (!asset) {
+      res.writeHead(404, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ error: 'Asset not found' }));
+      return true;
+    }
+    res.writeHead(200, {
+      'Content-Type': asset.contentType,
+      'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
+    });
+    res.end(asset.data);
     return true;
   }
 
@@ -97,16 +142,21 @@ export async function handlePluginRoutes(
   if (pathname === '/local/plugins/marketplace' && method === 'GET') {
     const q = url.searchParams.get('q') ?? '';
     const cat = url.searchParams.get('category') ?? 'all';
-    const result = engine.listMarketplace(q, cat);
+    const result = await engine.listMarketplaceWithRemote(q, cat);
     sendJson(res, 200, { ok: true, ...result });
     return true;
   }
 
   if (pathname === '/local/plugins/marketplace/install' && method === 'POST') {
-    const body = (await readJson(req, 256 * 1024)) as Record<string, unknown>;
-    const plugin = engine.installPlugin({
+    const body = (await readJson(req, 3 * 1024 * 1024)) as Record<string, unknown>;
+    const plugin = await engine.installRemoteOrBundlePlugin({
       pluginId: typeof body.pluginId === 'string' ? body.pluginId : undefined,
       manifest: body.manifest,
+      bundle:
+        body.bundle && typeof body.bundle === 'object' && !Array.isArray(body.bundle)
+          ? (body.bundle as RemotePluginBundle)
+          : undefined,
+      registryUrl: typeof body.registryUrl === 'string' ? body.registryUrl : undefined,
       config: body.config && typeof body.config === 'object' && !Array.isArray(body.config)
         ? (body.config as Record<string, unknown>)
         : undefined,
@@ -154,9 +204,18 @@ export async function handlePluginRoutes(
       return true;
     }
     const body = (await readJson(req, 32 * 1024)) as Record<string, unknown>;
-    const regUrl = String(body.url ?? '').trim();
-    if (!regUrl) throw badRequest('registry url required');
-    const next = [...regs, { url: regUrl, name: String(body.name ?? 'Custom') }];
+    const rawUrl = String(body.url ?? '').trim();
+    if (!rawUrl) throw badRequest('registry url required');
+    let regUrl: string;
+    try {
+      regUrl = validateRegistryUrl(rawUrl);
+    } catch (err) {
+      throw badRequest(err instanceof Error ? err.message : 'Invalid registry URL');
+    }
+    const existing = regs as Array<{ url?: string; name?: string }>;
+    const next = existing.some((r) => r?.url === regUrl)
+      ? existing
+      : [...existing, { url: regUrl, name: String(body.name ?? new URL(regUrl).hostname) }];
     deps.db.setJsonScope('plugin_registries', next);
     sendJson(res, 200, { ok: true, registries: next });
     return true;
@@ -216,6 +275,21 @@ export async function handlePluginRoutes(
   if (localUiMatch && method === 'GET') {
     const pluginId = decodeURIComponent(localUiMatch[1]!);
     const theme = url.searchParams.get('theme') === 'dark' ? 'dark' : 'light';
+    const diskEntry = await readInstalledPluginStaticAsset({
+      dataDir: deps.db.dataDir,
+      pluginId,
+      requestedPath: '/',
+    });
+    if (diskEntry) {
+      res.writeHead(200, {
+        'Content-Type': diskEntry.contentType,
+        'Cache-Control': 'no-store',
+        'X-Content-Type-Options': 'nosniff',
+        'Content-Security-Policy': "sandbox allow-scripts allow-forms allow-popups; frame-ancestors 'self'",
+      });
+      res.end(diskEntry.data);
+      return true;
+    }
     const { html, csp } = engine.renderPluginUiHtml(pluginId, theme);
     sendSandboxedHtml(res, html, csp);
     return true;

@@ -60,6 +60,7 @@ const swipeListeners = new Set<(dir: DesktopSwipeDirection) => void>();
 const appCommandListeners = new Set<(cmd: DesktopAppCommand) => void>();
 const powerResumeListeners = new Set<() => void>();
 const cuaStatusListeners = new Set<(s: CuaDriverSnapshot) => void>();
+const workbenchEventListeners = new Set<(e: unknown) => void>();
 
 // Play notification sounds (built-in WAV base64 or custom audio data URL) in the renderer context.
 let sharedAudioCtx: AudioContext | null = null;
@@ -154,6 +155,10 @@ ipcRenderer.on(IPC.POWER_RESUME, () => {
 
 ipcRenderer.on(IPC.CUA_STATUS_CHANGED, (_event, status: CuaDriverSnapshot) => {
   for (const cb of cuaStatusListeners) cb(status);
+});
+
+ipcRenderer.on(IPC.WORKBENCH_EVENT, (_event, payload: unknown) => {
+  for (const cb of workbenchEventListeners) cb(payload);
 });
 
 ipcRenderer.on(IPC.NOTIFY_SOUND_RENDERER_PLAY, (_event, payload: string) => {
@@ -371,6 +376,26 @@ const bridge: RokBotDesktopBridge = {
 
   codex: {
     status: () => ipcRenderer.invoke(IPC.CODEX_STATUS),
+  },
+
+  workbench: {
+    getSnapshot: () => ipcRenderer.invoke(IPC.WORKBENCH_SNAPSHOT),
+    detectEngines: (force) => ipcRenderer.invoke(IPC.WORKBENCH_DETECT_ENGINES, force),
+    pickProject: () => ipcRenderer.invoke(IPC.WORKBENCH_PICK_PROJECT),
+    addProject: (dirPath) => ipcRenderer.invoke(IPC.WORKBENCH_ADD_PROJECT, dirPath),
+    removeProject: (projectId) => ipcRenderer.invoke(IPC.WORKBENCH_REMOVE_PROJECT, projectId),
+    createThread: (input) => ipcRenderer.invoke(IPC.WORKBENCH_CREATE_THREAD, input),
+    deleteThread: (threadId) => ipcRenderer.invoke(IPC.WORKBENCH_DELETE_THREAD, threadId),
+    sendTurn: (input) => ipcRenderer.invoke(IPC.WORKBENCH_SEND_TURN, input),
+    interruptThread: (threadId) => ipcRenderer.invoke(IPC.WORKBENCH_INTERRUPT, threadId),
+    resolveApproval: (approvalId, decision) =>
+      ipcRenderer.invoke(IPC.WORKBENCH_RESOLVE_APPROVAL, { approvalId, decision }),
+    getDiff: (threadId) => ipcRenderer.invoke(IPC.WORKBENCH_GET_DIFF, threadId),
+    discardFile: (threadId, filePath) =>
+      ipcRenderer.invoke(IPC.WORKBENCH_DISCARD_FILE, { threadId, filePath }),
+    commit: (threadId, message) => ipcRenderer.invoke(IPC.WORKBENCH_COMMIT, { threadId, message }),
+    runCommand: (threadId, command) => ipcRenderer.invoke(IPC.WORKBENCH_RUN_COMMAND, { threadId, command }),
+    onEvent: (cb) => addListener(workbenchEventListeners, cb),
   },
 
   tailcat: {

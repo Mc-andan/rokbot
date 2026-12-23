@@ -1758,6 +1758,7 @@ data class MarketplacePluginItem(
     val builtin: Boolean = false,
     val installed: Boolean = false,
     val enabled: Boolean = false,
+    val machineId: String? = null,
     val experimental: Boolean = false,
     val permissions: List<String> = emptyList(),
     val config: JsonObject = JsonObject(emptyMap()),

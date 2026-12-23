@@ -187,8 +187,8 @@ class Round16ProductCompletenessTest {
                       "themeTokens": {"--rok-blue-accent":"#10B981"},
                       "slots": {
                         "home.banner": [{
-                          "pluginId":"workspace-metrics",
-                          "pluginName":{"zh":"指标","en":"Metrics"},
+                          "pluginId":"markdown-exporter",
+                          "pluginName":{"zh":"导出","en":"Exporter"},
                           "slotDefId":"home-stats",
                           "slot":"home.banner",
                           "title":{"zh":"概览","en":"Overview"},
@@ -196,7 +196,7 @@ class Round16ProductCompletenessTest {
                           "widget":{"type":"stat_grid","items":[{"label":{"zh":"Bot","en":"Bots"},"value":3}]}
                         }]
                       },
-                      "slashCommands": [{"command":"/prompt","title":{"zh":"模板","en":"Templates"},"description":{"zh":"插入","en":"Insert"},"actionId":"open","pluginId":"prompt-studio","pluginName":{"zh":"工坊","en":"Studio"}}],
+                      "slashCommands": [{"command":"/export","title":{"zh":"导出","en":"Export"},"description":{"zh":"导出会话","en":"Export chat"},"actionId":"export-transcript","pluginId":"markdown-exporter","pluginName":{"zh":"导出","en":"Exporter"}}],
                       "tools": [],
                       "plugins": []
                     }"""
@@ -205,7 +205,7 @@ class Round16ProductCompletenessTest {
             val runtime = api.getPluginRuntime("bot-1")
             assertEquals("#10B981", runtime.themeTokens["--rok-blue-accent"])
             assertEquals(1, runtime.slots["home.banner"]?.size)
-            assertEquals("/prompt", runtime.slashCommands.first().command)
+            assertEquals("/export", runtime.slashCommands.first().command)
             val req1 = server.takeRequest()
             assertEquals("GET", req1.method)
             assertEquals("/local/plugins/runtime?agentId=bot-1", req1.path)
@@ -216,10 +216,10 @@ class Round16ProductCompletenessTest {
                     """{"ok":true,"toast":{"zh":"已应用","en":"Applied"},"insertText":"Please review"}"""
                 )
             )
-            val actionRes = api.executePluginAction("prompt-studio", actionId = "apply", agentId = "bot-1")
+            val actionRes = api.executePluginAction("markdown-exporter", actionId = "export-transcript", agentId = "bot-1")
             assertEquals("Please review", actionRes.insertText)
             assertEquals("Applied", actionRes.toast?.en)
-            assertEquals("/local/plugins/prompt-studio/action", server.takeRequest().path)
+            assertEquals("/local/plugins/markdown-exporter/action", server.takeRequest().path)
 
             // 3. POST /local/plugins/custom
             server.enqueue(

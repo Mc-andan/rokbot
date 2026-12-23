@@ -1294,7 +1294,7 @@ private fun PluginSheetContent(
                             onCheckedChange = { next ->
                                 busy = true
                                 scope.launch {
-                                    runCatching { repository.api.toggleMarketplacePlugin(plugin.id, next) }
+                                    runCatching { repository.api.toggleMarketplacePlugin(plugin.id, next, plugin.machineId) }
                                         .onSuccess {
                                             enabled = next
                                             repository.refreshPluginRuntime()

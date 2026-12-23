@@ -836,7 +836,7 @@ struct UnifiedMarketplaceView: View {
         busyPluginId = plugin.id
         defer { busyPluginId = nil }
         do {
-            try await session.http.togglePlugin(machineId: nil, pluginId: plugin.id, enabled: enabled)
+            try await session.http.togglePlugin(machineId: plugin.machineId, pluginId: plugin.id, enabled: enabled)
             RokBotHaptics.tick()
             await session.refreshPluginRuntime()
             await reloadAll()
@@ -1434,7 +1434,7 @@ private struct PluginsYoursView: View {
                 get: { plugin.enabled },
                 set: { val in
                     Task {
-                        try? await session.http.togglePlugin(machineId: nil, pluginId: plugin.id, enabled: val)
+                        try? await session.http.togglePlugin(machineId: plugin.machineId, pluginId: plugin.id, enabled: val)
                         await session.refreshPluginRuntime()
                         await onReload()
                     }

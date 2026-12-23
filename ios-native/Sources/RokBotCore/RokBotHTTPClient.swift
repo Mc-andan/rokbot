@@ -1799,7 +1799,80 @@ public actor RokBotHTTPClient {
 
     public func getPluginMarketplace(query: String = "", category: String = "all") async throws -> [MarketplacePlugin] {
         let json = try await getJSON("/local/plugins/marketplace?q=\(urlEscaped(query))&category=\(urlEscaped(category))")
-        return (json["items"]?.array ?? []).compactMap(MarketplacePlugin.init(json:))
+        let hiddenIds: Set<String> = [
+            "hello-world",
+            "workspace-notes",
+            "quick-translate",
+            "ui-aurora-theme",
+            "prompt-studio",
+            "workspace-metrics",
+        ]
+        // Legacy hosts omit `enabled` on marketplace items and may have stale marketplace caches;
+        // merge live per-machine state and metadata from /local/plugins.
+        var machineState: [String: (enabled: Bool, machineId: String?)] = [:]
+        var machinePlugins: [String: MarketplacePlugin] = [:]
+        if let pluginsJSON = try? await getJSON("/local/plugins") {
+            for machine in pluginsJSON["machines"]?.array ?? [] {
+                let mid = machine["machineId"]?.text
+                for item in machine["plugins"]?.array ?? [] {
+                    guard let pid = item["id"]?.text,
+                          let enabled = item["enabled"]?.bool else { continue }
+                    if hiddenIds.contains(pid) || pid.hasPrefix("mcp-") || pid == "cua-driver" { continue }
+                    if let existing = machineState[pid] {
+                        if !existing.enabled && enabled {
+                            machineState[pid] = (enabled, mid)
+                        }
+                    } else {
+                        machineState[pid] = (enabled, mid)
+                    }
+                    if machinePlugins[pid] == nil {
+                        var syntheticObj = item.object ?? [:]
+                        syntheticObj["installed"] = .bool(true)
+                        syntheticObj["enabled"] = .bool(enabled)
+                        if let mid { syntheticObj["machineId"] = .string(mid) }
+                        if item["ui"]?.object != nil { syntheticObj["hasUi"] = .bool(true) }
+                        if let built = MarketplacePlugin(json: .object(syntheticObj)) {
+                            machinePlugins[pid] = built
+                        }
+                    }
+                }
+            }
+        }
+        var results = (json["items"]?.array ?? [])
+            .compactMap(MarketplacePlugin.init(json:))
+            .filter { !hiddenIds.contains($0.id) }
+            .map { plugin in
+                var p = plugin
+                if let state = machineState[p.id] {
+                    p.installed = true
+                    p.enabled = state.enabled
+                    p.machineId = state.machineId
+                }
+                if p.id == "coding-agents" {
+                    p.name = PluginI18nText(zh: "编码工作台", en: "Coding Workbench")
+                    p.description = PluginI18nText(
+                        zh: "在本机并行驱动 Codex、Claude Code、Antigravity 编码会话：Git Worktree 隔离、实时流式输出、命令/文件改动审批、行级 Diff 与内置终端，可在手机端接力。",
+                        en: "Run local Codex, Claude Code, and Antigravity coding sessions in parallel with Git Worktree isolation, live streaming, command/file approvals, inline diff review, built-in terminal, and mobile handoff."
+                    )
+                }
+                return p
+            }
+        let existingIds = Set(results.map(\.id))
+        for (pid, var synthetic) in machinePlugins where !existingIds.contains(pid) {
+            if let state = machineState[pid] {
+                synthetic.enabled = state.enabled
+                synthetic.machineId = state.machineId
+            }
+            if pid == "coding-agents" {
+                synthetic.name = PluginI18nText(zh: "编码工作台", en: "Coding Workbench")
+                synthetic.description = PluginI18nText(
+                    zh: "在本机并行驱动 Codex、Claude Code、Antigravity 编码会话：Git Worktree 隔离、实时流式输出、命令/文件改动审批、行级 Diff 与内置终端，可在手机端接力。",
+                    en: "Run local Codex, Claude Code, and Antigravity coding sessions in parallel with Git Worktree isolation, live streaming, command/file approvals, inline diff review, built-in terminal, and mobile handoff."
+                )
+            }
+            results.append(synthetic)
+        }
+        return results
     }
 
     public func createCustomPlugin(

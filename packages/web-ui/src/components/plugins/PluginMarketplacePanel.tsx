@@ -41,6 +41,32 @@ const PLUGIN_CATEGORIES: Array<{ id: string; zh: string; en: string }> = [
   { id: 'ai', zh: 'AI 增强', en: 'AI' },
 ];
 
+const HIDDEN_PLUGIN_IDS = new Set([
+  'hello-world',
+  'workspace-notes',
+  'quick-translate',
+  'ui-aurora-theme',
+  'prompt-studio',
+  'workspace-metrics',
+]);
+
+const WORKBENCH_DISPLAY_OVERRIDE = {
+  name: { zh: '编码工作台', en: 'Coding Workbench' },
+  description: {
+    zh: '在本机并行驱动 Codex、Claude Code、Antigravity 编码会话：Git Worktree 隔离、实时流式输出、命令/文件改动审批、行级 Diff 与内置终端，可在手机端接力。',
+    en: 'Run local Codex, Claude Code, and Antigravity coding sessions in parallel with Git Worktree isolation, live streaming, command/file approvals, inline diff review, built-in terminal, and mobile handoff.',
+  },
+};
+
+function applyPluginDisplayOverride<T extends { id: string; name?: I18nText | string; description?: I18nText | string }>(
+  item: T,
+): T {
+  if (item.id === 'coding-agents') {
+    return { ...item, ...WORKBENCH_DISPLAY_OVERRIDE };
+  }
+  return item;
+}
+
 function labelOf(v: I18nText | string | undefined, lang: Lang): string {
   if (!v) return '';
   if (typeof v === 'string') return v;
@@ -99,24 +125,76 @@ export const PluginMarketplacePanel: React.FC = () => {
   );
 
   const load = useCallback(() => {
-    void api
-      .getPluginMarketplace(query, category)
-      .then((res) => {
-        const items = (res.items ?? []).filter((it) => !String(it.id).startsWith('mcp-'));
-        setMarketItems(items);
-      })
-      .catch(() => setMarketItems([]));
+    void Promise.all([
+      api.getPluginMarketplace(query, category).catch(() => ({ items: [] as MarketplacePluginItem[] })),
+      api.listPlugins().catch(() => ({ machines: [] })),
+    ]).then(([mktRes, listRes]) => {
+      const mergedById = new Map<string, InstalledPluginRecord & { machineId?: string }>();
+      for (const machine of listRes.machines ?? []) {
+        const machineId = typeof machine.machineId === 'string' && machine.machineId ? machine.machineId : undefined;
+        for (const rawPlugin of machine.plugins ?? []) {
+          const p = rawPlugin as unknown as InstalledPluginRecord;
+          if (!p?.id || String(p.id).startsWith('mcp-') || p.id === 'cua-driver' || HIDDEN_PLUGIN_IDS.has(p.id)) {
+            continue;
+          }
+          const existing = mergedById.get(p.id);
+          // Prefer an enabled instance across multiple connected machines.
+          if (!existing || (!existing.enabled && p.enabled)) {
+            mergedById.set(p.id, applyPluginDisplayOverride({ ...p, ...(machineId ? { machineId } : {}) }));
+          }
+        }
+      }
+      const recs = Array.from(mergedById.values());
+      setInstalledRecords(recs);
 
-    void api
-      .listPlugins()
-      .then((res) => {
-        const localMachine = res.machines?.find((m) => m.machineId === 'local') ?? res.machines?.[0];
-        const recs = ((localMachine?.plugins ?? []) as unknown as InstalledPluginRecord[]).filter(
-          (p) => !String(p.id).startsWith('mcp-') && p.id !== 'cua-driver',
+      const items: MarketplacePluginItem[] = (mktRes.items ?? [])
+        .filter((it) => !String(it.id).startsWith('mcp-') && !HIDDEN_PLUGIN_IDS.has(it.id))
+        .map((it) => {
+          const rec = mergedById.get(it.id);
+          const overridden = applyPluginDisplayOverride(it);
+          const installed = Boolean(overridden.installed || rec);
+          const enabled = rec
+            ? Boolean(rec.enabled)
+            : typeof overridden.enabled === 'boolean'
+              ? overridden.enabled
+              : installed;
+          return { ...overridden, installed, enabled };
+        });
+
+      const seenIds = new Set(items.map((it) => it.id));
+      for (const rec of recs) {
+        if (seenIds.has(rec.id)) continue;
+        const rawRec = rec as unknown as Record<string, unknown>;
+        const rawName = rawRec.nameI18n ?? rec.name ?? rec.id;
+        const nameI18n: I18nText =
+          typeof rawName === 'string' ? { zh: rawName, en: rawName } : (rawName as I18nText);
+        const rawDesc = rawRec.description ?? '';
+        const descI18n: I18nText =
+          typeof rawDesc === 'string' ? { zh: rawDesc, en: rawDesc } : (rawDesc as I18nText);
+        items.push(
+          applyPluginDisplayOverride({
+            id: rec.id,
+            name: nameI18n,
+            description: descI18n,
+            version: typeof rec.version === 'string' && rec.version ? rec.version : '1.0.0',
+            author: typeof rawRec.author === 'string' ? rawRec.author : 'Community',
+            icon: typeof rawRec.icon === 'string' ? rawRec.icon : 'puzzle',
+            category: typeof rec.category === 'string' && rec.category ? rec.category : 'development',
+            builtin: false,
+            installed: true,
+            enabled: Boolean(rec.enabled),
+            hasUi: Boolean(rec.hasUi || rawRec.ui),
+            permissions: [],
+            config: rec.config ?? {},
+            configSchema: [],
+            tools: [],
+            slashCommands: [],
+            slots: [],
+          } as MarketplacePluginItem),
         );
-        setInstalledRecords(recs);
-      })
-      .catch(() => setInstalledRecords([]));
+      }
+      setMarketItems(items);
+    });
 
     void api
       .listConnectors()
@@ -160,7 +238,8 @@ export const PluginMarketplacePanel: React.FC = () => {
     setBusyId(pluginId);
     setBusyAction('toggle');
     try {
-      await api.togglePlugin(pluginId, enabled);
+      const rec = installedById.get(pluginId) as (InstalledPluginRecord & { machineId?: string }) | undefined;
+      await api.togglePlugin(pluginId, enabled, rec?.machineId);
       bumpPluginRuntimeRevision();
       load();
       pushDedupedToast(
@@ -812,7 +891,13 @@ export const PluginMarketplacePanel: React.FC = () => {
           marketItems.map((item) => {
             const installedRec = installedById.get(item.id);
             const isInstalled = Boolean(item.installed || installedRec);
-            const isEnabled = Boolean(installedRec ? installedRec.enabled : item.enabled);
+            const isEnabled = Boolean(
+              installedRec
+                ? installedRec.enabled
+                : typeof item.enabled === 'boolean'
+                  ? item.enabled
+                  : isInstalled,
+            );
             const title = labelOf(item.name, lang);
             const desc = labelOf(item.description, lang);
             const schema = item.configSchema ?? [];

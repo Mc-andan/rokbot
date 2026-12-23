@@ -433,7 +433,7 @@ struct AgentAvatarView: View {
     private var cachedDataUrlImage: UIImage? {
         guard let dataUrl = agent.avatarDataUrl?.trimmingCharacters(in: .whitespacesAndNewlines),
               !dataUrl.isEmpty else { return nil }
-        return DataURLImageDecoder.cached(dataUrl)
+        return DataURLImageDecoder.cached(dataUrl) ?? DataURLImageDecoder.decode(dataUrl)
     }
 
     private var hasCustomAvatarSource: Bool {
@@ -614,7 +614,7 @@ enum DataURLImageDecoder {
         if let hit = cache.object(forKey: key) { return hit }
         guard let comma = dataUrl.firstIndex(of: ",") else { return nil }
         let b64 = String(dataUrl[dataUrl.index(after: comma)...])
-        guard let data = Data(base64Encoded: b64), let img = UIImage(data: data) else { return nil }
+        guard let data = Data(base64Encoded: b64, options: .ignoreUnknownCharacters), let img = UIImage(data: data) else { return nil }
         cache.setObject(img, forKey: key, cost: max(1, data.count))
         return img
     }
@@ -639,7 +639,7 @@ enum DataURLImageDecoder {
     static func decodeDownsampled(_ dataUrl: String, maxPixelSize: CGFloat = 960) -> UIImage? {
         guard let comma = dataUrl.firstIndex(of: ",") else { return nil }
         let b64 = String(dataUrl[dataUrl.index(after: comma)...])
-        guard let data = Data(base64Encoded: b64) else { return nil }
+        guard let data = Data(base64Encoded: b64, options: .ignoreUnknownCharacters) else { return nil }
         return decodeImageDataDownsampled(data, maxPixelSize: maxPixelSize)
     }
 }

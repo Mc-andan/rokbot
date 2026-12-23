@@ -37,6 +37,7 @@ import { IPC } from '../shared/ipc-channels.js';
 import { serializeRpcFailure } from '../shared/ipc-envelope.js';
 import { handleCanvasProtocolRequest, mimeTypeForPath } from './canvas-protocol.js';
 import { probeCodexCli } from './codex-bridge.js';
+import { CodingWorkbenchService } from './coding-workbench/index.js';
 import { attachWebContentsContextMenu, showProgrammaticContextMenu } from './context-menu.js';
 import { CredentialStore } from './credential-store.js';
 import {
@@ -2055,6 +2056,59 @@ async function main(): Promise<void> {
   secureIpc.handle(IPC.CUA_RESET_EMERGENCY_STOP, () => cuaDriver.resetEmergencyStop());
 
   secureIpc.handle(IPC.CODEX_STATUS, () => probeCodexCli());
+
+  const codingWorkbench = new CodingWorkbenchService(app.getPath('userData'), (event) => {
+    broadcastToAllRenderers(IPC.WORKBENCH_EVENT, event);
+  });
+  secureIpc.handle(IPC.WORKBENCH_SNAPSHOT, () => codingWorkbench.getSnapshot());
+  secureIpc.handleValidated(IPC.WORKBENCH_DETECT_ENGINES, IPC_ARG_SCHEMAS[IPC.WORKBENCH_DETECT_ENGINES], (_e, force) =>
+    codingWorkbench.detectEngines(Boolean(force)),
+  );
+  secureIpc.handle(IPC.WORKBENCH_PICK_PROJECT, async () => {
+    const res = await dialog.showOpenDialog({
+      properties: ['openDirectory'],
+      title: '选择项目文件夹',
+    });
+    if (res.canceled || !res.filePaths[0]) return null;
+    return codingWorkbench.addProject(res.filePaths[0]);
+  });
+  secureIpc.handleValidated(IPC.WORKBENCH_ADD_PROJECT, IPC_ARG_SCHEMAS[IPC.WORKBENCH_ADD_PROJECT], (_e, dirPath) =>
+    codingWorkbench.addProject(dirPath),
+  );
+  secureIpc.handleValidated(IPC.WORKBENCH_REMOVE_PROJECT, IPC_ARG_SCHEMAS[IPC.WORKBENCH_REMOVE_PROJECT], (_e, projectId) =>
+    codingWorkbench.removeProject(projectId),
+  );
+  secureIpc.handleValidated(IPC.WORKBENCH_CREATE_THREAD, IPC_ARG_SCHEMAS[IPC.WORKBENCH_CREATE_THREAD], (_e, input) =>
+    codingWorkbench.createThread(input),
+  );
+  secureIpc.handleValidated(IPC.WORKBENCH_DELETE_THREAD, IPC_ARG_SCHEMAS[IPC.WORKBENCH_DELETE_THREAD], (_e, threadId) =>
+    codingWorkbench.deleteThread(threadId),
+  );
+  secureIpc.handleValidated(IPC.WORKBENCH_SEND_TURN, IPC_ARG_SCHEMAS[IPC.WORKBENCH_SEND_TURN], (_e, input) =>
+    codingWorkbench.sendTurn(input),
+  );
+  secureIpc.handleValidated(IPC.WORKBENCH_INTERRUPT, IPC_ARG_SCHEMAS[IPC.WORKBENCH_INTERRUPT], (_e, threadId) =>
+    codingWorkbench.interruptThread(threadId),
+  );
+  secureIpc.handleValidated(
+    IPC.WORKBENCH_RESOLVE_APPROVAL,
+    IPC_ARG_SCHEMAS[IPC.WORKBENCH_RESOLVE_APPROVAL],
+    (_e, payload) => codingWorkbench.resolveApproval(payload.approvalId, payload.decision),
+  );
+  secureIpc.handleValidated(IPC.WORKBENCH_GET_DIFF, IPC_ARG_SCHEMAS[IPC.WORKBENCH_GET_DIFF], (_e, threadId) =>
+    codingWorkbench.getDiff(threadId),
+  );
+  secureIpc.handleValidated(IPC.WORKBENCH_DISCARD_FILE, IPC_ARG_SCHEMAS[IPC.WORKBENCH_DISCARD_FILE], (_e, payload) =>
+    codingWorkbench.discardFile(payload.threadId, payload.filePath),
+  );
+  secureIpc.handleValidated(IPC.WORKBENCH_COMMIT, IPC_ARG_SCHEMAS[IPC.WORKBENCH_COMMIT], (_e, payload) =>
+    codingWorkbench.commit(payload.threadId, payload.message),
+  );
+  secureIpc.handleValidated(IPC.WORKBENCH_RUN_COMMAND, IPC_ARG_SCHEMAS[IPC.WORKBENCH_RUN_COMMAND], (_e, payload) =>
+    codingWorkbench.runCommand(payload.threadId, payload.command),
+  );
+  app.once('before-quit', () => codingWorkbench.dispose());
+
   secureIpc.handle(IPC.TAILCAT_STATUS, () => tailcat.getStatus());
   secureIpc.handleValidated(
     IPC.TAILCAT_SET_ENABLED,

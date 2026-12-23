@@ -11,6 +11,7 @@ import {
   Radio,
   ShieldCheck,
   Sparkles,
+  Terminal,
   UserCog,
   X,
 } from 'lucide-react';
@@ -34,6 +35,7 @@ import {
   SuggestionsSettingsPanel,
   UpdatesAboutSettingsPanel,
 } from './SettingsPanelsB';
+import { CodingWorkbenchView } from '@/components/coding-workbench';
 
 interface NavGroupItem {
   id: SettingsAnchor;
@@ -136,6 +138,14 @@ const NAV_GROUPS: NavGroup[] = [
         icon: Blocks,
       },
       {
+        id: 'coding-workbench',
+        zh: '编码工作台',
+        en: 'Coding Workbench',
+        subZh: '在本机并行驱动 Codex / Claude Code 会话、审批与 Git Diff',
+        subEn: 'Run local Codex / Claude Code sessions with approvals and Git diff review',
+        icon: Terminal,
+      },
+      {
         id: 'computers',
         zh: '云电脑',
         en: 'Cloud Computers',
@@ -227,7 +237,7 @@ export const SettingsModal: React.FC = () => {
       <div
         role="dialog"
         aria-modal="true"
-        className="rok-modal-pop w-full sm:w-[860px] max-w-[94vw] h-[90vh] sm:h-[660px] max-h-[88vh] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] rounded-t-[24px] sm:rounded-[22px] shadow-2xl flex flex-col sm:flex-row overflow-hidden"
+        className={`rok-modal-pop w-full ${active === 'coding-workbench' ? 'sm:w-[1180px] sm:h-[780px]' : 'sm:w-[860px] sm:h-[660px]'} max-w-[96vw] h-[90vh] max-h-[90vh] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] rounded-t-[24px] sm:rounded-[22px] shadow-2xl flex flex-col sm:flex-row overflow-hidden`}
       >
         {/* Left Sidebar — 232px 4-group navigation */}
         <nav
@@ -309,6 +319,7 @@ export const SettingsModal: React.FC = () => {
               {active === 'appearance' && <AppearanceSettingsPanel />}
               {active === 'autoreview' && <AutoReviewSettingsPanel />}
               {active === 'connectors' && <ConnectorsSettingsPanel />}
+              {active === 'coding-workbench' && <CodingWorkbenchView />}
               {active === 'suggestions' && <SuggestionsSettingsPanel />}
               {active === 'proactive' && <ProactiveSettingsPanel />}
               {active === 'computers' && <ComputersSettingsPanel />}

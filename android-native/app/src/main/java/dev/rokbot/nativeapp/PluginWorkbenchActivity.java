@@ -58,7 +58,7 @@ import javax.net.ssl.SSLSocket;
 import javax.net.ssl.SSLSocketFactory;
 
 /**
- * In-app Orca Coding Workbench viewer backed by a local authenticated loopback HTTP/SSE proxy
+ * In-app Coding Workbench viewer backed by a local authenticated loopback HTTP/SSE proxy
  * so the Host's `/plugin-ui/coding-agents/` SPA loads cleanly over LAN, HTTPS, or Tailcat
  * without dropping to an unauthenticated external browser.
  */

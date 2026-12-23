@@ -397,7 +397,6 @@ private fun BotAvatarLeaf(
     }
     val coilModel = rememberAvatarCoilModel(avatarUrl)
     val hasRemoteAvatar = !avatarUrl.isNullOrBlank() && coilModel != null
-    var imageLoaded by remember(avatarUrl) { mutableStateOf(false) }
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -413,27 +412,23 @@ private fun BotAvatarLeaf(
                 }
             }
     ) {
-        if (!hasRemoteAvatar || !imageLoaded) {
-            RokBotLivingAvatar(
-                id = agent.id,
-                style = style,
-                shapeKey = shapeKey,
-                baseColor = baseColor,
-                size = size,
-                isActive = isActive,
-                livingState = livingState,
-                pokeTrigger = pokeTrigger,
-                modifier = Modifier.fillMaxSize()
-            )
-        }
+        RokBotLivingAvatar(
+            id = agent.id,
+            style = style,
+            shapeKey = shapeKey,
+            baseColor = baseColor,
+            size = size,
+            isActive = isActive,
+            livingState = livingState,
+            pokeTrigger = pokeTrigger,
+            modifier = Modifier.fillMaxSize()
+        )
         if (hasRemoteAvatar) {
             key(avatarUrl) {
                 AsyncImage(
                     model = coilModel,
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
-                    onSuccess = { imageLoaded = true },
-                    onError = { imageLoaded = false },
                     modifier = Modifier
                         .fillMaxSize()
                         .clip(CircleShape)

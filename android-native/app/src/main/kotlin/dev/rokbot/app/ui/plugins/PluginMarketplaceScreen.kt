@@ -1546,7 +1546,7 @@ private fun buildPreviewShelves(allRows: List<UnifiedCatalogRow>): List<Marketpl
     if (allRows.isEmpty()) return emptyList()
     val shelves = mutableListOf<MarketplaceShelf>()
 
-    val forYouIds = setOf("github", "notion", "google-calendar", "mcp-filesystem", "workspace-metrics", "prompt-studio")
+    val forYouIds = setOf("github", "notion", "google-calendar", "mcp-filesystem", "coding-agents", "agy-remote")
     val forYou = (allRows.filter {
         val rawId = it.rowKey.substringAfter(':')
         rawId in forYouIds || it.isInstalled

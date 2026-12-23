@@ -14,7 +14,7 @@ import java.util.regex.Pattern;
 
 /**
  * Pure URL parsing, path allowlist validation, and localization helpers for RokBot desktop
- * plugins and the in-app Orca coding workbench (`/plugin-ui/coding-agents/`).
+ * plugins and the in-app coding workbench (`/plugin-ui/coding-agents/`).
  *
  * Kept free of Android framework dependencies so JVM unit tests exercise the exact runtime logic.
  */

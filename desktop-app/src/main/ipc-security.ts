@@ -265,6 +265,46 @@ export const IPC_ARG_SCHEMAS = {
     })
     .optional(),
   [IPC.CUA_EMERGENCY_STOP]: z.string().max(512).optional(),
+  [IPC.WORKBENCH_DETECT_ENGINES]: z.boolean().optional(),
+  [IPC.WORKBENCH_ADD_PROJECT]: z.string().min(1).max(4096),
+  [IPC.WORKBENCH_REMOVE_PROJECT]: z.string().min(1).max(128),
+  [IPC.WORKBENCH_CREATE_THREAD]: z.object({
+    projectId: z.string().min(1).max(128),
+    title: z.string().max(256).optional(),
+    engine: z.enum(['codex', 'claude']).optional(),
+    model: z.string().max(256).optional(),
+    effort: z.string().max(32).optional(),
+    permissionMode: z.enum(['default', 'acceptEdits', 'plan', 'fullAccess']).optional(),
+    useWorktree: z.boolean().optional(),
+    branch: z.string().max(200).optional(),
+  }),
+  [IPC.WORKBENCH_DELETE_THREAD]: z.string().min(1).max(128),
+  [IPC.WORKBENCH_SEND_TURN]: z.object({
+    threadId: z.string().min(1).max(128),
+    prompt: z.string().min(1).max(200_000),
+    engine: z.enum(['codex', 'claude']).optional(),
+    model: z.string().max(256).optional(),
+    effort: z.string().max(32).optional(),
+    permissionMode: z.enum(['default', 'acceptEdits', 'plan', 'fullAccess']).optional(),
+  }),
+  [IPC.WORKBENCH_INTERRUPT]: z.string().min(1).max(128),
+  [IPC.WORKBENCH_RESOLVE_APPROVAL]: z.object({
+    approvalId: z.string().min(1).max(128),
+    decision: z.enum(['accept', 'acceptForSession', 'decline']),
+  }),
+  [IPC.WORKBENCH_GET_DIFF]: z.string().min(1).max(128),
+  [IPC.WORKBENCH_DISCARD_FILE]: z.object({
+    threadId: z.string().min(1).max(128),
+    filePath: z.string().min(1).max(2048),
+  }),
+  [IPC.WORKBENCH_COMMIT]: z.object({
+    threadId: z.string().min(1).max(128),
+    message: z.string().min(1).max(4000),
+  }),
+  [IPC.WORKBENCH_RUN_COMMAND]: z.object({
+    threadId: z.string().min(1).max(128),
+    command: z.string().min(1).max(8000),
+  }),
   [IPC.TAILCAT_SET_ENABLED]: z.boolean(),
 } as const;
 

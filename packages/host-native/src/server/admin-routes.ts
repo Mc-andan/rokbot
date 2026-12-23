@@ -57,43 +57,16 @@ export interface AdminDeps {
 
 const ADMIN_BUILTIN_PLUGIN_CATALOG = [
   {
-    id: 'ui-aurora-theme',
-    name: { zh: '极光主题扩展', en: 'Aurora Theme Extension' },
-    description: { zh: '动态覆盖客户端主题色 Token 并在聊天顶部展示状态徽章。', en: 'Live UI theme token overrides and chat.banner status badge.' },
+    id: 'coding-workbench',
+    name: { zh: '编码工作台', en: 'Coding Workbench' },
+    description: {
+      zh: '在本机并行驱动 Codex、Claude Code 编码会话：Git Worktree 隔离、实时流式输出、审批与 Diff 审查。需在桌面端使用。',
+      en: 'Run local Codex and Claude Code sessions in parallel with Git worktree isolation, live streaming, approvals, and diff review. Requires the desktop app.',
+    },
     version: '1.0.0',
     author: 'RokBot Official',
-    icon: 'sparkles',
-    category: 'ui',
-    slots: ['chat.banner'],
-  },
-  {
-    id: 'prompt-studio',
-    name: { zh: '提示词工坊', en: 'Prompt Studio' },
-    description: { zh: '在输入框添加快捷提示词按钮与 /prompt 斜杠命令。', en: 'Adds chat.composer.actions button, /prompt slash command & curated templates.' },
-    version: '1.0.0',
-    author: 'RokBot Official',
-    icon: 'wand',
-    category: 'productivity',
-    slots: ['chat.composer.actions'],
-  },
-  {
-    id: 'workspace-metrics',
-    name: { zh: '工作区统计面板', en: 'Workspace Metrics' },
-    description: { zh: '在首页与 Bot 详情动态展示 SQLite 实时统计卡片。', en: 'Renders live SQLite stat_grid & progress widgets on home.banner & botDetail.sections.' },
-    version: '1.0.0',
-    author: 'RokBot Official',
-    icon: 'chart',
-    category: 'productivity',
-    slots: ['home.banner', 'botDetail.sections'],
-  },
-  {
-    id: 'quick-translate',
-    name: { zh: '快捷翻译工具', en: 'Quick Translate' },
-    description: { zh: '注册 plugin_translate_text 工具与 /tr 翻译命令。', en: 'Registers plugin_translate_text LLM tool and /tr slash command.' },
-    version: '1.0.0',
-    author: 'RokBot Official',
-    icon: 'globe',
-    category: 'ai',
+    icon: 'terminal',
+    category: 'development',
     slots: [],
   },
   {
@@ -103,7 +76,7 @@ const ADMIN_BUILTIN_PLUGIN_CATALOG = [
     version: '1.0.0',
     author: 'RokBot Official',
     icon: 'file',
-    category: 'development',
+    category: 'productivity',
     slots: ['chat.header.actions'],
   },
   {
@@ -115,6 +88,19 @@ const ADMIN_BUILTIN_PLUGIN_CATALOG = [
     icon: 'webhook',
     category: 'automation',
     slots: ['chat.composer.actions'],
+  },
+  {
+    id: 'agy-remote',
+    name: { zh: '反重力远程 (Antigravity Remote)', en: 'Antigravity Remote' },
+    description: {
+      zh: '通过 RokBot 内网穿透/Host 通道直接转发本机 Antigravity 桌面端界面。',
+      en: 'Proxies your local Antigravity Desktop UI through RokBot Host / Tailcat tunnel.',
+    },
+    version: '1.0.0',
+    author: 'RokBot Official',
+    icon: 'monitor',
+    category: 'development',
+    slots: ['home.banner', 'settings.panel'],
   },
 ];
 

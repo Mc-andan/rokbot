@@ -1,0 +1,33 @@
+{
+  "id": "agy-remote",
+  "apiVersion": 1,
+  "version": "1.0.0",
+  "name": {
+    "zh": "反重力远程 (AGY Remote)",
+    "en": "AGY Remote"
+  },
+  "description": {
+    "zh": "连接本机 Antigravity 远程代理：查看运行状态、发现本地端口、控制防休眠、发送测试通知，并在新窗口安全打开远程控制台。",
+    "en": "Connect to your local Antigravity remote proxy: inspect status, discover LAN ports, toggle anti-sleep, send test push notifications, and open the console securely."
+  },
+  "author": "RokBot",
+  "license": "PolyForm-Noncommercial-1.0.0",
+  "category": "development",
+  "tags": ["antigravity", "remote", "proxy", "ports"],
+  "icon": "terminal",
+  "experimental": false,
+  "platforms": ["darwin", "win32", "linux"],
+  "entry": "index.mjs",
+  "permissions": {
+    "network": ["https://agy.cosfoc.cn"],
+    "filesystem": "none",
+    "shell": false
+  },
+  "ui": {
+    "entry": "ui/index.html",
+    "title": {
+      "zh": "AGY Remote 控制台",
+      "en": "AGY Remote Console"
+    }
+  }
+}

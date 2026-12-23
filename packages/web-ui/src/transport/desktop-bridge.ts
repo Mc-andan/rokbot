@@ -572,6 +572,8 @@ export interface RokBotDesktopBridge {
     status(): Promise<{ available: boolean; path?: string; version?: string }>;
   };
 
+  workbench?: DesktopWorkbenchBridge;
+
   tailcat?: {
     status(): Promise<DesktopTailcatStatus>;
     setEnabled(enabled: boolean): Promise<DesktopTailcatStatus>;
@@ -588,6 +590,44 @@ declare global {
     rokbot?: RokBotDesktopBridge;
     rokbotDesktop?: RokBotDesktopBridge;
   }
+}
+
+export type WorkbenchEngineId = 'codex' | 'claude';
+export type WorkbenchPermissionMode = 'default' | 'acceptEdits' | 'plan' | 'fullAccess';
+export type WorkbenchApprovalDecision = 'accept' | 'acceptForSession' | 'decline';
+
+export interface DesktopWorkbenchBridge {
+  getSnapshot(): Promise<unknown>;
+  detectEngines(force?: boolean): Promise<unknown[]>;
+  pickProject(): Promise<unknown | null>;
+  addProject(dirPath: string): Promise<unknown>;
+  removeProject(projectId: string): Promise<void>;
+  createThread(input: {
+    projectId: string;
+    title?: string;
+    engine?: WorkbenchEngineId;
+    model?: string;
+    effort?: string;
+    permissionMode?: WorkbenchPermissionMode;
+    useWorktree?: boolean;
+    branch?: string;
+  }): Promise<unknown>;
+  deleteThread(threadId: string): Promise<void>;
+  sendTurn(input: {
+    threadId: string;
+    prompt: string;
+    engine?: WorkbenchEngineId;
+    model?: string;
+    effort?: string;
+    permissionMode?: WorkbenchPermissionMode;
+  }): Promise<void>;
+  interruptThread(threadId: string): Promise<void>;
+  resolveApproval(approvalId: string, decision: WorkbenchApprovalDecision): Promise<boolean>;
+  getDiff(threadId: string): Promise<unknown[]>;
+  discardFile(threadId: string, filePath: string): Promise<unknown[]>;
+  commit(threadId: string, message: string): Promise<{ commit: string }>;
+  runCommand(threadId: string, command: string): Promise<{ stdout: string; stderr: string; exitCode: number }>;
+  onEvent(cb: (event: unknown) => void): Unsub;
 }
 
 /** The desktop bridge when running inside the Electron shell with a compatible version, else null. */

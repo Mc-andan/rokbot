@@ -5066,12 +5066,17 @@ private struct LinkCardPressStyle: ButtonStyle {
 // MARK: - Transcript Row & Special Cards
 
 private struct TranscriptRowView: View, Equatable {
+    nonisolated private static func avatarSignature(_ bots: [AgentSummary]) -> String {
+        bots.map { "\($0.id)|\($0.avatarUrl ?? "")|\($0.avatarVersion ?? "")|\($0.avatarDataUrl?.count ?? 0)" }
+            .joined(separator: ";")
+    }
+
     nonisolated static func == (lhs: TranscriptRowView, rhs: TranscriptRowView) -> Bool {
         lhs.entry == rhs.entry
             && lhs.agent == rhs.agent
             && lhs.authorAgent == rhs.authorAgent
             && lhs.quotedEntry == rhs.quotedEntry
-            && lhs.knownBots.count == rhs.knownBots.count
+            && avatarSignature(lhs.knownBots) == avatarSignature(rhs.knownBots)
             && lhs.globalStyle == rhs.globalStyle
             && lhs.isGroup == rhs.isGroup
             && lhs.isFirstInRun == rhs.isFirstInRun

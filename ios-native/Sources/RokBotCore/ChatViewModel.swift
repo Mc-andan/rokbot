@@ -212,8 +212,50 @@ public final class ChatViewModel {
     }
     public private(set) var ghostCompletion: String?
     public private(set) var suggestions: [SuggestionChip] = []
+    public private(set) var completionCandidates: [String] = []
     public private(set) var isSuggestionsLoading: Bool = false
     public private(set) var isSuggestionsDismissed: Bool = false
+    public var hasDisplayableAISuggestions: Bool {
+        suggestions.contains { $0.kind != "phrase" && $0.kind != "quick_phrase" }
+    }
+
+    private struct CachedSuggestionsEntry {
+        var chips: [SuggestionChip]
+        var completionCandidates: [String]
+        var at: Date
+    }
+
+    private static var suggestionMemoryCache: [String: CachedSuggestionsEntry] = [:]
+    private static var suggestionMemoryOrder: [String] = []
+    private static let suggestionMemoryCapacity = 40
+    private static let suggestionMemoryTTL: TimeInterval = 24 * 60 * 60
+
+    public static func clearSuggestionMemoryCache() {
+        suggestionMemoryCache.removeAll()
+        suggestionMemoryOrder.removeAll()
+    }
+
+    private static func readSuggestionCache(_ key: String) -> CachedSuggestionsEntry? {
+        guard let entry = suggestionMemoryCache[key] else { return nil }
+        if Date().timeIntervalSince(entry.at) > suggestionMemoryTTL {
+            suggestionMemoryCache.removeValue(forKey: key)
+            suggestionMemoryOrder.removeAll { $0 == key }
+            return nil
+        }
+        suggestionMemoryOrder.removeAll { $0 == key }
+        suggestionMemoryOrder.append(key)
+        return entry
+    }
+
+    private static func writeSuggestionCache(_ key: String, entry: CachedSuggestionsEntry) {
+        suggestionMemoryCache[key] = entry
+        suggestionMemoryOrder.removeAll { $0 == key }
+        suggestionMemoryOrder.append(key)
+        while suggestionMemoryOrder.count > suggestionMemoryCapacity {
+            let evicted = suggestionMemoryOrder.removeFirst()
+            suggestionMemoryCache.removeValue(forKey: evicted)
+        }
+    }
 
     // Multi-select & delete
     public var isMultiSelectMode: Bool = false
@@ -266,6 +308,10 @@ public final class ChatViewModel {
     private var ghostCache = GhostCompletionLRUCache(capacity: 64)
     private var dismissedGhostDraft: String?
     private var suggestionDebounceTask: Task<Void, Never>?
+    private var suggestionBusyRetryTask: Task<Void, Never>?
+    private var suggestionRequestSeq: Int = 0
+    private var inFlightSuggestionKey: String?
+    private var dismissedSuggestionKey: String?
     private var streamFlushPacer = StreamFlushPacer(minIntervalMs: 50, maxIntervalMs: 500, maxDutyCycle: 0.5, relaxWeight: 0.25)
     private var pendingReasoningDeltas: [String: String] = [:]
     private var pendingReasoningOrder: [String] = []
@@ -491,6 +537,10 @@ public final class ChatViewModel {
             if !cached.isEmpty {
                 applyTranscriptList(cached, replace: true)
             }
+            if let hit = Self.readSuggestionCache(currentSuggestionCacheKey()) {
+                self.suggestions = hit.chips
+                self.completionCandidates = hit.completionCandidates
+            }
             if let draft = await store.loadDraft(hostId: hostId, agentId: agentId) {
                 composerText = draft.text
                 quote = draft.quote
@@ -544,7 +594,9 @@ public final class ChatViewModel {
         for receipt in session.consumeOptimisticVoiceReceipts(for: agentId) {
             appendOptimisticVoiceCallReceipt(receipt)
         }
-        await prefetchSuggestions()
+        if !isRunning {
+            await prefetchSuggestions()
+        }
     }
 
     public func onDisappear() {
@@ -555,6 +607,7 @@ public final class ChatViewModel {
         session.onOptimisticVoiceReceiptCreated = nil
         completionTask?.cancel()
         suggestionDebounceTask?.cancel()
+        suggestionBusyRetryTask?.cancel()
         streamFlushTask?.cancel()
         streamFlushTask = nil
         pendingReasoningDeltas.removeAll()
@@ -683,6 +736,14 @@ public final class ChatViewModel {
         quote = nil
         attachments = []
         dismissGhostCompletion(rememberDraft: false)
+        suggestionBusyRetryTask?.cancel()
+        suggestionDebounceTask?.cancel()
+        suggestionRequestSeq += 1
+        inFlightSuggestionKey = nil
+        dismissedSuggestionKey = nil
+        isSuggestionsDismissed = false
+        isSuggestionsLoading = false
+        suggestions = suggestions.filter { $0.kind == "phrase" || $0.kind == "quick_phrase" }
         if !hostId.isEmpty {
             await store.deleteDraft(hostId: hostId, agentId: agentId)
             await session.home.refreshDraftIndicator(for: agentId)
@@ -1521,31 +1582,101 @@ public final class ChatViewModel {
         }
     }
 
+    private func currentSuggestionStateKey() -> String {
+        "\(entries.last?.id ?? "")|\(quote?.entryId ?? "")"
+    }
+
+    private func currentSuggestionCacheKey() -> String {
+        "\(hostId)|\(agentId)|\(currentSuggestionStateKey())|\(L10n.effectiveLocaleCode)"
+    }
+
     public func dismissSuggestions() {
-        let shown = suggestions.map(\.text)
+        let shown = suggestions
+            .filter { $0.kind != "phrase" && $0.kind != "quick_phrase" }
+            .map(\.text)
         isSuggestionsDismissed = true
+        dismissedSuggestionKey = currentSuggestionStateKey()
         suggestions = []
-        if !hostId.isEmpty {
-            let now = Date().timeIntervalSince1970 * 1000
-            Task { try? await store.saveSuggestionsDismissedAt(now, hostId: hostId, agentId: agentId) }
-        }
-        Task {
-            try? await http.postSuggestionFeedback(agentId: agentId, action: "dismiss", text: "", shown: shown)
+        if !shown.isEmpty {
+            Task {
+                try? await http.postSuggestionFeedback(agentId: agentId, action: "dismiss", text: "", shown: shown)
+            }
         }
     }
 
-    public func loadSuggestionsIfNeeded(force: Bool = false) async {
+    public func loadSuggestionsIfNeeded(force: Bool = false, isPrefetch: Bool = false) async {
+        let stateKey = currentSuggestionStateKey()
+        let cacheKey = currentSuggestionCacheKey()
         if force {
             isSuggestionsDismissed = false
-        } else if isSuggestionsDismissed {
+            dismissedSuggestionKey = nil
+        } else if isSuggestionsDismissed && dismissedSuggestionKey == stateKey {
             return
         }
-        guard composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        isSuggestionsLoading = true
-        defer { isSuggestionsLoading = false }
+        guard force || composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        if !force, let hit = Self.readSuggestionCache(cacheKey) {
+            self.suggestions = hit.chips
+            self.completionCandidates = hit.completionCandidates
+            self.isSuggestionsLoading = false
+            return
+        }
+        if inFlightSuggestionKey == cacheKey {
+            if !isPrefetch {
+                self.isSuggestionsLoading = true
+            }
+            return
+        }
+        suggestionRequestSeq += 1
+        let reqSeq = suggestionRequestSeq
+        inFlightSuggestionKey = cacheKey
+        if !isPrefetch {
+            isSuggestionsLoading = true
+        }
+        defer {
+            if inFlightSuggestionKey == cacheKey {
+                inFlightSuggestionKey = nil
+            }
+            if reqSeq == suggestionRequestSeq {
+                isSuggestionsLoading = false
+            }
+        }
         let lastId = entries.last?.id
-        guard let json = try? await http.fetchSuggestions(agentId: agentId, lastEntryId: lastId, prefetch: false) else { return }
+        let locale = L10n.effectiveLocaleCode
+        let quotes: [(String, String)] = quote.map { [($0.entryId, $0.excerpt)] } ?? []
+        // Always send prefetch=false so legacy Hosts return HTTP 200 with full payload into client cache.
+        guard let json = try? await http.fetchSuggestions(
+            agentId: agentId,
+            lastEntryId: lastId,
+            locale: locale,
+            prefetch: false,
+            quotes: quotes
+        ) else { return }
+        guard reqSeq == suggestionRequestSeq else { return }
+        if let echoedAgent = json["agentId"]?.text, !echoedAgent.isEmpty, echoedAgent != agentId {
+            return
+        }
+        let source = json["source"]?.text ?? ""
+        if let en = json["enabled"]?.bool { suggestionSettings.enabled = en }
+        if let aiEn = json["aiEnabled"]?.bool { suggestionSettings.aiEnabled = aiEn }
+        if let learnEn = json["learningEnabled"]?.bool { suggestionSettings.learningEnabled = learnEn }
+        if let localEn = json["localCompletionEnabled"]?.bool { suggestionSettings.localCompletionEnabled = localEn }
+        if let rawPhrases = json["quickPhrases"]?.array, !(rawPhrases.isEmpty && (source == "busy" || source == "model-error")) {
+            let parsedPhrases = rawPhrases.enumerated().compactMap { idx, item -> QuickPhrase? in
+                if let p = QuickPhrase(json: item) { return p }
+                if let txt = item.text?.trimmingCharacters(in: .whitespacesAndNewlines), !txt.isEmpty {
+                    return QuickPhrase(id: "p-\(idx)", text: txt)
+                }
+                return nil
+            }
+            suggestionSettings.quickPhrases = parsedPhrases
+        }
         if json["enabled"]?.bool == false { return }
+        if source == "busy" {
+            // Preserve quick phrases while busy; never cache busy; retry automatically when turn settles.
+            self.suggestions = self.suggestions.filter { $0.kind == "phrase" || $0.kind == "quick_phrase" }
+            scheduleBusySuggestionRetry(attempt: 1)
+            return
+        }
         var chips: [SuggestionChip] = []
         var seen = Set<String>()
         func pushChip(id: String, text: String?, kind: String) {
@@ -1582,12 +1713,35 @@ public final class ChatViewModel {
                 pushChip(id: "freq-\(idx)", text: item.text ?? item["text"]?.text, kind: "frequent")
             }
         }
+        let candidates = (json["completionCandidates"]?.array ?? [])
+            .compactMap { $0.text?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
         self.suggestions = chips
+        if !candidates.isEmpty {
+            self.completionCandidates = candidates
+        }
+        let hasAiOrFreq = chips.contains { $0.kind != "phrase" && $0.kind != "quick_phrase" }
+        if (source == "model" && hasAiOrFreq) || source == "phrases-only" {
+            Self.writeSuggestionCache(cacheKey, entry: CachedSuggestionsEntry(
+                chips: chips,
+                completionCandidates: candidates.isEmpty ? self.completionCandidates : candidates,
+                at: Date()
+            ))
+        }
+    }
+
+    private func scheduleBusySuggestionRetry(attempt: Int) {
+        guard attempt <= 6 else { return }
+        suggestionBusyRetryTask?.cancel()
+        suggestionBusyRetryTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 2_500_000_000)
+            guard !Task.isCancelled, let self, !self.isRunning else { return }
+            await self.loadSuggestionsIfNeeded(force: false, isPrefetch: true)
+        }
     }
 
     private func prefetchSuggestions() async {
-        _ = try? await http.fetchSuggestions(agentId: agentId, lastEntryId: entries.last?.id, prefetch: true)
-        await loadSuggestionsIfNeeded()
+        await loadSuggestionsIfNeeded(force: false, isPrefetch: true)
     }
 
     private func onComposerTextChanged(previousText: String) {
@@ -1902,11 +2056,17 @@ public final class ChatViewModel {
             activeToolName = nil
             isThinkingActive = false
             isSuggestionsDismissed = false
+            dismissedSuggestionKey = nil
             suggestionDebounceTask?.cancel()
             suggestionDebounceTask = Task { [weak self] in
-                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                try? await Task.sleep(nanoseconds: 1_200_000_000)
+                guard !Task.isCancelled else { return }
                 await self?.prefetchSuggestions()
             }
+        }
+        if entry.role == "assistant" && !entry.isStreaming && !entry.id.hasPrefix("local-") {
+            isSuggestionsDismissed = false
+            dismissedSuggestionKey = nil
         }
 
         // Reconcile optimistic bubble by clientNonce

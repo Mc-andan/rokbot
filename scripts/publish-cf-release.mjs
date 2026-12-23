@@ -2445,6 +2445,11 @@ async function main() {
       if (fs.existsSync(src)) fs.copyFileSync(src, path.join(bundleRoot, optionalFile));
     }
 
+    const hostLocalesSrc = path.join(hostDirAbs, 'locales');
+    if (fs.existsSync(hostLocalesSrc)) {
+      fs.cpSync(hostLocalesSrc, path.join(bundleRoot, 'locales'), { recursive: true });
+    }
+
     const resolvedWebDist = args.hostWebDist
       ? path.resolve(args.hostWebDist)
       : path.join(REPO_ROOT, 'packages/web-ui/dist');

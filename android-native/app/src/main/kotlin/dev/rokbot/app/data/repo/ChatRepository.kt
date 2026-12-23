@@ -238,7 +238,23 @@ class ChatRepository(
     @Volatile
     private var currentHostId: String = "default"
     private val sessionEpoch = AtomicLong(0L)
+    private data class CachedSuggestions(
+        val key: String,
+        val agentId: String,
+        val lastEntryId: String,
+        val response: SuggestionsResponse,
+        val atMs: Long
+    )
+
     private val suggestionsLock = Any()
+    private val suggestionsCache = object : LinkedHashMap<String, CachedSuggestions>(40, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedSuggestions>?): Boolean = size > 40
+    }
+    private val suggestionsByAgentLatest = ConcurrentHashMap<String, CachedSuggestions>()
+    private val suggestionsSeq = AtomicLong(0L)
+    private val inMemoryDismissedKeys = ConcurrentHashMap<String, String>()
+    @Volatile
+    private var suggestionSettingsSyncedAtMs: Long = 0L
     private var inFlightSuggestionsKey: String? = null
     private var lastSuggestionsKey: String? = null
     private var lastSuggestionsAtMs: Long = 0L
@@ -1003,6 +1019,9 @@ class ChatRepository(
                     )
                 }
                 scheduleHomeSnapshotSave()
+                scope.launch(Dispatchers.IO) {
+                    refreshSuggestionSettingsIfStale()
+                }
                 val curActiveId = activeAgentId
                 if (!curActiveId.isNullOrBlank()) {
                     val activeAg = cleanedAgents.find { it.id == curActiveId }
@@ -2067,7 +2086,10 @@ class ChatRepository(
                 }
             }
             launch {
-                runCatching { api.fetchSuggestions(agentId, prefetch = true) }
+                val agentIsRunning = _homeState.value.agents.find { it.id == agentId }?.isRunning == true
+                if (!agentIsRunning) {
+                    prefetchSuggestionsIntoCache(agentId)
+                }
             }
         }
     }
@@ -2138,6 +2160,8 @@ class ChatRepository(
         } else {
             null
         }
+        inMemoryDismissedKeys.remove(agentId)
+        val preservedSuggestions = lookupPreservedSuggestions(agentId, cached.lastOrNull()?.id.orEmpty())
         _chatState.value = ChatSessionState(
             agentId = agentId,
             entries = cached,
@@ -2148,7 +2172,8 @@ class ChatRepository(
             initialLastViewedAt = effectiveLastViewedAt,
             windowReachesBoundary = TranscriptNormalizer.windowReachesBoundary(cached, null, effectiveLastViewedAt),
             unreadAnchorEntryId = initialUnreadAnchor,
-            suggestionsDismissed = isSuggestionsDismissed(agentId)
+            suggestions = preservedSuggestions,
+            suggestionsDismissed = false
         )
     }
 
@@ -2233,6 +2258,9 @@ class ChatRepository(
                 } else {
                     TranscriptNormalizer.normalizeTranscript(withOutbox, threadCounts = cachedThreadCounts)
                 }
+                inMemoryDismissedKeys.remove(agentId)
+                val preservedSuggestions = lookupPreservedSuggestions(agentId, withOutbox.lastOrNull()?.id.orEmpty())
+                val preserveLoading = existingChat.agentId == agentId && existingChat.isSuggestionsLoading
                 _chatState.value = ChatSessionState(
                     agentId = agentId,
                     entries = withOutbox,
@@ -2243,7 +2271,9 @@ class ChatRepository(
                     initialLastViewedAt = effectiveLastViewedAt,
                     windowReachesBoundary = TranscriptNormalizer.windowReachesBoundary(withOutbox, null, effectiveLastViewedAt),
                     unreadAnchorEntryId = initialUnreadAnchor,
-                    suggestionsDismissed = isSuggestionsDismissed(agentId)
+                    suggestions = preservedSuggestions,
+                    isSuggestionsLoading = preserveLoading,
+                    suggestionsDismissed = false
                 )
             } else if (existingChat.isLoadingInitial || existingChat.unreadAnchorEntryId != initialUnreadAnchor) {
                 _chatState.update {
@@ -2260,9 +2290,15 @@ class ChatRepository(
                 if (activeAgentId != agentId) return@withContext
             }
 
-            // Prefetch suggestions and plugin runtime in parallel
+            // Prefetch suggestions (HTTP 200 payload into client cache), settings, and plugin runtime in parallel
             scope.launch(Dispatchers.IO) {
-                runCatching { api.fetchSuggestions(agentId, prefetch = true) }
+                refreshSuggestionSettingsIfStale()
+            }
+            scope.launch(Dispatchers.IO) {
+                val agentIsRunning = agent?.isRunning == true || agent?.isComposingMessage == true
+                if (!agentIsRunning) {
+                    prefetchSuggestionsIntoCache(agentId)
+                }
             }
             scope.launch(Dispatchers.IO) {
                 refreshPluginRuntime(agentId)
@@ -2736,6 +2772,16 @@ class ChatRepository(
         )
         upsertLocalEntry(optimistic)
         onOptimisticInserted?.invoke()
+        // Sending a new user turn invalidates previous-turn AI chips & dismissal immediately.
+        inMemoryDismissedKeys.remove(agentId)
+        suggestionsSeq.incrementAndGet()
+        if (activeAgentId == agentId) {
+            _chatState.update { cur ->
+                if (cur.agentId == agentId) {
+                    cur.copy(suggestions = null, isSuggestionsLoading = false, suggestionsDismissed = false)
+                } else cur
+            }
+        }
 
         var item = OutboxItemEntity(
             id = outboxId,
@@ -3054,13 +3100,74 @@ class ChatRepository(
 
     suspend fun refreshSuggestionSettings(): Result<SuggestionSettings> = runCatching {
         val fresh = api.getSuggestionSettings()
+        suggestionSettingsSyncedAtMs = System.currentTimeMillis()
         updateSuggestionSettingsLocal(fresh)
         fresh
+    }
+
+    suspend fun refreshSuggestionSettingsIfStale(force: Boolean = false) {
+        val now = System.currentTimeMillis()
+        if (!force && suggestionSettingsSyncedAtMs > 0L && now - suggestionSettingsSyncedAtMs < 15_000L) return
+        if (!Storage.isPaired(context)) return
+        runCatching { refreshSuggestionSettings() }
+    }
+
+    private fun syncSuggestionSettingsFromResponse(res: SuggestionsResponse) {
+        val current = _homeState.value.suggestionSettings
+        val preservePhrases = res.quickPhrases.isEmpty() && (res.source == "busy" || res.source == "model-error")
+        val next = current.copy(
+            enabled = res.enabled,
+            aiEnabled = res.aiEnabled,
+            learningEnabled = res.learningEnabled,
+            localCompletionEnabled = res.localCompletionEnabled,
+            quickPhrases = if (preservePhrases) current.quickPhrases else res.quickPhrases
+        )
+        if (next != current) {
+            updateSuggestionSettingsLocal(next)
+        }
+        suggestionSettingsSyncedAtMs = System.currentTimeMillis()
+    }
+
+    private fun isCacheableSuggestionsResponse(res: SuggestionsResponse): Boolean {
+        if (res.source == "phrases-only") return true
+        if (res.source == "model") {
+            return res.aiSuggestions.isNotEmpty() ||
+                res.frequentSuggestions.isNotEmpty() ||
+                res.items.any { it.type != "phrase" && it.type != "quick_phrase" } ||
+                res.suggestions.isNotEmpty()
+        }
+        return false
+    }
+
+    private fun lookupPreservedSuggestions(agentId: String, lastEntryId: String): SuggestionsResponse? {
+        val existingChat = _chatState.value
+        if (existingChat.agentId == agentId && existingChat.suggestions != null) {
+            return existingChat.suggestions
+        }
+        val latest = suggestionsByAgentLatest[agentId] ?: return null
+        val ageOk = System.currentTimeMillis() - latest.atMs < 24 * 60 * 60_000L
+        if (!ageOk) return null
+        if (lastEntryId.isNotEmpty() && latest.lastEntryId.isNotEmpty() && latest.lastEntryId != lastEntryId) {
+            return null
+        }
+        return latest.response
+    }
+
+    private suspend fun prefetchSuggestionsIntoCache(agentId: String) {
+        if (agentId.isBlank() || !Storage.isPaired(context)) return
+        loadSuggestions(agentId, quotes = emptyList(), force = false, isPrefetch = true)
     }
 
     /** Invalidates suggestion caches and refreshes both settings and active chat suggestions. */
     fun invalidateSuggestionsAndRefresh() {
         val agent = activeAgentId
+        synchronized(suggestionsLock) {
+            suggestionsCache.clear()
+            lastSuggestionsKey = null
+            lastSuggestionsAtMs = 0L
+        }
+        suggestionsByAgentLatest.clear()
+        suggestionSettingsSyncedAtMs = 0L
         if (!agent.isNullOrBlank()) {
             clearSuggestionsDismissed(agent)
             _chatState.update { it.copy(suggestions = null, inlineCompletion = "") }
@@ -3068,7 +3175,7 @@ class ChatRepository(
         scope.launch {
             runCatching { refreshSuggestionSettings() }
             if (!agent.isNullOrBlank() && activeAgentId == agent) {
-                loadSuggestions(agent)
+                loadSuggestions(agent, force = true, isPrefetch = false)
             }
         }
     }
@@ -3241,47 +3348,109 @@ class ChatRepository(
     suspend fun loadSuggestions(
         agentId: String,
         quotes: List<Pair<String, String>> = emptyList(),
-        force: Boolean = false
+        force: Boolean = false,
+        isPrefetch: Boolean = false
     ) {
+        if (agentId.isBlank() || !Storage.isPaired(context)) return
+        val lastId = if (_chatState.value.agentId == agentId) {
+            _chatState.value.entries.lastOrNull()?.id.orEmpty()
+        } else {
+            agentTranscriptCache[agentId]?.lastOrNull()?.id.orEmpty()
+        }
+        val quoteSig = quotes.joinToString(",") { "${it.first}:${it.second}" }
+        val stateKey = "$lastId|$quoteSig"
         if (force) {
             clearSuggestionsDismissed(agentId)
-        } else if (isSuggestionsDismissed(agentId)) {
+        } else if (isSuggestionsDismissed(agentId, stateKey)) {
             return
         }
-        val lastId = _chatState.value.entries.lastOrNull()?.id.orEmpty()
-        val dedupeKey = "$agentId|$lastId|${quotes.joinToString(",") { "${it.first}:${it.second}" }}"
+        val locale = Localize.getEffectiveLocaleCode(context)
+        val cacheKey = "$agentId|$stateKey|$locale"
         val now = System.currentTimeMillis()
-        val currentSug = _chatState.value.suggestions
-        val hasDisplayable = currentSug != null &&
-            currentSug.source != "busy" &&
-            (currentSug.aiSuggestions.isNotEmpty() ||
-                currentSug.items.isNotEmpty() ||
-                currentSug.suggestions.isNotEmpty() ||
-                currentSug.frequentSuggestions.isNotEmpty())
+        val cachedHit = synchronized(suggestionsLock) {
+            suggestionsCache[cacheKey]?.takeIf { now - it.atMs < 24 * 60 * 60_000L }
+        }
+        if (cachedHit != null && !force && isCacheableSuggestionsResponse(cachedHit.response)) {
+            if (activeAgentId == agentId) {
+                _chatState.update {
+                    if (it.agentId == agentId) it.copy(suggestions = cachedHit.response, isSuggestionsLoading = false) else it
+                }
+            }
+            return
+        }
+        val currentSug = if (_chatState.value.agentId == agentId) _chatState.value.suggestions else null
+        val shouldAllowRetry = currentSug == null ||
+            currentSug.source in setOf("busy", "model-error", "model-unavailable")
         synchronized(suggestionsLock) {
-            if (inFlightSuggestionsKey == dedupeKey) return
-            if (lastSuggestionsKey == dedupeKey && now - lastSuggestionsAtMs < 2000L && (!force || hasDisplayable) && currentSug != null) {
+            if (inFlightSuggestionsKey == cacheKey) {
+                if (!isPrefetch && activeAgentId == agentId) {
+                    _chatState.update { if (it.agentId == agentId) it.copy(isSuggestionsLoading = true) else it }
+                }
                 return
             }
-            inFlightSuggestionsKey = dedupeKey
-        }
-        _chatState.update { it.copy(isSuggestionsLoading = true) }
-        try {
-            val locale = if (Localize.isChinese(context)) "zh" else "en"
-            val res = api.fetchSuggestions(agentId, lastEntryId = lastId.ifBlank { null }, locale = locale, quotes = quotes)
-            synchronized(suggestionsLock) {
-                if (inFlightSuggestionsKey == dedupeKey) inFlightSuggestionsKey = null
-                lastSuggestionsKey = dedupeKey
-                lastSuggestionsAtMs = System.currentTimeMillis()
+            if (!force && !shouldAllowRetry && lastSuggestionsKey == cacheKey && now - lastSuggestionsAtMs < 2000L && currentSug != null) {
+                return
             }
-            if (activeAgentId == agentId) {
-                _chatState.update { it.copy(suggestions = res, isSuggestionsLoading = false) }
+            inFlightSuggestionsKey = cacheKey
+        }
+        val reqSeq = suggestionsSeq.incrementAndGet()
+        if (!isPrefetch && activeAgentId == agentId) {
+            _chatState.update { if (it.agentId == agentId) it.copy(isSuggestionsLoading = true) else it }
+        }
+        try {
+            // Use prefetch=false so legacy Hosts return HTTP 200 with full payload into client cache instead of 202.
+            val res = api.fetchSuggestions(
+                agentId = agentId,
+                lastEntryId = lastId.ifBlank { null },
+                locale = locale,
+                prefetch = false,
+                quotes = quotes
+            )
+            // Drop foreign answers echoed for another Bot.
+            if (!res.agentId.isNullOrBlank() && res.agentId != agentId) return
+            syncSuggestionSettingsFromResponse(res)
+            if (isCacheableSuggestionsResponse(res)) {
+                val entry = CachedSuggestions(
+                    key = cacheKey,
+                    agentId = agentId,
+                    lastEntryId = lastId,
+                    response = res,
+                    atMs = System.currentTimeMillis()
+                )
+                synchronized(suggestionsLock) {
+                    suggestionsCache[cacheKey] = entry
+                    lastSuggestionsKey = cacheKey
+                    lastSuggestionsAtMs = entry.atMs
+                }
+                if (quotes.isEmpty()) {
+                    suggestionsByAgentLatest[agentId] = entry
+                }
+            } else {
+                synchronized(suggestionsLock) {
+                    lastSuggestionsKey = cacheKey
+                    lastSuggestionsAtMs = System.currentTimeMillis()
+                }
+            }
+            if (activeAgentId == agentId && suggestionsSeq.get() == reqSeq) {
+                val resolved = if (res.source == "busy" && res.quickPhrases.isEmpty()) {
+                    res.copy(quickPhrases = _homeState.value.suggestionSettings.quickPhrases)
+                } else {
+                    res
+                }
+                _chatState.update {
+                    if (it.agentId == agentId) it.copy(suggestions = resolved, isSuggestionsLoading = false) else it
+                }
             }
         } catch (_: Throwable) {
-            synchronized(suggestionsLock) {
-                if (inFlightSuggestionsKey == dedupeKey) inFlightSuggestionsKey = null
+            if (activeAgentId == agentId && suggestionsSeq.get() == reqSeq) {
+                _chatState.update {
+                    if (it.agentId == agentId) it.copy(isSuggestionsLoading = false) else it
+                }
             }
-            _chatState.update { it.copy(isSuggestionsLoading = false) }
+        } finally {
+            synchronized(suggestionsLock) {
+                if (inFlightSuggestionsKey == cacheKey) inFlightSuggestionsKey = null
+            }
         }
     }
 
@@ -3488,27 +3657,33 @@ class ChatRepository(
                 lastActiveChatRefreshAgentId = agentId
                 lastActiveChatRefreshAtMs = System.currentTimeMillis()
                 if (hadNewEntries && agent?.isRunning != true) {
-                    loadSuggestions(agentId)
+                    inMemoryDismissedKeys.remove(agentId)
+                    loadSuggestions(agentId, isPrefetch = true)
                 }
             }
         }
     }
 
-    fun dismissSuggestions(agentId: String) {
-        Storage.setLongPref(context, "suggestions_dismissed_${currentHostId}_$agentId", System.currentTimeMillis())
-        _chatState.update { it.copy(suggestionsDismissed = true) }
+    fun dismissSuggestions(agentId: String, stateKey: String? = null) {
+        val resolvedKey = stateKey ?: "${if (_chatState.value.agentId == agentId) _chatState.value.entries.lastOrNull()?.id.orEmpty() else ""}|"
+        inMemoryDismissedKeys[agentId] = resolvedKey
+        _chatState.update {
+            if (it.agentId == agentId) it.copy(suggestionsDismissed = true) else it
+        }
     }
 
-    private fun isSuggestionsDismissed(agentId: String): Boolean {
-        val dismissedAt = Storage.getLongPref(context, "suggestions_dismissed_${currentHostId}_$agentId", 0L)
-        if (dismissedAt <= 0L) return false
-        val lastMsg = _homeState.value.agents.find { it.id == agentId }?.lastMessageAt ?: 0L
-        return dismissedAt >= lastMsg
+    private fun isSuggestionsDismissed(agentId: String, stateKey: String? = null): Boolean {
+        val dismissedKey = inMemoryDismissedKeys[agentId] ?: return false
+        val currentKey = stateKey ?: "${if (_chatState.value.agentId == agentId) _chatState.value.entries.lastOrNull()?.id.orEmpty() else ""}|"
+        return dismissedKey == currentKey
     }
 
     fun clearSuggestionsDismissed(agentId: String) {
+        inMemoryDismissedKeys.remove(agentId)
         Storage.setLongPref(context, "suggestions_dismissed_${currentHostId}_$agentId", 0L)
-        _chatState.update { it.copy(suggestionsDismissed = false) }
+        _chatState.update {
+            if (it.agentId == agentId) it.copy(suggestionsDismissed = false) else it
+        }
     }
 
     // ---- Attachments helper ----
@@ -3731,6 +3906,14 @@ class ChatRepository(
                     is HostEvent.TranscriptAppended -> {
                         if (activeAgentId == ev.agentId) {
                             applyEntryToActiveTranscript(ev.entry, coalesce = false)
+                            if (!ev.entry.id.startsWith("local-") && ev.entry.role != "user") {
+                                inMemoryDismissedKeys.remove(ev.agentId)
+                                _chatState.update {
+                                    if (it.agentId == ev.agentId && it.suggestionsDismissed) {
+                                        it.copy(suggestionsDismissed = false)
+                                    } else it
+                                }
+                            }
                             if (!ev.entry.id.startsWith("local-") && ev.agentId !in explicitlyUnreadAgents) {
                                 val wm = maxOf(System.currentTimeMillis(), ev.entry.effectiveTimestampMs, localReadWatermarks[ev.agentId] ?: 0L)
                                 localReadWatermarks[ev.agentId] = wm

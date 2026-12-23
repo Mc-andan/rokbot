@@ -178,6 +178,7 @@ export async function handleAdminApi(
     const candidates = [
       path.resolve(process.cwd(), 'packages/host-native/locales', `${code}.json`),
       path.resolve(process.cwd(), 'locales', `${code}.json`),
+      path.resolve(path.dirname(new URL(import.meta.url).pathname), '../locales', `${code}.json`),
       path.resolve(path.dirname(new URL(import.meta.url).pathname), '../../locales', `${code}.json`),
     ];
     for (const file of candidates) {

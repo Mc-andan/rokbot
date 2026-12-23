@@ -14,6 +14,7 @@ import android.media.MediaMetadataRetriever
 import android.media.MediaRecorder
 import android.net.Uri
 import android.os.Build
+import android.os.SystemClock
 import android.provider.MediaStore
 import android.provider.Settings
 import android.widget.Toast
@@ -95,6 +96,7 @@ import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.PlatformTextStyle
@@ -569,7 +571,7 @@ fun buildLocalMatchCandidates(
     return (prefix + substr + fuzzy).take(maxCount)
 }
 
-private fun isOrderedFuzzyMatch(query: String, target: String): Boolean {
+internal fun isOrderedFuzzyMatch(query: String, target: String): Boolean {
     if (query.length < 2 || query.length >= target.length) return false
     var qi = 0
     for (ch in target) {
@@ -577,6 +579,66 @@ private fun isOrderedFuzzyMatch(query: String, target: String): Boolean {
             qi++
             if (qi == query.length) return true
         }
+    }
+    return false
+}
+
+/**
+ * Pure empty-draft suggestions strip visibility rule (old Android `ComposerSuggestionsOverlay` parity):
+ * - Quick phrases remain visible on focus even while the Bot is busy (`isRunning == true`).
+ * - AI loading shimmers appear only when `!isRunning && isSuggestionsLoading && aiEnabled && hasHistory`.
+ */
+internal fun evaluateEmptySuggestionsStripVisibility(
+    isComposerFocused: Boolean,
+    suppressUntilRefocus: Boolean,
+    isEditing: Boolean,
+    draftText: String,
+    suggestionsDismissed: Boolean,
+    settingsEnabled: Boolean,
+    responseEnabled: Boolean?,
+    isRunning: Boolean,
+    aiEnabled: Boolean,
+    hasHistory: Boolean,
+    isSuggestionsLoading: Boolean,
+    hasEmptyModeChips: Boolean
+): Pair<Boolean, Boolean> {
+    val showAiShimmer = !isRunning && isSuggestionsLoading && aiEnabled && hasHistory
+    val showStrip = isComposerFocused &&
+        !suppressUntilRefocus &&
+        !isEditing &&
+        draftText.isEmpty() &&
+        !suggestionsDismissed &&
+        settingsEnabled &&
+        responseEnabled != false &&
+        (showAiShimmer || hasEmptyModeChips)
+    return showStrip to showAiShimmer
+}
+
+/**
+ * Pure rule determining whether focusing the empty composer should issue a `/local/suggestions` request.
+ * Retries `"busy"`, `"model-error"`, `"model-unavailable"`, and phrase-only responses when AI is enabled
+ * for a chat with history (matching old Android `ComposerSuggestionsOverlay` and `RBSuggestions.m`).
+ */
+internal fun shouldFetchSuggestionsOnFocus(
+    isRunning: Boolean,
+    draftText: String,
+    isBackSwipePreview: Boolean,
+    settingsEnabled: Boolean,
+    aiEnabled: Boolean,
+    hasHistory: Boolean,
+    suggestionsDismissed: Boolean,
+    currentSuggestions: SuggestionsResponse?
+): Boolean {
+    if (isBackSwipePreview || draftText.isNotEmpty() || !settingsEnabled || suggestionsDismissed) return false
+    if (currentSuggestions == null) return true
+    if (isRunning) return false
+    if (currentSuggestions.source in setOf("busy", "model-error", "model-unavailable")) return true
+    if (aiEnabled && hasHistory) {
+        val hasAiOrFreq = currentSuggestions.aiSuggestions.isNotEmpty() ||
+            currentSuggestions.items.any { it.type != "phrase" && it.type != "quick_phrase" } ||
+            currentSuggestions.suggestions.isNotEmpty() ||
+            currentSuggestions.frequentSuggestions.isNotEmpty()
+        if (!hasAiOrFreq && currentSuggestions.source != "phrases-only") return true
     }
     return false
 }
@@ -729,13 +791,16 @@ fun ComposerBar(
     imePaddingEnabled: Boolean = true,
     connectionState: StreamConnectionState = StreamConnectionState.CONNECTED,
     onReconnect: () -> Unit = {},
-    floatingOverlayState: ComposerFloatingOverlayState? = null
+    floatingOverlayState: ComposerFloatingOverlayState? = null,
+    hasHistory: Boolean = true,
+    conversationTurnKey: String = ""
 ) {
     val colors = RokBotPalette
     val botTint = LocalBotTint.current
     val isZh = LocalIsChinese.current
     val context = LocalContext.current
     val density = LocalDensity.current
+    val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
     val scope = rememberCoroutineScope()
     val haptics = rememberRokBotHaptics()
@@ -743,13 +808,58 @@ fun ComposerBar(
     val primaryAccentInk = if (botTint.enabled) botTint.onSolid else colors.accentText
     val cursorColor = if (botTint.enabled) botTint.strong else colors.blueAccent
 
+    val isImeVisible = WindowInsets.ime.getBottom(density) > 0
     var showAttachSheet by remember { mutableStateOf(false) }
     var showExpandedEditor by remember { mutableStateOf(false) }
-    var isComposerFocused by remember { mutableStateOf(false) }
+    var isComposerFocused by remember(agent.id) { mutableStateOf(false) }
     var suppressSuggestionsUntilRefocus by remember(agent.id) { mutableStateOf(false) }
+    var dismissedMatchDraft by remember(agent.id) { mutableStateOf<String?>(null) }
+    var wasImeVisible by remember(agent.id) { mutableStateOf(isImeVisible) }
+    var lastFocusDispatchMs by remember(agent.id) { mutableLongStateOf(0L) }
+    var prevRunning by remember(agent.id) { mutableStateOf(isRunning) }
     var dismissedTriggerToken by remember(agent.id) { mutableStateOf<String?>(null) }
     var showMicPermissionDeniedBanner by remember { mutableStateOf(false) }
     var agentSkills by remember(agent.id) { mutableStateOf<List<SkillItem>>(emptyList()) }
+
+    val latestOnComposerFocused by rememberUpdatedState(onComposerFocused)
+    fun dispatchComposerFocused(clearSuppression: Boolean) {
+        if (clearSuppression) {
+            suppressSuggestionsUntilRefocus = false
+        }
+        val nowMs = SystemClock.uptimeMillis()
+        if (nowMs - lastFocusDispatchMs < 120L) return
+        lastFocusDispatchMs = nowMs
+        latestOnComposerFocused()
+    }
+
+    LaunchedEffect(isImeVisible) {
+        if (wasImeVisible && !isImeVisible) {
+            suppressSuggestionsUntilRefocus = false
+            if (isComposerFocused) {
+                runCatching { focusManager.clearFocus(force = true) }
+            }
+        } else if (!wasImeVisible && isImeVisible && isComposerFocused) {
+            dispatchComposerFocused(clearSuppression = true)
+        }
+        wasImeVisible = isImeVisible
+    }
+
+    LaunchedEffect(agent.id, conversationTurnKey) {
+        suppressSuggestionsUntilRefocus = false
+    }
+
+    LaunchedEffect(isRunning) {
+        if (prevRunning && !isRunning) {
+            suppressSuggestionsUntilRefocus = false
+        }
+        prevRunning = isRunning
+    }
+
+    LaunchedEffect(textValue.text) {
+        if (dismissedMatchDraft != null && textValue.text != dismissedMatchDraft) {
+            dismissedMatchDraft = null
+        }
+    }
 
     LaunchedEffect(agent.id) {
         agentSkills = runCatching { repository.api.listAgentSkills(agent.id) }.getOrDefault(emptyList())
@@ -1110,19 +1220,25 @@ fun ComposerBar(
         ).map { SuggestionChipItem(it, SuggestionChipKind.LOCAL_MATCH) }
     }
 
-    val showEmptySuggestionsStrip = isComposerFocused &&
-        !isRunning &&
-        !suppressSuggestionsUntilRefocus &&
-        editingState == null &&
-        textValue.text.isEmpty() &&
-        !suggestionsDismissed &&
-        suggestionSettings.enabled &&
-        suggestions?.enabled != false &&
-        (isSuggestionsLoading || emptyModeChips.isNotEmpty())
+    val (showEmptySuggestionsStrip, showAiLoadingShimmer) = evaluateEmptySuggestionsStripVisibility(
+        isComposerFocused = isComposerFocused,
+        suppressUntilRefocus = suppressSuggestionsUntilRefocus,
+        isEditing = editingState != null,
+        draftText = textValue.text,
+        suggestionsDismissed = suggestionsDismissed,
+        settingsEnabled = suggestionSettings.enabled,
+        responseEnabled = suggestions?.enabled,
+        isRunning = isRunning,
+        aiEnabled = suggestionSettings.aiEnabled,
+        hasHistory = hasHistory,
+        isSuggestionsLoading = isSuggestionsLoading,
+        hasEmptyModeChips = emptyModeChips.isNotEmpty()
+    )
 
     val showLocalMatchStrip = isComposerFocused &&
         editingState == null &&
         activeTrigger == null &&
+        textValue.text != dismissedMatchDraft &&
         localMatchChips.isNotEmpty()
 
     val bottomInsets = if (imePaddingEnabled) {
@@ -1310,7 +1426,7 @@ fun ComposerBar(
                         SuggestionsBarRow(
                             chips = activeChips,
                             isLocalMatchMode = showLocalMatchStrip,
-                            isLoading = showEmptySuggestionsStrip && isSuggestionsLoading && !isRunning && suggestionSettings.aiEnabled,
+                            isLoading = showEmptySuggestionsStrip && showAiLoadingShimmer,
                             onTap = { chip ->
                                 haptics.tick()
                                 if (chip.kind == SuggestionChipKind.LOCAL_MATCH) {
@@ -1326,8 +1442,12 @@ fun ComposerBar(
                                 onLongPressSuggestionInsert(chip.text)
                             },
                             onDismiss = {
-                                suppressSuggestionsUntilRefocus = true
-                                if (!showLocalMatchStrip) onDismissSuggestions()
+                                if (showLocalMatchStrip) {
+                                    dismissedMatchDraft = textValue.text
+                                } else {
+                                    suppressSuggestionsUntilRefocus = true
+                                    onDismissSuggestions()
+                                }
                             }
                         )
                     }
@@ -1706,10 +1826,13 @@ fun ComposerBar(
                             modifier = Modifier
                                 .weight(1f)
                                 .heightIn(max = 240.dp)
-                                .pointerInput(Unit) {
+                                .pointerInput(agent.id) {
                                     awaitEachGesture {
                                         awaitFirstDown(pass = PointerEventPass.Initial)
                                         if (showAttachSheet) showAttachSheet = false
+                                        if (isComposerFocused) {
+                                            dispatchComposerFocused(clearSuppression = true)
+                                        }
                                     }
                                 }
                                 .clickable(
@@ -1831,8 +1954,7 @@ fun ComposerBar(
                                         val wasFocused = isComposerFocused
                                         isComposerFocused = fs.isFocused
                                         if (fs.isFocused && !wasFocused) {
-                                            suppressSuggestionsUntilRefocus = false
-                                            onComposerFocused()
+                                            dispatchComposerFocused(clearSuppression = true)
                                         } else if (!fs.isFocused) {
                                             suppressSuggestionsUntilRefocus = false
                                         }
@@ -3273,12 +3395,20 @@ private fun SuggestionsBarRow(
 ) {
     val colors = RokBotPalette
     var showSkeletonsAfterGrace by remember(isLoading) { mutableStateOf(false) }
+    var hadSkeletons by remember { mutableStateOf(false) }
     LaunchedEffect(isLoading) {
         if (isLoading) {
             delay(140L)
             showSkeletonsAfterGrace = true
+            hadSkeletons = true
         } else {
             showSkeletonsAfterGrace = false
+        }
+    }
+    LaunchedEffect(chips, isLoading) {
+        if (!isLoading && chips.isNotEmpty() && hadSkeletons) {
+            delay((chips.size * RokBotMotion.chipStaggerMs + RokBotMotion.chipFadeInMs).toLong())
+            hadSkeletons = false
         }
     }
 
@@ -3297,7 +3427,11 @@ private fun SuggestionsBarRow(
             verticalAlignment = Alignment.CenterVertically
         ) {
             chips.forEachIndexed { idx, chip ->
-                val chipAlpha = if (isLocalMatchMode || chip.kind == SuggestionChipKind.LOCAL_MATCH) {
+                val shouldStaggerReveal = hadSkeletons &&
+                    !isLocalMatchMode &&
+                    chip.kind != SuggestionChipKind.LOCAL_MATCH &&
+                    chip.kind != SuggestionChipKind.PHRASE
+                val chipAlpha = if (!shouldStaggerReveal) {
                     1f
                 } else {
                     var visible by remember(chip.text) { mutableStateOf(false) }

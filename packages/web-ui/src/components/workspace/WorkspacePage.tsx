@@ -271,7 +271,7 @@ export const WorkspacePage: React.FC = () => {
                 .split('-')[0]!
                 .split('.')
                 .map((n) => Number.parseInt(n, 10) || 0);
-            const cur = parse('0.1.7');
+            const cur = parse('0.1.8');
             const next = parse(ver);
             const newer =
               next[0]! > cur[0]! ||

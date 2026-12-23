@@ -1649,9 +1649,22 @@ public actor RokBotHTTPClient {
         try await sendJSON("POST", path: "/local/context/\(urlEscaped(agentId))/compact", body: .object(["force": .bool(force)]))
     }
 
-    public func fetchSuggestions(agentId: String, lastEntryId: String? = nil, prefetch: Bool = false) async throws -> JSONValue {
-        var body: [String: JSONValue] = ["agentId": .string(agentId), "prefetch": .bool(prefetch)]
-        if let lastEntryId { body["lastEntryId"] = .string(lastEntryId) }
+    public func fetchSuggestions(
+        agentId: String,
+        lastEntryId: String? = nil,
+        locale: String? = nil,
+        prefetch: Bool = false,
+        quotes: [(String, String)] = []
+    ) async throws -> JSONValue {
+        var body: [String: JSONValue] = ["agentId": .string(agentId)]
+        if prefetch { body["prefetch"] = .bool(true) }
+        if let lastEntryId, !lastEntryId.isEmpty { body["lastEntryId"] = .string(lastEntryId) }
+        if let locale, !locale.isEmpty { body["locale"] = .string(locale) }
+        if !quotes.isEmpty {
+            body["quotes"] = .array(quotes.map { id, text in
+                .object(["id": .string(id), "text": .string(text)])
+            })
+        }
         return try await sendJSON("POST", path: "/local/suggestions", body: .object(body))
     }
 

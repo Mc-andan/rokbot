@@ -1382,19 +1382,34 @@ fun ChatScreen(
         }
     }
 
-    // Smart Replies: 1200ms post-turn idle settle gate + quote-aware context + busy retry
+    // Smart Replies: immediate prefetch on idle chat open, 1200ms post-turn settle after Bot finishes, quote-aware + busy retry
     val lastEntryId = chatState.entries.lastOrNull()?.id.orEmpty()
-    LaunchedEffect(agentId, lastEntryId, quoteState?.entryId, isRunning, isBackSwipePreview) {
-        if (isBackSwipePreview || isRunning) return@LaunchedEffect
-        delay(1200L)
+    val hasStreamingEntryEarly = remember(chatState.normalizedItems) {
+        chatState.normalizedItems.any { item ->
+            (item as? NormalizedChatItem.MessageBubble)?.isStreaming == true ||
+                (item as? NormalizedChatItem.ReasoningCard)?.isStreaming == true
+        }
+    }
+    val suggestionsBusy = effectiveIsRunning || hasStreamingEntryEarly
+    var wasRunningForSuggestions by remember(agentId) { mutableStateOf(suggestionsBusy) }
+    var focusSuggestionJob by remember(agentId) { mutableStateOf<Job?>(null) }
+    LaunchedEffect(agentId, lastEntryId, quoteState?.entryId, suggestionsBusy, isBackSwipePreview) {
+        if (isBackSwipePreview) return@LaunchedEffect
+        if (suggestionsBusy) {
+            wasRunningForSuggestions = true
+            return@LaunchedEffect
+        }
+        val settleDelayMs = if (wasRunningForSuggestions) 1200L else 120L
+        wasRunningForSuggestions = false
+        delay(settleDelayMs)
         val quotes = quoteState?.let { listOf(it.entryId to it.excerpt) } ?: emptyList()
-        repository.loadSuggestions(agentId, quotes = quotes)
+        repository.loadSuggestions(agentId, quotes = quotes, isPrefetch = true)
         var busyRetries = 0
         while (repository.chatState.value.suggestions?.source == "busy" && busyRetries < 10) {
             busyRetries++
-            delay(5200L)
-            if (isRunning) break
-            repository.loadSuggestions(agentId, quotes = quotes)
+            delay(2500L)
+            if (effectiveIsRunning || hasStreamingEntryEarly) break
+            repository.loadSuggestions(agentId, quotes = quotes, isPrefetch = true)
         }
     }
 
@@ -3307,8 +3322,16 @@ fun ChatScreen(
                                             isSuggestionsLoading = chatState.isSuggestionsLoading,
                                             suggestionsDismissed = chatState.suggestionsDismissed,
                                             onDismissSuggestions = {
-                                                repository.dismissSuggestions(agentId)
-                                                scope.launch { repository.api.postSuggestionFeedback(agentId, "dismiss", "", emptyList()) }
+                                                val shown = buildList {
+                                                    chatState.suggestions?.let { res ->
+                                                        addAll(res.aiSuggestions)
+                                                        addAll(res.frequentSuggestions)
+                                                    }
+                                                }.distinct()
+                                                repository.dismissSuggestions(agentId, "$lastEntryId|${quoteState?.entryId.orEmpty()}")
+                                                if (shown.isNotEmpty()) {
+                                                    scope.launch { repository.api.postSuggestionFeedback(agentId, "dismiss", "", shown) }
+                                                }
                                             },
                                             onTapSuggestionSend = { chip, isPhrase, shown ->
                                                 inlineCompletion = ""
@@ -3349,10 +3372,29 @@ fun ChatScreen(
                                                 repository.api.cancelInlineCompletion()
                                             },
                                             onComposerFocused = {
-                                                if (!isRunning && textValue.text.isEmpty() && !isBackSwipePreview) {
+                                                scope.launch { repository.refreshSuggestionSettingsIfStale() }
+                                                val shouldFetch = shouldFetchSuggestionsOnFocus(
+                                                    isRunning = effectiveIsRunning || hasStreamingEntry,
+                                                    draftText = textValue.text,
+                                                    isBackSwipePreview = isBackSwipePreview,
+                                                    settingsEnabled = homeState.suggestionSettings.enabled,
+                                                    aiEnabled = homeState.suggestionSettings.aiEnabled,
+                                                    hasHistory = chatState.entries.isNotEmpty(),
+                                                    suggestionsDismissed = chatState.suggestionsDismissed,
+                                                    currentSuggestions = chatState.suggestions
+                                                )
+                                                if (shouldFetch) {
                                                     val quotes = quoteState?.let { listOf(it.entryId to it.excerpt) } ?: emptyList()
-                                                    scope.launch {
-                                                        repository.loadSuggestions(agentId, quotes = quotes, force = true)
+                                                    focusSuggestionJob?.cancel()
+                                                    focusSuggestionJob = scope.launch {
+                                                        repository.loadSuggestions(agentId, quotes = quotes, force = false, isPrefetch = false)
+                                                        var busyRetries = 0
+                                                        while (repository.chatState.value.suggestions?.source == "busy" && busyRetries < 6) {
+                                                            busyRetries++
+                                                            delay(2500L)
+                                                            if (effectiveIsRunning || hasStreamingEntry) break
+                                                            repository.loadSuggestions(agentId, quotes = quotes, force = false, isPrefetch = false)
+                                                        }
                                                     }
                                                 }
                                             },
@@ -3388,7 +3430,9 @@ fun ChatScreen(
                                             onOpenVoiceCall = openVoiceCall,
                                             focusRequester = focusRequester,
                                             repository = repository,
-                                                imePaddingEnabled = !showFindBar
+                                            imePaddingEnabled = !showFindBar,
+                                            hasHistory = chatState.entries.isNotEmpty(),
+                                            conversationTurnKey = "$lastEntryId|${quoteState?.entryId.orEmpty()}"
                                             )
                                         }
                                     }

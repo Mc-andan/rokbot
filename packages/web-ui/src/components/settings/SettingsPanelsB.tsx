@@ -2261,7 +2261,7 @@ export const UpdatesAboutSettingsPanel: React.FC = () => {
           .split('-')[0]!
           .split('.')
           .map((n) => Number.parseInt(n, 10) || 0);
-      const cur = parse('0.1.7');
+      const cur = parse('0.1.8');
       const next = parse(remoteVerRaw);
       const newer =
         next[0]! > cur[0]! ||
@@ -2280,7 +2280,7 @@ export const UpdatesAboutSettingsPanel: React.FC = () => {
       }
     }
     setWebUpdateAvailable(null);
-    setUpdateInfo(bi('当前为最新 Web 版本 (0.1.7)', 'Web UI is up to date (0.1.7)', lang));
+    setUpdateInfo(bi('当前为最新 Web 版本 (0.1.8)', 'Web UI is up to date (0.1.8)', lang));
   };
 
   const downloadUpdate = async () => {
@@ -2359,7 +2359,7 @@ export const UpdatesAboutSettingsPanel: React.FC = () => {
               </span>
             </div>
             <div className="text-[12px] text-[var(--rok-text-muted)] font-mono tabular-nums">
-              Web UI 0.1.7{desktopVersion ? ` · Desktop ${desktopVersion}` : ''}
+              Web UI 0.1.8{desktopVersion ? ` · Desktop ${desktopVersion}` : ''}
               {hostVersion ? ` · Host ${hostVersion}` : ''}
             </div>
             <div className="text-[11.5px] text-[var(--rok-text-muted)]">

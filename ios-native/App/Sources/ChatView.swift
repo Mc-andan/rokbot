@@ -128,6 +128,8 @@ private struct ChatContentView: View {
     // Focus-gated Suggestions & Unified Ghost Completion (single source of truth in ChatViewModel)
     @State private var suggestionSettings = SuggestionSettings()
     @State private var suppressSuggestionsUntilRefocus = false
+    @State private var showSuggestionSkeletons = false
+    @State private var dismissedMatchDraft: String? = nil
     @State private var scrolledEntryId: String? = nil
     @State private var showMicDeniedAlert = false
     @State private var isHoldDictating = false
@@ -829,12 +831,15 @@ private struct ChatContentView: View {
             headerFinishedTask?.cancel()
             if nowRunning {
                 headerFinishedHold = false
-            } else if wasRunning && !vm.tailUserMessageFailed {
-                headerFinishedHold = true
-                headerFinishedTask = Task {
-                    try? await Task.sleep(nanoseconds: 8_000_000_000)
-                    guard !Task.isCancelled else { return }
-                    headerFinishedHold = false
+            } else if wasRunning {
+                suppressSuggestionsUntilRefocus = false
+                if !vm.tailUserMessageFailed {
+                    headerFinishedHold = true
+                    headerFinishedTask = Task {
+                        try? await Task.sleep(nanoseconds: 8_000_000_000)
+                        guard !Task.isCancelled else { return }
+                        headerFinishedHold = false
+                    }
                 }
             }
         }
@@ -898,12 +903,39 @@ private struct ChatContentView: View {
                 await runAgentAppearTask()
             }
             .onChange(of: composerFocused) { _, focused in
+                suppressSuggestionsUntilRefocus = false
                 if focused {
-                    suppressSuggestionsUntilRefocus = false
-                    if vm.composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                       (vm.suggestions.isEmpty || vm.isSuggestionsDismissed) {
-                        Task { await vm.loadSuggestionsIfNeeded(force: true) }
+                    let isDraftEmpty = vm.composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    if isDraftEmpty, !isAgentActiveRunning, !vm.isSuggestionsDismissed, suggestionSettings.enabled {
+                        let needsAI = suggestionSettings.aiEnabled && !vm.entries.isEmpty && !vm.hasDisplayableAISuggestions
+                        if vm.suggestions.isEmpty || needsAI {
+                            Task { await vm.loadSuggestionsIfNeeded(force: false) }
+                        }
                     }
+                }
+            }
+            .onChange(of: vm.entries.last?.id) { _, _ in
+                suppressSuggestionsUntilRefocus = false
+            }
+            .onChange(of: vm.quote?.entryId) { _, _ in
+                suppressSuggestionsUntilRefocus = false
+                if !isAgentActiveRunning {
+                    Task { await vm.loadSuggestionsIfNeeded(force: false, isPrefetch: !composerFocused) }
+                }
+            }
+            .onChange(of: vm.composerText) { _, next in
+                if dismissedMatchDraft != nil && next != dismissedMatchDraft {
+                    dismissedMatchDraft = nil
+                }
+            }
+            .task(id: vm.isSuggestionsLoading && composerFocused && !isAgentActiveRunning && !vm.entries.isEmpty) {
+                let loading = vm.isSuggestionsLoading && composerFocused && !isAgentActiveRunning && !vm.entries.isEmpty
+                if loading {
+                    try? await Task.sleep(nanoseconds: 140_000_000)
+                    guard !Task.isCancelled else { return }
+                    showSuggestionSkeletons = true
+                } else {
+                    showSuggestionSkeletons = false
                 }
             }
             .onChange(of: editingEntry?.id) { _, nextId in
@@ -2463,7 +2495,7 @@ private struct ChatContentView: View {
         guard !q.isEmpty, effectiveGhostCompletion.isEmpty else { return [] }
         var pool: [String] = []
         var seen = Set<String>()
-        for s in suggestionSettings.quickPhrases.map(\.text) + vm.suggestions.map(\.text) {
+        for s in suggestionSettings.quickPhrases.map(\.text) + vm.completionCandidates + vm.suggestions.map(\.text) {
             let clean = s.trimmingCharacters(in: .whitespacesAndNewlines)
             if !clean.isEmpty && seen.insert(clean).inserted { pool.append(clean) }
         }
@@ -2486,9 +2518,10 @@ private struct ChatContentView: View {
     private var shouldShowSuggestionsStrip: Bool {
         guard composerFocused, !suppressSuggestionsUntilRefocus, activeMentionTrigger == nil else { return false }
         if vm.composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return !vm.isSuggestionsDismissed && !emptyModeChips.isEmpty
+            let showShimmer = showSuggestionSkeletons && suggestionSettings.aiEnabled && !isAgentActiveRunning && !vm.entries.isEmpty
+            return !vm.isSuggestionsDismissed && suggestionSettings.enabled && (!emptyModeChips.isEmpty || showShimmer)
         }
-        return !localMatchChips.isEmpty
+        return vm.composerText != dismissedMatchDraft && !localMatchChips.isEmpty
     }
 
     @ViewBuilder
@@ -2496,6 +2529,7 @@ private struct ChatContentView: View {
         if shouldShowSuggestionsStrip {
             let isTypingMode = !vm.composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             let chips = isTypingMode ? localMatchChips : emptyModeChips
+            let showShimmer = !isTypingMode && showSuggestionSkeletons && suggestionSettings.aiEnabled && !isAgentActiveRunning && !vm.entries.isEmpty
 
             HStack(spacing: 6) {
                 ScrollView(.horizontal, showsIndicators: false) {
@@ -2503,25 +2537,35 @@ private struct ChatContentView: View {
                         ForEach(chips) { chip in
                             suggestionPillView(chip: chip, palette: p)
                         }
+                        if showShimmer {
+                            ForEach([CGFloat(84), CGFloat(112), CGFloat(68)], id: \.self) { w in
+                                Capsule()
+                                    .fill(p.bgSurface2)
+                                    .frame(width: w, height: 28)
+                                    .opacity(0.65)
+                            }
+                        }
                     }
                     .padding(.leading, 14)
                     .padding(.trailing, 4)
                 }
 
-                if !isTypingMode {
-                    Button {
-                        RokBotHaptics.tick()
+                Button {
+                    RokBotHaptics.tick()
+                    if isTypingMode {
+                        dismissedMatchDraft = vm.composerText
+                    } else {
                         suppressSuggestionsUntilRefocus = true
                         vm.dismissSuggestions()
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(p.textMuted)
-                            .frame(width: 24, height: 24)
                     }
-                    .buttonStyle(.plain)
-                    .padding(.trailing, 12)
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(p.textMuted)
+                        .frame(width: 24, height: 24)
                 }
+                .buttonStyle(.plain)
+                .padding(.trailing, 12)
             }
             .frame(height: 36)
             .padding(.bottom, 4)
@@ -3019,6 +3063,20 @@ private struct ChatContentView: View {
                                     Color.clear
                                         .onAppear { composerTextFieldWidth = geo.size.width }
                                         .onChange(of: geo.size.width) { _, w in composerTextFieldWidth = w }
+                                }
+                            )
+                            .simultaneousGesture(
+                                TapGesture().onEnded {
+                                    if composerFocused {
+                                        suppressSuggestionsUntilRefocus = false
+                                        let isDraftEmpty = vm.composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                        if isDraftEmpty, !isAgentActiveRunning, !vm.isSuggestionsDismissed, suggestionSettings.enabled {
+                                            let needsAI = suggestionSettings.aiEnabled && !vm.entries.isEmpty && !vm.hasDisplayableAISuggestions
+                                            if vm.suggestions.isEmpty || needsAI {
+                                                Task { await vm.loadSuggestionsIfNeeded(force: false) }
+                                            }
+                                        }
+                                    }
                                 }
                             )
                             .gesture(

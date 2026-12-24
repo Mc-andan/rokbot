@@ -3638,6 +3638,14 @@ fun HandoffBannerView(
                                         isClickable = false
                                         isFocusable = false
                                         webViewClient = object : WebViewClient() {
+                                            override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
+                                                super.onPageStarted(view, url, favicon)
+                                                view?.evaluateJavascript(
+                                                    dev.rokbot.nativeapp.ComputerViewerActivity.SKIP_H264_PROBE_JS,
+                                                    null
+                                                )
+                                            }
+
                                             override fun onPageFinished(view: WebView?, url: String?) {
                                                 super.onPageFinished(view, url)
                                                 view?.evaluateJavascript(

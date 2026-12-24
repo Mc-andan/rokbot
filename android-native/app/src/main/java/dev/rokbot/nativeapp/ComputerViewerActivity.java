@@ -95,6 +95,7 @@ import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import javax.net.ssl.SSLParameters;
@@ -179,6 +180,9 @@ public class ComputerViewerActivity extends Activity {
 
     private static final Pattern SECURE_ATTR_PATTERN = Pattern.compile(";\\s*secure\\b", Pattern.CASE_INSENSITIVE);
     private static final Pattern DOMAIN_ATTR_PATTERN = Pattern.compile(";\\s*domain=[^;]*", Pattern.CASE_INSENSITIVE);
+    private static final Pattern VNC_SOCKET_PATH_PATTERN =
+            Pattern.compile("vnc(?:%2F|/)(?:desktop|fork)(?:%2F|/)websockify(?=%3F|\\?|$)", Pattern.CASE_INSENSITIVE);
+    private static final Pattern HTML_HEAD_PATTERN = Pattern.compile("<head(?:\\s[^>]*)?>", Pattern.CASE_INSENSITIVE);
     private static final Pattern VNC_STATIC_SUFFIX_PATTERN = Pattern.compile(
             "^/(?:[A-Za-z0-9_.@-]+/)*(?:[A-Za-z0-9_.@-]+\\.(?:js|mjs|css|html|json|svg|png|gif|jpg|jpeg|webp|ico|woff2?|ttf|otf|mp3|ogg|oga|wav|map))?$",
             Pattern.CASE_INSENSITIVE
@@ -2332,8 +2336,7 @@ public class ComputerViewerActivity extends Activity {
                     continue;
                 }
                 if ("path".equals(key) && eq >= 0) {
-                    String rawVal = part.substring(eq + 1).replaceFirst("^(?:%2[Ff]|/)+", "");
-                    kept.add("path=" + rawVal);
+                    kept.add("path=" + absoluteSocketPath(part.substring(eq + 1)));
                     continue;
                 }
                 kept.add(part);
@@ -2348,6 +2351,36 @@ public class ComputerViewerActivity extends Activity {
             kept.add("pointer_mode=" + pointerMode);
         }
         return basePath + "?" + String.join("&", kept);
+    }
+
+    /**
+     * The page's still-encoded {@code path} value with exactly one leading slash on a {@code vnc/<slot>/websockify}
+     * path. noVNC 1.5+ resolves it against the page URL, so without the slash the socket becomes
+     * {@code /vnc/fork/vnc/fork/websockify}. Older noVNC prepends its own slash; the loopback proxy and the Hosts
+     * fold the resulting double slash. Never leaves a protocol-relative {@code //host} value.
+     */
+    private static String absoluteSocketPath(String encoded) {
+        String bare = encoded.replaceFirst("^(?:%2[Ff]|/)+", "");
+        return VNC_SOCKET_PATH_PATTERN.matcher(bare).lookingAt() ? "%2F" + bare : bare;
+    }
+
+    /**
+     * noVNC 1.6 decodes a test H.264 frame while its modules load and awaits it without a limit. Some hardware
+     * decoders (seen: Snapdragon c2.qti.avc.decoder in WebView) never return that frame, so the viewer never
+     * starts. The box's x11vnc sends no H.264: hide the decoder and the probe answers "unsupported" at once.
+     */
+    public static final String SKIP_H264_PROBE_JS = "delete window.VideoDecoder;";
+
+    /** Puts {@link #SKIP_H264_PROBE_JS} first in the page's head, ahead of every noVNC module. */
+    public static String withoutH264Probe(String html) {
+        Matcher head = HTML_HEAD_PATTERN.matcher(html);
+        int at = head.find() ? head.end() : 0;
+        return html.substring(0, at) + "<script>" + SKIP_H264_PROBE_JS + "</script>" + html.substring(at);
+    }
+
+    /** States of a desktop the viewer opens by itself: shut down, or not used since the Host started. */
+    public static boolean isWakeableBoxState(String state) {
+        return "stopped".equalsIgnoreCase(state) || "absent".equalsIgnoreCase(state);
     }
 
     public static String normalizeVncDoubleSlashTarget(String target) {
@@ -2552,7 +2585,7 @@ public class ComputerViewerActivity extends Activity {
                     mStatusError = t.getMessage() != null ? t.getMessage() : "URL error";
                     updateStageAndChrome();
                 }
-            } else if ("stopped".equalsIgnoreCase(finalState) && !mAutoBootAttempted && !mBootRequested) {
+            } else if (isWakeableBoxState(finalState) && !mAutoBootAttempted && !mBootRequested) {
                 mAutoBootAttempted = true;
                 ensureDesktop();
             } else if ("absent".equalsIgnoreCase(finalBoxState)) {
@@ -2579,7 +2612,7 @@ public class ComputerViewerActivity extends Activity {
                 }
             } else {
                 mBootRequested = false;
-                if ("error".equalsIgnoreCase(finalState)) {
+                if ("error".equalsIgnoreCase(finalState) || "absent".equalsIgnoreCase(finalState)) {
                     mStatusError = Localize.t(this, "桌面不可用", "Desktop unavailable");
                 }
                 updateStageAndChrome();
@@ -2881,7 +2914,7 @@ public class ComputerViewerActivity extends Activity {
                     if (isHtmlGet && upHeaderStr.startsWith("HTTP/1.") && upHeaderStr.contains(" 200")) {
                         boolean isChunked = upHeaderStr.toLowerCase(Locale.US).contains("transfer-encoding: chunked");
                         byte[] rawBody = isChunked ? readChunkedBody(upIn) : readAllBytes(upIn);
-                        String bodyStr = new String(rawBody, StandardCharsets.UTF_8);
+                        String bodyStr = withoutH264Probe(new String(rawBody, StandardCharsets.UTF_8));
                         if (!bodyStr.contains("rokbot-vnc-embed-bridge")) {
                             String bridge = loadVncBridgeAsset();
                             if (bridge != null && !bridge.isEmpty()) {

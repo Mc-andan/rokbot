@@ -20,7 +20,7 @@ import org.junit.Test
 class Round45ParityTest {
 
     @Test
-    fun `vnc url normalization strips double slash and leading slash in path`() {
+    fun `vnc url normalization folds double slash and keeps the socket path absolute`() {
         assertEquals(
             "/vnc/desktop/websockify?token=1&ticket=abc",
             ComputerViewerActivity.normalizeVncDoubleSlashTarget("//vnc/desktop/websockify?token=1&ticket=abc")
@@ -34,11 +34,44 @@ class Round45ParityTest {
             "scale",
             "trackpad"
         )
-        assertTrue("expected leading slash stripped from path=: $enforced", enforced.contains("path=vnc%2Fdesktop%2Fwebsockify"))
+        assertTrue("expected an absolute socket path: $enforced", enforced.contains("path=%2Fvnc%2Fdesktop%2Fwebsockify&"))
         assertFalse(enforced.contains("host=evil"))
         assertFalse(enforced.contains("port=9999"))
         assertTrue(enforced.contains("encrypt=0"))
         assertTrue(enforced.contains("pointer_mode=trackpad"))
+    }
+
+    @Test
+    fun `viewer socket path resolves to the socket route for both Host url shapes`() {
+        fun socketPath(rawPath: String): String {
+            val page = ComputerViewerActivity.enforceVncQueryParams("/vnc/fork/vnc.html?path=$rawPath&ticket=t", true, "scale")
+            val encoded = page.substringAfter("path=").substringBefore('&')
+            val path = java.net.URLDecoder.decode(encoded, "UTF-8")
+            return java.net.URI("http://127.0.0.1:1234/vnc/fork/vnc.html").resolve(path).toString()
+        }
+        val socket = "http://127.0.0.1:1234/vnc/fork/websockify?token=9&ticket=t"
+        assertEquals(socket, socketPath("%2Fvnc%2Ffork%2Fwebsockify%3Ftoken%3D9%26ticket%3Dt"))
+        assertEquals(socket, socketPath("vnc%2Ffork%2Fwebsockify%3Ftoken%3D9%26ticket%3Dt"))
+        assertEquals(socket, socketPath("%2F%2Fvnc%2Ffork%2Fwebsockify%3Ftoken%3D9%26ticket%3Dt"))
+        assertEquals("http://127.0.0.1:1234/vnc/fork/websockify", socketPath("websockify"))
+        assertEquals("http://127.0.0.1:1234/vnc/fork/evil.example/x", socketPath("%2F%2Fevil.example%2Fx"))
+    }
+
+    @Test
+    fun `viewer hides the h264 decoder ahead of the noVNC modules`() {
+        val page = ComputerViewerActivity.withoutH264Probe(
+            "<!DOCTYPE html><html><head lang=\"en\"><script type=\"module\" src=\"app/ui.js\"></script></head></html>"
+        )
+        assertTrue(page, page.startsWith("<!DOCTYPE html><html><head lang=\"en\"><script>delete window.VideoDecoder;</script><script type=\"module\""))
+    }
+
+    @Test
+    fun `viewer opens a desktop that is stopped or not used yet`() {
+        assertTrue(ComputerViewerActivity.isWakeableBoxState("stopped"))
+        assertTrue(ComputerViewerActivity.isWakeableBoxState("absent"))
+        listOf("running", "starting", "error", "unknown", "", null).forEach {
+            assertFalse("$it", ComputerViewerActivity.isWakeableBoxState(it))
+        }
     }
 
     @Test

@@ -19,6 +19,16 @@ export async function resolveBoxVncBaseUrl(rawUrl: string | null | undefined): P
 }
 
 /**
+ * The page's `path` with exactly one leading slash on a `vnc/<slot>/websockify` path. noVNC 1.5+ resolves
+ * it against the page URL, so without the slash the socket becomes `/vnc/fork/vnc/fork/websockify`. Older
+ * noVNC prepends its own slash, and the Hosts fold the double slash. Never leaves a `//host` value.
+ */
+function absoluteSocketPath(path: string): string {
+  const bare = path.replace(/^\/+/, '');
+  return /^vnc\/(?:desktop|fork)\/websockify(?:\?|$)/.test(bare) ? `/${bare}` : bare;
+}
+
+/**
  * Merges query parameters into a resolved relative or absolute VNC URL while
  * preserving existing ticket / path query parameters.
  */
@@ -37,9 +47,7 @@ export function withVncQueryParams(
       u.searchParams.set(key, String(val));
     }
     const existingPath = u.searchParams.get('path');
-    if (existingPath && existingPath.startsWith('/')) {
-      u.searchParams.set('path', existingPath.replace(/^\/+/, ''));
-    }
+    if (existingPath) u.searchParams.set('path', absoluteSocketPath(existingPath));
     return isRelative ? `${u.pathname}${u.search}${u.hash}` : u.toString();
   } catch {
     const entries = Object.entries(params).filter(([, v]) => v !== undefined);

@@ -761,41 +761,84 @@ function syncMediaFilesFromAdminConfig(dataDir: string, next: Record<string, unk
   const wsCfg =
     next.webSearch && typeof next.webSearch === 'object' ? (next.webSearch as Record<string, unknown>) : null;
   const wsProvider = wsCfg && typeof wsCfg.provider === 'string' ? wsCfg.provider.trim().toLowerCase() : '';
-  if (wsCfg && (wsProvider === 'deepseek-tools' || wsProvider === 'responses-search')) {
+  const wsAdapter = wsProvider === 'custom' ? 'http-json' : wsProvider;
+  const SUPPORTED_WEB_SEARCH_ADAPTERS = new Set([
+    'deepseek-tools',
+    'responses-search',
+    'tavily',
+    'brave',
+    'serper',
+    'duckduckgo',
+    'exa',
+    'http-json',
+    'anthropic-tools',
+  ]);
+  if (wsCfg && SUPPORTED_WEB_SEARCH_ADAPTERS.has(wsAdapter)) {
+    const defaultWsBaseByAdapter: Record<string, string> = {
+      'deepseek-tools': 'https://api.deepseek.com',
+      tavily: 'https://api.tavily.com',
+      brave: 'https://api.search.brave.com/res/v1/web/search',
+      serper: 'https://google.serper.dev/search',
+      duckduckgo: 'https://api.duckduckgo.com',
+      exa: 'https://api.exa.ai',
+    };
     const rawWsBase =
       (typeof wsCfg.baseUrl === 'string' && wsCfg.baseUrl.trim()) ||
       (typeof wsCfg.endpoint === 'string' && wsCfg.endpoint.trim()) ||
-      (wsProvider === 'deepseek-tools' ? 'https://api.deepseek.com' : '');
-    const wsBase = rawWsBase
-      .replace(/\/(v1\/tools\/search|tools\/search|responses|search)\/?$/i, '')
-      .replace(/\/+$/, '');
-    if (wsBase) {
+      defaultWsBaseByAdapter[wsAdapter] ||
+      '';
+    const shouldStripSuffix =
+      wsAdapter === 'deepseek-tools' ||
+      wsAdapter === 'responses-search' ||
+      wsAdapter === 'tavily' ||
+      wsAdapter === 'exa' ||
+      wsAdapter === 'http-json' ||
+      wsAdapter === 'anthropic-tools';
+    const wsBase = shouldStripSuffix
+      ? rawWsBase.replace(/\/(v1\/tools\/search|tools\/search|responses|messages|search)\/?$/i, '').replace(/\/+$/, '')
+      : rawWsBase.replace(/\/+$/, '');
+    const wsNeedsBase = wsAdapter === 'responses-search' || wsAdapter === 'http-json' || wsAdapter === 'anthropic-tools';
+    if (wsBase || !wsNeedsBase) {
       const wsKey = typeof wsCfg.apiKey === 'string' ? wsCfg.apiKey.trim() : '';
       const wsModel = typeof wsCfg.model === 'string' ? wsCfg.model.trim() : '';
+      const wsLabelMap: Record<string, string> = {
+        'deepseek-tools': 'DeepSeek',
+        'responses-search': wsModel ? `Responses Search (${wsModel})` : 'Responses Search',
+        tavily: 'Tavily',
+        brave: 'Brave Search',
+        serper: 'Serper',
+        duckduckgo: 'DuckDuckGo',
+        exa: 'Exa',
+        'http-json': 'Custom HTTP JSON Search',
+        'anthropic-tools': 'Anthropic Tools Search',
+      };
       syncJsonFile('web-services.json', (obj) => {
         obj.version = 1;
         const prevProvs = Array.isArray(obj.providers) ? (obj.providers as Array<Record<string, unknown>>) : [];
         const isDefaultDeepSeek =
-          wsProvider === 'deepseek-tools' && wsBase.toLowerCase().includes('api.deepseek.com');
+          wsAdapter === 'deepseek-tools' && wsBase.toLowerCase().includes('api.deepseek.com');
+        const managedId = `admin-web-${wsAdapter}`;
         const matchIdx = prevProvs.findIndex(
           (p) =>
             p &&
             ((isDefaultDeepSeek && (p.id === 'service-ef90c5d5' || String(p.baseUrl || '').toLowerCase().includes('api.deepseek.com'))) ||
-              (p.adapter === wsProvider &&
+              p.id === managedId ||
+              (p.adapter === wsAdapter &&
                 String(p.baseUrl || '').replace(/\/+$/, '').toLowerCase() === wsBase.toLowerCase() &&
                 String(p.model || '') === wsModel)),
         );
         const existingProv = matchIdx >= 0 ? prevProvs[matchIdx]! : null;
         const targetId =
           (existingProv && typeof existingProv.id === 'string' && existingProv.id.trim()) ||
-          (isDefaultDeepSeek ? 'service-ef90c5d5' : `admin-web-${wsProvider}`);
+          (isDefaultDeepSeek ? 'service-ef90c5d5' : managedId);
         const entry: Record<string, unknown> = {
           ...(existingProv ?? {}),
           id: targetId,
           name:
             (existingProv && typeof existingProv.name === 'string' && existingProv.name.trim()) ||
-            (wsProvider === 'deepseek-tools' ? 'DeepSeek' : wsModel ? `Responses Search (${wsModel})` : 'Responses Search'),
-          adapter: wsProvider,
+            wsLabelMap[wsAdapter] ||
+            wsAdapter,
+          adapter: wsAdapter,
           baseUrl: wsBase,
           enabled: wsCfg.enabled !== false,
           model: wsModel,
@@ -811,8 +854,8 @@ function syncMediaFilesFromAdminConfig(dataDir: string, next: Record<string, unk
           obj.defaults && typeof obj.defaults === 'object' ? (obj.defaults as Record<string, unknown>) : {};
         obj.defaults = {
           ...prevDefaults,
-          search: targetId,
-          ...(wsProvider === 'deepseek-tools' ? { fetch: targetId } : {}),
+          ...(wsCfg.enabled !== false ? { search: targetId } : {}),
+          ...(wsAdapter === 'deepseek-tools' && wsCfg.enabled !== false ? { fetch: targetId } : {}),
         };
         if (!Array.isArray(obj.models)) obj.models = [];
       });
@@ -4691,11 +4734,19 @@ export async function handleAdminApi(
     const mergedWs = mergeMediaSection(existingWs, overrideWs);
     const query = (typeof body.query === 'string' && body.query.trim()) || '今日 AI 科技新闻';
     const maxResults = Math.min(10, Math.max(1, Number(body.maxResults || mergedWs.maxResults || 5)));
-    const adapter = String(mergedWs.provider || 'duckduckgo').trim().toLowerCase();
-    let baseUrl = String(mergedWs.baseUrl || mergedWs.endpoint || '')
-      .trim()
-      .replace(/\/(v1\/tools\/search|tools\/search|responses|search)\/?$/i, '')
-      .replace(/\/+$/, '');
+    const rawAdapter = String(mergedWs.provider || 'duckduckgo').trim().toLowerCase();
+    const adapter = rawAdapter === 'custom' ? 'http-json' : rawAdapter;
+    const rawBaseUrl = String(mergedWs.baseUrl || mergedWs.endpoint || '').trim();
+    const shouldStripTestSuffix =
+      adapter === 'deepseek-tools' ||
+      adapter === 'responses-search' ||
+      adapter === 'tavily' ||
+      adapter === 'exa' ||
+      adapter === 'http-json' ||
+      adapter === 'anthropic-tools';
+    let baseUrl = shouldStripTestSuffix
+      ? rawBaseUrl.replace(/\/(v1\/tools\/search|tools\/search|responses|messages|search)\/?$/i, '').replace(/\/+$/, '')
+      : rawBaseUrl.replace(/\/+$/, '');
     let apiKey = typeof mergedWs.apiKey === 'string' ? mergedWs.apiKey.trim() : '';
     let model = typeof mergedWs.model === 'string' ? mergedWs.model.trim() : '';
 

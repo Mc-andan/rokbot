@@ -5663,7 +5663,7 @@ export const ADMIN_UI_PAGES_CAPABILITIES_JS = `
         stt: { enabled: false, provider: 'host-native', baseUrl: '', model: 'whisper-1', language: 'auto' },
         tts: { enabled: false, provider: 'host-native', baseUrl: '', model: 'tts-1', voice: 'alloy', speed: 1.0 },
         imageGen: { enabled: false, provider: 'openai', baseUrl: '', model: 'gpt-image-1' },
-        webSearch: { enabled: false, provider: 'tavily', maxResults: 5 }
+        webSearch: { enabled: false, provider: 'duckduckgo', maxResults: 5 }
       };
     }
     if (results[1]) {
@@ -6256,19 +6256,28 @@ export const ADMIN_UI_PAGES_CAPABILITIES_JS = `
       '<div class="row" style="margin-bottom:12px"><strong>' + esc(t('6. 联网搜索 (Web Search)', '6. Web Search')) + '</strong><span class="spacer"></span>' + switchHtml('mcWsEnabled', Boolean(ws.enabled)) + '</div>' +
       '<div class="field-group"><label class="field-label">' + esc(t('搜索引擎', 'Provider')) + '</label>' +
       '<select class="select" id="mcWsProvider">' +
-      [
-        ['deepseek-tools', 'DeepSeek Tools'],
-        ['responses-search', 'Responses Search (Magpie / OpenAI)'],
-        ['tavily', 'tavily'],
-        ['brave', 'brave'],
-        ['serper', 'serper'],
-        ['duckduckgo', 'duckduckgo']
-      ].map(function (entry) {
-        var p = entry[0], lbl = entry[1];
-        return '<option value="' + p + '"' + ((ws.provider || 'tavily') === p ? ' selected' : '') + '>' + esc(lbl) + '</option>';
-      }).join('') +
+      (function () {
+        var curWsProv = String(ws.provider || 'duckduckgo').trim();
+        var opts = [
+          ['deepseek-tools', 'DeepSeek Tools'],
+          ['responses-search', 'Responses Search (Magpie / OpenAI)'],
+          ['tavily', 'Tavily'],
+          ['brave', 'Brave Search'],
+          ['serper', 'Serper'],
+          ['exa', 'Exa'],
+          ['duckduckgo', 'DuckDuckGo'],
+          ['http-json', 'Custom (HTTP JSON)']
+        ];
+        if (curWsProv && !opts.some(function (entry) { return entry[0] === curWsProv; })) {
+          opts.push([curWsProv, curWsProv]);
+        }
+        return opts.map(function (entry) {
+          var p = entry[0], lbl = entry[1];
+          return '<option value="' + esc(p) + '"' + (curWsProv === p ? ' selected' : '') + '>' + esc(lbl) + '</option>';
+        }).join('');
+      })() +
       '</select></div>' +
-      '<div class="row"><div class="field-group" style="flex:1"><label class="field-label">' + esc(t('接口地址', 'Base URL')) + '</label><input class="input mono" id="mcWsUrl" value="' + esc(ws.baseUrl || ws.endpoint || '') + '" placeholder="https://api.deepseek.com" /></div>' +
+      '<div class="row"><div class="field-group" style="flex:1"><label class="field-label">' + esc(t('接口地址', 'Base URL')) + '</label><input class="input mono" id="mcWsUrl" value="' + esc(ws.baseUrl || ws.endpoint || '') + '" placeholder="https://api.exa.ai / https://your-search-proxy.example" /></div>' +
       '<div class="field-group" style="width:160px"><label class="field-label">' + esc(t('模型（可选）', 'Model (optional)')) + '</label><input class="input mono" id="mcWsModel" value="' + esc(ws.model || '') + '" placeholder="grok/grok-4.7" /></div></div>' +
       '<div class="field-group"><label class="field-label">API Key</label><input class="input" id="mcWsKey" type="password" value="" autocomplete="new-password" placeholder="' + esc(keyPh(ws, 'tvly-...')) + '" /></div>' +
       '<div class="field-group"><label class="field-label">' + esc(t('最大返回条数', 'Max Results')) + '</label><input class="input" id="mcWsMax" type="number" min="1" max="20" value="' + esc(String(ws.maxResults || 5)) + '" /></div>' +

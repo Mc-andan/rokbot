@@ -1,4 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { isValidCron, type AutomationScheduler, type AutomationTriggerType } from '../kernel/scheduler.js';
 import type { HostDatabase } from '../storage/db.js';
 import { badRequest, notFound, readBody, sendJson } from '../util/http.js';
 import { uuid } from '../util/ids.js';
@@ -25,6 +26,16 @@ export interface ParsedMigrationBot {
   messages: Array<{ role: string; content: string; timestampMs?: number }>;
 }
 
+export interface ParsedMigrationAutomation {
+  title: string;
+  prompt: string;
+  cron: string;
+  /** Source bot key (agents/<key> or bots[].key) this routine belongs to. */
+  botKey?: string;
+  timeZone?: string;
+  triggerType?: AutomationTriggerType;
+}
+
 export interface ParsedMigrationPackage {
   id: string;
   tokenId: string;
@@ -35,7 +46,7 @@ export interface ParsedMigrationPackage {
   userMemory: string;
   bots: ParsedMigrationBot[];
   skills: Array<{ name: string; description: string; content: string }>;
-  automations: Array<{ title: string; prompt: string; cron: string }>;
+  automations: ParsedMigrationAutomation[];
   imported: boolean;
 }
 
@@ -44,7 +55,7 @@ export function parseMigrationPayload(rawBuf: Buffer, contentType: string, token
   const now = Date.now();
   const botsByKey = new Map<string, ParsedMigrationBot>();
   const skills: Array<{ name: string; description: string; content: string }> = [];
-  const automations: Array<{ title: string; prompt: string; cron: string }> = [];
+  const automations: ParsedMigrationAutomation[] = [];
   let userMemory = '';
 
   const isZip =
@@ -170,7 +181,7 @@ function mergeJsonManifest(
   obj: Record<string, unknown>,
   botsByKey: Map<string, ParsedMigrationBot>,
   skills: Array<{ name: string; description: string; content: string }>,
-  automations: Array<{ title: string; prompt: string; cron: string }>,
+  automations: ParsedMigrationAutomation[],
   onUserMemory: (m: string) => void,
 ): void {
   if (typeof obj.userMemory === 'string') onUserMemory(obj.userMemory);
@@ -211,13 +222,38 @@ function mergeJsonManifest(
   }
   if (Array.isArray(obj.automations)) {
     for (const a of obj.automations as Record<string, unknown>[]) {
-      if (a && typeof a.title === 'string' && typeof a.prompt === 'string') {
-        automations.push({
-          title: a.title,
-          prompt: a.prompt,
-          cron: typeof a.cron === 'string' ? a.cron : '0 9 * * *',
-        });
-      }
+      if (!a || typeof a !== 'object' || typeof a.prompt !== 'string' || !a.prompt.trim()) continue;
+      const title =
+        typeof a.title === 'string' && a.title.trim()
+          ? a.title.trim()
+          : typeof a.name === 'string' && a.name.trim()
+            ? a.name.trim()
+            : '';
+      if (!title) continue;
+      const schedule =
+        a.schedule && typeof a.schedule === 'object' && !Array.isArray(a.schedule)
+          ? (a.schedule as Record<string, unknown>)
+          : undefined;
+      const rawTrigger = typeof a.triggerType === 'string' ? a.triggerType : typeof schedule?.kind === 'string' ? schedule.kind : undefined;
+      const triggerType: AutomationTriggerType =
+        rawTrigger === 'webhook' || rawTrigger === 'event' || rawTrigger === 'manual' ? rawTrigger : 'cron';
+      const botKeyRaw = a.ownerBotKey ?? a.botKey ?? a.agentKey ?? a.bot ?? a.agent;
+      const timeZoneRaw = a.timeZone ?? a.timezone ?? schedule?.timeZone;
+      automations.push({
+        title,
+        prompt: a.prompt,
+        cron:
+          triggerType !== 'cron'
+            ? ''
+            : typeof a.cron === 'string' && a.cron.trim()
+              ? a.cron.trim()
+              : typeof schedule?.cron === 'string' && schedule.cron.trim()
+                ? schedule.cron.trim()
+                : '0 9 * * *',
+        ...(typeof botKeyRaw === 'string' && botKeyRaw.trim() ? { botKey: botKeyRaw.trim() } : {}),
+        ...(typeof timeZoneRaw === 'string' && timeZoneRaw.trim() ? { timeZone: timeZoneRaw.trim() } : {}),
+        triggerType,
+      });
     }
   }
 }
@@ -304,10 +340,17 @@ export function executeMigrationImport(
   db: HostDatabase,
   userId: string,
   pkg: ParsedMigrationPackage,
-  opts: { mergeUserMemory?: boolean; selectedBotKeys?: string[] } = {},
+  opts: {
+    mergeUserMemory?: boolean;
+    selectedBotKeys?: string[];
+    scheduler?: Pick<AutomationScheduler, 'createAutomation'>;
+  } = {},
 ): {
   bots: Array<{ id: string; name: string; messagesImported: number }>;
   skillsImported: number;
+  automationsImported: number;
+  automations: Array<{ id: string; agentId: string; name: string; enabled: boolean }>;
+  automationsSkipped: Array<{ title: string; reason: string }>;
   userMemoryUpdated: boolean;
 } {
   const now = Date.now();
@@ -317,6 +360,7 @@ export function executeMigrationImport(
       : null;
 
   const createdBots: Array<{ id: string; name: string; messagesImported: number }> = [];
+  const agentIdByBotKey = new Map<string, string>();
   for (const bot of pkg.bots) {
     if (allowedKeys && !allowedKeys.has(bot.key)) continue;
     const agentId = `mig-${uuid().slice(0, 10)}`;
@@ -351,6 +395,7 @@ export function executeMigrationImport(
       createdAtMs: now,
       updatedAtMs: now,
     });
+    agentIdByBotKey.set(bot.key, agentId);
     if (bot.memory) {
       db.setAgentMemory(agentId, bot.memory);
     }
@@ -379,6 +424,61 @@ export function executeMigrationImport(
     skillsImported += 1;
   }
 
+  // Imported routines are always created disabled: a migration package must
+  // never start executing scheduled prompts on its own. The owner reviews
+  // each routine in the target host and enables it explicitly.
+  const automations: Array<{ id: string; agentId: string; name: string; enabled: boolean }> = [];
+  const automationsSkipped: Array<{ title: string; reason: string }> = [];
+  for (const auto of pkg.automations ?? []) {
+    const title = auto.title?.trim() ?? '';
+    const prompt = auto.prompt?.trim() ?? '';
+    if (!title || !prompt) {
+      automationsSkipped.push({ title: title || '(untitled)', reason: 'missing-title-or-prompt' });
+      continue;
+    }
+    const triggerType: AutomationTriggerType =
+      auto.triggerType === 'webhook' || auto.triggerType === 'event' || auto.triggerType === 'manual'
+        ? auto.triggerType
+        : 'cron';
+    const cron = triggerType === 'cron' ? (auto.cron?.trim() ?? '') : '';
+    if (triggerType === 'cron' && !isValidCron(cron)) {
+      automationsSkipped.push({ title, reason: 'invalid-cron' });
+      continue;
+    }
+    const agentId = auto.botKey ? agentIdByBotKey.get(auto.botKey) : createdBots[0]?.id;
+    if (!agentId) {
+      automationsSkipped.push({ title, reason: auto.botKey ? 'owner-bot-not-imported' : 'no-target-bot' });
+      continue;
+    }
+    try {
+      if (opts.scheduler) {
+        const created = opts.scheduler.createAutomation(agentId, {
+          name: title,
+          triggerType,
+          cron,
+          timeZone: auto.timeZone,
+          prompt,
+          enabled: false,
+        });
+        automations.push({ id: created.id, agentId, name: title, enabled: false });
+      } else {
+        const id = uuid();
+        db.db
+          .prepare(
+            `INSERT INTO automations (
+               id, agent_id, name, trigger_type, cron, time_zone,
+               enabled, prompt, last_run_at_ms, next_run_at_ms, last_status, webhook_id,
+               created_at_ms, updated_at_ms
+             ) VALUES (?, ?, ?, ?, ?, ?, 0, ?, NULL, NULL, NULL, NULL, ?, ?)`,
+          )
+          .run(id, agentId, title, triggerType, cron, auto.timeZone ?? null, prompt, now, now);
+        automations.push({ id, agentId, name: title, enabled: false });
+      }
+    } catch {
+      automationsSkipped.push({ title, reason: 'create-failed' });
+    }
+  }
+
   let userMemoryUpdated = false;
   if (pkg.userMemory && opts.mergeUserMemory !== false) {
     const cur = db.getUserMemory(userId).content;
@@ -394,5 +494,12 @@ export function executeMigrationImport(
     all.map((p) => (p.id === pkg.id ? { ...p, imported: true } : p)),
   );
 
-  return { bots: createdBots, skillsImported, userMemoryUpdated };
+  return {
+    bots: createdBots,
+    skillsImported,
+    automationsImported: automations.length,
+    automations,
+    automationsSkipped,
+    userMemoryUpdated,
+  };
 }

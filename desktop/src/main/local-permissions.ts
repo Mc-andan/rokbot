@@ -20,6 +20,7 @@ export const MUTATING_CUA_ACTIONS: ReadonlySet<string> = new Set([
   'cua_launch_app',
   'cua_focus_window',
   'cua_clipboard_write',
+  'cua_local_exec',
 ]);
 
 export class LocalToolDeniedError extends Error {

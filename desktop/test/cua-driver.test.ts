@@ -7,9 +7,12 @@ import {
   CUA_PLUGIN_ID,
   CuaDriver,
   CuaHostRelay,
+  createElectronPlatformAdapter,
+  launchLinuxApp,
   type CuaPlatformAdapter,
 } from '../src/main/cua-driver.js';
 import { HostBridge } from '../src/main/host-bridge.js';
+import { LocalPermissionStore } from '../src/main/local-permissions.js';
 
 const tempDirs: string[] = [];
 async function makeStore(): Promise<CredentialStore> {
@@ -189,6 +192,61 @@ describe('CuaDriver', () => {
     expect(driver.getActionLog().length).toBe(10);
   });
 
+  it('runs local_exec on the desktop and returns exitCode/stdout/stderr under data', async () => {
+    const { adapter } = createMockAdapter();
+    const driver = new CuaDriver({ adapter });
+
+    const res = await driver.executeCommand('local_exec', {
+      command: process.execPath,
+      args: ['-e', 'console.log("hello-local"); console.error("warn-local")'],
+    });
+    expect(res.ok).toBe(true);
+    expect(res.action).toBe('cua_local_exec');
+    const data = res.data as { exitCode: number; stdout: string; stderr: string };
+    expect(data.exitCode).toBe(0);
+    expect(data.stdout).toContain('hello-local');
+    expect(data.stderr).toContain('warn-local');
+
+    const fail = await driver.executeCommand('plg_cua_driver_local_exec', {
+      command: process.execPath,
+      args: ['-e', 'process.exit(3)'],
+    });
+    expect(fail.ok).toBe(false);
+    expect((fail.data as { exitCode: number }).exitCode).toBe(3);
+
+    await expect(driver.executeCommand('local_exec', { command: '  ' })).rejects.toThrow(
+      /non-empty command/i,
+    );
+    // Sensitive-path guard: cwd inside ~/.ssh is blocked before spawn.
+    await expect(
+      driver.executeCommand('local_exec', {
+        command: process.execPath,
+        args: ['-e', 'console.log(1)'],
+        cwd: path.join(os.homedir(), '.ssh'),
+      }),
+    ).rejects.toThrow(/protected/i);
+  });
+
+  it('local_exec is mutating: permission store never/ask blocks it honestly', async () => {
+    const { adapter } = createMockAdapter();
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'rokbot-perm-'));
+    tempDirs.push(dir);
+    const store = new LocalPermissionStore({ baseDir: dir, defaultPermission: 'never' });
+    const driver = new CuaDriver({ adapter, permissionStore: store });
+    await expect(
+      driver.executeCommand('local_exec', { command: process.execPath, args: ['-e', '1'] }),
+    ).rejects.toThrow(/denied|never|permission/i);
+
+    const askStore = new LocalPermissionStore({
+      baseDir: path.join(dir, 'ask'),
+      defaultPermission: 'ask',
+    });
+    const askDriver = new CuaDriver({ adapter, permissionStore: askStore });
+    await expect(
+      askDriver.executeCommand('local_exec', { command: process.execPath, args: ['-e', '1'] }),
+    ).rejects.toThrow(/approval/i);
+  });
+
   it('halts in-flight wait and blocks further actions on emergencyStop until reset', async () => {
     const { adapter } = createMockAdapter();
     const statusEvents: boolean[] = [];
@@ -237,7 +295,10 @@ describe('CuaDriver', () => {
       if (url.includes('/cua/pending')) {
         return new Response(
           JSON.stringify({
-            commands: [{ commandId: 'cmd-1', action: 'cua_screenshot', args: {} }],
+            commands: [
+              { requestId: 'req-1', action: 'cua_screenshot', args: {} },
+              { requestId: 'req-2', action: 'cua_not_a_real_action', args: {} },
+            ],
           }),
           { status: 200, headers: { 'Content-Type': 'application/json' } },
         );
@@ -268,13 +329,138 @@ describe('CuaDriver', () => {
     });
 
     const processed = await relay.pollOnce();
-    expect(processed).toBe(1);
+    expect(processed).toBe(2);
     expect(registeredPayloads[0]?.cuaEnabled).toBe(true);
-    expect(postedResults).toHaveLength(1);
-    expect(postedResults[0]?.commandId).toBe('cmd-1');
+    expect(postedResults).toHaveLength(2);
+    expect(postedResults[0]?.requestId).toBe('req-1');
+    expect(postedResults[0]?.commandId).toBe('req-1');
     expect(postedResults[0]?.ok).toBe(true);
+    expect(postedResults[1]?.requestId).toBe('req-2');
+    expect(postedResults[1]?.commandId).toBe('req-2');
+    expect(postedResults[1]?.ok).toBe(false);
+    expect(String(postedResults[1]?.error)).toContain('Unsupported CUA action');
     expect(postedResults[0]?.mimeType).toBe('image/png');
     expect(typeof postedResults[0]?.screenshotBase64).toBe('string');
     relay.stop();
+  });
+});
+
+describe('Linux type_text Unicode paste fallback', () => {
+  function createLinuxAdapter(opts: { clip?: string; failWrite?: boolean; failHotkey?: boolean } = {}) {
+    let clip = opts.clip ?? 'previous-clip';
+    const clipboardWrites: string[] = [];
+    let clipboardReads = 0;
+    const osCalls: Array<{ file: string; args: string[] }> = [];
+    const adapter = createElectronPlatformAdapter({
+      platform: 'linux',
+      screen: {
+        getAllDisplays: () => [],
+        getPrimaryDisplay: () => ({ id: 1 }),
+      },
+      clipboard: {
+        readText: () => {
+          clipboardReads += 1;
+          return clip;
+        },
+        writeText: (text: string) => {
+          if (opts.failWrite) throw new Error('clipboard unavailable');
+          clipboardWrites.push(text);
+          clip = text;
+        },
+      },
+      shell: { openExternal: async () => undefined },
+      clipboardPasteRestoreDelayMs: 0,
+      osExecRunner: async (file, args) => {
+        osCalls.push({ file, args });
+        if (opts.failHotkey) throw new Error('xdotool key failed');
+        return { stdout: '', stderr: '' };
+      },
+    });
+    return { adapter, osCalls, clipboardWrites, getClip: () => clip, getReads: () => clipboardReads };
+  }
+
+  it('keeps pure ASCII on the xdotool type path without touching the clipboard', async () => {
+    const { adapter, osCalls, clipboardWrites, getReads } = createLinuxAdapter();
+    const result = await adapter.typeText('hello-123', 0);
+    expect(result).toEqual({ method: 'xdotool' });
+    expect(osCalls).toEqual([
+      { file: 'xdotool', args: ['type', '--clearmodifiers', '--delay', '0', '--', 'hello-123'] },
+    ]);
+    expect(clipboardWrites).toEqual([]);
+    expect(getReads()).toBe(0);
+  });
+
+  it('pastes non-ASCII via clipboard + ctrl+v and restores the previous clipboard', async () => {
+    const { adapter, osCalls, clipboardWrites, getClip } = createLinuxAdapter();
+    const driver = new CuaDriver({ platform: 'linux', adapter });
+    const res = await driver.executeCommand('cua_type_text', { text: '中文键入测试' });
+    expect(res).toMatchObject({ ok: true, method: 'clipboard-paste', typedLength: 6 });
+    expect(osCalls).toEqual([{ file: 'xdotool', args: ['key', '--clearmodifiers', 'ctrl+v'] }]);
+    expect(clipboardWrites).toEqual(['中文键入测试', 'previous-clip']);
+    expect(getClip()).toBe('previous-clip');
+  });
+
+  it('fails honestly when the clipboard write fails and sends no keystroke', async () => {
+    const { adapter, osCalls } = createLinuxAdapter({ failWrite: true });
+    await expect(adapter.typeText('中文', 0)).rejects.toThrow(/clipboard paste fallback failed writing clipboard/);
+    expect(osCalls).toEqual([]);
+  });
+
+  it('restores the previous clipboard and fails honestly when ctrl+v fails', async () => {
+    const { adapter, getClip } = createLinuxAdapter({ failHotkey: true });
+    await expect(adapter.typeText('中文', 0)).rejects.toThrow(/failed sending ctrl\+v/);
+    expect(getClip()).toBe('previous-clip');
+  });
+});
+
+describe('launchLinuxApp', () => {
+  it('fails honestly for a nonexistent app', async () => {
+    await expect(
+      launchLinuxApp('definitely-not-a-real-app-xyz', [], { verifyMs: 300, applicationsDirs: [] }),
+    ).rejects.toThrow(/not found.*Supported forms/s);
+  });
+
+  it('fails honestly when the command exits immediately with an error', async () => {
+    await expect(
+      launchLinuxApp(process.execPath, ['-e', "console.error('boom-launch'); process.exit(3)"], {
+        verifyMs: 2000,
+      }),
+    ).rejects.toThrow(/exited within 2000ms \(exit code 3\): boom-launch/);
+  });
+
+  it('fails honestly when the command exits immediately with code 0', async () => {
+    await expect(
+      launchLinuxApp(process.execPath, ['-e', ''], { verifyMs: 2000 }),
+    ).rejects.toThrow(/exited within 2000ms \(exit code 0\)/);
+  });
+
+  it('succeeds for a long-lived process and returns its pid', async () => {
+    const res = await launchLinuxApp(process.execPath, ['-e', 'setTimeout(() => {}, 10000)'], {
+      verifyMs: 300,
+    });
+    expect(res.launched).toBe(true);
+    expect(typeof res.pid).toBe('number');
+    // The verified process must still be alive (not killed by a timeout).
+    expect(() => process.kill(res.pid!, 0)).not.toThrow();
+    process.kill(res.pid!);
+  });
+
+  it('resolves a desktop-entry id through its Exec line', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'rokbot-apps-'));
+    tempDirs.push(dir);
+    const script = path.join(dir, 'fake-app.mjs');
+    await fs.writeFile(script, 'setTimeout(() => {}, 10000);\n');
+    await fs.writeFile(
+      path.join(dir, 'org.example.FakeApp.desktop'),
+      ['[Desktop Entry]', 'Type=Application', 'Name=FakeApp', `Exec=${process.execPath} ${script} %U`, ''].join('\n'),
+    );
+    const res = await launchLinuxApp('org.example.FakeApp', [], {
+      verifyMs: 300,
+      applicationsDirs: [dir],
+    });
+    expect(res.launched).toBe(true);
+    expect(res.command).toBe(process.execPath);
+    expect(typeof res.pid).toBe('number');
+    process.kill(res.pid!);
   });
 });

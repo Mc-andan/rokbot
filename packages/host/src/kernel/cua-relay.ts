@@ -488,21 +488,67 @@ export class CuaRelay {
     clearTimeout(inflight.timer);
     this.inflightByRequestId.delete(requestId);
 
-    const result: CuaActionResult = {
+    // Desktop clients return tool-specific fields (windows, displays, text,
+    // focused, nodes, ...) at the top level of the result object. Preserve
+    // that payload instead of reducing every non-screenshot action to
+    // ok/action/durationMs. The desktop is an authenticated, paired device
+    // and CuaActionResultSchema is intentionally passthrough, so forwarding
+    // business fields also keeps future tools working without a Host-side
+    // allowlist update. Transport identifiers and fields normalized below are
+    // removed from the payload first so canonical values always win.
+    const {
+      requestId: _requestId,
+      commandId: _commandId,
+      result: _nestedResult,
+      ok: _rawOk,
+      action: _rawAction,
+      durationMs: _rawDurationMs,
+      screenshotBase64: _rawScreenshotBase64,
+      mimeType: _rawMimeType,
+      width: _rawWidth,
+      height: _rawHeight,
+      error: _rawError,
+      metadata: rawMetadata,
+      data: rawData,
+      ...payload
+    } = rawResult;
+
+    const normalized: CuaActionResult = {
       ok: rawResult.ok !== false,
       action: typeof rawResult.action === 'string' ? rawResult.action : inflight.command.action,
-      ...(typeof rawResult.durationMs === 'number'
-        ? { durationMs: rawResult.durationMs }
-        : { durationMs: Date.now() - inflight.command.createdAtMs }),
-      ...(typeof rawResult.screenshotBase64 === 'string' ? { screenshotBase64: rawResult.screenshotBase64 } : {}),
+      durationMs:
+        typeof rawResult.durationMs === 'number'
+          ? rawResult.durationMs
+          : Date.now() - inflight.command.createdAtMs,
+      ...(typeof rawResult.screenshotBase64 === 'string'
+        ? { screenshotBase64: rawResult.screenshotBase64 }
+        : {}),
       ...(typeof rawResult.mimeType === 'string' ? { mimeType: rawResult.mimeType } : {}),
       ...(typeof rawResult.width === 'number' ? { width: rawResult.width } : {}),
       ...(typeof rawResult.height === 'number' ? { height: rawResult.height } : {}),
       ...(typeof rawResult.error === 'string' ? { error: rawResult.error } : {}),
-      ...(rawResult.metadata && typeof rawResult.metadata === 'object'
-        ? { metadata: rawResult.metadata as Record<string, unknown> }
-        : {}),
-      ...(rawResult.data !== undefined ? { data: rawResult.data } : {}),
+      ...(rawData !== undefined ? { data: rawData } : {}),
+    };
+
+    // Current desktop clients send metadata as a duplicate of result for
+    // legacy consumers. Keep only metadata that adds information; in
+    // particular, never duplicate screenshotBase64 or fields already present
+    // in the forwarded payload/normalized result.
+    let metadata: Record<string, unknown> | undefined;
+    if (rawMetadata && typeof rawMetadata === 'object' && !Array.isArray(rawMetadata)) {
+      const distinctEntries = Object.entries(rawMetadata as Record<string, unknown>).filter(
+        ([key, value]) =>
+          key !== 'screenshotBase64' &&
+          !(key in payload) &&
+          !(key in normalized && Object.is(normalized[key as keyof CuaActionResult], value)),
+      );
+      if (distinctEntries.length > 0) metadata = Object.fromEntries(distinctEntries);
+    }
+
+    const result: CuaActionResult = {
+      ...payload,
+      ...normalized,
+      ...(metadata ? { metadata } : {}),
     };
     inflight.resolve(result);
     return { ok: true, matched: true };

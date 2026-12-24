@@ -2112,10 +2112,25 @@ export async function handleLocalRoute(
   if (cuaResultMatch && method === 'POST') {
     const compId = decodeURIComponent(cuaResultMatch[1]!);
     const body = (await readJson(req, 16 * 1024 * 1024)) as Record<string, unknown>;
-    const requestId = String(body.requestId ?? '');
+    const requestId = String(body.requestId ?? body.commandId ?? '');
     if (!requestId) throw badRequest('requestId is required');
-    const resultObj =
-      body.result && typeof body.result === 'object' ? (body.result as Record<string, unknown>) : body;
+    const nestedResult =
+      body.result && typeof body.result === 'object' && !Array.isArray(body.result)
+        ? (body.result as Record<string, unknown>)
+        : null;
+    const resultObj: Record<string, unknown> = nestedResult ? { ...nestedResult } : { ...body };
+    // Desktop clients also place the full output in top-level metadata for
+    // legacy consumers. Carry it into submitResult when the nested result has
+    // no metadata of its own; submitResult keeps only distinct entries, so
+    // the duplicate copy (including any screenshot) is not forwarded twice.
+    if (
+      body.metadata &&
+      typeof body.metadata === 'object' &&
+      !Array.isArray(body.metadata) &&
+      resultObj.metadata === undefined
+    ) {
+      resultObj.metadata = body.metadata;
+    }
     sendJson(res, 200, deps.cuaRelay.submitResult(compId, requestId, resultObj));
     return true;
   }
@@ -3097,6 +3112,7 @@ export async function handleLocalRoute(
       const result = executeMigrationImport(deps.db, auth.user.id, pkg, {
         mergeUserMemory: body.mergeUserMemory !== false,
         selectedBotKeys: Array.isArray(body.selectedBotKeys) ? body.selectedBotKeys.map(String) : undefined,
+        scheduler: deps.scheduler,
       });
       deps.bus.publishAgentsSnapshot(auth.user.id);
       sendJson(res, 200, { ok: true, id: pkgId, ...result, secrets: [] });

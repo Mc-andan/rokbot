@@ -60,13 +60,19 @@ export function organicColorFor(name: string): string {
   return ORGANIC_COLORS[(nameHash(`color:${name}`) >>> 3) % ORGANIC_COLORS.length]!;
 }
 
-function readHostPackageVersion(): string {
-  const candidates: (string | URL)[] = [
-    new URL('../package.json', import.meta.url),
-    new URL('../../package.json', import.meta.url),
-    path.resolve(process.cwd(), 'package.json'),
-    path.resolve(process.cwd(), 'packages/host/package.json'),
-  ];
+export function readHostPackageVersion(moduleUrl?: string): string {
+  const baseUrl = moduleUrl ?? import.meta.url;
+  const candidates: (string | URL)[] = moduleUrl
+    ? [
+        new URL('../package.json', baseUrl),
+        new URL('../../package.json', baseUrl),
+      ]
+    : [
+        new URL('../package.json', baseUrl),
+        new URL('../../package.json', baseUrl),
+        path.resolve(process.cwd(), 'package.json'),
+        path.resolve(process.cwd(), 'packages/host/package.json'),
+      ];
   for (const candidate of candidates) {
     try {
       const raw = fs.readFileSync(candidate, 'utf8');
@@ -82,7 +88,7 @@ function readHostPackageVersion(): string {
       // try next candidate
     }
   }
-  return '0.1.13';
+  return moduleUrl ? '0.0.0' : '0.1.13';
 }
 
 export const HOST_BOOT_ID = uuid();

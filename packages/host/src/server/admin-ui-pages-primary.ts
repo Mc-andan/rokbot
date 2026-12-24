@@ -741,7 +741,8 @@ export const ADMIN_UI_PAGES_PRIMARY_JS = `
     'cua_type_text',
     'cua_hotkey',
     'cua_launch_app',
-    'cua_clipboard_write'
+    'cua_clipboard_write',
+    'local_exec'
   ];
 
   async function loadBots() {

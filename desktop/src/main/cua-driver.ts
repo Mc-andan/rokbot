@@ -1,5 +1,6 @@
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
+import fsSync from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -13,6 +14,7 @@ import type {
 import { createOsInputDriver, type OsExecRunner } from './cua-os-drivers.js';
 import type { CredentialStore } from './credential-store.js';
 import type { HostBridge } from './host-bridge.js';
+import { executeLocalCommand } from './local-exec.js';
 import { MUTATING_CUA_ACTIONS, type LocalPermissionStore } from './local-permissions.js';
 import { computeLegacyMachineId, LegacyHostComputerBridge } from './legacy-host-computer.js';
 import type { PluginHost } from './plugin-sdk.js';
@@ -47,6 +49,7 @@ export const CUA_TOOL_NAMES = [
   'cua_clipboard_read',
   'cua_clipboard_write',
   'cua_wait',
+  'local_exec',
 ] as const;
 
 export interface CuaWindowDescriptor {
@@ -79,6 +82,12 @@ export interface CuaScreenshotResult {
   durationMs: number;
 }
 
+export type CuaTypeTextMethod = 'xdotool' | 'clipboard-paste';
+
+export interface CuaTypeTextResult {
+  method?: CuaTypeTextMethod;
+}
+
 export interface CuaPlatformAdapter {
   platform: DesktopPlatform;
   getDisplays(): Promise<CuaDisplayDescriptor[]> | CuaDisplayDescriptor[];
@@ -92,13 +101,13 @@ export interface CuaPlatformAdapter {
   getActiveWindow(): Promise<CuaWindowDescriptor | null>;
   listWindows(): Promise<CuaWindowDescriptor[]>;
   focusWindow(target: { windowId?: string; appName?: string; title?: string }): Promise<boolean>;
-  launchApp(target: { appName?: string; path?: string; args?: string[] }): Promise<{ launched: boolean; appName?: string }>;
+  launchApp(target: { appName?: string; path?: string; args?: string[] }): Promise<{ launched: boolean; appName?: string; pid?: number; command?: string }>;
   getUiTree(opts: { maxDepth: number; maxNodes: number }): Promise<{ appName: string; windowTitle: string; nodes: CuaUiNode[] }>;
   mouseMove(x: number, y: number): Promise<void>;
   mouseClick(x: number, y: number, button: 'left' | 'right' | 'middle', clickCount: 1 | 2 | 3): Promise<void>;
   mouseDrag(fromX: number, fromY: number, toX: number, toY: number, button: 'left' | 'right', durationMs: number): Promise<void>;
   mouseScroll(x: number, y: number, deltaX: number, deltaY: number): Promise<void>;
-  typeText(text: string, delayMs: number): Promise<void>;
+  typeText(text: string, delayMs: number): Promise<CuaTypeTextResult | void>;
   hotkey(keys: string[]): Promise<void>;
   clipboardRead(): Promise<string>;
   clipboardWrite(text: string): Promise<void>;
@@ -113,6 +122,7 @@ export interface CuaDriverOptions {
   maxTextLength?: number;
   adapter?: CuaPlatformAdapter;
   permissionStore?: LocalPermissionStore;
+  userDataDir?: string;
   onStatusChange?: (snapshot: CuaDriverSnapshot) => void;
 }
 
@@ -145,6 +155,190 @@ async function runExecFile(
     maxBuffer: 8 * 1024 * 1024,
   });
   return { stdout: String(stdout ?? ''), stderr: String(stderr ?? '') };
+}
+
+export interface LinuxLaunchOptions {
+  /** How long the spawned process must stay alive before launch counts as verified. */
+  verifyMs?: number;
+  env?: NodeJS.ProcessEnv;
+  /** Override XDG applications dirs (tests). */
+  applicationsDirs?: string[];
+}
+
+const LINUX_LAUNCH_VERIFY_MS = 1500;
+
+/** Tokenize a desktop-entry Exec line, dropping %f/%U-style field codes. */
+function parseDesktopExec(execLine: string): string[] {
+  const tokens: string[] = [];
+  let current = '';
+  let inQuotes = false;
+  let hasCurrent = false;
+  for (let i = 0; i < execLine.length; i += 1) {
+    const ch = execLine[i]!;
+    if (ch === '\\' && i + 1 < execLine.length) {
+      current += execLine[i + 1];
+      hasCurrent = true;
+      i += 1;
+    } else if (ch === '"') {
+      inQuotes = !inQuotes;
+      hasCurrent = true;
+    } else if (!inQuotes && /\s/.test(ch)) {
+      if (hasCurrent) {
+        tokens.push(current);
+        current = '';
+        hasCurrent = false;
+      }
+    } else {
+      current += ch;
+      hasCurrent = true;
+    }
+  }
+  if (hasCurrent) tokens.push(current);
+  return tokens
+    .map((t) => (t === '%%' ? '%' : t))
+    .filter((t) => !/^%[fFuUdDnNickvm]$/.test(t));
+}
+
+function linuxApplicationsDirs(env: NodeJS.ProcessEnv): string[] {
+  const dirs: string[] = [];
+  const dataHome = env.XDG_DATA_HOME || path.join(os.homedir(), '.local', 'share');
+  dirs.push(path.join(dataHome, 'applications'));
+  const dataDirs = (env.XDG_DATA_DIRS || '/usr/local/share:/usr/share').split(':').filter(Boolean);
+  for (const d of dataDirs) dirs.push(path.join(d, 'applications'));
+  return [...new Set(dirs)];
+}
+
+/** Resolve a desktop-entry id (e.g. "org.kde.kwrite") to its Exec argv, or null. */
+function resolveDesktopEntryArgv(
+  target: string,
+  env: NodeJS.ProcessEnv,
+  applicationsDirs?: string[],
+): string[] | null {
+  const fileNames = target.endsWith('.desktop') ? [target] : [`${target}.desktop`];
+  const candidates: string[] = [];
+  if (target.includes('/')) candidates.push(target);
+  for (const dir of applicationsDirs ?? linuxApplicationsDirs(env)) {
+    for (const name of fileNames) candidates.push(path.join(dir, name));
+  }
+  for (const file of candidates) {
+    let content: string;
+    try {
+      content = fsSync.readFileSync(file, 'utf8');
+    } catch {
+      continue;
+    }
+    let inEntry = false;
+    for (const line of content.split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (trimmed.startsWith('[')) {
+        inEntry = trimmed === '[Desktop Entry]';
+        continue;
+      }
+      if (inEntry && trimmed.startsWith('Exec=')) {
+        const argv = parseDesktopExec(trimmed.slice('Exec='.length).trim());
+        if (argv.length > 0) return argv;
+      }
+    }
+  }
+  return null;
+}
+
+function spawnAndVerifyLinuxApp(
+  command: string,
+  args: string[],
+  verifyMs: number,
+  env: NodeJS.ProcessEnv,
+): Promise<number | undefined> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(command, args, {
+      detached: true,
+      stdio: ['ignore', 'ignore', 'pipe'],
+      env,
+    });
+    let stderr = '';
+    child.stderr?.on('data', (chunk: Buffer) => {
+      if (stderr.length < 4096) stderr += chunk.toString('utf8').slice(0, 4096 - stderr.length);
+    });
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      // Still alive after the verify window: detach fully so the app
+      // outlives this client and never blocks its event loop.
+      child.stderr?.destroy();
+      child.unref();
+      resolve(child.pid);
+    }, verifyMs);
+    child.once('error', (err: NodeJS.ErrnoException) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      reject(err);
+    });
+    child.once('exit', (code, signal) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      const detail = signal ? `signal ${signal}` : `exit code ${code ?? 'unknown'}`;
+      const firstStderrLine = stderr.trim().split(/\r?\n/)[0]?.trim();
+      const hint =
+        code === 0
+          ? ' (a single-instance app may have handed off to an already-running instance; verify with a screenshot)'
+          : '';
+      const err = new Error(
+        `launch_app: "${command}" exited within ${verifyMs}ms (${detail})${firstStderrLine ? `: ${firstStderrLine}` : ''}${hint}`,
+      ) as NodeJS.ErrnoException;
+      err.code = 'EARLY_EXIT';
+      reject(err);
+    });
+  });
+}
+
+/**
+ * Launch a Linux app detached and verify it stays alive briefly.
+ *
+ * The previous implementation awaited execFile() with an 8s timeout: a
+ * long-lived GUI app was SIGTERM-killed by that timeout, and apps that quit
+ * gracefully on SIGTERM (exit 0) made the promise resolve, so launch_app
+ * reported success for a window it had just killed.
+ *
+ * `target` may be a command on PATH, an absolute/relative path, or a
+ * desktop-entry id such as "org.kde.kwrite".
+ */
+export async function launchLinuxApp(
+  target: string,
+  args: string[] = [],
+  options: LinuxLaunchOptions = {},
+): Promise<{ launched: true; appName: string; pid?: number; command: string }> {
+  const verifyMs = options.verifyMs ?? LINUX_LAUNCH_VERIFY_MS;
+  const env = options.env ?? process.env;
+  const attempts: Array<{ command: string; argv: string[] }> = [];
+  if (target.endsWith('.desktop')) {
+    const argv = resolveDesktopEntryArgv(target, env, options.applicationsDirs);
+    if (argv) attempts.push({ command: argv[0]!, argv: [...argv.slice(1), ...args] });
+  } else {
+    attempts.push({ command: target, argv: args });
+    if (!target.includes('/')) {
+      const argv = resolveDesktopEntryArgv(target, env, options.applicationsDirs);
+      if (argv) attempts.push({ command: argv[0]!, argv: [...argv.slice(1), ...args] });
+    }
+  }
+  let lastError: NodeJS.ErrnoException | undefined;
+  for (const attempt of attempts) {
+    try {
+      const pid = await spawnAndVerifyLinuxApp(attempt.command, attempt.argv, verifyMs, env);
+      return { launched: true, appName: target, pid, command: attempt.command };
+    } catch (err) {
+      lastError = err as NodeJS.ErrnoException;
+      // Only a missing command falls through to the desktop-entry attempt;
+      // an app that started and died is a real failure, report it as-is.
+      if (lastError.code !== 'ENOENT') throw lastError;
+    }
+  }
+  throw new Error(
+    `launch_app: "${target}" not found. Supported forms: a command on PATH (e.g. "kwrite"), ` +
+      `an executable path, or a desktop-entry id (e.g. "org.kde.kwrite").`,
+  );
 }
 
 function normalizeHotkeyCombo(keys: string[]): string {
@@ -196,6 +390,9 @@ function normalizeActionName(raw: string): string {
     cua_clipboard_read: 'cua_clipboard_read',
     clipboard_write: 'cua_clipboard_write',
     cua_clipboard_write: 'cua_clipboard_write',
+    local_exec: 'cua_local_exec',
+    cua_local_exec: 'cua_local_exec',
+    exec: 'cua_local_exec',
     wait: 'cua_wait',
     cua_wait: 'cua_wait',
     computer_screenshot: 'cua_screenshot',
@@ -220,6 +417,7 @@ export class CuaDriver {
   private readonly maxTextLength: number;
   private readonly adapter: CuaPlatformAdapter;
   private readonly permissionStore?: LocalPermissionStore;
+  private readonly userDataDir?: string;
   private readonly onStatusChange?: (snapshot: CuaDriverSnapshot) => void;
 
   private enabled: boolean;
@@ -240,6 +438,7 @@ export class CuaDriver {
     this.maxTextLength = Math.max(64, options.maxTextLength ?? 10_000);
     this.onStatusChange = options.onStatusChange;
     this.permissionStore = options.permissionStore;
+    this.userDataDir = options.userDataDir;
     this.adapter = options.adapter ?? createNullSafeAdapter(this.platform);
   }
 
@@ -377,7 +576,10 @@ export class CuaDriver {
       const target =
         appName ||
         (typeof rawArgs.path === 'string' ? rawArgs.path.trim() : undefined) ||
-        (typeof rawArgs.title === 'string' ? rawArgs.title.trim() : undefined);
+        (typeof rawArgs.title === 'string' ? rawArgs.title.trim() : undefined) ||
+        (action === 'cua_local_exec' && typeof rawArgs.command === 'string'
+          ? rawArgs.command.trim().slice(0, 200)
+          : undefined);
       await this.permissionStore.checkAndConsume({
         tool: action,
         target,
@@ -481,7 +683,43 @@ export class CuaDriver {
 
       case 'cua_active_window': {
         const window = await this.adapter.getActiveWindow();
-        return { window };
+        // Mirror under `data`: legacy Host relays only pass through
+        // whitelisted fields plus `data`/`metadata`.
+        return { window, data: { window } };
+      }
+
+      case 'cua_local_exec': {
+        const command = typeof args.command === 'string' ? args.command.trim() : '';
+        if (!command) {
+          throw new Error('local_exec requires a non-empty command');
+        }
+        // Permission was already checked in executeCommand (cua_local_exec is
+        // a mutating action, target = command). executeLocalCommand adds the
+        // sensitive-path guard for cwd and path-like arguments; do not pass
+        // permissionStore again or a one-shot approval would be consumed twice.
+        const res = await executeLocalCommand(
+          {
+            command,
+            args: Array.isArray(args.args)
+              ? args.args.filter((a): a is string => typeof a === 'string')
+              : undefined,
+            cwd: typeof args.cwd === 'string' && args.cwd.trim() ? args.cwd.trim() : undefined,
+            timeoutMs: typeof args.timeoutMs === 'number' ? args.timeoutMs : undefined,
+            maxOutputBytes:
+              typeof args.maxOutputBytes === 'number' ? args.maxOutputBytes : undefined,
+          },
+          { userDataDir: this.userDataDir },
+        );
+        const data = {
+          exitCode: res.exitCode,
+          stdout: res.stdout,
+          stderr: res.stderr,
+          timedOut: res.timedOut,
+          truncated: res.truncated,
+        };
+        // `data` survives any Host relay whitelist; top-level duplicates are
+        // for direct/local callers. Non-zero exit is an honest failure.
+        return { ok: res.exitCode === 0 && !res.timedOut, ...data, data };
       }
 
       case 'cua_list_windows': {
@@ -599,8 +837,11 @@ export class CuaDriver {
           typeof args.delayMs === 'number' && Number.isFinite(args.delayMs)
             ? Math.min(200, Math.max(0, Math.round(args.delayMs)))
             : 0;
-        await this.adapter.typeText(text, delayMs);
-        return { typedLength: text.length };
+        const typeResult = await this.adapter.typeText(text, delayMs);
+        return {
+          typedLength: text.length,
+          ...(typeResult?.method ? { method: typeResult.method } : {}),
+        };
       }
 
       case 'cua_hotkey': {
@@ -757,6 +998,8 @@ export interface ElectronCuaDeps {
     openExternal(url: string): Promise<void>;
   };
   osExecRunner?: OsExecRunner;
+  /** Delay before restoring the previous clipboard after a paste fallback. */
+  clipboardPasteRestoreDelayMs?: number;
 }
 
 export function createElectronPlatformAdapter(deps: ElectronCuaDeps): CuaPlatformAdapter {
@@ -1028,8 +1271,7 @@ export function createElectronPlatformAdapter(deps: ElectronCuaDeps): CuaPlatfor
         return { launched: true, appName: appPath || appName || '' };
       }
       const target = appPath || appName || '';
-      await runExecFile(target, args);
-      return { launched: true, appName: target };
+      return launchLinuxApp(target, args);
     },
     getUiTree: async ({ maxDepth, maxNodes }) => {
       if (deps.platform === 'darwin') {
@@ -1081,7 +1323,62 @@ export function createElectronPlatformAdapter(deps: ElectronCuaDeps): CuaPlatfor
       await osInput.execute({ type: 'mouseScroll', x, y, deltaX, deltaY });
     },
     typeText: async (text, delayMs) => {
-      await osInput.execute({ type: 'typeText', text, delayMs });
+      // xdotool type only handles characters in the current keyboard mapping
+      // and fails on multi-byte text (verified on KDE Wayland: Chinese input
+      // errors with "Invalid multi-byte sequence"). On Linux, route any
+      // non-ASCII text through clipboard + ctrl+v instead, which pastes
+      // Unicode intact into regular GUI apps. Terminals that expect
+      // ctrl+shift+v are a known boundary; no app detection is attempted.
+      if (deps.platform !== 'linux' || !/[^\x00-\x7F]/.test(text)) {
+        await osInput.execute({ type: 'typeText', text, delayMs });
+        return deps.platform === 'linux' ? { method: 'xdotool' as const } : undefined;
+      }
+      let previous: string;
+      try {
+        previous = await deps.clipboard.readText();
+      } catch (err) {
+        throw new Error(
+          `type_text clipboard paste fallback failed reading current clipboard: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+      try {
+        await deps.clipboard.writeText(text);
+      } catch (err) {
+        throw new Error(
+          `type_text clipboard paste fallback failed writing clipboard: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+      // Only a non-empty previous text can be restored faithfully: an empty
+      // read may mean an empty clipboard or non-text content (e.g. an
+      // image), and writing '' back would destroy the latter. In that case
+      // the pasted text stays on the clipboard.
+      const restorePrevious = async (): Promise<void> => {
+        if (!previous) return;
+        const restoreDelayMs = Math.min(
+          2000,
+          Math.max(0, Math.round(deps.clipboardPasteRestoreDelayMs ?? 200)),
+        );
+        if (restoreDelayMs > 0) {
+          await new Promise<void>((resolve) => setTimeout(resolve, restoreDelayMs));
+        }
+        await deps.clipboard.writeText(previous);
+      };
+      try {
+        await osInput.execute({ type: 'hotkey', keys: ['ctrl', 'v'] });
+      } catch (err) {
+        await restorePrevious().catch(() => undefined);
+        throw new Error(
+          `type_text clipboard paste fallback failed sending ctrl+v: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+      try {
+        await restorePrevious();
+      } catch (err) {
+        throw new Error(
+          `type_text paste was sent but restoring the previous clipboard failed: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+      return { method: 'clipboard-paste' as const };
     },
     hotkey: async (keys) => {
       await osInput.execute({ type: 'hotkey', keys });
@@ -1385,7 +1682,7 @@ export class CuaHostRelay {
           : [];
 
     for (const item of queue) {
-      const commandId = String(item.commandId ?? item.id ?? '');
+      const commandId = String(item.requestId ?? item.commandId ?? item.id ?? '');
       const action = String(item.action ?? item.tool ?? item.command ?? '');
       const args =
         item.args && typeof item.args === 'object'
@@ -1400,6 +1697,7 @@ export class CuaHostRelay {
           method: 'POST',
           path: `/local/computers/${encodeURIComponent(this.machineId)}/cua/result`,
           body: {
+            requestId: commandId,
             commandId,
             ok: true,
             action: output.action,
@@ -1419,6 +1717,7 @@ export class CuaHostRelay {
             method: 'POST',
             path: `/local/computers/${encodeURIComponent(this.machineId)}/cua/result`,
             body: {
+              requestId: commandId,
               commandId,
               ok: false,
               action,

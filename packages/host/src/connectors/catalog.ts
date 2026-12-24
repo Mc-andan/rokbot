@@ -15,6 +15,19 @@ export const CUA_DRIVER_TOOLS: ConnectorToolDef[] = [
     enabled: true,
   },
   {
+    name: 'cua_active_window',
+    title: 'Active Window',
+    description: 'Get the currently focused desktop window on the registered desktop computer.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        computerId: { type: 'string', description: 'Registered desktop computer id; defaults to the connected local desktop.' },
+      },
+    },
+    readOnlyHint: true,
+    enabled: true,
+  },
+  {
     name: 'cua_list_windows',
     title: 'List Windows',
     description: 'List visible desktop application windows.',
@@ -177,6 +190,25 @@ export const CUA_DRIVER_TOOLS: ConnectorToolDef[] = [
         bundleId: { type: 'string' },
       },
       required: ['appName'],
+    },
+    destructiveHint: true,
+    enabled: true,
+  },
+  {
+    name: 'local_exec',
+    title: 'Desktop Local Command',
+    description:
+      'Run a shell command on the registered desktop computer (the user\'s paired desktop), NOT on the Host machine. Use box_exec for the Host itself. Subject to the desktop local-tool permission policy and sensitive-path guard; returns exitCode/stdout/stderr under data.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        command: { type: 'string', description: 'Command line to run on the desktop computer.' },
+        args: { type: 'array', items: { type: 'string' }, description: 'Optional argv; when given, command is spawned without a shell.' },
+        cwd: { type: 'string', description: 'Working directory on the desktop computer; defaults to the desktop user home.' },
+        timeoutMs: { type: 'number', description: 'Command timeout in milliseconds.' },
+        computerId: { type: 'string', description: 'Registered desktop computer id; defaults to the connected local desktop.' },
+      },
+      required: ['command'],
     },
     destructiveHint: true,
     enabled: true,

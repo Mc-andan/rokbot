@@ -1054,6 +1054,7 @@ async function main(): Promise<void> {
     version: app.getVersion(),
     enabled: true,
     permissionStore: localPermissions,
+    userDataDir,
     adapter: createElectronPlatformAdapter({
       platform: desktopPlatform(),
       screen,

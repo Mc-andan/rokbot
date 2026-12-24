@@ -1509,6 +1509,38 @@ export async function runWebSearchDirect(
       };
     }
 
+    if (adapter === 'exa') {
+      const targetUrl = base ? `${base.replace(/\/search$/i, '')}/search` : 'https://api.exa.ai/search';
+      const resp = await fetchFn(targetUrl, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(provider.apiKey?.trim() ? { 'x-api-key': provider.apiKey.trim() } : {}),
+        },
+        body: JSON.stringify({
+          query: cleanQuery,
+          numResults: maxResults,
+          contents: { text: { maxCharacters: 1500 } },
+        }),
+        signal,
+      });
+      if (!resp.ok) {
+        const detail = await readErrorSnippet(resp);
+        return { ok: false, results: [], error: detail ? `Exa HTTP ${resp.status}: ${detail}` : `Exa HTTP ${resp.status}` };
+      }
+      const json = (await resp.json()) as {
+        results?: Array<{ title?: string; url?: string; text?: string; summary?: string; snippet?: string }>;
+      };
+      return {
+        ok: true,
+        results: (Array.isArray(json.results) ? json.results : []).slice(0, maxResults).map((item) => ({
+          title: String(item.title ?? item.url ?? ''),
+          url: String(item.url ?? ''),
+          snippet: String(item.text ?? item.summary ?? item.snippet ?? '').slice(0, 2000),
+        })),
+      };
+    }
+
     if (!base) {
       return { ok: false, results: [], error: `Base URL is required for web search provider "${adapter || 'unknown'}"` };
     }

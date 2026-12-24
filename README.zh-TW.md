@@ -40,9 +40,9 @@
 
 <div align="center">
   <a href="docs/assets/rokbot-intro-zh.mp4">
-    <img src="docs/assets/intro-poster-zh.png" alt="觀看 RokBot 中文 1080p 產品宣傳片（1:33 · 旁白、音效與配樂）" width="90%" />
+    <img src="docs/assets/intro-poster-zh.png" alt="觀看 RokBot 中文 1080p 實錄宣傳片（2:14 · 桌面端 + 安卓實機 + 中文字幕）" width="90%" />
   </a>
-  <p><sub>點擊封面觀看 <strong>1080p HD 九幕中文宣傳片</strong>（1:33 · 自然人聲旁白、客製音效與配樂 · 互動畫布/卡片、群聊、<code>boxd</code> 雲端電腦與審批、語音通話紀錄與路由熱切換、用量統計、上下文統計、主動關懷與外掛工作台）— <a href="docs/assets/rokbot-intro-zh.mp4">中文版 (rokbot-intro-zh.mp4)</a> · <a href="docs/assets/rokbot-intro.mp4">English Version (rokbot-intro.mp4, 1:42)</a></sub></p>
+  <p><sub>點擊封面觀看 <strong>1080p HD 中文實錄宣傳片《這個週末，陪媽媽看西湖》</strong>（2:14 · 真實 Electron 桌面端 + 安卓實機錄製 · 中文字幕 · 陪聊與主動關懷、群聊協作、圖片/影片生成、即時語音、24h 任務監聽、本機審批與雲端電腦操控、外掛市場、編碼工作台、AGY Remote 與多模型私有部署）— <a href="docs/assets/rokbot-intro-zh.mp4">中文版 (rokbot-intro-zh.mp4, 2:14)</a> · <a href="docs/assets/rokbot-intro.mp4">English Version (rokbot-intro.mp4, 1:42)</a></sub></p>
 </div>
 
 ## 實機動態展示

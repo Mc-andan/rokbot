@@ -945,7 +945,7 @@ function parseArgs(argv) {
     hostTar: '',
     hostVersion: '',
     hostWebDist: '',
-    hostOnline: false,
+    hostOnline: true,
     assetsDir: '',
     skipSiteAssets: false,
     concurrency: 6,

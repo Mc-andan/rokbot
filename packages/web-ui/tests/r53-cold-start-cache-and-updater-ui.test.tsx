@@ -7,6 +7,7 @@ import { HostLocalCache } from '@/storage/local-cache';
 import { areTranscriptEntriesEquivalent, useChatStore } from '@/stores/chat-store';
 import { useRosterStore } from '@/stores/roster-store';
 import { useSessionStore } from '@/stores/session-store';
+import { BUILTIN_CHANGELOG } from '@/lib/changelog';
 import { UpdatesAboutSettingsPanel } from '@/components/settings/SettingsPanelsB';
 import { ChangelogModal } from '@/components/settings/ChangelogModal';
 import { resolveToolActivityLabel } from '@/components/chat/BotActivityRow';
@@ -172,7 +173,7 @@ describe('r53 cold-start cache hydration and in-app delta update UI', () => {
     render(<UpdatesAboutSettingsPanel />);
 
     const changelogCard = await screen.findByTestId('settings-changelog-card');
-    expect(changelogCard.textContent).toContain('v0.1.17');
+    expect(changelogCard.textContent).toContain(`v${BUILTIN_CHANGELOG[0]!.version}`);
     await waitFor(() => {
       expect(getCfg).toHaveBeenCalledTimes(1);
     });

@@ -617,7 +617,7 @@ describe('Chat Redesign Cleanroom Parity', () => {
 
     expect(isLoneLinksMessage('https://rokbot.ai/docs', ['https://rokbot.ai/docs'])).toBe(true);
     expect(
-      extractPreviewableUrls('https://a.com https://b.com https://c.com https://d.com', 3),
+      extractPreviewableUrls('https://a.com\nhttps://b.com\nhttps://c.com\nhttps://d.com', 3),
     ).toHaveLength(3);
 
     const cautionApr: ApprovalTranscriptEntry = {

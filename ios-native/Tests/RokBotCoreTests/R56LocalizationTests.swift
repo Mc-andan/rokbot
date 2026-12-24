@@ -29,18 +29,11 @@ struct R56LocalizationTests {
 
     @Test("Loads bundled translations for ja, zh-TW, and ar")
     func loadsBundledPacks() {
-        let prev = L10n.language
-        defer { L10n.language = prev }
-
-        L10n.language = .zhCN
-        #expect(L10n.t("设置", "Settings") == "设置")
-
-        L10n.language = .en
-        #expect(L10n.t("设置", "Settings") == "Settings")
+        #expect(L10n.t("设置", "Settings", language: .zhCN) == "设置")
+        #expect(L10n.t("设置", "Settings", language: .en) == "Settings")
 
         for target in [AppLanguage.ja, AppLanguage.zhTW, AppLanguage.ar] {
-            L10n.language = target
-            let val = L10n.t("设置", "Settings")
+            let val = L10n.t("设置", "Settings", language: target)
             #expect(!val.isEmpty)
             #expect(val != "Settings")
         }

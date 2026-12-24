@@ -290,7 +290,18 @@ public enum L10n {
     }
 
     public static func t(_ zh: String, _ en: String) -> String {
-        let code = effectiveLocaleCode
+        t(zh, en, language: language)
+    }
+
+    public static func t(_ zh: String, _ en: String, language: AppLanguage) -> String {
+        let code: String
+        if language != .system {
+            code = language.rawValue
+        } else {
+            let preferred = Locale.preferredLanguages.first ?? "en"
+            let resolved = AppLanguage.fromCode(preferred)
+            code = resolved == .system ? "en" : resolved.rawValue
+        }
         if code == "zh-CN" { return zh }
         if code == "en" { return en }
         let pack = loadPack(for: code)

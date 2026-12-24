@@ -591,7 +591,7 @@ describe('MessagePopover Edit / Regenerate / Branch / Delete confirm / LinkPrevi
       id: 'u-edit-1',
       kind: 'message',
       role: 'user',
-      content: 'Check https://rokbot.dev/docs for details',
+      content: 'Check this out:\nhttps://rokbot.dev/docs',
       timestampMs: 1000,
     } as TolerantTranscriptEntry;
 
@@ -675,12 +675,12 @@ describe('MessagePopover Edit / Regenerate / Branch / Delete confirm / LinkPrevi
     expect(screen.getByTestId('link-preview-card')).toHaveTextContent('RokBot Documentation');
     expect(lpSpy).toHaveBeenCalledWith('https://rokbot.dev/docs');
 
-    // Group author name uses per-author green hue (#00C972 -> rgb(0, 201, 114))
+    // Group author name uses per-author green hue (#36B36C -> rgb(54, 179, 108))
     const speakerName = screen.getByTestId('group-speaker-name');
-    expect(speakerName.style.color).toBe('rgb(0, 201, 114)');
+    expect(speakerName.style.color).toBe('rgb(54, 179, 108)');
 
     // Open user message popover -> Edit flow
-    fireEvent.contextMenu(screen.getByTestId('transcript-entry-u-edit-1'));
+    fireEvent.contextMenu(screen.getByTestId('transcript-entry-u-edit-1').querySelector('.rok-go-bubble')!);
     await userEvent.click(screen.getByTestId('message-action-edit'));
     const editInput = screen.getByTestId('edit-message-input-u-edit-1');
     await userEvent.clear(editInput);
@@ -691,7 +691,7 @@ describe('MessagePopover Edit / Regenerate / Branch / Delete confirm / LinkPrevi
     );
 
     // Delete requires explicit confirmation dialog before calling deleteMessages
-    fireEvent.contextMenu(screen.getByTestId('transcript-entry-u-edit-1'));
+    fireEvent.contextMenu(screen.getByTestId('transcript-entry-u-edit-1').querySelector('.rok-go-bubble')!);
     await userEvent.click(screen.getByTestId('message-action-delete'));
     expect(delSpy).not.toHaveBeenCalled();
     expect(screen.getByTestId('confirm-delete-entry-u-edit-1')).toBeInTheDocument();
@@ -699,11 +699,11 @@ describe('MessagePopover Edit / Regenerate / Branch / Delete confirm / LinkPrevi
     await waitFor(() => expect(delSpy).toHaveBeenCalledWith('grp-1', ['u-edit-1']));
 
     // Open assistant message popover -> Regenerate & Branch
-    fireEvent.contextMenu(screen.getByTestId('transcript-entry-a-regen-1'));
+    fireEvent.contextMenu(screen.getByTestId('transcript-entry-a-regen-1').querySelector('.rok-go-bubble')!);
     await userEvent.click(screen.getByTestId('message-action-regenerate'));
     await waitFor(() => expect(regenSpy).toHaveBeenCalledWith('grp-1', 'a-regen-1'));
 
-    fireEvent.contextMenu(screen.getByTestId('transcript-entry-a-regen-1'));
+    fireEvent.contextMenu(screen.getByTestId('transcript-entry-a-regen-1').querySelector('.rok-go-bubble')!);
     await userEvent.click(screen.getByTestId('message-action-branch'));
     await waitFor(() => expect(branchSpy).toHaveBeenCalledWith('grp-1', 'a-regen-1', undefined));
   });

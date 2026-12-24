@@ -468,6 +468,7 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
   const [suggestionsShimmerVisible, setSuggestionsShimmerVisible] = useState(false);
   const [suggestionsDismissed, setSuggestionsDismissed] = useState(false);
   const [suggestionsSuppressed, setSuggestionsSuppressed] = useState(false);
+  const suppressNextFocusRestoreRef = useRef(false);
   const [dragOverComposer, setDragOverComposer] = useState(false);
   const { runtime: pluginRuntime } = usePluginRuntime(agent.id);
   const [legacyPluginCommands, setLegacyPluginCommands] = useState<
@@ -536,7 +537,11 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
     if (!isDesktopFocusEnvironment() || hasBlockingModalOpen()) return;
     const raf = requestAnimationFrame(() => {
       if (!hasBlockingModalOpen()) {
+        suppressNextFocusRestoreRef.current = true;
         focusInputElement(textareaRef.current, { moveCaretToEnd: true });
+        queueMicrotask(() => {
+          suppressNextFocusRestoreRef.current = false;
+        });
       }
     });
     return () => cancelAnimationFrame(raf);
@@ -547,7 +552,11 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
       if (!isDesktopFocusEnvironment() || hasBlockingModalOpen()) return;
       requestAnimationFrame(() => {
         if (!hasBlockingModalOpen()) {
+          suppressNextFocusRestoreRef.current = true;
           focusInputElement(textareaRef.current, { moveCaretToEnd: true });
+          queueMicrotask(() => {
+            suppressNextFocusRestoreRef.current = false;
+          });
         }
       });
     };
@@ -1579,9 +1588,13 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
                           setDismissedGhostForText(null);
                           setSuggestions((prev) => prev.filter((s) => s.text !== chip.text));
                           setSuggestionsSuppressed(true);
+                          suppressNextFocusRestoreRef.current = true;
                           setDraftText(agent.id, chip.text);
                           void sendMessage(agent.id);
                           textareaRef.current?.focus({ preventScroll: true });
+                          queueMicrotask(() => {
+                            suppressNextFocusRestoreRef.current = false;
+                          });
                         }}
                         className={`rok-chip-in h-[26px] max-w-[280px] px-2.5 rounded-full border text-[12px] font-medium tracking-normal whitespace-nowrap inline-flex items-center gap-1.5 shrink-0 transition cursor-pointer ${
                           isPhrase
@@ -2299,6 +2312,10 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
             onClick={syncCaretAtEnd}
             onKeyUp={syncCaretAtEnd}
             onFocus={() => {
+              if (suppressNextFocusRestoreRef.current) {
+                suppressNextFocusRestoreRef.current = false;
+                return;
+              }
               setSuggestionsSuppressed(false);
               const wasDismissed = suggestionsDismissed;
               if (wasDismissed) {

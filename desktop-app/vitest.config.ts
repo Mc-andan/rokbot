@@ -11,5 +11,8 @@ export default defineConfig({
     environment: 'node',
     include: ['test/**/*.test.ts'],
     testTimeout: 15000,
+    env: {
+      ELECTRON_OVERRIDE_DIST_PATH: '/tmp/rokbot-vitest-electron-noop',
+    },
   },
 });

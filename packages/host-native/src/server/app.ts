@@ -228,12 +228,12 @@ export class HostServer {
     });
     this.router = new ModelRouter(this.db, {
       forceDemo: opts.forceDemoLlm,
-      fetchImpl: opts.fetchImpl,
+      fetchImpl: opts.fetchImpl as typeof fetch | undefined,
       oauthManager: this.modelOAuth,
     });
     this.magpiePlugins = new MagpiePluginHost(this.db, this.modelOAuth, {
       dataDir: this.db.dataDir,
-      fetchImpl: opts.fetchImpl,
+      fetchImpl: opts.fetchImpl as typeof fetch | undefined,
       onAccountConnected: async ({ accountId, providerId }) => {
         try {
           await this.router.syncCatalog({ providerId, autoImportChatProfiles: true });
@@ -263,7 +263,7 @@ export class HostServer {
       hostGuiEnabled: opts.hostBoxGuiEnabled,
       hostVncUrl: opts.hostBoxVncUrl,
       hostVersion: HOST_VERSION,
-      fetchImpl: opts.fetchImpl,
+      fetchImpl: opts.fetchImpl as typeof fetch | undefined,
     });
     this.connectors = new ConnectorsManager(this.db, { fetchImpl: opts.fetchImpl });
     this.cuaRelay = new CuaRelay(this.db);
@@ -321,7 +321,7 @@ export class HostServer {
     this.updates = new HostUpdatesService(this.db, this.bus, {
       dataDir: opts.dataDir,
       push: this.push,
-      fetchImpl: opts.fetchImpl,
+      fetchImpl: opts.fetchImpl as typeof fetch | undefined,
       lookupFn: opts.linkPreviewLookupFn,
       allowPrivateUpstream: opts.allowPrivateUpdateUpstream,
       onHostUpdatedRestart: opts.onHostUpdatedRestart,

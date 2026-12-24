@@ -8,7 +8,7 @@
 - Full Multi-Platform Installers: https://github.com/hongfaqiu/rokbot/releases/latest
 - Cloudflare R2 CDN & Delta OTA Hub: https://updates.rokbot.cosfoc.com/
 - Release Manifest JSON: https://updates.rokbot.cosfoc.com/releases.json
-- License: PolyForm Noncommercial 1.0.0
+- License: PolyForm Noncommercial 1.0.0 + No Claude
 
 ## Core Architecture
 - `@rokbot/host`: Self-hosted Node.js + TypeScript + SQLite backend (REST / SSE / WebSocket, multi-bot memory, OAuth hot-reload, token usage analytics, plugins).

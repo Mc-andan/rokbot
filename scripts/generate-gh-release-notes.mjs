@@ -135,7 +135,7 @@ export function buildReleaseMarkdown({ tag, notes = '', artifacts = [], repo = '
   lines.push('- CDN & Delta OTA Hub / CDN 增量更新站: https://updates.rokbot.cosfoc.com/');
   lines.push('- Full Checksums / 完整校验和: `SHA256SUMS.txt` attached to this release');
   lines.push('');
-  lines.push('> Licensed under **PolyForm Noncommercial 1.0.0**. Free for personal and non-commercial self-hosting.');
+  lines.push('> Licensed under **PolyForm Noncommercial 1.0.0 + No Claude**. Free for personal and non-commercial self-hosting.');
   lines.push('');
   return lines.join('\n');
 }

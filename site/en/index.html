@@ -103,7 +103,7 @@
         <div class="hero-copy">
           <div class="eyebrow">
             <span class="eyebrow-dot"></span>
-            <span id="heroVersionLabel">Desktop v0.1.13 · Android v0.1.54 · iOS v0.1.42</span>
+            <span id="heroVersionLabel">Desktop v0.1.22 · Host v0.1.13 · Android v0.1.61 · iOS v0.1.49</span>
           </div>
           <h1>Your Private Multi-Bot AI Workspace</h1>
           <p class="hero-lead">
@@ -115,7 +115,7 @@
             <a class="btn btn-secondary" href="https://github.com/hongfaqiu/rokbot" target="_blank" rel="noopener">GitHub Source</a>
           </div>
           <div class="hero-meta">
-            <span>PolyForm Noncommercial 1.0.0</span>
+            <span>PolyForm Noncommercial 1.0.0 + No Claude</span>
             <a href="https://github.com/hongfaqiu/rokbot/releases/latest" target="_blank" rel="noopener">GitHub Releases</a>
             <a href="https://updates.rokbot.cosfoc.com/" target="_blank" rel="noopener">Cloudflare R2 CDN Hub</a>
           </div>
@@ -162,57 +162,274 @@
     <section class="section" id="showcase">
       <div class="container">
         <div class="section-head reveal">
-          <h2>One Typed Protocol. Crafted Native Experience.</h2>
-          <p>Explore the live RokBot interface across desktop and mobile. Click any preview to zoom.</p>
+          <h2>Interactive Workspace Simulator</h2>
+          <p>Switch bots, approve sandboxed cloud PC commands, toggle Canvas date ranges, expand voice transcripts, or hot-swap models live right in your browser.</p>
         </div>
 
-        <div class="showcase-tabs" role="tablist" aria-label="Feature views">
-          <button class="showcase-tab is-active" role="tab" aria-selected="true"
-            data-showcase-tab
-            data-img="/img/en/desktop-chat.webp"
-            data-title="Multi-Bot Team Workspace"
-            data-desc="Every bot has a living organic avatar, persistent Markdown memory, dedicated context window, rich tables, syntax-highlighted code, and inter-bot activity logs."
-            data-bullets="Pinned grid and read/unread sidebar modes||60fps scrolling with smart inline suggestions||Quoted replies, full-text search & draft sync">
-            Multi-Bot Chat
-          </button>
-          <button class="showcase-tab" role="tab" aria-selected="false"
-            data-showcase-tab
-            data-img="/img/en/canvas-share.webp"
-            data-title="Interactive Canvas"
-            data-desc="Generate, preview, and share live HTML/JS mini-apps and dashboards directly inside chat with controlled visibility links."
-            data-bullets="Sandboxed iframe isolation for safe live rendering||Version snapshots, HTML download & share popover||Seamless viewing on both desktop and mobile">
-            Canvas
-          </button>
-          <button class="showcase-tab" role="tab" aria-selected="false"
-            data-showcase-tab
-            data-img="/img/en/usage-analytics.webp"
-            data-title="Token & Cost Analytics"
-            data-desc="Detailed breakdowns across uncached input, cache hits, output, reasoning tokens, P50/P95 latency, TTFT, and estimated cost."
-            data-bullets="Filter by bot, model, provider, scenario & status||Today, 7d, 30d, All-time views + CSV export||Hot-reload per-bot & per-scenario routing">
-            Usage Analytics
-          </button>
-          <button class="showcase-tab" role="tab" aria-selected="false"
-            data-showcase-tab
-            data-img="/img/en/plugins-marketplace.webp"
-            data-title="Plugins & Remote Bridges"
-            data-desc="Extend RokBot with themes, declarative UI slots, slash commands, CUA Driver, Coding Workbench, and auto-discovered AGY Remote."
-            data-bullets="Built-in CUA desktop control & Coding Workbench||AGY Remote auto-discovers ports over Tailcat||Discover, manage, and build custom manifests">
-            Plugins
-          </button>
+        <div class="sim-toolbar" role="tablist" aria-label="Interactive scenarios">
+          <button class="showcase-tab is-active" type="button" role="tab" aria-selected="true" data-sim-tab="nova">Multi-Bot &amp; Canvas</button>
+          <button class="showcase-tab" type="button" role="tab" aria-selected="false" data-sim-tab="atlas">Cloud PC &amp; Approvals</button>
+          <button class="showcase-tab" type="button" role="tab" aria-selected="false" data-sim-tab="echo">Voice &amp; Model Routing</button>
+          <button class="showcase-tab" type="button" role="tab" aria-selected="false" data-sim-tab="forge">Workbench &amp; Tailcat</button>
+          <button class="sim-tour-btn is-playing" type="button" id="simTourBtn"><span class="sim-dot"></span> Touring… (Pause)</button>
         </div>
 
-        <div class="showcase-panel reveal">
-          <div class="showcase-media" data-zoom data-caption="RokBot live workspace screenshot">
-            <img id="showcaseImg" src="/img/en/desktop-chat.webp" alt="Multi-Bot Team Workspace" />
+        <div class="sim-shell reveal" id="rokbotSim">
+          <div class="sim-titlebar">
+            <div class="sim-window-dots">
+              <span class="device-dot r"></span>
+              <span class="device-dot y"></span>
+              <span class="device-dot g"></span>
+            </div>
+            <div class="sim-titlebar-status">
+              <span class="sim-live-pill">Host Online · v0.1.13</span>
+              <span>rokbot://workspace · Tailcat P2P 18ms</span>
+            </div>
           </div>
-          <div class="showcase-info">
-            <h3 id="showcaseTitle">Multi-Bot Team Workspace</h3>
-            <p id="showcaseDesc">Every bot has a living organic avatar, persistent Markdown memory, dedicated context window, rich tables, syntax-highlighted code, and inter-bot activity logs.</p>
-            <ul class="showcase-bullets" id="showcaseBullets">
-              <li>Pinned grid and read/unread sidebar modes</li>
-              <li>60fps scrolling with smart inline suggestions</li>
-              <li>Quoted replies, full-text search &amp; draft sync</li>
-            </ul>
+
+          <div class="sim-body">
+            <aside class="sim-sidebar" aria-label="Bot Roster">
+              <div class="sim-sidebar-label">
+                <span>Bots</span>
+                <span>4 online</span>
+              </div>
+
+              <button type="button" class="sim-bot-row is-active" data-sim-bot="nova">
+                <span class="sim-orb" style="--orb-color:#2563EB;--orb-sat:#93C5FD;">
+                  <span class="sim-orb-orbit"></span>
+                  <span class="sim-orb-eyes"><span></span><span></span></span>
+                </span>
+                <span class="sim-bot-meta">
+                  <span class="sim-bot-name"><span>Nova</span></span>
+                  <span class="sim-bot-preview">Interactive Canvas ready</span>
+                </span>
+              </button>
+
+              <button type="button" class="sim-bot-row" data-sim-bot="atlas">
+                <span class="sim-orb" style="--orb-color:#10B981;--orb-sat:#86EFAC;">
+                  <span class="sim-orb-orbit"></span>
+                  <span class="sim-orb-eyes"><span></span><span></span></span>
+                </span>
+                <span class="sim-bot-meta">
+                  <span class="sim-bot-name"><span>Atlas</span><span class="sim-bot-badge"></span></span>
+                  <span class="sim-bot-preview">Approval needed: boxd</span>
+                </span>
+              </button>
+
+              <button type="button" class="sim-bot-row" data-sim-bot="echo">
+                <span class="sim-orb" style="--orb-color:#8B5CF6;--orb-sat:#C4B5FD;">
+                  <span class="sim-orb-orbit"></span>
+                  <span class="sim-orb-eyes"><span></span><span></span></span>
+                </span>
+                <span class="sim-bot-meta">
+                  <span class="sim-bot-name"><span>Echo</span><span class="sim-bot-badge"></span></span>
+                  <span class="sim-bot-preview">Live voice · 01:17</span>
+                </span>
+              </button>
+
+              <button type="button" class="sim-bot-row" data-sim-bot="forge">
+                <span class="sim-orb" style="--orb-color:#F59E0B;--orb-sat:#FDE68A;">
+                  <span class="sim-orb-orbit"></span>
+                  <span class="sim-orb-eyes"><span></span><span></span></span>
+                </span>
+                <span class="sim-bot-meta">
+                  <span class="sim-bot-name"><span>Forge</span></span>
+                  <span class="sim-bot-preview">3 local ports discovered</span>
+                </span>
+              </button>
+
+              <div class="sim-sidebar-footer">
+                <span>60fps · Keep-Alive</span>
+                <span>v0.1.22</span>
+              </div>
+            </aside>
+
+            <div class="sim-main">
+              <div class="sim-chat-head">
+                <div class="sim-chat-head-left">
+                  <span class="sim-orb is-sm" id="simHeadOrb" style="--orb-color:#2563EB;--orb-sat:#93C5FD;">
+                    <span class="sim-orb-orbit"></span>
+                    <span class="sim-orb-eyes"><span></span><span></span></span>
+                  </span>
+                  <div>
+                    <div class="sim-chat-title" id="simHeadTitle">Nova</div>
+                    <div class="sim-chat-sub" id="simHeadSub">Canvas &amp; Data · GPT-5.4</div>
+                  </div>
+                </div>
+                <div class="sim-head-pills">
+                  <span class="sim-chip">Tailcat</span>
+                  <span class="sim-chip">Markdown Memory</span>
+                </div>
+              </div>
+
+              <div class="sim-stream" id="simStream">
+                <!-- Pane 1: Nova -->
+                <div class="sim-pane is-active" data-sim-pane="nova">
+                  <div class="sim-msg is-user">
+                    <div class="sim-bubble">Summarize our model usage this week and build an interactive Canvas I can share.</div>
+                  </div>
+                  <div class="sim-msg">
+                    <div class="sim-bubble">
+                      Done — here is a live sandboxed Canvas mini-app. Switch ranges, toggle visibility, or copy a share link:
+                      <div class="sim-canvas-card">
+                        <div class="sim-canvas-head">
+                          <span class="sim-canvas-title">📊 Usage Analytics Canvas</span>
+                          <div class="sim-seg">
+                            <button type="button" class="is-active" data-canvas-range="today">Today</button>
+                            <button type="button" data-canvas-range="7d">7d</button>
+                            <button type="button" data-canvas-range="30d">30d</button>
+                          </div>
+                        </div>
+                        <div class="sim-kpis">
+                          <div class="sim-kpi"><div class="sim-kpi-label">Requests</div><div class="sim-kpi-val" id="simKpiReq">1,284</div></div>
+                          <div class="sim-kpi"><div class="sim-kpi-label">Total Tokens</div><div class="sim-kpi-val" id="simKpiTok">4.1M</div></div>
+                          <div class="sim-kpi"><div class="sim-kpi-label">TTFT</div><div class="sim-kpi-val" id="simKpiTtft">0.42s</div></div>
+                        </div>
+                        <div class="sim-bars" aria-hidden="true">
+                          <div class="sim-bar-col"><div class="sim-bar-fill" data-sim-bar style="--bar-h:42%"></div><span class="sim-bar-lbl">Mon</span></div>
+                          <div class="sim-bar-col"><div class="sim-bar-fill" data-sim-bar style="--bar-h:68%"></div><span class="sim-bar-lbl">Tue</span></div>
+                          <div class="sim-bar-col"><div class="sim-bar-fill" data-sim-bar style="--bar-h:55%"></div><span class="sim-bar-lbl">Wed</span></div>
+                          <div class="sim-bar-col"><div class="sim-bar-fill" data-sim-bar style="--bar-h:86%"></div><span class="sim-bar-lbl">Thu</span></div>
+                          <div class="sim-bar-col"><div class="sim-bar-fill" data-sim-bar style="--bar-h:72%"></div><span class="sim-bar-lbl">Fri</span></div>
+                          <div class="sim-bar-col"><div class="sim-bar-fill" data-sim-bar style="--bar-h:94%"></div><span class="sim-bar-lbl">Sat</span></div>
+                          <div class="sim-bar-col"><div class="sim-bar-fill" data-sim-bar style="--bar-h:62%"></div><span class="sim-bar-lbl">Sun</span></div>
+                        </div>
+                        <div class="sim-canvas-foot">
+                          <span>Isolated iframe sandbox</span>
+                          <div class="sim-btn-row">
+                            <button type="button" class="sim-chip" id="simCanvasVisBtn">Private Only</button>
+                            <button type="button" class="sim-chip" id="simCanvasCopyBtn">Copy Share Link</button>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Pane 2: Atlas -->
+                <div class="sim-pane" data-sim-pane="atlas">
+                  <div class="sim-msg is-user">
+                    <div class="sim-bubble">Check whether rokbot-host and boxd containers are healthy on my cloud PC.</div>
+                  </div>
+                  <div class="sim-msg">
+                    <div class="sim-bubble">
+                      Ready to run a read-only check on <code>boxd-primary</code>. Approve to execute:
+                      <div class="sim-approval" style="margin-top:8px;">
+                        <div class="sim-approval-head">
+                          <span>🛡 Approval · Run bash on boxd-primary</span>
+                          <span id="simApprovalStatus" style="font-size:11.5px;color:var(--accent-2);">Pending</span>
+                        </div>
+                        <div class="sim-code-line">docker ps --format "table {{.Names}}\t{{.Status}}"</div>
+                        <div class="sim-btn-row">
+                          <button type="button" class="sim-action-btn is-primary" id="simAllowBtn">Allow</button>
+                          <button type="button" class="sim-action-btn is-danger" id="simDenyBtn">Deny</button>
+                        </div>
+                      </div>
+                      <div class="sim-vnc" id="simVncBox" style="margin-top:8px;">
+                        <span class="sim-cursor" aria-hidden="true"></span>
+                        <div class="sim-vnc-top">
+                          <span>noVNC · boxd-primary (:6080)</span>
+                          <button type="button" class="sim-chip" id="simVncCtrlBtn">Take Control</button>
+                        </div>
+                        <div class="sim-vnc-term" id="simVncTerm">$ waiting for approval decision...</div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Pane 3: Echo -->
+                <div class="sim-pane" data-sim-pane="echo">
+                  <div class="sim-call-bar">
+                    <div style="display:flex;align-items:center;gap:10px;">
+                      <div class="sim-wave" id="simWave"><span></span><span></span><span></span><span></span><span></span></div>
+                      <span style="font-size:12.5px;font-weight:700;">Live Voice Call · <span id="simCallTimer" style="font-family:var(--mono);">01:17</span></span>
+                    </div>
+                    <div class="sim-btn-row">
+                      <button type="button" class="sim-chip" id="simMuteBtn">Mute</button>
+                      <button type="button" class="sim-action-btn is-danger" id="simEndCallBtn">End</button>
+                    </div>
+                  </div>
+                  <div class="sim-msg">
+                    <div class="sim-bubble">
+                      Click the voice memo below to expand its inline transcript:
+                      <div class="sim-memo" id="simMemoCard" style="margin-top:8px;">
+                        <div class="sim-memo-top">
+                          <span>🎙 Voice Memo · 0:18</span>
+                          <span id="simMemoToggle" style="font-size:11px;color:var(--accent-2);">Expand transcript ▾</span>
+                        </div>
+                        <div class="sim-memo-transcript">
+                          “All 6 platforms are built and live on Cloudflare R2. Android delta OTA saved 75%, and Desktop/Web bot switching now opens instantly with zero blank flash.”
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                  <div class="sim-msg">
+                    <div class="sim-bubble">
+                      <div style="font-size:12px;color:var(--ink-2);margin-bottom:7px;">Per-bot model hot-switch (API key or OAuth, zero restart):</div>
+                      <div class="sim-models">
+                        <button type="button" class="sim-model-pill" data-sim-model="GPT-5.4">GPT-5.4 · OAuth</button>
+                        <button type="button" class="sim-model-pill is-active" data-sim-model="Gemini 3.1 Pro">Gemini 3.1 Pro</button>
+                        <button type="button" class="sim-model-pill" data-sim-model="DeepSeek V4">DeepSeek V4</button>
+                        <button type="button" class="sim-model-pill" data-sim-model="Qwen3">Qwen3</button>
+                      </div>
+                      <div id="simModelBadge" style="margin-top:7px;font-size:11.5px;color:var(--accent-2);font-family:var(--mono);">Active: Gemini 3.1 Pro (zero Host restart)</div>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Pane 4: Forge -->
+                <div class="sim-pane" data-sim-pane="forge">
+                  <div class="sim-msg">
+                    <div class="sim-bubble">
+                      Strictly opt-in plugin workbench (hidden when uninstalled) connected to your dev machine over encrypted Tailcat P2P:
+                      <div class="sim-wb" style="margin-top:8px;">
+                        <div class="sim-wb-tabs">
+                          <div style="display:flex;gap:4px;flex-wrap:wrap;">
+                            <button type="button" class="sim-wb-tab is-active" data-wb-tab="agy">AGY Remote</button>
+                            <button type="button" class="sim-wb-tab" data-wb-tab="code">Coding Workbench</button>
+                            <button type="button" class="sim-wb-tab" data-wb-tab="ports">Local Ports</button>
+                          </div>
+                          <button type="button" class="sim-chip" id="simAwakeBtn">Keep Awake</button>
+                        </div>
+                        <div class="sim-wb-body">
+                          <div class="sim-wb-panel is-active" data-wb-panel="agy">
+                            <div class="sim-code-line">✓ MacBook Pro (darwin) · Tailcat P2P 18ms · 2 keep-alive sessions</div>
+                          </div>
+                          <div class="sim-wb-panel" data-wb-panel="code">
+                            <div class="sim-code-line">+ feat(site): interactive workspace simulator<br>+ fix(plugins): strict opt-in gating &amp; Desktop Plugin SDK<br>Tests: 924 passed, 0 failed</div>
+                          </div>
+                          <div class="sim-wb-panel" data-wb-panel="ports">
+                            <div class="sim-port-grid">
+                              <button type="button" class="sim-port-card is-selected" data-sim-port="3000" data-sim-port-msg="Connected over tunnel to http://127.0.0.1:3000 (Next.js dev)">
+                                <div class="sim-port-num">:3000</div>
+                                <div class="sim-port-name">Next.js Web</div>
+                              </button>
+                              <button type="button" class="sim-port-card" data-sim-port="5173" data-sim-port-msg="Connected over tunnel to http://127.0.0.1:5173 (Vite HMR)">
+                                <div class="sim-port-num">:5173</div>
+                                <div class="sim-port-name">Vite Dev</div>
+                              </button>
+                              <button type="button" class="sim-port-card" data-sim-port="18990" data-sim-port-msg="Connected over tunnel to http://127.0.0.1:18990 (RokBot Host)">
+                                <div class="sim-port-num">:18990</div>
+                                <div class="sim-port-name">RokBot Host</div>
+                              </button>
+                            </div>
+                            <div id="simPortStatus" style="margin-top:8px;font-size:11.5px;font-family:var(--mono);color:var(--accent-2);">Connected over tunnel to http://127.0.0.1:3000 (Next.js dev)</div>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="sim-composer-wrap">
+                <div class="sim-suggestions" id="simSuggestions"></div>
+                <div class="sim-composer">
+                  <input id="simInput" type="text" placeholder="Ask Nova to update the Canvas or summarize metrics…" aria-label="Try sending a message" />
+                  <button type="button" class="sim-send-btn" id="simSendBtn">Send</button>
+                </div>
+              </div>
+            </div>
           </div>
         </div>
       </div>
@@ -291,12 +508,12 @@
             <span class="dl-badge">Recommended</span>
             <div class="dl-top">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M2 20h20"/></svg>
-              <div><h3>macOS</h3><div class="dl-ver" data-dl-ver="mac">v0.1.13 · Apple Silicon</div></div>
+              <div><h3>macOS</h3><div class="dl-ver" data-dl-ver="mac">v0.1.22 · Apple Silicon · 125.2 MB</div></div>
             </div>
-            <p class="dl-desc">Signed &amp; notarized Retina DMG and ZIP with built-in Tailcat support.</p>
+            <p class="dl-desc">Signed &amp; notarized Retina DMG and ZIP with built-in Tailcat and delta auto-updates.</p>
             <div class="dl-actions">
-              <a class="btn btn-primary btn-sm" data-dl-link="mac" href="https://updates.rokbot.cosfoc.com/releases/mac/v0.1.13/RokBot-mac-arm64-v0.1.13-signed.dmg">Download DMG</a>
-              <a class="btn btn-secondary btn-sm" href="https://github.com/hongfaqiu/rokbot/releases/latest" target="_blank" rel="noopener">All Builds</a>
+              <a class="btn btn-primary btn-sm" data-dl-link="mac" href="https://updates.rokbot.cosfoc.com/releases/mac/v0.1.22/RokBot-mac-arm64-v0.1.22-signed.dmg">Download DMG</a>
+              <a class="btn btn-secondary btn-sm" data-dl-link="mac-zip" href="https://updates.rokbot.cosfoc.com/releases/mac/v0.1.22/RokBot-mac-arm64-v0.1.22-signed.zip">Download ZIP</a>
             </div>
           </article>
 
@@ -304,12 +521,12 @@
             <span class="dl-badge">Recommended</span>
             <div class="dl-top">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="3" width="8" height="8" rx="1"/><rect x="13" y="3" width="8" height="8" rx="1"/><rect x="3" y="13" width="8" height="8" rx="1"/><rect x="13" y="13" width="8" height="8" rx="1"/></svg>
-              <div><h3>Windows x64</h3><div class="dl-ver" data-dl-ver="win">v0.1.13 · NSIS + ZIP</div></div>
+              <div><h3>Windows x64</h3><div class="dl-ver" data-dl-ver="win">v0.1.22 · NSIS + ZIP · 120.5 MB</div></div>
             </div>
             <p class="dl-desc">Custom NSIS setup wizard and portable ZIP with silent zero-console delta auto-updates.</p>
             <div class="dl-actions">
-              <a class="btn btn-primary btn-sm" data-dl-link="win" href="https://updates.rokbot.cosfoc.com/releases/win/v0.1.13/RokBot-win-x64-v0.1.13-setup.exe">Download Setup</a>
-              <a class="btn btn-secondary btn-sm" href="https://github.com/hongfaqiu/rokbot/releases/latest" target="_blank" rel="noopener">Portable ZIP</a>
+              <a class="btn btn-primary btn-sm" data-dl-link="win" href="https://updates.rokbot.cosfoc.com/releases/win/v0.1.22/RokBot-win-x64-v0.1.22-setup.exe">Download Setup</a>
+              <a class="btn btn-secondary btn-sm" data-dl-link="win-zip" href="https://updates.rokbot.cosfoc.com/releases/win/v0.1.22/RokBot-win-x64-v0.1.22.zip">Portable ZIP</a>
             </div>
           </article>
 
@@ -317,12 +534,16 @@
             <span class="dl-badge">Recommended</span>
             <div class="dl-top">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9l3 3-3 3M13 15h4"/></svg>
-              <div><h3>Linux</h3><div class="dl-ver" data-dl-ver="linux">v0.1.17 · x64 / arm64</div></div>
+              <div><h3>Linux</h3><div class="dl-ver" data-dl-ver="linux">v0.1.22 · x64 / arm64</div></div>
             </div>
             <p class="dl-desc">Complete AppImage and Debian <code>.deb</code> installers for x64 and arm64.</p>
             <div class="dl-actions">
-              <a class="btn btn-primary btn-sm" data-dl-link="linux" href="https://updates.rokbot.cosfoc.com/latest/RokBot-linux-x64-latest.AppImage">Download AppImage</a>
-              <a class="btn btn-secondary btn-sm" data-dl-link="linux-deb" href="https://updates.rokbot.cosfoc.com/latest/RokBot-linux-x64-latest.deb">Download DEB</a>
+              <a class="btn btn-primary btn-sm" data-dl-link="linux" href="https://updates.rokbot.cosfoc.com/releases/linux/v0.1.22/RokBot-linux-x64-v0.1.22.AppImage">AppImage (x64)</a>
+              <a class="btn btn-secondary btn-sm" data-dl-link="linux-deb" href="https://updates.rokbot.cosfoc.com/releases/linux/v0.1.22/RokBot-linux-x64-v0.1.22.deb">DEB (x64)</a>
+            </div>
+            <div class="dl-sub-links">
+              <a data-dl-link="linux-arm64" href="https://updates.rokbot.cosfoc.com/releases/linux/v0.1.22/RokBot-linux-arm64-v0.1.22.AppImage">AppImage (arm64)</a>
+              <a data-dl-link="linux-arm64-deb" href="https://updates.rokbot.cosfoc.com/releases/linux/v0.1.22/RokBot-linux-arm64-v0.1.22.deb">DEB (arm64)</a>
             </div>
           </article>
 
@@ -330,12 +551,12 @@
             <span class="dl-badge">Recommended</span>
             <div class="dl-top">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="6" y="3" width="12" height="18" rx="2"/><path d="M10 18h4"/></svg>
-              <div><h3>Android</h3><div class="dl-ver" data-dl-ver="android">v0.1.54 · 18.4 MB</div></div>
+              <div><h3>Android</h3><div class="dl-ver" data-dl-ver="android">v0.1.61 · 19.5 MB</div></div>
             </div>
             <p class="dl-desc">Native Kotlin + Jetpack Compose app with in-place upgrades and <span data-delta-badge="android">RBDELTA1 OTA</span>.</p>
             <div class="dl-actions">
-              <a class="btn btn-primary btn-sm" data-dl-link="android" href="https://updates.rokbot.cosfoc.com/releases/android/v0.1.54/RokBot-android-v0.1.54-release-signed.apk">Download APK</a>
-              <a class="btn btn-secondary btn-sm" href="https://github.com/hongfaqiu/rokbot/releases/latest" target="_blank" rel="noopener">Checksums</a>
+              <a class="btn btn-primary btn-sm" data-dl-link="android" href="https://updates.rokbot.cosfoc.com/releases/android/v0.1.61/RokBot-android-v0.1.61-release-signed.apk">Download APK</a>
+              <a class="btn btn-secondary btn-sm" href="https://github.com/hongfaqiu/rokbot/releases/latest" target="_blank" rel="noopener">GitHub Releases</a>
             </div>
           </article>
 
@@ -343,22 +564,27 @@
             <span class="dl-badge">Recommended</span>
             <div class="dl-top">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="7" y="2" width="10" height="20" rx="2.5"/><path d="M11 18h2"/></svg>
-              <div><h3>iOS</h3><div class="dl-ver" data-dl-ver="ios">v0.1.42 · 8.4 MB</div></div>
+              <div><h3>iOS</h3><div class="dl-ver" data-dl-ver="ios">v0.1.49 · 9.1 MB</div></div>
             </div>
-            <p class="dl-desc">Native SwiftUI app (<code>dev.rokbot.app</code>) ready for AltStore, Sideloadly, or your Developer Team.</p>
+            <span class="dl-status-pill is-testflight">TestFlight Coming Soon</span>
+            <p class="dl-desc">Native SwiftUI app (<code>dev.rokbot.app</code>). Public iOS TestFlight beta is launching soon — stay tuned! In the meantime, download the signed IPA directly for AltStore, Sideloadly, or your Apple Developer Team.</p>
             <div class="dl-actions">
-              <a class="btn btn-primary btn-sm" data-dl-link="ios" href="https://updates.rokbot.cosfoc.com/releases/ios/v0.1.42/RokBot-ios-v0.1.42-devsigned.ipa">Download IPA</a>
+              <a class="btn btn-primary btn-sm" data-dl-link="ios" href="https://updates.rokbot.cosfoc.com/releases/ios/v0.1.49/RokBot-ios-v0.1.49-signed.ipa">Download Signed IPA</a>
+              <span class="btn btn-sm btn-pill-disabled">TestFlight Coming Soon</span>
             </div>
           </article>
 
           <article class="dl-card" data-dl-card="host">
             <div class="dl-top">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="2" y="3" width="20" height="8" rx="2"/><rect x="2" y="13" width="20" height="8" rx="2"/><path d="M6 7h.01M6 17h.01"/></svg>
-              <div><h3>Host &amp; Web UI</h3><div class="dl-ver" data-dl-ver="host">In Development · Use Legacy Host</div></div>
+              <div><h3>Host &amp; Web UI</h3><div class="dl-ver" data-dl-ver="host">v0.1.13 · Node ≥ 22 · 5.8 MB</div></div>
             </div>
-            <p class="dl-desc">Please use the legacy Host — the new Host is still in development and temporarily offline from the update page. Web UI archive remains available.</p>
+            <span class="dl-status-pill is-online">Online · Includes Web UI</span>
+            <p class="dl-desc">Standalone self-developed <code>@rokbot/host</code> server (bundled with Web UI), one-line install script, and standalone Web UI archive.</p>
             <div class="dl-actions">
-              <a class="btn btn-secondary btn-sm" data-dl-link="web" href="https://updates.rokbot.cosfoc.com/releases/web/v0.1.17/rokbot-web-v0.1.17.tar.gz">Web UI</a>
+              <a class="btn btn-primary btn-sm" data-dl-link="host" href="https://updates.rokbot.cosfoc.com/releases/host/v0.1.13/rokbot-host-v0.1.13.tar.gz">Download Host</a>
+              <a class="btn btn-secondary btn-sm" data-dl-link="host-script" href="https://updates.rokbot.cosfoc.com/install-host.sh">Install Script</a>
+              <a class="btn btn-secondary btn-sm" data-dl-link="web" href="https://updates.rokbot.cosfoc.com/releases/web/v0.1.22/rokbot-web-v0.1.22.tar.gz">Web UI</a>
             </div>
           </article>
         </div>
@@ -469,7 +695,7 @@ pnpm --filter @rokbot/desktop build</code></pre>
               <tr><td>Models &amp; OAuth</td><td class="col-rok">API keys + OAuth hot-reload</td><td>Closed (xAI only)</td><td>BYOM (API keys)</td><td>BYOM + AG-UI</td></tr>
               <tr><td>Built-in NAT Traversal</td><td class="col-rok">Integrated Tailcat</td><td>N/A</td><td>User / Cloud</td><td>User / Cloud</td></tr>
               <tr><td>Delta OTA Updates</td><td class="col-rok">RBDELTA1 + Cloudflare R2 CDN</td><td>Vendor managed</td><td>Standard</td><td>Standard</td></tr>
-              <tr><td>License</td><td class="col-rok">PolyForm Noncommercial 1.0.0</td><td>Proprietary</td><td>Apache-2.0</td><td>MIT (core)</td></tr>
+              <tr><td>License</td><td class="col-rok">PolyForm NC 1.0.0 + No Claude</td><td>Proprietary</td><td>Apache-2.0</td><td>MIT (core)</td></tr>
             </tbody>
           </table>
         </div>
@@ -491,8 +717,12 @@ pnpm --filter @rokbot/desktop build</code></pre>
             <p>Desktop, Android, and iOS clients include built-in Tailcat encrypted networking enabled by default, allowing direct access to your private Host and auto-discovered AGY Remote sessions across NATs.</p>
           </details>
           <details class="faq-item">
+            <summary>When does iOS TestFlight open?</summary>
+            <p>The native SwiftUI iOS client (<code>dev.rokbot.app</code>) is getting ready for public <strong>TestFlight beta</strong>. An invite link will be published here and in GitHub Releases soon. Meanwhile, you can sideload the signed IPA directly.</p>
+          </details>
+          <details class="faq-item">
             <summary>What license does RokBot use?</summary>
-            <p>RokBot is licensed under <strong>PolyForm Noncommercial License 1.0.0</strong>. Personal use, self-hosting, research, and non-commercial sharing are free. Commercial use requires a separate license.</p>
+            <p>RokBot is licensed under <strong>PolyForm Noncommercial License 1.0.0 + No Claude Exclusion Rider</strong>. Personal use, self-hosting, research, and non-commercial sharing are free, while expressly reserving all rights against Anthropic, PBC and its automated systems/crawlers/models. Commercial use requires a separate license.</p>
           </details>
         </div>
       </div>
@@ -501,7 +731,7 @@ pnpm --filter @rokbot/desktop build</code></pre>
 
   <footer class="site-footer">
     <div class="container footer-inner">
-      <div>© 2026 RokBot Contributors · PolyForm Noncommercial 1.0.0</div>
+      <div>© 2026 RokBot Contributors · PolyForm Noncommercial 1.0.0 + No Claude</div>
       <div class="footer-links">
         <a href="/en/changelog/">Changelog</a>
         <a href="/">简体中文</a>

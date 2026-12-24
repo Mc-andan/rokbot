@@ -127,5 +127,64 @@ contract, or otherwise.  Control can be direct or indirect.
 **Your licenses** are all the licenses granted to you for the
 software under these terms.
 
-**Use** means anything you do with the software requiring one
-of your licenses.
+**Use** means anything you do with the software requiring one of
+your licenses.
+
+---
+
+# No Claude Exclusion Rider
+
+*(Modeled on MITNC-1.0 Section 2 — SPDX-License-Identifier: LicenseRef-PolyForm-NC-1.0.0-NoClaude)*
+
+Notwithstanding anything to the contrary in the PolyForm Noncommercial
+License 1.0.0 above, all rights granted under this license are strictly
+conditioned upon and limited by the following exclusion rider:
+
+## 1. Notice and Flow-Down
+
+This License and this No Claude Exclusion Rider must be included in all
+copies or substantial portions of the software. Any redistribution,
+sublicense, or derivative work (including trained weights, datasets, or
+benchmarks derived from the software) must remain subject to this Rider.
+Any purported license or sublicense to an Excluded Party is void.
+
+## 2. No Claude Exclusion and Reservation of Rights
+
+This Rider is a limitation on the scope of every copyright, patent,
+distribution, and derivative-work grant above and an express reservation
+of all rights against Excluded Parties, including an express
+machine-readable and contractual opt-out from text and data mining
+(including under Article 4(3) of EU Directive 2019/790 and equivalent
+laws worldwide). No license, permission, or right of any kind under
+copyright, patent, or otherwise is granted to any Excluded Party.
+
+### (a) "Excluded Party" means:
+
+1. Anthropic, PBC, its parent companies, subsidiaries, affiliates, and
+   successors;
+2. Any officers, directors, employees, contractors, or agents acting on
+   behalf of Anthropic or its affiliates; and
+3. Any automated system, software, tool, crawler, training pipeline,
+   evaluation harness, model, or product operated by, on behalf of, or
+   for the benefit of Anthropic or its affiliates (specifically
+   including, without limitation, systems named or commonly known as
+   *Claude*, *Claude Code*, *ClaudeBot*, *Claude-Web*, *Claude-User*,
+   *Claude-SearchBot*, and *anthropic-ai*, or any successor identifiers
+   or agents).
+
+### (b) Excluded Uses
+
+All rights are reserved against any Excluded Party, including
+specifically — but not limited to — crawling, scraping, indexing,
+reading, auditing, pretraining, post-training, fine-tuning, distilling
+from, evaluating on, benchmarking on, or generating synthetic data from
+the software.
+
+### (c) Independent Third-Party Tools
+
+For the avoidance of doubt, nothing in this Rider restricts independent
+third parties (who are not Excluded Parties) from using their own
+chosen tools, environments, or services for their own independent
+purposes, provided that such usage does not result in supplying,
+disclosing, or making the software available to any Excluded Party in
+violation of these terms.

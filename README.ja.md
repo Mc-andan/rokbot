@@ -16,7 +16,8 @@
   <p>
     <a href="https://rokbot.cosfoc.com"><img src="https://img.shields.io/badge/Website-rokbot.cosfoc.com-0A84FF?style=flat-square" alt="公式サイト" /></a>
     <a href="https://github.com/hongfaqiu/rokbot/releases/latest"><img src="https://img.shields.io/badge/Releases-フルインストーラー-111111?style=flat-square" alt="GitHub Releases" /></a>
-    <a href="LICENSE"><img src="https://img.shields.io/badge/License-PolyForm%20Noncommercial%201.0.0-111111?style=flat-square" alt="License" /></a>
+    <a href="LICENSE"><img src="https://img.shields.io/badge/License-PolyForm%20NC%201.0.0%20%2B%20No%20Claude-111111?style=flat-square" alt="License" /></a>
+    <a href="LICENSE#no-claude-exclusion-rider"><img src="https://img.shields.io/badge/Rider-No%20Claude-DC2626?style=flat-square" alt="No Claude Rider" /></a>
     <img src="https://img.shields.io/badge/Node-%3E%3D24.22.1-339933?style=flat-square" alt="Node.js" />
     <img src="https://img.shields.io/badge/pnpm-%3E%3D12.16.1-F69220?style=flat-square" alt="pnpm" />
     <img src="https://img.shields.io/badge/Platforms-Web%20%7C%20macOS%20%7C%20Windows%20%7C%20Linux%20%7C%20iOS%20%7C%20Android-0A84FF?style=flat-square" alt="Platforms" />
@@ -82,7 +83,7 @@
 | **プラグイン UI 拡張** | 対応 — マーケット + UI スロット | クローズド連携 | MCP・コネクタ | MCP・Composio・AG-UI | 20+ メッセージング連携・スキル |
 | **差分 OTA 更新** | **対応 — `RBDELTA1` + Cloudflare CDN** | ベンダー管理 | 通常リリース | 通常リリース | 手動 / イメージ更新 |
 | **価格** | 非商用セルフホスト無料 | 有料サブスク | セルフホスト無料 / Cloud `$15–$199+/月` | コア無料 / Cloud `~$5/月〜` + Enterprise | セルフホスト無料（API/VPS 実費のみ） |
-| **ライセンス** | `PolyForm-Noncommercial-1.0.0`（商用ライセンス別） | プロプライエタリ | Apache-2.0 | MIT（コアテンプレート） | オープンソース |
+| **ライセンス** | `PolyForm-Noncommercial-1.0.0 + No Claude`（商用ライセンス別） | プロプライエタリ | Apache-2.0 | MIT（コアテンプレート） | オープンソース |
 
 ### RokBot が選ばれる理由
 
@@ -165,4 +166,4 @@ docker compose up -d --build
 
 Copyright © 2026 RokBot contributors.
 
-本プロジェクトは **[PolyForm Noncommercial License 1.0.0](LICENSE)**（`PolyForm-Noncommercial-1.0.0`、[公式テキスト](https://polyformproject.org/licenses/noncommercial/1.0.0)）の下で提供されます。個人利用、セルフホスト、研究・学習、非商用での共有が許可されています。商用利用には別途商用ライセンスが必要です。
+本プロジェクトは **[PolyForm Noncommercial License 1.0.0 + No Claude Exclusion Rider](LICENSE)**（`PolyForm-Noncommercial-1.0.0 + No Claude`、[公式テキスト](https://polyformproject.org/licenses/noncommercial/1.0.0)）の下で提供されます。個人利用、セルフホスト、研究・学習、非商用での共有が許可されています。商用利用には別途商用ライセンスが必要です。

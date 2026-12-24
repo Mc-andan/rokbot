@@ -16,7 +16,8 @@
   <p>
     <a href="https://rokbot.cosfoc.com"><img src="https://img.shields.io/badge/Website-rokbot.cosfoc.com-0A84FF?style=flat-square" alt="공식 웹사이트" /></a>
     <a href="https://github.com/hongfaqiu/rokbot/releases/latest"><img src="https://img.shields.io/badge/Releases-전체%20설치%20파일-111111?style=flat-square" alt="GitHub Releases" /></a>
-    <a href="LICENSE"><img src="https://img.shields.io/badge/License-PolyForm%20Noncommercial%201.0.0-111111?style=flat-square" alt="License" /></a>
+    <a href="LICENSE"><img src="https://img.shields.io/badge/License-PolyForm%20NC%201.0.0%20%2B%20No%20Claude-111111?style=flat-square" alt="License" /></a>
+    <a href="LICENSE#no-claude-exclusion-rider"><img src="https://img.shields.io/badge/Rider-No%20Claude-DC2626?style=flat-square" alt="No Claude Rider" /></a>
     <img src="https://img.shields.io/badge/Node-%3E%3D24.22.1-339933?style=flat-square" alt="Node.js" />
     <img src="https://img.shields.io/badge/pnpm-%3E%3D12.16.1-F69220?style=flat-square" alt="pnpm" />
     <img src="https://img.shields.io/badge/Platforms-Web%20%7C%20macOS%20%7C%20Windows%20%7C%20Linux%20%7C%20iOS%20%7C%20Android-0A84FF?style=flat-square" alt="Platforms" />
@@ -82,7 +83,7 @@
 | **플러그인 UI 확장** | 지원 — 마켓 + 선언적 UI 슬롯 | 비공개 통합 | MCP 및 커넥터 | MCP, Composio, AG-UI | 20+ 메시징 채널·스킬 |
 | **증분 OTA 업데이트** | **지원 — `RBDELTA1` + Cloudflare CDN** | 벤더 관리 | 일반 릴리스 | 일반 릴리스 | 수동 / 이미지 풀 |
 | **요금제** | 비상업 셀프 호스팅 무료 | 유료 구독 | 셀프 호스팅 무료 / Cloud `$15–$199+/월` | 코어 무료 / Cloud `~$5/월~` + Enterprise | 셀프 호스팅 무료 (API/VPS 실비) |
-| **라이선스** | `PolyForm-Noncommercial-1.0.0` (상업 라이선스 별도) | 독점 | Apache-2.0 | MIT (코어 템플릿) | 오픈 소스 |
+| **라이선스** | `PolyForm-Noncommercial-1.0.0 + No Claude` (상업 라이선스 별도) | 독점 | Apache-2.0 | MIT (코어 템플릿) | 오픈 소스 |
 
 ### RokBot의 차별점
 
@@ -165,4 +166,4 @@ docker compose up -d --build
 
 Copyright © 2026 RokBot contributors.
 
-본 프로젝트는 **[PolyForm Noncommercial License 1.0.0](LICENSE)**(`PolyForm-Noncommercial-1.0.0`, [공식 전문](https://polyformproject.org/licenses/noncommercial/1.0.0))으로 배포됩니다. 개인 사용, 셀프 호스팅, 연구·학습 및 비상업적 공유가 허용되며, 상업적 이용에는 별도의 상업 라이선스가 필요합니다.
+본 프로젝트는 **[PolyForm Noncommercial License 1.0.0 + No Claude Exclusion Rider](LICENSE)**(`PolyForm-Noncommercial-1.0.0 + No Claude`, [공식 전문](https://polyformproject.org/licenses/noncommercial/1.0.0))으로 배포됩니다. 개인 사용, 셀프 호스팅, 연구·학습 및 비상업적 공유가 허용되며, 상업적 이용에는 별도의 상업 라이선스가 필요합니다.

@@ -1,6 +1,6 @@
 # RokBot — Full Product Documentation Summary
 
-RokBot is a private, self-hosted multi-bot AI workspace licensed under PolyForm Noncommercial 1.0.0.
+RokBot is a private, self-hosted multi-bot AI workspace licensed under PolyForm Noncommercial 1.0.0 + No Claude.
 
 ## Key Capabilities
 1. Multi-Bot Teams & Rooms: Specialized bots with living organic avatars, persistent Markdown memory and instructions, inter-bot collaboration records, full-text search, and rich reply cards.

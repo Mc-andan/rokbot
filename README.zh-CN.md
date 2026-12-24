@@ -16,7 +16,8 @@
   <p>
     <a href="https://rokbot.cosfoc.com"><img src="https://img.shields.io/badge/Website-rokbot.cosfoc.com-0A84FF?style=flat-square" alt="官方网站" /></a>
     <a href="https://github.com/hongfaqiu/rokbot/releases/latest"><img src="https://img.shields.io/badge/Releases-完整安装包-111111?style=flat-square" alt="GitHub Releases" /></a>
-    <a href="LICENSE"><img src="https://img.shields.io/badge/License-PolyForm%20Noncommercial%201.0.0-111111?style=flat-square" alt="License" /></a>
+    <a href="LICENSE"><img src="https://img.shields.io/badge/License-PolyForm%20NC%201.0.0%20%2B%20No%20Claude-111111?style=flat-square" alt="License" /></a>
+    <a href="LICENSE#no-claude-exclusion-rider"><img src="https://img.shields.io/badge/Rider-No%20Claude-DC2626?style=flat-square" alt="No Claude Rider" /></a>
     <img src="https://img.shields.io/badge/Node-%3E%3D24.22.1-339933?style=flat-square" alt="Node.js" />
     <img src="https://img.shields.io/badge/pnpm-%3E%3D12.16.1-F69220?style=flat-square" alt="pnpm" />
     <img src="https://img.shields.io/badge/Platforms-Web%20%7C%20macOS%20%7C%20Windows%20%7C%20Linux%20%7C%20iOS%20%7C%20Android-0A84FF?style=flat-square" alt="Platforms" />
@@ -82,7 +83,7 @@
 | **插件 UI 扩展** | 支持 — 市场 + 声明式 UI 插槽 | 闭源集成 | MCP 与应用连接器 | MCP、Composio 与 AG-UI | 20+ 消息渠道与技能 |
 | **增量 OTA 更新** | **支持 — `RBDELTA1` + Cloudflare CDN** | 厂商托管更新 | 常规发版 | 常规发版 | 手动 / 镜像拉取 |
 | **定价模式** | 非商业自托管免费 | 付费订阅 | 自托管免费 / 云端 `$15–$199+/月` | 核心免费 / 云端 `~$5/月` 起 + 企业版 | 自托管免费（仅付模型/服务器费用） |
-| **许可证** | `PolyForm-Noncommercial-1.0.0`（支持商业授权） | 闭源专有 | Apache-2.0 | MIT（核心模板） | 开源 |
+| **许可证** | `PolyForm-Noncommercial-1.0.0 + No Claude`（支持商业授权） | 闭源专有 | Apache-2.0 | MIT（核心模板） | 开源 |
 
 ### RokBot 的核心优势
 
@@ -194,4 +195,4 @@ pnpm --filter @rokbot/desktop build && pnpm --filter @rokbot/desktop test
 
 Copyright © 2026 RokBot contributors.
 
-本项目基于 **[PolyForm Noncommercial License 1.0.0](LICENSE)**（`PolyForm-Noncommercial-1.0.0`，[官方文本](https://polyformproject.org/licenses/noncommercial/1.0.0)）发布，允许个人使用、自托管、学习研究与非商业分享。任何商业用途须另行获取商业授权，请通过仓库主页联系版权人。
+本项目基于 **[PolyForm Noncommercial License 1.0.0 + No Claude Exclusion Rider](LICENSE)**（`PolyForm-Noncommercial-1.0.0 + No Claude`，[官方文本](https://polyformproject.org/licenses/noncommercial/1.0.0)）发布，允许个人使用、自托管、学习研究与非商业分享。任何商业用途须另行获取商业授权，请通过仓库主页联系版权人。

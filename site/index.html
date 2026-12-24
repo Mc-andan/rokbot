@@ -103,7 +103,7 @@
         <div class="hero-copy">
           <div class="eyebrow">
             <span class="eyebrow-dot"></span>
-            <span id="heroVersionLabel">Desktop v0.1.13 · Android v0.1.54 · iOS v0.1.42</span>
+            <span id="heroVersionLabel">Desktop v0.1.22 · Host v0.1.13 · Android v0.1.61 · iOS v0.1.49</span>
           </div>
           <h1>你的私有化多 Bot AI 工作空间</h1>
           <p class="hero-lead">
@@ -115,7 +115,7 @@
             <a class="btn btn-secondary" href="https://github.com/hongfaqiu/rokbot" target="_blank" rel="noopener">GitHub 源码</a>
           </div>
           <div class="hero-meta">
-            <span>PolyForm Noncommercial 1.0.0</span>
+            <span>PolyForm Noncommercial 1.0.0 + No Claude</span>
             <a href="https://github.com/hongfaqiu/rokbot/releases/latest" target="_blank" rel="noopener">GitHub Releases 完整包</a>
             <a href="https://updates.rokbot.cosfoc.com/" target="_blank" rel="noopener">Cloudflare R2 增量更新站</a>
           </div>
@@ -162,57 +162,274 @@
     <section class="section" id="showcase">
       <div class="container">
         <div class="section-head reveal">
-          <h2>统一协议，极致打磨的交互体验</h2>
-          <p>切换下方视图，浏览全新的 RokBot 实机界面。点击任意截图可放大查看高清细节。</p>
+          <h2>拟真互动工作台 · 直接上手体验</h2>
+          <p>点击左侧 Bot、批准云电脑命令、切换画布统计周期、展开语音转写或热切模型，直观感受 RokBot 的全部核心能力。</p>
         </div>
 
-        <div class="showcase-tabs" role="tablist" aria-label="功能视图切换">
-          <button class="showcase-tab is-active" role="tab" aria-selected="true"
-            data-showcase-tab
-            data-img="/img/zh/desktop-chat.webp"
-            data-title="多 Bot 团队工作台"
-            data-desc="每个 Bot 拥有独立有机轮廓动效头像、持久化 Markdown 记忆与专属上下文窗口，支持富文本表格、代码高亮与跨 Bot 协作记录。"
-            data-bullets="支持置顶宫格与已读/未读分组双模式||原生 60fps 流畅滚动与智能输入建议||消息引用回复、全文检索与多端草稿同步">
-            多 Bot 对话
-          </button>
-          <button class="showcase-tab" role="tab" aria-selected="false"
-            data-showcase-tab
-            data-img="/img/zh/canvas-share.webp"
-            data-title="交互式画布 (Canvas)"
-            data-desc="在对话中直接生成、预览可交互的 HTML/JS 看板与微应用，并可一键控制可见范围（仅自己可见或生成公开链接）。"
-            data-bullets="内置安全沙箱 iframe 隔离渲染||支持版本快照、下载 HTML 与一键分享||移动端与桌面端无缝打开同一份画布">
-            交互式画布
-          </button>
-          <button class="showcase-tab" role="tab" aria-selected="false"
-            data-showcase-tab
-            data-img="/img/zh/usage-analytics.webp"
-            data-title="精细化模型用量分析"
-            data-desc="完整统计 Token 构成（未命中输入、缓存命中、输出、推理）、请求耗时 P50/P95、首字延迟 TTFT 与预估成本。"
-            data-bullets="支持按 Bot、模型、提供商、调用场景多维筛选||内置今天 / 7 天 / 30 天 / 全部与 CSV 导出||按 Bot 独立路由并实时热重载无需重启 Host">
-            用量与模型
-          </button>
-          <button class="showcase-tab" role="tab" aria-selected="false"
-            data-showcase-tab
-            data-img="/img/zh/plugins-marketplace.webp"
-            data-title="插件市场与远程桥接"
-            data-desc="统一管理主题扩展、声明式 UI 插槽、斜杠命令、CUA 图形驱动、编码工作台以及自动发现本机端口的 AGY Remote。"
-            data-bullets="内置 CUA 图形操作与 Coding Workbench（Git Diff / 终端）||AGY Remote 自动发现本机端口并经 Tailcat 转发||支持发现、管理与自定义扩展清单">
-            插件与连接器
-          </button>
+        <div class="sim-toolbar" role="tablist" aria-label="互动场景切换">
+          <button class="showcase-tab is-active" type="button" role="tab" aria-selected="true" data-sim-tab="nova">多 Bot 与交互画布</button>
+          <button class="showcase-tab" type="button" role="tab" aria-selected="false" data-sim-tab="atlas">云电脑 &amp; 权限审批</button>
+          <button class="showcase-tab" type="button" role="tab" aria-selected="false" data-sim-tab="echo">实时语音 &amp; 模型热切</button>
+          <button class="showcase-tab" type="button" role="tab" aria-selected="false" data-sim-tab="forge">插件工作台 &amp; 远程开发</button>
+          <button class="sim-tour-btn is-playing" type="button" id="simTourBtn"><span class="sim-dot"></span> 自动演示中 (点击暂停)</button>
         </div>
 
-        <div class="showcase-panel reveal">
-          <div class="showcase-media" data-zoom data-caption="RokBot 实机工作台截图">
-            <img id="showcaseImg" src="/img/zh/desktop-chat.webp" alt="多 Bot 团队工作台" />
+        <div class="sim-shell reveal" id="rokbotSim">
+          <div class="sim-titlebar">
+            <div class="sim-window-dots">
+              <span class="device-dot r"></span>
+              <span class="device-dot y"></span>
+              <span class="device-dot g"></span>
+            </div>
+            <div class="sim-titlebar-status">
+              <span class="sim-live-pill">Host Online · v0.1.13</span>
+              <span>rokbot://workspace · Tailcat P2P 18ms</span>
+            </div>
           </div>
-          <div class="showcase-info">
-            <h3 id="showcaseTitle">多 Bot 团队工作台</h3>
-            <p id="showcaseDesc">每个 Bot 拥有独立有机轮廓动效头像、持久化 Markdown 记忆与专属上下文窗口，支持富文本表格、代码高亮与跨 Bot 协作记录。</p>
-            <ul class="showcase-bullets" id="showcaseBullets">
-              <li>支持置顶宫格与已读/未读分组双模式</li>
-              <li>原生 60fps 流畅滚动与智能输入建议</li>
-              <li>消息引用回复、全文检索与多端草稿同步</li>
-            </ul>
+
+          <div class="sim-body">
+            <aside class="sim-sidebar" aria-label="Bot 列表">
+              <div class="sim-sidebar-label">
+                <span>Bots</span>
+                <span>4 online</span>
+              </div>
+
+              <button type="button" class="sim-bot-row is-active" data-sim-bot="nova">
+                <span class="sim-orb" style="--orb-color:#2563EB;--orb-sat:#93C5FD;">
+                  <span class="sim-orb-orbit"></span>
+                  <span class="sim-orb-eyes"><span></span><span></span></span>
+                </span>
+                <span class="sim-bot-meta">
+                  <span class="sim-bot-name"><span>Nova</span></span>
+                  <span class="sim-bot-preview">已生成可交互看板画布</span>
+                </span>
+              </button>
+
+              <button type="button" class="sim-bot-row" data-sim-bot="atlas">
+                <span class="sim-orb" style="--orb-color:#10B981;--orb-sat:#86EFAC;">
+                  <span class="sim-orb-orbit"></span>
+                  <span class="sim-orb-eyes"><span></span><span></span></span>
+                </span>
+                <span class="sim-bot-meta">
+                  <span class="sim-bot-name"><span>Atlas</span><span class="sim-bot-badge"></span></span>
+                  <span class="sim-bot-preview">等待批准：boxd 命令</span>
+                </span>
+              </button>
+
+              <button type="button" class="sim-bot-row" data-sim-bot="echo">
+                <span class="sim-orb" style="--orb-color:#8B5CF6;--orb-sat:#C4B5FD;">
+                  <span class="sim-orb-orbit"></span>
+                  <span class="sim-orb-eyes"><span></span><span></span></span>
+                </span>
+                <span class="sim-bot-meta">
+                  <span class="sim-bot-name"><span>Echo</span><span class="sim-bot-badge"></span></span>
+                  <span class="sim-bot-preview">语音通话中 · 01:17</span>
+                </span>
+              </button>
+
+              <button type="button" class="sim-bot-row" data-sim-bot="forge">
+                <span class="sim-orb" style="--orb-color:#F59E0B;--orb-sat:#FDE68A;">
+                  <span class="sim-orb-orbit"></span>
+                  <span class="sim-orb-eyes"><span></span><span></span></span>
+                </span>
+                <span class="sim-bot-meta">
+                  <span class="sim-bot-name"><span>Forge</span></span>
+                  <span class="sim-bot-preview">3 个本地端口已就绪</span>
+                </span>
+              </button>
+
+              <div class="sim-sidebar-footer">
+                <span>60fps · Keep-Alive</span>
+                <span>v0.1.22</span>
+              </div>
+            </aside>
+
+            <div class="sim-main">
+              <div class="sim-chat-head">
+                <div class="sim-chat-head-left">
+                  <span class="sim-orb is-sm" id="simHeadOrb" style="--orb-color:#2563EB;--orb-sat:#93C5FD;">
+                    <span class="sim-orb-orbit"></span>
+                    <span class="sim-orb-eyes"><span></span><span></span></span>
+                  </span>
+                  <div>
+                    <div class="sim-chat-title" id="simHeadTitle">Nova</div>
+                    <div class="sim-chat-sub" id="simHeadSub">交互画布与分析 · GPT-5.4</div>
+                  </div>
+                </div>
+                <div class="sim-head-pills">
+                  <span class="sim-chip">Tailcat</span>
+                  <span class="sim-chip">Markdown Memory</span>
+                </div>
+              </div>
+
+              <div class="sim-stream" id="simStream">
+                <!-- Pane 1: Nova (Multi-Bot & Interactive Canvas) -->
+                <div class="sim-pane is-active" data-sim-pane="nova">
+                  <div class="sim-msg is-user">
+                    <div class="sim-bubble">帮我整理本周各模型调用量，生成一个可直接分享的交互式画布。</div>
+                  </div>
+                  <div class="sim-msg">
+                    <div class="sim-bubble">
+                      好的，已经为你生成了安全沙箱隔离的交互式画布。你可以直接切换统计周期、控制可见权限或复制分享链接：
+                      <div class="sim-canvas-card">
+                        <div class="sim-canvas-head">
+                          <span class="sim-canvas-title">📊 用量分析交互画布</span>
+                          <div class="sim-seg">
+                            <button type="button" class="is-active" data-canvas-range="today">今日</button>
+                            <button type="button" data-canvas-range="7d">7 天</button>
+                            <button type="button" data-canvas-range="30d">30 天</button>
+                          </div>
+                        </div>
+                        <div class="sim-kpis">
+                          <div class="sim-kpi"><div class="sim-kpi-label">请求次数</div><div class="sim-kpi-val" id="simKpiReq">1,284</div></div>
+                          <div class="sim-kpi"><div class="sim-kpi-label">总 Token</div><div class="sim-kpi-val" id="simKpiTok">4.1M</div></div>
+                          <div class="sim-kpi"><div class="sim-kpi-label">首字延迟</div><div class="sim-kpi-val" id="simKpiTtft">0.42s</div></div>
+                        </div>
+                        <div class="sim-bars" aria-hidden="true">
+                          <div class="sim-bar-col"><div class="sim-bar-fill" data-sim-bar style="--bar-h:42%"></div><span class="sim-bar-lbl">Mon</span></div>
+                          <div class="sim-bar-col"><div class="sim-bar-fill" data-sim-bar style="--bar-h:68%"></div><span class="sim-bar-lbl">Tue</span></div>
+                          <div class="sim-bar-col"><div class="sim-bar-fill" data-sim-bar style="--bar-h:55%"></div><span class="sim-bar-lbl">Wed</span></div>
+                          <div class="sim-bar-col"><div class="sim-bar-fill" data-sim-bar style="--bar-h:86%"></div><span class="sim-bar-lbl">Thu</span></div>
+                          <div class="sim-bar-col"><div class="sim-bar-fill" data-sim-bar style="--bar-h:72%"></div><span class="sim-bar-lbl">Fri</span></div>
+                          <div class="sim-bar-col"><div class="sim-bar-fill" data-sim-bar style="--bar-h:94%"></div><span class="sim-bar-lbl">Sat</span></div>
+                          <div class="sim-bar-col"><div class="sim-bar-fill" data-sim-bar style="--bar-h:62%"></div><span class="sim-bar-lbl">Sun</span></div>
+                        </div>
+                        <div class="sim-canvas-foot">
+                          <span>沙箱 iframe 隔离渲染</span>
+                          <div class="sim-btn-row">
+                            <button type="button" class="sim-chip" id="simCanvasVisBtn">仅自己可见</button>
+                            <button type="button" class="sim-chip" id="simCanvasCopyBtn">复制分享链接</button>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Pane 2: Atlas (boxd Cloud Computer + Approval) -->
+                <div class="sim-pane" data-sim-pane="atlas">
+                  <div class="sim-msg is-user">
+                    <div class="sim-bubble">检查一下隔离云电脑里 rokbot-host 和 boxd 容器是不是都健康运行。</div>
+                  </div>
+                  <div class="sim-msg">
+                    <div class="sim-bubble">
+                      准备在 <code>boxd-primary</code> 执行只读状态检查，请确认权限审批：
+                      <div class="sim-approval" style="margin-top:8px;">
+                        <div class="sim-approval-head">
+                          <span>🛡 权限审批 · Run bash on boxd-primary</span>
+                          <span id="simApprovalStatus" style="font-size:11.5px;color:var(--accent-2);">待确认</span>
+                        </div>
+                        <div class="sim-code-line">docker ps --format "table {{.Names}}\t{{.Status}}"</div>
+                        <div class="sim-btn-row">
+                          <button type="button" class="sim-action-btn is-primary" id="simAllowBtn">允许执行</button>
+                          <button type="button" class="sim-action-btn is-danger" id="simDenyBtn">拒绝</button>
+                        </div>
+                      </div>
+                      <div class="sim-vnc" id="simVncBox" style="margin-top:8px;">
+                        <span class="sim-cursor" aria-hidden="true"></span>
+                        <div class="sim-vnc-top">
+                          <span>noVNC · boxd-primary (:6080)</span>
+                          <button type="button" class="sim-chip" id="simVncCtrlBtn">接管桌面</button>
+                        </div>
+                        <div class="sim-vnc-term" id="simVncTerm">$ waiting for approval decision...</div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Pane 3: Echo (Realtime Voice + Memo + Model Hot-Switch) -->
+                <div class="sim-pane" data-sim-pane="echo">
+                  <div class="sim-call-bar">
+                    <div style="display:flex;align-items:center;gap:10px;">
+                      <div class="sim-wave" id="simWave"><span></span><span></span><span></span><span></span><span></span></div>
+                      <span style="font-size:12.5px;font-weight:700;">实时语音通话 · <span id="simCallTimer" style="font-family:var(--mono);">01:17</span></span>
+                    </div>
+                    <div class="sim-btn-row">
+                      <button type="button" class="sim-chip" id="simMuteBtn">静音</button>
+                      <button type="button" class="sim-action-btn is-danger" id="simEndCallBtn">挂断</button>
+                    </div>
+                  </div>
+                  <div class="sim-msg">
+                    <div class="sim-bubble">
+                      点击下方语音条可就地展开实时转写文本：
+                      <div class="sim-memo" id="simMemoCard" style="margin-top:8px;">
+                        <div class="sim-memo-top">
+                          <span>🎙 语音消息 · 0:18</span>
+                          <span id="simMemoToggle" style="font-size:11px;color:var(--accent-2);">展开转写 ▾</span>
+                        </div>
+                        <div class="sim-memo-transcript">
+                          “今天已经完成全部 6 端打包和 Cloudflare R2 增量发布，Android 差分补丁节省了 75% 流量，桌面端切换 Bot 现在已经完全秒开无白屏。”
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                  <div class="sim-msg">
+                    <div class="sim-bubble">
+                      <div style="font-size:12px;color:var(--ink-2);margin-bottom:7px;">单 Bot 模型热切换（API Key / OAuth 即时生效）：</div>
+                      <div class="sim-models">
+                        <button type="button" class="sim-model-pill" data-sim-model="GPT-5.4">GPT-5.4 · OAuth</button>
+                        <button type="button" class="sim-model-pill is-active" data-sim-model="Gemini 3.1 Pro">Gemini 3.1 Pro</button>
+                        <button type="button" class="sim-model-pill" data-sim-model="DeepSeek V4">DeepSeek V4</button>
+                        <button type="button" class="sim-model-pill" data-sim-model="Qwen3">Qwen3</button>
+                      </div>
+                      <div id="simModelBadge" style="margin-top:7px;font-size:11.5px;color:var(--accent-2);font-family:var(--mono);">当前激活：Gemini 3.1 Pro（无需重启 Host）</div>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Pane 4: Forge (Plugin Workbench Hub & Tailcat P2P) -->
+                <div class="sim-pane" data-sim-pane="forge">
+                  <div class="sim-msg">
+                    <div class="sim-bubble">
+                      插件化工作台采用严格按需启用机制（未安装不显示），并通过 Tailcat P2P 加密隧道直连你的开发机：
+                      <div class="sim-wb" style="margin-top:8px;">
+                        <div class="sim-wb-tabs">
+                          <div style="display:flex;gap:4px;flex-wrap:wrap;">
+                            <button type="button" class="sim-wb-tab is-active" data-wb-tab="agy">Antigravity 远程</button>
+                            <button type="button" class="sim-wb-tab" data-wb-tab="code">编码工作台</button>
+                            <button type="button" class="sim-wb-tab" data-wb-tab="ports">本地端口预览</button>
+                          </div>
+                          <button type="button" class="sim-chip" id="simAwakeBtn">防休眠</button>
+                        </div>
+                        <div class="sim-wb-body">
+                          <div class="sim-wb-panel is-active" data-wb-panel="agy">
+                            <div class="sim-code-line">✓ MacBook Pro (darwin) · Tailcat P2P 18ms · 2 个会话保活中</div>
+                          </div>
+                          <div class="sim-wb-panel" data-wb-panel="code">
+                            <div class="sim-code-line">+ feat(site): interactive workspace simulator<br>+ fix(plugins): strict opt-in gating &amp; Desktop Plugin SDK<br>Tests: 924 passed, 0 failed</div>
+                          </div>
+                          <div class="sim-wb-panel" data-wb-panel="ports">
+                            <div class="sim-port-grid">
+                              <button type="button" class="sim-port-card is-selected" data-sim-port="3000" data-sim-port-msg="已通过安全隧道连接 http://127.0.0.1:3000 (Next.js dev)">
+                                <div class="sim-port-num">:3000</div>
+                                <div class="sim-port-name">Next.js Web</div>
+                              </button>
+                              <button type="button" class="sim-port-card" data-sim-port="5173" data-sim-port-msg="已通过安全隧道连接 http://127.0.0.1:5173 (Vite HMR)">
+                                <div class="sim-port-num">:5173</div>
+                                <div class="sim-port-name">Vite Dev</div>
+                              </button>
+                              <button type="button" class="sim-port-card" data-sim-port="18990" data-sim-port-msg="已通过安全隧道连接 http://127.0.0.1:18990 (RokBot Host)">
+                                <div class="sim-port-num">:18990</div>
+                                <div class="sim-port-name">RokBot Host</div>
+                              </button>
+                            </div>
+                            <div id="simPortStatus" style="margin-top:8px;font-size:11.5px;font-family:var(--mono);color:var(--accent-2);">已通过安全隧道连接 http://127.0.0.1:3000 (Next.js dev)</div>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="sim-composer-wrap">
+                <div class="sim-suggestions" id="simSuggestions"></div>
+                <div class="sim-composer">
+                  <input id="simInput" type="text" placeholder="让 Nova 调整画布指标或生成分享报告…" aria-label="模拟发送消息" />
+                  <button type="button" class="sim-send-btn" id="simSendBtn">发送</button>
+                </div>
+              </div>
+            </div>
           </div>
         </div>
       </div>
@@ -291,12 +508,12 @@
             <span class="dl-badge">当前系统推荐</span>
             <div class="dl-top">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M2 20h20"/></svg>
-              <div><h3>macOS</h3><div class="dl-ver" data-dl-ver="mac">v0.1.13 · Apple Silicon</div></div>
+              <div><h3>macOS</h3><div class="dl-ver" data-dl-ver="mac">v0.1.22 · Apple Silicon · 125.2 MB</div></div>
             </div>
-            <p class="dl-desc">已签名并公证的 Retina DMG 与 ZIP，内置 Tailcat 远程连接支持。</p>
+            <p class="dl-desc">已签名并公证的 Retina DMG 与 ZIP，内置 Tailcat 远程连接与增量自动更新。</p>
             <div class="dl-actions">
-              <a class="btn btn-primary btn-sm" data-dl-link="mac" href="https://updates.rokbot.cosfoc.com/releases/mac/v0.1.13/RokBot-mac-arm64-v0.1.13-signed.dmg">下载 DMG</a>
-              <a class="btn btn-secondary btn-sm" href="https://github.com/hongfaqiu/rokbot/releases/latest" target="_blank" rel="noopener">GitHub Releases</a>
+              <a class="btn btn-primary btn-sm" data-dl-link="mac" href="https://updates.rokbot.cosfoc.com/releases/mac/v0.1.22/RokBot-mac-arm64-v0.1.22-signed.dmg">下载 DMG</a>
+              <a class="btn btn-secondary btn-sm" data-dl-link="mac-zip" href="https://updates.rokbot.cosfoc.com/releases/mac/v0.1.22/RokBot-mac-arm64-v0.1.22-signed.zip">下载 ZIP</a>
             </div>
           </article>
 
@@ -304,12 +521,12 @@
             <span class="dl-badge">当前系统推荐</span>
             <div class="dl-top">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="3" width="8" height="8" rx="1"/><rect x="13" y="3" width="8" height="8" rx="1"/><rect x="3" y="13" width="8" height="8" rx="1"/><rect x="13" y="13" width="8" height="8" rx="1"/></svg>
-              <div><h3>Windows x64</h3><div class="dl-ver" data-dl-ver="win">v0.1.13 · NSIS + ZIP</div></div>
+              <div><h3>Windows x64</h3><div class="dl-ver" data-dl-ver="win">v0.1.22 · NSIS + ZIP · 120.5 MB</div></div>
             </div>
             <p class="dl-desc">定制图形化安装向导与免安装便携 ZIP，支持静默无弹窗增量自动更新。</p>
             <div class="dl-actions">
-              <a class="btn btn-primary btn-sm" data-dl-link="win" href="https://updates.rokbot.cosfoc.com/releases/win/v0.1.13/RokBot-win-x64-v0.1.13-setup.exe">下载安装器</a>
-              <a class="btn btn-secondary btn-sm" href="https://github.com/hongfaqiu/rokbot/releases/latest" target="_blank" rel="noopener">便携 ZIP</a>
+              <a class="btn btn-primary btn-sm" data-dl-link="win" href="https://updates.rokbot.cosfoc.com/releases/win/v0.1.22/RokBot-win-x64-v0.1.22-setup.exe">下载安装器 (.exe)</a>
+              <a class="btn btn-secondary btn-sm" data-dl-link="win-zip" href="https://updates.rokbot.cosfoc.com/releases/win/v0.1.22/RokBot-win-x64-v0.1.22.zip">便携 ZIP</a>
             </div>
           </article>
 
@@ -317,12 +534,16 @@
             <span class="dl-badge">当前系统推荐</span>
             <div class="dl-top">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9l3 3-3 3M13 15h4"/></svg>
-              <div><h3>Linux</h3><div class="dl-ver" data-dl-ver="linux">v0.1.17 · x64 / arm64</div></div>
+              <div><h3>Linux</h3><div class="dl-ver" data-dl-ver="linux">v0.1.22 · x64 / arm64</div></div>
             </div>
-            <p class="dl-desc">完整 AppImage 与 Debian <code>.deb</code> 安装包，支持 x64 与 arm64 架构。</p>
+            <p class="dl-desc">完整 AppImage 与 Debian <code>.deb</code> 安装包，同时支持 x64 与 arm64 架构。</p>
             <div class="dl-actions">
-              <a class="btn btn-primary btn-sm" data-dl-link="linux" href="https://updates.rokbot.cosfoc.com/latest/RokBot-linux-x64-latest.AppImage">下载 AppImage</a>
-              <a class="btn btn-secondary btn-sm" data-dl-link="linux-deb" href="https://updates.rokbot.cosfoc.com/latest/RokBot-linux-x64-latest.deb">下载 DEB</a>
+              <a class="btn btn-primary btn-sm" data-dl-link="linux" href="https://updates.rokbot.cosfoc.com/releases/linux/v0.1.22/RokBot-linux-x64-v0.1.22.AppImage">AppImage (x64)</a>
+              <a class="btn btn-secondary btn-sm" data-dl-link="linux-deb" href="https://updates.rokbot.cosfoc.com/releases/linux/v0.1.22/RokBot-linux-x64-v0.1.22.deb">DEB (x64)</a>
+            </div>
+            <div class="dl-sub-links">
+              <a data-dl-link="linux-arm64" href="https://updates.rokbot.cosfoc.com/releases/linux/v0.1.22/RokBot-linux-arm64-v0.1.22.AppImage">AppImage (arm64)</a>
+              <a data-dl-link="linux-arm64-deb" href="https://updates.rokbot.cosfoc.com/releases/linux/v0.1.22/RokBot-linux-arm64-v0.1.22.deb">DEB (arm64)</a>
             </div>
           </article>
 
@@ -330,12 +551,12 @@
             <span class="dl-badge">当前系统推荐</span>
             <div class="dl-top">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="6" y="3" width="12" height="18" rx="2"/><path d="M10 18h4"/></svg>
-              <div><h3>Android</h3><div class="dl-ver" data-dl-ver="android">v0.1.54 · 18.4 MB</div></div>
+              <div><h3>Android</h3><div class="dl-ver" data-dl-ver="android">v0.1.61 · 19.5 MB</div></div>
             </div>
             <p class="dl-desc">原生 Kotlin + Jetpack Compose 客户端，支持覆盖升级与 <span data-delta-badge="android">RBDELTA1 增量更新</span>。</p>
             <div class="dl-actions">
-              <a class="btn btn-primary btn-sm" data-dl-link="android" href="https://updates.rokbot.cosfoc.com/releases/android/v0.1.54/RokBot-android-v0.1.54-release-signed.apk">下载 APK</a>
-              <a class="btn btn-secondary btn-sm" href="https://github.com/hongfaqiu/rokbot/releases/latest" target="_blank" rel="noopener">校验与历史包</a>
+              <a class="btn btn-primary btn-sm" data-dl-link="android" href="https://updates.rokbot.cosfoc.com/releases/android/v0.1.61/RokBot-android-v0.1.61-release-signed.apk">下载 APK</a>
+              <a class="btn btn-secondary btn-sm" href="https://github.com/hongfaqiu/rokbot/releases/latest" target="_blank" rel="noopener">GitHub Releases</a>
             </div>
           </article>
 
@@ -343,22 +564,27 @@
             <span class="dl-badge">当前系统推荐</span>
             <div class="dl-top">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="7" y="2" width="10" height="20" rx="2.5"/><path d="M11 18h2"/></svg>
-              <div><h3>iOS</h3><div class="dl-ver" data-dl-ver="ios">v0.1.42 · 8.4 MB</div></div>
+              <div><h3>iOS</h3><div class="dl-ver" data-dl-ver="ios">v0.1.49 · 9.1 MB</div></div>
             </div>
-            <p class="dl-desc">原生 SwiftUI 客户端（<code>dev.rokbot.app</code>），可通过 AltStore、Sideloadly 或自签证书安装。</p>
+            <span class="dl-status-pill is-testflight">TestFlight 即将开启</span>
+            <p class="dl-desc">原生 SwiftUI 客户端（<code>dev.rokbot.app</code>）。iOS TestFlight 公测即将开启，敬请期待；现阶段已提供签名 IPA 安装包，可通过 AltStore、Sideloadly 或开发者证书安装。</p>
             <div class="dl-actions">
-              <a class="btn btn-primary btn-sm" data-dl-link="ios" href="https://updates.rokbot.cosfoc.com/releases/ios/v0.1.42/RokBot-ios-v0.1.42-devsigned.ipa">下载 IPA</a>
+              <a class="btn btn-primary btn-sm" data-dl-link="ios" href="https://updates.rokbot.cosfoc.com/releases/ios/v0.1.49/RokBot-ios-v0.1.49-signed.ipa">下载签名 IPA</a>
+              <span class="btn btn-sm btn-pill-disabled">TestFlight 即将开启</span>
             </div>
           </article>
 
           <article class="dl-card" data-dl-card="host">
             <div class="dl-top">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="2" y="3" width="20" height="8" rx="2"/><rect x="2" y="13" width="20" height="8" rx="2"/><path d="M6 7h.01M6 17h.01"/></svg>
-              <div><h3>Host &amp; Web UI</h3><div class="dl-ver" data-dl-ver="host">开发中 · 请使用旧版 Host</div></div>
+              <div><h3>Host &amp; Web UI</h3><div class="dl-ver" data-dl-ver="host">v0.1.13 · Node ≥ 22 · 5.8 MB</div></div>
             </div>
-            <p class="dl-desc">请使用旧版 Host，新版还在开发中，已从更新页面暂时下线；Web UI 静态包可继续下载。</p>
+            <span class="dl-status-pill is-online">已上线 · 内置 Web UI</span>
+            <p class="dl-desc">全新自研独立 <code>@rokbot/host</code> 服务端（已内置 Web UI 静态包），提供一键安装脚本与独立 Web UI 归档。</p>
             <div class="dl-actions">
-              <a class="btn btn-secondary btn-sm" data-dl-link="web" href="https://updates.rokbot.cosfoc.com/releases/web/v0.1.17/rokbot-web-v0.1.17.tar.gz">Web UI 包</a>
+              <a class="btn btn-primary btn-sm" data-dl-link="host" href="https://updates.rokbot.cosfoc.com/releases/host/v0.1.13/rokbot-host-v0.1.13.tar.gz">下载 Host 包</a>
+              <a class="btn btn-secondary btn-sm" data-dl-link="host-script" href="https://updates.rokbot.cosfoc.com/install-host.sh">安装脚本</a>
+              <a class="btn btn-secondary btn-sm" data-dl-link="web" href="https://updates.rokbot.cosfoc.com/releases/web/v0.1.22/rokbot-web-v0.1.22.tar.gz">Web UI 包</a>
             </div>
           </article>
         </div>
@@ -469,7 +695,7 @@ pnpm --filter @rokbot/desktop build</code></pre>
               <tr><td>模型与 OAuth 路由</td><td class="col-rok">API Key + OAuth 免重启热切</td><td>封闭（仅 xAI）</td><td>BYOM（API Key）</td><td>BYOM + AG-UI</td></tr>
               <tr><td>内置内网穿透</td><td class="col-rok">内置 Tailcat</td><td>不适用</td><td>自配 / 云</td><td>自配 / 云</td></tr>
               <tr><td>增量 OTA 更新</td><td class="col-rok">RBDELTA1 + Cloudflare R2 CDN</td><td>厂商托管</td><td>常规发版</td><td>常规发版</td></tr>
-              <tr><td>许可证</td><td class="col-rok">PolyForm Noncommercial 1.0.0</td><td>闭源专有</td><td>Apache-2.0</td><td>MIT（核心）</td></tr>
+              <tr><td>许可证</td><td class="col-rok">PolyForm NC 1.0.0 + No Claude</td><td>闭源专有</td><td>Apache-2.0</td><td>MIT（核心）</td></tr>
             </tbody>
           </table>
         </div>
@@ -491,8 +717,12 @@ pnpm --filter @rokbot/desktop build</code></pre>
             <p>桌面端、Android 与 iOS 均已内置 Tailcat 远程连接能力。登录时默认启用 Tailcat 连接尝试，无需端口映射或自建复杂 VPN 即可加密直连私有 Host。</p>
           </details>
           <details class="faq-item">
+            <summary>iOS TestFlight 什么时候开启？</summary>
+            <p>iOS 原生 SwiftUI 客户端（<code>dev.rokbot.app</code>）正在准备开启 <strong>TestFlight 公测</strong>，很快会在这里和 GitHub Releases 公布邀请链接。目前你可以先下载上方提供的签名 IPA 安装包试用。</p>
+          </details>
+          <details class="faq-item">
             <summary>支持哪些开源许可与商用方式？</summary>
-            <p>本项目采用 <strong>PolyForm Noncommercial License 1.0.0</strong>。个人使用、自托管、学习研究与非商业分享完全免费；如需商业使用请通过 GitHub 仓库主页联系作者获取商业授权。</p>
+            <p>本项目采用 <strong>PolyForm Noncommercial License 1.0.0 + No Claude Exclusion Rider</strong>。个人使用、自托管、学习研究与非商业分享完全免费，同时明确保留针对 Anthropic, PBC 及其模型与爬虫的全部权利。如需商业授权请通过 GitHub 仓库主页联系作者。</p>
           </details>
         </div>
       </div>
@@ -501,7 +731,7 @@ pnpm --filter @rokbot/desktop build</code></pre>
 
   <footer class="site-footer">
     <div class="container footer-inner">
-      <div>© 2026 RokBot Contributors · PolyForm Noncommercial 1.0.0</div>
+      <div>© 2026 RokBot Contributors · PolyForm Noncommercial 1.0.0 + No Claude</div>
       <div class="footer-links">
         <a href="/changelog/">更新日志</a>
         <a href="/en/">English</a>

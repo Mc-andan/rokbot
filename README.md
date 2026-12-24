@@ -16,7 +16,8 @@
   <p>
     <a href="https://rokbot.cosfoc.com"><img src="https://img.shields.io/badge/Website-rokbot.cosfoc.com-0A84FF?style=flat-square" alt="Official Website" /></a>
     <a href="https://github.com/hongfaqiu/rokbot/releases/latest"><img src="https://img.shields.io/badge/Releases-Full%20Installers-111111?style=flat-square" alt="GitHub Releases" /></a>
-    <a href="LICENSE"><img src="https://img.shields.io/badge/License-PolyForm%20Noncommercial%201.0.0-111111?style=flat-square" alt="License" /></a>
+    <a href="LICENSE"><img src="https://img.shields.io/badge/License-PolyForm%20NC%201.0.0%20%2B%20No%20Claude-111111?style=flat-square" alt="License" /></a>
+    <a href="LICENSE#no-claude-exclusion-rider"><img src="https://img.shields.io/badge/Rider-No%20Claude-DC2626?style=flat-square" alt="No Claude Rider" /></a>
     <img src="https://img.shields.io/badge/Node-%3E%3D24.22.1-339933?style=flat-square" alt="Node.js" />
     <img src="https://img.shields.io/badge/pnpm-%3E%3D12.16.1-F69220?style=flat-square" alt="pnpm" />
     <img src="https://img.shields.io/badge/Platforms-Web%20%7C%20macOS%20%7C%20Windows%20%7C%20Linux%20%7C%20iOS%20%7C%20Android-0A84FF?style=flat-square" alt="Platforms" />
@@ -82,7 +83,7 @@ How does RokBot compare with leading AI agent workspaces? Below is an objective 
 | **Plugin UI Extensions** | Yes — marketplace + declarative UI slots | Proprietary integrations | MCP & app connectors | MCP, Composio & AG-UI | 20+ messaging channels & skills |
 | **Delta OTA Updates** | **Yes — `RBDELTA1` + Cloudflare CDN** | Managed by vendor | Standard releases | Standard releases | Manual / container pull |
 | **Pricing** | Free for non-commercial self-hosting | Paid subscription | Free self-host / Cloud `$15–$199+/mo` | Free core / Cloud from `~$5/mo` + Enterprise | Free self-host (pay LLM/VPS only) |
-| **License** | `PolyForm-Noncommercial-1.0.0` (commercial available) | Proprietary | Apache-2.0 | MIT (core template) | Open source |
+| **License** | `PolyForm-Noncommercial-1.0.0 + No Claude` (commercial available) | Proprietary | Apache-2.0 | MIT (core template) | Open source |
 
 ### What Sets RokBot Apart
 
@@ -194,4 +195,4 @@ Full packaging and code-signing instructions live in [docs/CLIENTS.md](docs/CLIE
 
 Copyright © 2026 RokBot contributors.
 
-Licensed under the **[PolyForm Noncommercial License 1.0.0](LICENSE)** (`PolyForm-Noncommercial-1.0.0`, [official text](https://polyformproject.org/licenses/noncommercial/1.0.0)). Personal use, self-hosting, research, and non-commercial sharing are permitted. Commercial use requires a separate commercial license — contact the copyright holder via the repository page.
+Licensed under the **[PolyForm Noncommercial License 1.0.0 + No Claude Exclusion Rider](LICENSE)** (`PolyForm-Noncommercial-1.0.0 + No Claude`, [official text](https://polyformproject.org/licenses/noncommercial/1.0.0)). Personal use, self-hosting, research, and non-commercial sharing are permitted. Commercial use requires a separate commercial license — contact the copyright holder via the repository page.

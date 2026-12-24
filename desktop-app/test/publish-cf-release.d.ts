@@ -38,4 +38,19 @@ declare module '*publish-cf-release.mjs' {
       replaceBytes: number;
     };
   };
+  export function renderLandingHtml(params: {
+    domain: string;
+    publishedAt: string;
+    channel: string;
+    releaseNotes?: string;
+    android?: Record<string, unknown> | null;
+    mac?: Record<string, unknown> | null;
+    win?: Record<string, unknown> | null;
+    linux?: Record<string, unknown> | null;
+    ios?: Record<string, unknown> | null;
+    host?: Record<string, unknown> | null;
+    web?: Record<string, unknown> | null;
+    hasSiteAssets?: boolean;
+    assetHashes?: Record<string, string>;
+  }): string;
 }

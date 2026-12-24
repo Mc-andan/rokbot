@@ -103,6 +103,13 @@
     Object.keys(map).forEach(function (key) {
       var entry = map[key];
       if (!entry) return;
+      if (key === 'host' && entry.disabled === true) {
+        var hostVerEl = $('[data-dl-ver="host"]');
+        if (hostVerEl) {
+          hostVerEl.textContent = isEn ? 'In Development · Use Legacy Host' : '开发中 · 请使用旧版 Host';
+        }
+        return;
+      }
       var ver = entry.versionName || entry.version;
       var verEl = $('[data-dl-ver="' + key + '"]');
       if (verEl && ver) {
@@ -110,9 +117,15 @@
         verEl.textContent = 'v' + String(ver).replace(/^v/, '') + (sz ? ' · ' + sz : '');
       }
       var linkEl = $('[data-dl-link="' + key + '"]');
-      var targetUrl = entry.url || entry.apkUrl || entry.ipaUrl || entry.dmgUrl || entry.exeUrl;
+      var targetUrl = key === 'linux'
+        ? (entry.appImageUrl || entry.url)
+        : (entry.url || entry.apkUrl || entry.ipaUrl || entry.dmgUrl || entry.exeUrl);
       if (linkEl && targetUrl && targetUrl !== 'https://updates.rokbot.cosfoc.com/') {
         linkEl.setAttribute('href', targetUrl);
+      }
+      if (key === 'linux' && entry.debUrl) {
+        var debLinkEl = $('[data-dl-link="linux-deb"]');
+        if (debLinkEl) debLinkEl.setAttribute('href', entry.debUrl);
       }
       if (key === 'android' && entry.deltas && entry.deltas.length > 0) {
         var dEl = $('[data-delta-badge="android"]');

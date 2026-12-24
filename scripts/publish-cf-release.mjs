@@ -809,6 +809,12 @@ function parseArgs(argv) {
     winZip: '',
     winVersion: '',
     winBaselines: [],
+    linuxAppImage: '',
+    linuxDeb: '',
+    linuxArm64AppImage: '',
+    linuxArm64Deb: '',
+    linuxVersion: '',
+    linuxBaselines: [],
     iosIpa: '',
     iosVersion: '',
     iosBuild: 0,
@@ -822,6 +828,7 @@ function parseArgs(argv) {
     hostTar: '',
     hostVersion: '',
     hostWebDist: '',
+    hostOnline: false,
     assetsDir: '',
     bucket: 'rokbot-updates',
     domain: 'https://updates.rokbot.cosfoc.com',
@@ -887,6 +894,30 @@ function parseArgs(argv) {
         break;
       case '--win-baselines':
         args.winBaselines = next().split(',').map((s) => s.trim()).filter(Boolean);
+        break;
+      case '--linux-appimage':
+        args.linuxAppImage = next();
+        break;
+      case '--linux-deb':
+        args.linuxDeb = next();
+        break;
+      case '--linux-arm64-appimage':
+        args.linuxArm64AppImage = next();
+        break;
+      case '--linux-arm64-deb':
+        args.linuxArm64Deb = next();
+        break;
+      case '--linux-version':
+        args.linuxVersion = next();
+        break;
+      case '--linux-baselines':
+        args.linuxBaselines = next().split(',').map((s) => s.trim()).filter(Boolean);
+        break;
+      case '--host-online':
+        args.hostOnline = true;
+        break;
+      case '--host-offline':
+        args.hostOnline = false;
         break;
       case '--ios-ipa':
         args.iosIpa = next();
@@ -1113,7 +1144,15 @@ exec node "$SCRIPT_DIR/dist/cli.standalone.mjs" "$@"
 `;
 }
 
-function renderLandingHtml({ domain, publishedAt, channel, releaseNotes, android, mac, win, ios, host, web, hasSiteAssets = false, assetHashes = {} }) {
+function renderHostOfflineInstallScript() {
+  return `#!/usr/bin/env sh
+set -eu
+echo "提示：请使用旧版 Host，新版 RokBot Host 还在开发中，已从更新页面暂时下线。" >&2
+exit 1
+`;
+}
+
+export function renderLandingHtml({ domain, publishedAt, channel, releaseNotes, android, mac, win, linux, ios, host, web, hasSiteAssets = false, assetHashes = {} }) {
   const asset = (name) => {
     const hash = assetHashes[name];
     return hash ? `${domain}/assets/site/${name}?v=${hash}` : `${domain}/assets/site/${name}`;
@@ -1121,14 +1160,23 @@ function renderLandingHtml({ domain, publishedAt, channel, releaseNotes, android
   const logoSrc = hasSiteAssets ? asset('logo-256.png') : '';
   const faviconTag = hasSiteAssets ? `<link rel="icon" type="image/png" href="${escapeHtml(asset('favicon-32.png'))}" />` : '';
 
+  const isHostOffline = !host || host.disabled === true || !(host.downloadUrl || host.url);
+  const hostOfflineMessage =
+    (host && typeof host.message === 'string' && host.message.trim()) ||
+    '请使用旧版 Host，新版 Host 还在开发中，已从更新页面暂时下线。';
+
   const macDmgFile = urlBasename(mac?.dmgUrl || mac?.downloadUrl);
   const macZipFile = urlBasename(mac?.zipUrl);
   const winExeFile = urlBasename(win?.exeUrl);
   const winZipFile = urlBasename(win?.zipUrl);
   const winPortFile = urlBasename(win?.portableUrl);
+  const linuxAppImageFile = urlBasename(linux?.appImageUrl);
+  const linuxDebFile = urlBasename(linux?.debUrl);
+  const linuxArm64AppImageFile = urlBasename(linux?.arm64?.appImageUrl);
+  const linuxArm64DebFile = urlBasename(linux?.arm64?.debUrl);
   const iosIpaFile = urlBasename(ios?.ipaUrl || ios?.downloadUrl);
   const androidApkFile = urlBasename(android?.apkUrl || android?.url);
-  const hostFile = urlBasename(host?.downloadUrl || host?.url);
+  const hostFile = isHostOffline ? '' : urlBasename(host?.downloadUrl || host?.url);
   const webFile = urlBasename(web?.downloadUrl || web?.url);
 
   const installCmd = `curl -fsSL -A "RokBot-Updater/1.0" ${domain}/install-host.sh | sh`;
@@ -1136,7 +1184,7 @@ function renderLandingHtml({ domain, publishedAt, channel, releaseNotes, android
   const versionParts = [
     android?.versionName ? `Android v${android.versionName}` : '',
     mac?.version || mac?.versionName ? `Desktop v${mac.version ?? mac.versionName}` : '',
-    host?.version || host?.versionName ? `Host v${host.version ?? host.versionName}` : '',
+    !isHostOffline && (host?.version || host?.versionName) ? `Host v${host.version ?? host.versionName}` : '',
     ios?.versionName || ios?.version ? `iOS v${ios.versionName ?? ios.version}` : '',
   ].filter(Boolean);
 
@@ -1203,6 +1251,47 @@ function renderLandingHtml({ domain, publishedAt, channel, releaseNotes, android
       </article>`
     : '';
 
+  const hasLinuxDownloads = Boolean(
+    linux &&
+      (linux.appImageUrl ||
+        linux.debUrl ||
+        linux.arm64?.appImageUrl ||
+        linux.arm64?.debUrl),
+  );
+  const linuxCard = hasLinuxDownloads
+    ? `<article class="dl-card" id="dl-linux" data-platform="linux">
+        <div class="dl-head">
+          <div class="dl-title-wrap">
+            <div class="os-badge">Linux</div>
+            <div>
+              <h3>Linux Desktop</h3>
+              <p class="dl-sub">${linux.arm64?.appImageUrl || linux.arm64?.debUrl ? 'x64 / arm64' : 'x64'} · AppImage &amp; DEB</p>
+            </div>
+          </div>
+          <span class="pill-ver">v${escapeHtml(linux.version ?? linux.versionName ?? '-')}</span>
+        </div>
+        <div class="meta">
+          ${linux.appImageSize ? `<span class="tag">x64 AppImage ${formatBytes(linux.appImageSize)}</span>` : ''}
+          ${linux.debSize ? `<span class="tag">x64 DEB ${formatBytes(linux.debSize)}</span>` : ''}
+          ${linux.arm64?.appImageSize ? `<span class="tag">arm64 AppImage ${formatBytes(linux.arm64.appImageSize)}</span>` : ''}
+          ${linux.arm64?.debSize ? `<span class="tag">arm64 DEB ${formatBytes(linux.arm64.debSize)}</span>` : ''}
+          <span class="tag">${escapeHtml(linux.track || channel)}</span>
+        </div>
+        <div class="actions">
+          ${linux.appImageUrl ? `<a class="btn primary" href="${escapeHtml(linux.appImageUrl)}"${linuxAppImageFile ? ` download="${escapeHtml(linuxAppImageFile)}"` : ''}>下载 AppImage (x64)</a>` : ''}
+          ${linux.debUrl ? `<a class="btn ${linux.appImageUrl ? '' : 'primary'}" href="${escapeHtml(linux.debUrl)}"${linuxDebFile ? ` download="${escapeHtml(linuxDebFile)}"` : ''}>下载 DEB (x64)</a>` : ''}
+          ${linux.arm64?.appImageUrl ? `<a class="btn ghost" href="${escapeHtml(linux.arm64.appImageUrl)}"${linuxArm64AppImageFile ? ` download="${escapeHtml(linuxArm64AppImageFile)}"` : ''}>AppImage (arm64)</a>` : ''}
+          ${linux.arm64?.debUrl ? `<a class="btn ghost" href="${escapeHtml(linux.arm64.debUrl)}"${linuxArm64DebFile ? ` download="${escapeHtml(linuxArm64DebFile)}"` : ''}>DEB (arm64)</a>` : ''}
+          <a class="btn ghost" href="${escapeHtml(domain)}/linux.json">linux.json</a>
+        </div>
+        ${renderShaLine('x64 AppImage SHA-256', linux.appImageSha256)}
+        ${renderShaLine('x64 DEB SHA-256', linux.debSha256)}
+        ${renderShaLine('arm64 AppImage SHA-256', linux.arm64?.appImageSha256)}
+        ${renderShaLine('arm64 DEB SHA-256', linux.arm64?.debSha256)}
+        ${renderDeltaTable(linux.deltas, linux.appImageSize || linux.size || 0, 'Linux')}
+      </article>`
+    : '';
+
   const androidCard = android
     ? `<article class="dl-card" id="dl-android" data-platform="android">
         <div class="dl-head">
@@ -1259,8 +1348,25 @@ function renderLandingHtml({ domain, publishedAt, channel, releaseNotes, android
       </article>`
     : '';
 
-  const hostCard = host
-    ? `<article class="dl-card featured" id="dl-host" data-platform="host">
+  const hostCard = isHostOffline
+    ? `<article class="dl-card" id="dl-host" data-platform="host" data-status="offline">
+        <div class="dl-head">
+          <div class="dl-title-wrap">
+            <div class="os-badge dark">Host</div>
+            <div>
+              <h3>Host 服务端</h3>
+              <p class="dl-sub">请使用旧版 Host，新版还在开发中</p>
+            </div>
+          </div>
+          <span class="pill-ver pill-dev">开发中</span>
+        </div>
+        <p class="dl-offline-note">${escapeHtml(hostOfflineMessage)}当前全平台客户端（macOS、Windows、Linux、Android、iOS、Web）均兼容旧版 Host。</p>
+        <div class="meta">
+          <span class="tag tag-warn">暂未开放下载（开发中）</span>
+          <span class="tag">请使用旧版 Host</span>
+        </div>
+      </article>`
+    : `<article class="dl-card featured" id="dl-host" data-platform="host">
         <div class="dl-head">
           <div class="dl-title-wrap">
             <div class="os-badge dark">Host</div>
@@ -1283,8 +1389,7 @@ function renderLandingHtml({ domain, publishedAt, channel, releaseNotes, android
           <a class="btn ghost" href="${escapeHtml(domain)}/host.json">host.json</a>
         </div>
         ${renderShaLine('SHA-256', host.sha256)}
-      </article>`
-    : '';
+      </article>`;
 
   const webCard = web
     ? `<article class="dl-card" id="dl-web" data-platform="web">
@@ -1406,9 +1511,9 @@ function renderLandingHtml({ domain, publishedAt, channel, releaseNotes, android
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
   <title>RokBot — 全平台原生多智能体工作台</title>
-  <meta name="description" content="RokBot 是全平台原生多智能体协作工作台，覆盖 macOS、Windows、iOS、Android、Web 与自托管 Host 服务端，支持 RBDELTA1 增量更新。" />
+  <meta name="description" content="${isHostOffline ? 'RokBot 是全平台原生多智能体协作工作台，覆盖 macOS、Windows、Linux、iOS、Android 与 Web，兼容旧版 Host（新版 Host 仍在开发中），支持 RBDELTA1 增量更新。' : 'RokBot 是全平台原生多智能体协作工作台，覆盖 macOS、Windows、Linux、iOS、Android、Web 与自托管 Host 服务端，支持 RBDELTA1 增量更新。'}" />
   <meta property="og:title" content="RokBot — 全平台原生多智能体工作台" />
-  <meta property="og:description" content="你的专属多智能体团队，全平台原生直达。下载桌面端、移动端或一键部署自托管 Host 服务端。" />
+  <meta property="og:description" content="${isHostOffline ? '你的专属多智能体团队，全平台原生直达。下载桌面端或移动端客户端，请继续使用旧版 Host（新版开发中）。' : '你的专属多智能体团队，全平台原生直达。下载桌面端、移动端或一键部署自托管 Host 服务端。'}" />
   <link rel="canonical" href="${escapeHtml(domain)}/" />
   ${hasSiteAssets ? `<meta property="og:image" content="${escapeHtml(asset('desktop-chat.png'))}" />` : ''}
   ${faviconTag}
@@ -1711,6 +1816,23 @@ function renderLandingHtml({ domain, publishedAt, channel, releaseNotes, android
     }
     .manifest-links a:hover { color: var(--text); }
 
+    .dl-offline-note { margin: 14px 0 0; font-size: 13px; color: var(--text-2); line-height: 1.6; }
+    .pill-dev { background: rgba(245, 158, 11, 0.14); color: #b45309; }
+    html[data-theme="dark"] .pill-dev { background: rgba(245, 158, 11, 0.2); color: #fbbf24; }
+    .tag-warn { border-color: rgba(245, 158, 11, 0.35); background: rgba(245, 158, 11, 0.08); color: #b45309; }
+    html[data-theme="dark"] .tag-warn { border-color: rgba(251, 191, 36, 0.35); background: rgba(245, 158, 11, 0.12); color: #fbbf24; }
+    .host-offline-card {
+      background: var(--bg-elev); border: 1px solid rgba(245, 158, 11, 0.38); border-radius: 24px;
+      padding: 32px; box-shadow: var(--shadow-md); max-width: 820px; margin: 0 auto; text-align: center;
+    }
+    .host-offline-badge {
+      display: inline-flex; align-items: center; gap: 6px; padding: 5px 12px; border-radius: 999px;
+      background: rgba(245, 158, 11, 0.14); color: #b45309; font-size: 12px; font-weight: 700; margin-bottom: 14px;
+    }
+    html[data-theme="dark"] .host-offline-badge { background: rgba(245, 158, 11, 0.2); color: #fbbf24; }
+    .host-offline-card h3 { margin: 0 0 10px; font-size: 24px; letter-spacing: -0.02em; }
+    .host-offline-card p { margin: 0 auto; max-width: 640px; font-size: 14.5px; color: var(--text-2); line-height: 1.7; }
+
     /* Footer */
     footer {
       margin-top: 72px; border-top: 1px solid var(--border-soft); padding: 28px 0 44px;
@@ -1775,11 +1897,11 @@ function renderLandingHtml({ domain, publishedAt, channel, releaseNotes, android
         <span>${escapeHtml(versionParts.join(' · ') || '全平台最新版本')}</span>
       </div>
       <h1>你的专属多智能体团队<br/>全平台原生直达</h1>
-      <p class="hero-lead">覆盖 macOS、Windows、iOS、Android、Web 与自托管 Host 服务端。原生实时语音、交互式画布、MCP 连接器、桌面视觉操控与 RBDELTA1 增量热更新。</p>
+      <p class="hero-lead">${isHostOffline ? '覆盖 macOS、Windows、Linux、iOS、Android 与 Web 全平台客户端；新版 Host 仍在开发中，请继续使用旧版 Host。支持原生实时语音、交互式画布、MCP 连接器、桌面视觉操控与 RBDELTA1 增量热更新。' : '覆盖 macOS、Windows、Linux、iOS、Android、Web 与自托管 Host 服务端。原生实时语音、交互式画布、MCP 连接器、桌面视觉操控与 RBDELTA1 增量热更新。'}</p>
       <div class="hero-cta">
         <a class="btn primary lg" id="smart-cta" href="#downloads">下载客户端</a>
-        <a class="btn lg" href="#host">部署 Host 服务端</a>
-        <a class="btn ghost lg" href="#downloads">全部 6 个平台 ↓</a>
+        <a class="btn lg" href="#host">${isHostOffline ? 'Host 服务端说明' : '部署 Host 服务端'}</a>
+        <a class="btn ghost lg" href="#downloads">查看全部下载 ↓</a>
       </div>
       ${hasSiteAssets ? `<div class="hero-shot"><img src="${escapeHtml(asset('desktop-chat.png'))}" alt="RokBot 桌面端界面预览" class="zoomable" data-caption="RokBot 桌面端 — 三栏原生多智能体工作台" /></div>` : ''}
     </section>
@@ -1809,7 +1931,19 @@ function renderLandingHtml({ domain, publishedAt, channel, releaseNotes, android
 
     ${showcaseSection}
 
-    <section class="section" id="host">
+    ${isHostOffline
+      ? `<section class="section" id="host">
+      <div class="section-head">
+        <span class="eyebrow">Host 服务端说明</span>
+        <h2>请使用旧版 Host</h2>
+      </div>
+      <div class="host-offline-card" role="status">
+        <span class="host-offline-badge">开发中 · 暂已下线</span>
+        <h3>请使用旧版 Host</h3>
+        <p>请使用旧版 Host，新版 Host 还在开发中，已从更新页面暂时下线。当前全平台客户端（macOS、Windows、Linux、Android、iOS、Web）均兼容旧版 Host，请继续使用旧版 Host 服务端；待新版稳定后将重新开放下载。</p>
+      </div>
+    </section>`
+      : `<section class="section" id="host">
       <div class="section-head">
         <span class="eyebrow">自托管服务端</span>
         <h2>一条命令部署你的 RokBot Host</h2>
@@ -1843,7 +1977,7 @@ ${escapeHtml(installCmd)}
 cd ~/.rokbot-host &amp;&amp; ./start.sh --port 18990 --host 0.0.0.0</pre>
         </div>
       </div>
-    </section>
+    </section>`}
 
     <section class="section" id="downloads">
       <div class="section-head">
@@ -1854,10 +1988,11 @@ cd ~/.rokbot-host &amp;&amp; ./start.sh --port 18990 --host 0.0.0.0</pre>
       <div class="dl-grid">
         ${macCard}
         ${winCard}
+        ${linuxCard}
         ${androidCard}
         ${iosCard}
-        ${hostCard}
         ${webCard}
+        ${hostCard}
       </div>
     </section>
 
@@ -1880,7 +2015,8 @@ cd ~/.rokbot-host &amp;&amp; ./start.sh --port 18990 --host 0.0.0.0</pre>
             <a href="${escapeHtml(domain)}/ios.json">ios.json</a>
             <a href="${escapeHtml(domain)}/mac.json">mac.json</a>
             <a href="${escapeHtml(domain)}/win.json">win.json</a>
-            <a href="${escapeHtml(domain)}/host.json">host.json</a>
+            <a href="${escapeHtml(domain)}/linux.json">linux.json</a>
+            ${isHostOffline ? '' : `<a href="${escapeHtml(domain)}/host.json">host.json</a>`}
             <a href="${escapeHtml(domain)}/web.json">web.json</a>
             <a href="${escapeHtml(domain)}/releases.json">releases.json</a>
           </div>
@@ -1931,6 +2067,8 @@ cd ~/.rokbot-host &amp;&amp; ./start.sh --port 18990 --host 0.0.0.0</pre>
           target = { href: '#dl-mac', label: '下载 macOS DMG' };
         } else if (/Windows/i.test(ua) && document.getElementById('dl-win')) {
           target = { href: '#dl-win', label: '下载 Windows 版' };
+        } else if (/Linux/i.test(ua) && !/Android/i.test(ua) && document.getElementById('dl-linux')) {
+          target = { href: '#dl-linux', label: '下载 Linux 版' };
         }
         if (target) {
           cta.href = target.href;
@@ -2078,6 +2216,7 @@ async function main() {
   let androidManifest = null;
   let macManifest = null;
   let winManifest = null;
+  let linuxManifest = null;
   let iosManifest = null;
   let hostManifest = null;
   let webManifest = null;
@@ -2723,22 +2862,212 @@ async function main() {
     };
   }
 
-  const linuxManifest = {
-    ok: true,
-    platform: 'linux',
-    version: desktopVer,
-    versionName: desktopVer,
-    notes: releaseNotes,
-    releaseNotes,
-    url: `${args.domain}/`,
-    downloadUrl: `${args.domain}/`,
-    pubDate: publishedAt,
-    publishedAt,
-    track: args.channel,
-  };
+  // ---- Linux Desktop ----
+  if (args.linuxAppImage || args.linuxDeb || args.linuxArm64AppImage || args.linuxArm64Deb) {
+    const linuxVersion = args.linuxVersion || desktopVer;
+    const versionPrefix = `releases/linux/v${linuxVersion}`;
+    let appImageUrl = '';
+    let appImageSha256 = '';
+    let appImageSize = 0;
+    let debUrl = '';
+    let debSha256 = '';
+    let debSize = 0;
+    let latestAppImageUrl = '';
+    let latestDebUrl = '';
+    let arm64Info = undefined;
+    const deltas = [];
+
+    if (args.linuxAppImage && fs.existsSync(args.linuxAppImage)) {
+      const filePath = path.resolve(args.linuxAppImage);
+      const fileName = path.basename(filePath);
+      const fileKey = `${versionPrefix}/${fileName}`;
+      const latestKey = 'latest/RokBot-linux-x64-latest.AppImage';
+      const fileBuf = fs.readFileSync(filePath);
+      appImageSha256 = sha256Hex(fileBuf);
+      appImageSize = fileBuf.length;
+      appImageUrl = `${args.domain}/${fileKey}`;
+      latestAppImageUrl = `${args.domain}/${latestKey}`;
+      console.log(`Linux x64 AppImage: ${fileName} v${linuxVersion} ${formatBytes(appImageSize)}`);
+      const disp = buildAttachmentDisposition(fileName);
+      queuePut(fileKey, filePath, 'application/octet-stream', 'public, max-age=31536000, immutable', disp);
+      queuePut(latestKey, filePath, 'application/octet-stream', 'public, max-age=300', disp);
+
+      const baselinePaths = new Set(args.linuxBaselines.map((p) => path.resolve(p)));
+      if (args.baselineDir && fs.existsSync(args.baselineDir)) {
+        for (const entry of fs.readdirSync(args.baselineDir)) {
+          if (/^RokBot-linux-x64-v.*\.AppImage$/i.test(entry)) {
+            baselinePaths.add(path.resolve(args.baselineDir, entry));
+          }
+        }
+      }
+      baselinePaths.delete(filePath);
+      const seenSha = new Set([appImageSha256]);
+      const candidates = [];
+      for (const basePath of baselinePaths) {
+        if (!fs.existsSync(basePath)) continue;
+        const baseSha = sha256File(basePath);
+        if (seenSha.has(baseSha)) continue;
+        seenSha.add(baseSha);
+        const fromVersion = extractVersionFromFileName(basePath);
+        if (fromVersion && compareSemverDesc(fromVersion, linuxVersion) <= 0) continue;
+        candidates.push({ basePath, baseSha, fromVersion });
+      }
+      candidates.sort((a, b) => compareSemverDesc(a.fromVersion, b.fromVersion) || b.basePath.localeCompare(a.basePath));
+      for (const { basePath, baseSha, fromVersion } of candidates.slice(0, args.maxBaselines)) {
+        const shortSha = baseSha.slice(0, 10);
+        const deltaFileName = `from-linux-${shortSha}.rbdelta`;
+        const deltaKey = `${versionPrefix}/deltas/${deltaFileName}`;
+        const res = generateAndVerifyDelta({
+          basePath,
+          targetBuf: fileBuf,
+          targetSha: appImageSha256,
+          targetSize: appImageSize,
+          outDir: deltaDir,
+          fileName: deltaFileName,
+          deltaKey,
+          domain: args.domain,
+          metaExtra: { fromFile: path.basename(basePath), ...(fromVersion ? { fromVersion } : {}) },
+        });
+        if (res) {
+          deltas.push(res.entry);
+          queuePut(res.upload.key, res.upload.filePath, 'application/octet-stream', 'public, max-age=31536000, immutable');
+        }
+      }
+    }
+
+    if (args.linuxDeb && fs.existsSync(args.linuxDeb)) {
+      const filePath = path.resolve(args.linuxDeb);
+      const fileName = path.basename(filePath);
+      const fileKey = `${versionPrefix}/${fileName}`;
+      const latestKey = 'latest/RokBot-linux-x64-latest.deb';
+      const fileBuf = fs.readFileSync(filePath);
+      debSha256 = sha256Hex(fileBuf);
+      debSize = fileBuf.length;
+      debUrl = `${args.domain}/${fileKey}`;
+      latestDebUrl = `${args.domain}/${latestKey}`;
+      console.log(`Linux x64 DEB: ${fileName} v${linuxVersion} ${formatBytes(debSize)}`);
+      const disp = buildAttachmentDisposition(fileName);
+      queuePut(fileKey, filePath, 'application/vnd.debian.binary-package', 'public, max-age=31536000, immutable', disp);
+      queuePut(latestKey, filePath, 'application/vnd.debian.binary-package', 'public, max-age=300', disp);
+    }
+
+    let arm64AppImageUrl = '';
+    let arm64AppImageSha256 = '';
+    let arm64AppImageSize = 0;
+    let arm64LatestAppImageUrl = '';
+    let arm64DebUrl = '';
+    let arm64DebSha256 = '';
+    let arm64DebSize = 0;
+    let arm64LatestDebUrl = '';
+
+    if (args.linuxArm64AppImage && fs.existsSync(args.linuxArm64AppImage)) {
+      const filePath = path.resolve(args.linuxArm64AppImage);
+      const fileName = path.basename(filePath);
+      const fileKey = `${versionPrefix}/${fileName}`;
+      const latestKey = 'latest/RokBot-linux-arm64-latest.AppImage';
+      const fileBuf = fs.readFileSync(filePath);
+      arm64AppImageSha256 = sha256Hex(fileBuf);
+      arm64AppImageSize = fileBuf.length;
+      arm64AppImageUrl = `${args.domain}/${fileKey}`;
+      arm64LatestAppImageUrl = `${args.domain}/${latestKey}`;
+      console.log(`Linux arm64 AppImage: ${fileName} v${linuxVersion} ${formatBytes(arm64AppImageSize)}`);
+      const disp = buildAttachmentDisposition(fileName);
+      queuePut(fileKey, filePath, 'application/octet-stream', 'public, max-age=31536000, immutable', disp);
+      queuePut(latestKey, filePath, 'application/octet-stream', 'public, max-age=300', disp);
+    }
+
+    if (args.linuxArm64Deb && fs.existsSync(args.linuxArm64Deb)) {
+      const filePath = path.resolve(args.linuxArm64Deb);
+      const fileName = path.basename(filePath);
+      const fileKey = `${versionPrefix}/${fileName}`;
+      const latestKey = 'latest/RokBot-linux-arm64-latest.deb';
+      const fileBuf = fs.readFileSync(filePath);
+      arm64DebSha256 = sha256Hex(fileBuf);
+      arm64DebSize = fileBuf.length;
+      arm64DebUrl = `${args.domain}/${fileKey}`;
+      arm64LatestDebUrl = `${args.domain}/${latestKey}`;
+      console.log(`Linux arm64 DEB: ${fileName} v${linuxVersion} ${formatBytes(arm64DebSize)}`);
+      const disp = buildAttachmentDisposition(fileName);
+      queuePut(fileKey, filePath, 'application/vnd.debian.binary-package', 'public, max-age=31536000, immutable', disp);
+      queuePut(latestKey, filePath, 'application/vnd.debian.binary-package', 'public, max-age=300', disp);
+    }
+
+    if (arm64AppImageUrl || arm64DebUrl) {
+      arm64Info = {
+        appImageUrl: arm64AppImageUrl || undefined,
+        appImageSha256: arm64AppImageSha256 || undefined,
+        appImageSize: arm64AppImageSize || undefined,
+        debUrl: arm64DebUrl || undefined,
+        debSha256: arm64DebSha256 || undefined,
+        debSize: arm64DebSize || undefined,
+        latestAppImageUrl: arm64LatestAppImageUrl || undefined,
+        latestDebUrl: arm64LatestDebUrl || undefined,
+      };
+    }
+
+    linuxManifest = {
+      ok: true,
+      platform: 'linux',
+      arch: 'x64',
+      version: linuxVersion,
+      versionName: linuxVersion,
+      sha256: appImageSha256 || debSha256 || arm64AppImageSha256 || arm64DebSha256,
+      size: appImageSize || debSize || arm64AppImageSize || arm64DebSize,
+      appImageUrl: appImageUrl || undefined,
+      appImageSha256: appImageSha256 || undefined,
+      appImageSize: appImageSize || undefined,
+      debUrl: debUrl || undefined,
+      debSha256: debSha256 || undefined,
+      debSize: debSize || undefined,
+      latestAppImageUrl: latestAppImageUrl || undefined,
+      latestDebUrl: latestDebUrl || undefined,
+      ...(arm64Info ? { arm64: arm64Info } : {}),
+      url: appImageUrl || debUrl || arm64AppImageUrl || arm64DebUrl || `${args.domain}/`,
+      downloadUrl: appImageUrl || debUrl || arm64AppImageUrl || arm64DebUrl || `${args.domain}/`,
+      notes: releaseNotes,
+      releaseNotes,
+      pubDate: publishedAt,
+      publishedAt,
+      track: args.channel,
+      deltas,
+    };
+  } else {
+    linuxManifest = (await fetchExistingManifest(`${args.domain}/linux.json`)) || {
+      ok: true,
+      platform: 'linux',
+      version: desktopVer,
+      versionName: desktopVer,
+      notes: releaseNotes,
+      releaseNotes,
+      url: `${args.domain}/`,
+      downloadUrl: `${args.domain}/`,
+      pubDate: publishedAt,
+      publishedAt,
+      track: args.channel,
+    };
+  }
 
   // ---- Host Server Bundle ----
-  if (args.hostTar && fs.existsSync(args.hostTar)) {
+  if (!args.hostOnline) {
+    const offlineMessage = '请使用旧版 Host，新版 Host 还在开发中，已从更新页面暂时下线。';
+    const installScriptKey = 'install-host.sh';
+    const installScriptPath = path.join(stageDir, installScriptKey);
+    fs.writeFileSync(installScriptPath, renderHostOfflineInstallScript(), { mode: 0o755 });
+    queuePut(installScriptKey, installScriptPath, 'text/plain; charset=utf-8', 'public, max-age=60, must-revalidate');
+    console.log('Host Server: offline (in_development) — published notice manifest and disabled install-host.sh');
+    hostManifest = {
+      ok: true,
+      disabled: true,
+      status: 'in_development',
+      platform: 'host',
+      message: offlineMessage,
+      notes: offlineMessage,
+      releaseNotes: offlineMessage,
+      pubDate: publishedAt,
+      publishedAt,
+      track: args.channel,
+    };
+  } else if (args.hostTar && fs.existsSync(args.hostTar)) {
     const hostVersion = args.hostVersion || readPackageVersion('packages/host-native/package.json', '0.1.2');
     const tarPath = path.resolve(args.hostTar);
     const tarName = path.basename(tarPath);
@@ -2956,13 +3285,19 @@ async function main() {
       queuePut(k, p, 'application/json; charset=utf-8', 'public, max-age=60, must-revalidate');
     }
   }
-  queuePut('linux.json', writeJson('linux.json', linuxManifest), 'application/json; charset=utf-8', 'public, max-age=60, must-revalidate');
+  if (linuxManifest) {
+    const p = writeJson('linux.json', linuxManifest);
+    for (const k of ['linux.json', 'local/updates/linux.json', 'updates/linux.json']) {
+      queuePut(k, p, 'application/json; charset=utf-8', 'public, max-age=60, must-revalidate');
+    }
+  }
   queuePut('releases.json', writeJson('releases.json', releasesIndex), 'application/json; charset=utf-8', 'public, max-age=60, must-revalidate');
 
   const effectiveReleaseNotes =
     releaseNotes ||
+    linuxManifest?.releaseNotes ||
     androidManifest?.releaseNotes ||
-    hostManifest?.releaseNotes ||
+    (!hostManifest?.disabled ? hostManifest?.releaseNotes : '') ||
     macManifest?.releaseNotes ||
     iosManifest?.releaseNotes ||
     '';
@@ -2978,6 +3313,7 @@ async function main() {
       android: androidManifest,
       mac: macManifest,
       win: winManifest,
+      linux: linuxManifest,
       ios: iosManifest,
       host: hostManifest,
       web: webManifest,
@@ -3009,7 +3345,12 @@ async function main() {
     const resp = await fetch(`${args.notifyHost}/local/updates/sync`, {
       method: 'POST',
       headers,
-      body: JSON.stringify({ notify: true, platforms: ['android', 'ios', 'mac', 'win', 'host', 'web'] }),
+      body: JSON.stringify({
+        notify: true,
+        platforms: args.hostOnline
+          ? ['android', 'ios', 'mac', 'win', 'linux', 'host', 'web']
+          : ['android', 'ios', 'mac', 'win', 'linux', 'web'],
+      }),
     });
     console.log(`[notify host] HTTP ${resp.status} ${await resp.text()}`);
   }

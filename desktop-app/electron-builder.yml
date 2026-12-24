@@ -97,6 +97,8 @@ nsis:
   artifactName: RokBot-win-${arch}-v${version}-setup.${ext}
 
 linux:
+  executableName: rokbot
+  maintainer: RokBot Contributors <dev@rokbot.dev>
   category: Utility
   icon: assets/logo/rokbot-icon-512.png
   desktop:
@@ -112,3 +114,8 @@ linux:
       arch:
         - x64
         - arm64
+
+deb:
+  packageName: rokbot
+  compression: gz
+  artifactName: RokBot-linux-${arch}-v${version}.${ext}

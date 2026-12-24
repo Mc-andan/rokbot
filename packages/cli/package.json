@@ -5,7 +5,7 @@
   "license": "SEE LICENSE IN LICENSE",
   "type": "module",
   "bin": {
-    "rokbot": "./bin/rokbot.mjs"
+    "rokbot": "bin/rokbot.mjs"
   },
   "files": [
     "bin/",

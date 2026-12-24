@@ -40,7 +40,20 @@ RUN set -e; \
   npm install --omit=dev --no-audit --no-fund
 
 FROM node:22-bookworm-slim AS runtime
+ARG DEBIAN_MIRROR=
 WORKDIR /app
+RUN if [ -n "${DEBIAN_MIRROR}" ]; then \
+      MIRROR_URL="${DEBIAN_MIRROR}"; \
+      case "${MIRROR_URL}" in http://*|https://*) ;; *) MIRROR_URL="http://${MIRROR_URL}" ;; esac; \
+      if [ -f /etc/apt/sources.list.d/debian.sources ]; then \
+        sed -i "s|http://deb.debian.org/debian-security|${MIRROR_URL}/debian-security|g; s|http://deb.debian.org/debian|${MIRROR_URL}/debian|g" /etc/apt/sources.list.d/debian.sources; \
+      elif [ -f /etc/apt/sources.list ]; then \
+        sed -i "s|http://deb.debian.org/debian-security|${MIRROR_URL}/debian-security|g; s|http://deb.debian.org/debian|${MIRROR_URL}/debian|g" /etc/apt/sources.list; \
+      fi; \
+    fi \
+  && apt-get update && apt-get install -y --no-install-recommends fonts-wqy-zenhei fontconfig \
+  && fc-cache -f >/dev/null 2>&1 || true \
+  && rm -rf /var/lib/apt/lists/*
 ENV NODE_ENV=production \
     HOST=0.0.0.0 \
     PORT=18990 \

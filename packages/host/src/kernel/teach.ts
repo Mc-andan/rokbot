@@ -23,6 +23,7 @@ export interface TeachActionEvent {
   url?: string;
   selector?: string;
   label?: string;
+  screenshotRef?: string;
   signature: string;
 }
 
@@ -87,6 +88,7 @@ export class TeachRecordingService {
       url?: string;
       selector?: string;
       label?: string;
+      screenshotRef?: string;
     },
   ): TeachActionEvent {
     const session = this.sessions.get(agentId);
@@ -104,6 +106,7 @@ export class TeachRecordingService {
       ...(typeof input.url === 'string' ? { url: input.url.slice(0, 512) } : {}),
       ...(typeof input.selector === 'string' ? { selector: input.selector.slice(0, 200) } : {}),
       ...(typeof input.label === 'string' ? { label: input.label.slice(0, 200) } : {}),
+      ...(typeof input.screenshotRef === 'string' ? { screenshotRef: input.screenshotRef.slice(0, 256) } : {}),
     };
     const signed: TeachActionEvent = {
       ...base,
@@ -176,6 +179,76 @@ export class TeachRecordingService {
       this.bus.publish('forever-box', { agentId, teachRecording: this.toPublicStatus(session) }, { ownerUserId: userId, agentId });
     }
     return this.toPublicStatus(session);
+  }
+
+  /**
+   * Uses an LLM synthesizer callback to turn raw recorded coordinates/events into a
+   * robust, semantic, parameterized SKILL.md procedure and updates the stored skill.
+   * Falls back cleanly to the deterministic draft if the LLM call fails or returns empty.
+   */
+  async synthesizeSkillWithLlm(
+    agentId: string,
+    userId: string,
+    llmFn: (prompt: string) => Promise<string>,
+  ): Promise<{ ok: boolean; skillId?: string; content: string; refined: boolean }> {
+    const session = this.sessions.get(agentId);
+    if (!session || session.events.length === 0) {
+      return { ok: false, content: '', refined: false };
+    }
+    const fallback = session.generatedSkillContent ?? '';
+    const eventDump = session.events
+      .map((ev) =>
+        `${ev.seq}. ${ev.kind} ${JSON.stringify({
+          ...(ev.label ? { label: ev.label } : {}),
+          ...(ev.selector ? { selector: ev.selector } : {}),
+          ...(ev.url ? { url: ev.url } : {}),
+          ...(ev.text ? { text: ev.text } : {}),
+          ...(ev.key ? { key: ev.key } : {}),
+          ...(ev.x !== undefined ? { x: ev.x, y: ev.y } : {}),
+          ...(ev.screenshotRef ? { screenshot: ev.screenshotRef } : {}),
+        })}`,
+      )
+      .join('\n');
+
+    const prompt = [
+      `Convert this recorded UI demonstration ("${session.title}") into a clean, reusable, semantic SKILL.md procedure.`,
+      'Rules:',
+      '- Prefer semantic targets (labels, selectors, URLs, roles) over fragile pixel coordinates.',
+      '- Parameterize user-specific inputs (e.g. `<query>`, `<email>`, `<url>`).',
+      '- Add brief verification checkpoints and failure handling.',
+      '- Output ONLY clean Markdown (no surrounding code fences).',
+      '',
+      'Recorded events:',
+      eventDump,
+    ].join('\n');
+
+    let refinedContent = '';
+    try {
+      refinedContent = (await llmFn(prompt)).trim();
+    } catch {
+      refinedContent = '';
+    }
+    if (refinedContent.length < 20) {
+      return { ok: true, skillId: session.generatedSkillId, content: fallback, refined: false };
+    }
+
+    session.generatedSkillContent = refinedContent;
+    if (session.generatedSkillId) {
+      this.db.db
+        .prepare('UPDATE skills SET content = ?, description = ?, updated_at_ms = ? WHERE id = ? AND agent_id = ?')
+        .run(refinedContent, 'Learned from screen demonstration (semantic)', Date.now(), session.generatedSkillId, agentId);
+    } else {
+      const skillId = `sk-${uuid().slice(0, 10)}`;
+      const now = Date.now();
+      this.db.db
+        .prepare(
+          `INSERT INTO skills (id, agent_id, name, description, content, author_type, published_by_user_id, published, created_at_ms, updated_at_ms)
+           VALUES (?, ?, ?, ?, ?, 'teach', ?, 0, ?, ?)`,
+        )
+        .run(skillId, agentId, session.title, 'Learned from screen demonstration (semantic)', refinedContent, userId, now, now);
+      session.generatedSkillId = skillId;
+    }
+    return { ok: true, skillId: session.generatedSkillId, content: refinedContent, refined: true };
   }
 
   getStatus(agentId: string): Record<string, unknown> {

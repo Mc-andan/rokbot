@@ -1,10 +1,12 @@
+import path from 'node:path';
 import type { BoxClientLike } from '../box/client.js';
 
-export type BoxBrowserAction = 'navigate' | 'snapshot' | 'act' | 'eval';
+export type BoxBrowserAction = 'navigate' | 'snapshot' | 'act' | 'eval' | 'tabs' | 'console';
 
 const ALLOWED_NAV_PROTOCOLS = new Set(['http:', 'https:', 'about:']);
+const ALLOWED_UPLOAD_ROOTS = ['/workspace/', '/home/box/'];
 
-/** Validate a URL passed to `box_browser_navigate` (rejects `file://`, `javascript:`, etc.). */
+/** Validate a URL passed to `box_browser_navigate` / `box_browser_tabs` (rejects `file://`, `javascript:`, etc.). */
 export function validateBrowserUrl(rawUrl: string): string {
   const trimmed = rawUrl.trim();
   if (!trimmed) throw new Error('url is required');
@@ -21,9 +23,26 @@ export function validateBrowserUrl(rawUrl: string): string {
   return parsed.toString();
 }
 
+/** Validate file upload paths stay strictly inside `/workspace` or `/home/box` without traversal. */
+export function validateUploadPaths(files: unknown): string[] {
+  if (!Array.isArray(files) || files.length === 0) {
+    throw new Error('files array is required for upload');
+  }
+  const out: string[] = [];
+  for (const raw of files) {
+    const s = String(raw ?? '').trim();
+    if (!s || s.includes('\0')) throw new Error('Invalid upload file path');
+    const norm = path.posix.normalize(s);
+    if (!ALLOWED_UPLOAD_ROOTS.some((root) => norm.startsWith(root))) {
+      throw new Error(`Blocked upload path outside /workspace or /home/box: ${s}`);
+    }
+    out.push(norm);
+  }
+  return out;
+}
+
 const PYTHON_CDP_DRIVER = String.raw`
 import base64
-import hashlib
 import json
 import os
 import socket
@@ -36,6 +55,7 @@ import urllib.request
 
 CDP_HTTP = "http://127.0.0.1:9222"
 PROFILE_DIR = "/home/box/.config/chromium-box/disp-1"
+ACTIVE_TAB_FILE = "/tmp/rokbot-browser-active-tab"
 
 def http_json(path, method="GET", timeout=3.0):
     req = urllib.request.Request(CDP_HTTP + path, method=method)
@@ -53,7 +73,6 @@ def cdp_ready():
 def ensure_browser():
     if cdp_ready():
         return
-    # Remove stale profile lock artifacts so Chromium never blocks on xmessage dialog.
     for fn in ("SingletonLock", "SingletonSocket", "SingletonCookie"):
         fp = os.path.join(PROFILE_DIR, fn)
         try:
@@ -81,21 +100,46 @@ def ensure_browser():
         time.sleep(0.25)
     raise RuntimeError("Chromium CDP did not start on 127.0.0.1:9222 within 10s")
 
-def get_page_ws_url():
+def read_active_tab_id():
+    try:
+        with open(ACTIVE_TAB_FILE, "r", encoding="utf-8") as f:
+            return f.read().strip() or None
+    except Exception:
+        return None
+
+def write_active_tab_id(tid):
+    try:
+        with open(ACTIVE_TAB_FILE, "w", encoding="utf-8") as f:
+            f.write(str(tid or ""))
+    except Exception:
+        pass
+
+def list_pages():
     targets = http_json("/json/list", timeout=3.0)
-    pages = [t for t in targets if t.get("type") == "page" and t.get("webSocketDebuggerUrl")]
+    return [t for t in targets if t.get("type") == "page" and t.get("webSocketDebuggerUrl")]
+
+def get_page_target(target_id=None):
+    pages = list_pages()
     if not pages:
         try:
             created = http_json("/json/new?about:blank", method="PUT", timeout=3.0)
         except Exception:
             created = http_json("/json/new?about:blank", method="GET", timeout=3.0)
         if created.get("webSocketDebuggerUrl"):
-            return created["webSocketDebuggerUrl"]
-        targets = http_json("/json/list", timeout=3.0)
-        pages = [t for t in targets if t.get("type") == "page" and t.get("webSocketDebuggerUrl")]
+            write_active_tab_id(created.get("id"))
+            return created
+        pages = list_pages()
     if not pages:
         raise RuntimeError("No debuggable Chromium page target available")
-    return pages[0]["webSocketDebuggerUrl"]
+    want = target_id or read_active_tab_id()
+    if want:
+        for p in pages:
+            if p.get("id") == want:
+                return p
+    return pages[0]
+
+def get_page_ws_url(target_id=None):
+    return get_page_target(target_id)["webSocketDebuggerUrl"]
 
 class MiniWS:
     def __init__(self, url, timeout=20.0):
@@ -126,6 +170,7 @@ class MiniWS:
             raise RuntimeError("WebSocket handshake rejected: " + header.decode("latin1", errors="replace")[:200])
         self._buf = bytearray(rest)
         self._next_id = 1
+        self.events = []
 
     def _read_exact(self, n):
         while len(self._buf) < n:
@@ -170,12 +215,12 @@ class MiniWS:
             payload = self._read_exact(length)
             if mask is not None:
                 payload = bytes(b ^ mask[i & 3] for i, b in enumerate(payload))
-            if opcode == 9:  # ping
+            if opcode == 9:
                 self._send_frame(payload, opcode=10)
                 continue
-            if opcode == 10:  # pong
+            if opcode == 10:
                 continue
-            if opcode == 8:  # close
+            if opcode == 8:
                 raise RuntimeError("WebSocket closed by browser")
             chunks.append(payload)
             if fin:
@@ -197,7 +242,26 @@ class MiniWS:
                 if "error" in obj:
                     raise RuntimeError(f"CDP {method} error: {obj['error']}")
                 return obj.get("result") or {}
+            if "method" in obj:
+                self.events.append(obj)
         raise RuntimeError(f"CDP {method} timed out")
+
+    def drain_events(self, duration_sec=0.8):
+        deadline = time.time() + max(0.05, min(duration_sec, 10.0))
+        while time.time() < deadline:
+            rem = deadline - time.time()
+            if rem <= 0:
+                break
+            self.sock.settimeout(min(rem, 0.25))
+            try:
+                raw = self._recv_message()
+                obj = json.loads(raw)
+                if "method" in obj:
+                    self.events.append(obj)
+            except (socket.timeout, TimeoutError):
+                continue
+            except Exception:
+                break
 
     def eval_js(self, expression, timeout=15.0):
         res = self.call(
@@ -275,11 +339,130 @@ def main():
     args = payload.get("args") or {}
 
     ensure_browser()
-    ws_url = get_page_ws_url()
+
+    if op == "tabs":
+        action = (args.get("action") or "list").lower()
+        if action == "list":
+            pages = list_pages()
+            active_id = read_active_tab_id() or (pages[0]["id"] if pages else None)
+            print(json.dumps({
+                "ok": True,
+                "activeTargetId": active_id,
+                "tabs": [
+                    {
+                        "targetId": p.get("id"),
+                        "title": p.get("title", ""),
+                        "url": p.get("url", ""),
+                        "active": p.get("id") == active_id,
+                    }
+                    for p in pages
+                ],
+            }, ensure_ascii=False))
+            return
+        if action == "new":
+            url = args.get("url") or "about:blank"
+            q = urllib.parse.quote(url, safe="")
+            try:
+                created = http_json(f"/json/new?{q}", method="PUT", timeout=5.0)
+            except Exception:
+                created = http_json(f"/json/new?{q}", method="GET", timeout=5.0)
+            tid = created.get("id")
+            write_active_tab_id(tid)
+            print(json.dumps({
+                "ok": True,
+                "action": "new",
+                "targetId": tid,
+                "url": created.get("url", url),
+                "title": created.get("title", ""),
+            }, ensure_ascii=False))
+            return
+        if action == "switch":
+            tid = str(args.get("targetId") or "").strip()
+            pages = list_pages()
+            match = next((p for p in pages if p.get("id") == tid), None)
+            if not match:
+                raise RuntimeError(f"Tab not found: {tid}")
+            write_active_tab_id(tid)
+            try:
+                http_json(f"/json/activate/{tid}", method="GET", timeout=3.0)
+            except Exception:
+                pass
+            print(json.dumps({
+                "ok": True,
+                "action": "switch",
+                "targetId": tid,
+                "url": match.get("url", ""),
+                "title": match.get("title", ""),
+            }, ensure_ascii=False))
+            return
+        if action == "close":
+            tid = str(args.get("targetId") or read_active_tab_id() or "").strip()
+            if not tid:
+                raise RuntimeError("targetId is required to close tab")
+            try:
+                req = urllib.request.Request(f"{CDP_HTTP}/json/close/{tid}", method="GET")
+                with urllib.request.urlopen(req, timeout=3.0) as resp:
+                    resp.read()
+            except Exception as exc:
+                raise RuntimeError(f"Failed to close tab {tid}: {exc}")
+            pages = list_pages()
+            if read_active_tab_id() == tid:
+                write_active_tab_id(pages[0]["id"] if pages else "")
+            print(json.dumps({
+                "ok": True,
+                "action": "close",
+                "closedTargetId": tid,
+                "remainingTabs": len(pages),
+            }, ensure_ascii=False))
+            return
+        raise RuntimeError(f"Unsupported tabs action: {action}")
+
+    ws_url = get_page_ws_url(args.get("targetId"))
     ws = MiniWS(ws_url, timeout=25.0)
     try:
         ws.call("Page.enable")
         ws.call("Runtime.enable")
+
+        if op == "console":
+            ws.call("Log.enable")
+            ws.call("Network.enable")
+            if args.get("reload"):
+                ws.call("Page.reload")
+            wait_ms = max(100, min(8000, int(args.get("durationMs") or 800)))
+            ws.drain_events(wait_ms / 1000.0)
+            console_logs = []
+            exceptions = []
+            network_errors = []
+            for ev in ws.events:
+                m = ev.get("method")
+                p = ev.get("params") or {}
+                if m == "Runtime.consoleAPICalled":
+                    args_list = [str(a.get("value") if "value" in a else (a.get("description") or a.get("type"))) for a in (p.get("args") or [])]
+                    console_logs.append({"type": p.get("type", "log"), "text": " ".join(args_list)[:400]})
+                elif m == "Runtime.exceptionThrown":
+                    ex = p.get("exceptionDetails") or {}
+                    exceptions.append({
+                        "text": ex.get("text", ""),
+                        "description": ((ex.get("exception") or {}).get("description") or "")[:500],
+                    })
+                elif m == "Log.entryAdded":
+                    entry = p.get("entry") or {}
+                    if entry.get("level") in ("error", "warning"):
+                        console_logs.append({"type": entry.get("level"), "text": str(entry.get("text", ""))[:400], "source": entry.get("source")})
+                elif m == "Network.loadingFailed":
+                    network_errors.append({"kind": "failed", "errorText": p.get("errorText", ""), "type": p.get("type", "")})
+                elif m == "Network.responseReceived":
+                    resp = p.get("response") or {}
+                    status = int(resp.get("status") or 0)
+                    if status >= 400:
+                        network_errors.append({"kind": "http", "status": status, "url": str(resp.get("url", ""))[:240]})
+            print(json.dumps({
+                "ok": True,
+                "consoleLogs": console_logs[-50:],
+                "exceptions": exceptions[-25:],
+                "networkErrors": network_errors[-40:],
+            }, ensure_ascii=False))
+            return
 
         if op == "navigate":
             nav_action = (args.get("action") or "goto").lower()
@@ -339,9 +522,49 @@ def main():
                 info = ws.eval_js("({url: location.href, title: document.title || ''})")
                 print(json.dumps({"ok": True, "action": act, "detail": f"pressed {key}", **info}, ensure_ascii=False))
                 return
+            if act == "screenshot":
+                params = {"format": "png"}
+                if selector:
+                    ws.call("DOM.enable")
+                    doc = ws.call("DOM.getDocument", {"depth": 1})
+                    root_id = (doc.get("root") or {}).get("nodeId")
+                    node = ws.call("DOM.querySelector", {"nodeId": root_id, "selector": selector})
+                    nid = node.get("nodeId") or 0
+                    if nid <= 0:
+                        raise RuntimeError(f"Element not found for screenshot: {selector}")
+                    bm = ws.call("DOM.getBoxModel", {"nodeId": nid})
+                    quad = (bm.get("model") or {}).get("border") or []
+                    if len(quad) == 8:
+                        xs = quad[0::2]
+                        ys = quad[1::2]
+                        x, y = max(0, min(xs)), max(0, min(ys))
+                        w, h = max(1, max(xs) - x), max(1, max(ys) - y)
+                        params["clip"] = {"x": x, "y": y, "width": w, "height": h, "scale": 1}
+                shot = ws.call("Page.captureScreenshot", params, timeout=20.0)
+                png_bytes = base64.b64decode(shot["data"])
+                save_path = args.get("savePath") or f"/workspace/browser-shot-{int(time.time()*1000)}.png"
+                if not (save_path.startswith("/workspace/") or save_path.startswith("/home/box/")):
+                    save_path = f"/workspace/browser-shot-{int(time.time()*1000)}.png"
+                os.makedirs(os.path.dirname(save_path), exist_ok=True)
+                with open(save_path, "wb") as f:
+                    f.write(png_bytes)
+                print(json.dumps({"ok": True, "action": "screenshot", "path": save_path, "byteLength": len(png_bytes)}, ensure_ascii=False))
+                return
             if not selector:
                 raise RuntimeError(f"action '{act}' requires ref or selector")
             sel_js = json.dumps(selector)
+            if act == "upload":
+                files = args.get("files") or []
+                ws.call("DOM.enable")
+                doc = ws.call("DOM.getDocument", {"depth": 1})
+                root_id = (doc.get("root") or {}).get("nodeId")
+                node = ws.call("DOM.querySelector", {"nodeId": root_id, "selector": selector})
+                nid = node.get("nodeId") or 0
+                if nid <= 0:
+                    raise RuntimeError(f"File input element not found for {selector}")
+                ws.call("DOM.setFileInputFiles", {"nodeId": nid, "files": files})
+                print(json.dumps({"ok": True, "action": "upload", "files": files, "selector": selector}, ensure_ascii=False))
+                return
             if act == "click":
                 res = ws.eval_js(f"""(() => {{
                   const el = document.querySelector({sel_js});
@@ -432,6 +655,13 @@ export async function runBoxBrowserAction(
     if (navAction === 'goto') {
       sanitizedArgs.url = validateBrowserUrl(String(args.url ?? ''));
     }
+  } else if (op === 'tabs') {
+    const action = String(args.action ?? 'list').toLowerCase();
+    if (action === 'new' && typeof args.url === 'string' && args.url.trim()) {
+      sanitizedArgs.url = validateBrowserUrl(args.url);
+    }
+  } else if (op === 'act' && String(args.action ?? '').toLowerCase() === 'upload') {
+    sanitizedArgs.files = validateUploadPaths(args.files);
   }
   const encodedPayload = Buffer.from(JSON.stringify({ op, args: sanitizedArgs }), 'utf8').toString('base64');
   const encodedScript = Buffer.from(PYTHON_CDP_DRIVER, 'utf8').toString('base64');

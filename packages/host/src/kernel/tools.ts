@@ -16,7 +16,9 @@ import { sha256Hex, uuid } from '../util/ids.js';
 import { scrubSecrets } from '../util/vault-crypto.js';
 import { generateArtisticAvatarPng, makeDemoPng } from '../util/png.js';
 import type { CuaRelay } from './cua-relay.js';
-import { runBoxBrowserAction, validateBrowserUrl } from './box-browser.js';
+import { runBoxBrowserAction, validateBrowserUrl, validateUploadPaths } from './box-browser.js';
+import { isOasisAvailable, runOasisAction } from './oasis-browser.js';
+import { compileVmprintPdf, type VmprintMargins, type VmprintPageSize, type VmprintPreset } from './vmprint-doc.js';
 import { registerToolHints } from './engine/tool-hints.js';
 import type { PromptRole } from './prompt-assembler.js';
 import type { FetchLike, ToolSpec } from './providers/types.js';
@@ -46,6 +48,8 @@ const BOX_DISABLED_TOOLS = new Set([
   'box_browser_snapshot',
   'box_browser_act',
   'box_browser_eval',
+  'box_browser_tabs',
+  'box_browser_console',
   'CopyToBox',
   'CopyFromBox',
 ]);
@@ -1204,11 +1208,11 @@ export const KERNEL_TOOL_SPECS: ToolSpec[] = [
   {
     name: 'box_browser_act',
     description:
-      'Interact with the cloud computer browser page: click, type, press a key, select an option, scroll, or wait. Prefer `ref` from `box_browser_snapshot`.',
+      'Interact with the cloud computer browser page: click, type, press a key, select an option, scroll, wait, upload files, or capture a full/element PNG screenshot. Prefer `ref` from `box_browser_snapshot`.',
     parameters: {
       type: 'object',
       properties: {
-        action: { type: 'string', enum: ['click', 'type', 'press', 'select', 'scroll', 'wait'] },
+        action: { type: 'string', enum: ['click', 'type', 'press', 'select', 'scroll', 'wait', 'upload', 'screenshot'] },
         ref: { type: 'string', description: 'Element ref from box_browser_snapshot (e.g. "e3").' },
         selector: { type: 'string', description: 'Optional CSS selector fallback.' },
         text: { type: 'string', description: 'Text to enter for action="type".' },
@@ -1217,6 +1221,8 @@ export const KERNEL_TOOL_SPECS: ToolSpec[] = [
         clear: { type: 'boolean', description: 'Clear existing value before typing (default true).' },
         deltaY: { type: 'number', description: 'Vertical scroll pixels for action="scroll" (default 600).' },
         waitMs: { type: 'number', description: 'Wait duration in ms.' },
+        files: { type: 'array', items: { type: 'string' }, description: 'File paths under /workspace or /home/box for action="upload".' },
+        savePath: { type: 'string', description: 'Optional PNG output path under /workspace for action="screenshot".' },
       },
       required: ['action'],
     },
@@ -1233,6 +1239,129 @@ export const KERNEL_TOOL_SPECS: ToolSpec[] = [
       required: ['expression'],
     },
   },
+  {
+    name: 'box_browser_tabs',
+    description:
+      'Manage multiple browser tabs in the cloud computer Chromium instance: list, open a new tab, switch active tab, or close a tab.',
+    parameters: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['list', 'new', 'switch', 'close'] },
+        url: { type: 'string', description: 'Target URL for action="new" (defaults to about:blank).' },
+        targetId: { type: 'string', description: 'Tab targetId for action="switch" or "close".' },
+      },
+      required: ['action'],
+    },
+  },
+  {
+    name: 'box_browser_console',
+    description:
+      'Capture browser console logs/warnings, uncaught JS exceptions, failed network requests, and HTTP >= 400 responses from the active tab.',
+    parameters: {
+      type: 'object',
+      properties: {
+        durationMs: { type: 'number', description: 'Observation duration in ms (100..8000, default 800).' },
+        reload: { type: 'boolean', description: 'Reload page before capturing logs/network (default false).' },
+      },
+    },
+  },
+  {
+    name: 'render_pdf',
+    description:
+      'Compile Markdown, Canvas content, or structured VMPrint JSON into a publication-grade vector PDF directly in-process using the Apache-2.0 VMPrint engine (works even without Cloud Box, supports CJK/Chinese fonts). Automatically sends the PDF into chat.',
+    parameters: {
+      type: 'object',
+      properties: {
+        markdown: { type: 'string', description: 'Markdown document content to typeset into PDF.' },
+        documentJson: { type: 'object', description: 'Structured VMPrint DocumentInput JSON (for multi-column layouts, custom pageTemplates, or programmatic TOC).' },
+        canvasId: { type: 'string', description: 'Optional canvas ID whose content to export as PDF.' },
+        title: { type: 'string', description: 'Document title.' },
+        fileName: { type: 'string', description: 'Output PDF file name (e.g. "report.pdf").' },
+        preset: { type: 'string', enum: ['report', 'academic', 'clean'], description: 'Typography preset (default "report").' },
+        pageSize: { type: 'string', enum: ['A4', 'LETTER', 'A5'], description: 'Paper size (default "A4").' },
+        margins: { type: 'object', description: 'Optional page margins in pt: { top, right, bottom, left }.' },
+        sendToChat: { type: 'boolean', description: 'Deliver the generated PDF directly in chat (default true).' },
+        caption: { type: 'string', description: 'Optional short caption shown with the PDF attachment.' },
+      },
+    },
+  },
+  {
+    name: 'oasis_browse',
+    description:
+      'L1 zero-screenshot browser: open a URL, raw HTML, or Canvas in Oasis and return a compact spatial SDL sketch with revision-locked `@eN` handles (0 vision tokens).',
+    parameters: {
+      type: 'object',
+      properties: {
+        url: { type: 'string' },
+        html: { type: 'string' },
+        canvasId: { type: 'string' },
+        mode: { type: 'string', enum: ['viewport', 'document', 'subtree'] },
+        maxBytes: { type: 'number' },
+      },
+    },
+  },
+  {
+    name: 'oasis_act',
+    description:
+      'L1 zero-screenshot Oasis action: fail-closed revision-locked click, type, fillForm, press, scroll, find, diff, back, forward, reload, eval, or close.',
+    parameters: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['click', 'type', 'fillForm', 'press', 'scroll', 'find', 'diff', 'back', 'forward', 'reload', 'eval', 'close'] },
+        handle: { type: 'string', description: 'SDL handle e.g. "@e3".' },
+        revision: { type: 'string', description: 'Revision token from previous oasis_browse/oasis_act for fail-closed locking.' },
+        text: { type: 'string' },
+        fields: { type: 'array', items: { type: 'object' } },
+        query: { type: 'string' },
+        kind: { type: 'string' },
+        sinceRevision: { type: 'string' },
+        key: { type: 'string' },
+        deltaY: { type: 'number' },
+        clear: { type: 'boolean' },
+        submit: { type: 'boolean' },
+        expression: { type: 'string' },
+      },
+      required: ['action'],
+    },
+  },
+  {
+    name: 'oasis_print_pdf',
+    description:
+      'Render a live web page, raw HTML, or Canvas into a crisp vector PDF using Oasis’s built-in VMPrint typesetter and send it directly to chat.',
+    parameters: {
+      type: 'object',
+      properties: {
+        url: { type: 'string' },
+        html: { type: 'string' },
+        canvasId: { type: 'string' },
+        format: { type: 'string', enum: ['A4', 'LETTER', 'LEGAL', 'A3', 'A5'] },
+        landscape: { type: 'boolean' },
+        title: { type: 'string' },
+        fileName: { type: 'string' },
+        sendToChat: { type: 'boolean' },
+        caption: { type: 'string' },
+      },
+    },
+  },
+  {
+    name: 'oasis_render_png',
+    description:
+      'Render a web page, HTML snippet, Canvas, or a single `@eN` element crop to a crisp PNG via Oasis and send it directly to chat.',
+    parameters: {
+      type: 'object',
+      properties: {
+        url: { type: 'string' },
+        html: { type: 'string' },
+        canvasId: { type: 'string' },
+        handle: { type: 'string' },
+        revision: { type: 'string' },
+        fullDocument: { type: 'boolean' },
+        fileName: { type: 'string' },
+        sendToChat: { type: 'boolean' },
+        caption: { type: 'string' },
+      },
+    },
+  },
 ];
 
 let builtinToolHintsRegistered = false;
@@ -1245,7 +1374,14 @@ export function registerBuiltinToolHints(): void {
   for (const name of ['box_screenshot', 'box_gui_action']) {
     registerToolHints(name, { pruningPolicy: 'ephemeral-snapshot', imagePolicy: 'high-res-ui' });
   }
-  for (const name of ['box_browser_snapshot', 'box_browser_act', 'box_browser_navigate']) {
+  for (const name of [
+    'box_browser_snapshot',
+    'box_browser_act',
+    'box_browser_navigate',
+    'box_browser_console',
+    'oasis_browse',
+    'oasis_act',
+  ]) {
     registerToolHints(name, { pruningPolicy: 'ephemeral-snapshot' });
   }
   for (const name of [
@@ -1557,12 +1693,15 @@ export class ToolRunner {
     const excludeDemo = process.env.ROKBOT_DEMO_LLM === '0';
     const boxDisabled = this.boxManager.isBoxDisabledForAgent(agentId);
     const botPerms = this.connectors?.getBotToolPermissions(agentId);
+    const oasisEnabled = isOasisAvailable();
+    const OASIS_TOOL_NAMES = new Set(['oasis_browse', 'oasis_act', 'oasis_print_pdf', 'oasis_render_png']);
     const specs: ToolSpec[] = (
       excludeDemo
         ? KERNEL_TOOL_SPECS.filter((s) => !DEMO_ONLY_TOOL_NAMES.has(s.name))
         : [...KERNEL_TOOL_SPECS]
     )
       .filter((s) => !(boxDisabled && BOX_DISABLED_TOOLS.has(s.name)))
+      .filter((s) => oasisEnabled || !OASIS_TOOL_NAMES.has(s.name))
       .filter((s) => botPerms?.tools[s.name] !== 'deny');
     const seen = new Set(specs.map((s) => s.name));
 
@@ -3802,11 +3941,180 @@ export class ToolRunner {
       };
     }
 
+    if (toolName === 'render_pdf') {
+      try {
+        let md = typeof args.markdown === 'string' ? args.markdown : undefined;
+        let docJson =
+          args.documentJson && typeof args.documentJson === 'object'
+            ? (args.documentJson as Record<string, unknown>)
+            : typeof args.documentJson === 'string' && args.documentJson.trim()
+              ? args.documentJson
+              : undefined;
+        if (!md && !docJson && typeof args.canvasId === 'string' && args.canvasId.trim()) {
+          const cRow = this.db.db
+            .prepare('SELECT title, content FROM canvases WHERE id = ?')
+            .get(args.canvasId.trim()) as { title?: string; content?: string } | undefined;
+          if (!cRow) {
+            return { output: { ok: false, error: `Canvas not found: ${args.canvasId}` }, isError: true };
+          }
+          md = `# ${cRow.title ?? 'Document'}\n\n${cRow.content ?? ''}`;
+        }
+        const title = typeof args.title === 'string' && args.title.trim() ? args.title.trim() : undefined;
+        const preset =
+          args.preset === 'academic' || args.preset === 'clean' || args.preset === 'report'
+            ? (args.preset as VmprintPreset)
+            : 'report';
+        const pageSize =
+          args.pageSize === 'LETTER' || args.pageSize === 'A5' || args.pageSize === 'A4'
+            ? (args.pageSize as VmprintPageSize)
+            : 'A4';
+        const margins =
+          args.margins && typeof args.margins === 'object' && !Array.isArray(args.margins)
+            ? (args.margins as VmprintMargins)
+            : undefined;
+        const rawName =
+          typeof args.fileName === 'string' && args.fileName.trim()
+            ? args.fileName.trim()
+            : `${(title || 'document').replace(/[^A-Za-z0-9._\-\u4e00-\u9fff]+/g, '_').slice(0, 60)}.pdf`;
+        const safeName = rawName.toLowerCase().endsWith('.pdf') ? rawName : `${rawName}.pdf`;
+        const attDir = path.join(this.db.agentsDir, convId, 'attachments');
+        const absPath = path.join(attDir, `${Date.now()}-${uuid().slice(0, 8)}-${safeName}`);
+
+        const compiled = await compileVmprintPdf({
+          markdown: md,
+          documentJson: docJson,
+          title,
+          preset,
+          pageSize,
+          margins,
+          outputPath: absPath,
+        });
+
+        this.db.db
+          .prepare(
+            `INSERT INTO attachments (id, agent_id, user_id, file_name, file_path, mime_type, size_bytes, sha256, created_at_ms)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          )
+          .run(uuid(), convId, userId, safeName, absPath, 'application/pdf', compiled.byteLength, sha256Hex(compiled.buffer), Date.now());
+
+        const sendToChat = args.sendToChat !== false;
+        const caption = typeof args.caption === 'string' && args.caption.trim() ? args.caption.trim() : undefined;
+        return {
+          output: {
+            ok: true,
+            engine: compiled.engine,
+            path: absPath,
+            fileName: safeName,
+            mimeType: 'application/pdf',
+            pageCount: compiled.pageCount,
+            sizeBytes: compiled.byteLength,
+            usedCjkFont: compiled.usedCjkFont,
+            sentToChat: sendToChat,
+          },
+          ...(sendToChat
+            ? {
+                fileAttachment: {
+                  path: absPath,
+                  fileName: safeName,
+                  mimeType: 'application/pdf',
+                  sizeBytes: compiled.byteLength,
+                  ...(caption ? { caption } : {}),
+                },
+              }
+            : {}),
+        };
+      } catch (err) {
+        return {
+          output: { ok: false, error: err instanceof Error ? err.message : String(err) },
+          isError: true,
+        };
+      }
+    }
+
+    if (
+      toolName === 'oasis_browse' ||
+      toolName === 'oasis_act' ||
+      toolName === 'oasis_print_pdf' ||
+      toolName === 'oasis_render_png'
+    ) {
+      try {
+        const nextArgs: Record<string, unknown> = { ...args };
+        if (typeof nextArgs.canvasId === 'string' && nextArgs.canvasId.trim() && !nextArgs.html && !nextArgs.url) {
+          const cRow = this.db.db
+            .prepare('SELECT title, content, compiled_html FROM canvases WHERE id = ?')
+            .get(nextArgs.canvasId.trim()) as { title?: string; content?: string; compiled_html?: string } | undefined;
+          if (!cRow) {
+            return { output: { ok: false, error: `Canvas not found: ${nextArgs.canvasId}` }, isError: true };
+          }
+          nextArgs.html = cRow.compiled_html || cRow.content || '';
+          if (!nextArgs.title && cRow.title) nextArgs.title = cRow.title;
+        }
+        const fetchImpl = this.hooks.fetchImpl;
+        const oasisCfg = fetchImpl ? { fetchImpl: fetchImpl as unknown as typeof fetch } : undefined;
+        if (toolName === 'oasis_browse') {
+          return await runOasisAction(convId, 'open', nextArgs, oasisCfg);
+        }
+        if (toolName === 'oasis_act') {
+          const act = String(nextArgs.action ?? '').toLowerCase();
+          if (act === 'close') return await runOasisAction(convId, 'close', nextArgs, oasisCfg);
+          if (act === 'find' || act === 'diff') return await runOasisAction(convId, 'observe', nextArgs, oasisCfg);
+          return await runOasisAction(convId, 'act', nextArgs, oasisCfg);
+        }
+        if (toolName === 'oasis_print_pdf') {
+          const res = await runOasisAction(convId, 'print', nextArgs, oasisCfg);
+          if (res.isError || typeof res.output.pdfBase64 !== 'string') return res;
+          const pdfBuf = Buffer.from(res.output.pdfBase64, 'base64');
+          const rawName =
+            typeof args.fileName === 'string' && args.fileName.trim()
+              ? args.fileName.trim()
+              : `${String(res.output.title || args.title || 'oasis-page').replace(/[^A-Za-z0-9._\-\u4e00-\u9fff]+/g, '_').slice(0, 60)}.pdf`;
+          const safeName = rawName.toLowerCase().endsWith('.pdf') ? rawName : `${rawName}.pdf`;
+          const attDir = path.join(this.db.agentsDir, convId, 'attachments');
+          fs.mkdirSync(attDir, { recursive: true });
+          const absPath = path.join(attDir, `${Date.now()}-${uuid().slice(0, 8)}-${safeName}`);
+          fs.writeFileSync(absPath, pdfBuf);
+          this.db.db
+            .prepare(
+              `INSERT INTO attachments (id, agent_id, user_id, file_name, file_path, mime_type, size_bytes, sha256, created_at_ms)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            )
+            .run(uuid(), convId, userId, safeName, absPath, 'application/pdf', pdfBuf.length, sha256Hex(pdfBuf), Date.now());
+          const sendToChat = args.sendToChat !== false;
+          const caption = typeof args.caption === 'string' && args.caption.trim() ? args.caption.trim() : undefined;
+          return {
+            output: { ok: true, engine: 'oasis', path: absPath, fileName: safeName, sizeBytes: pdfBuf.length, url: res.output.url, sentToChat: sendToChat },
+            ...(sendToChat ? { fileAttachment: { path: absPath, fileName: safeName, mimeType: 'application/pdf', sizeBytes: pdfBuf.length, ...(caption ? { caption } : {}) } } : {}),
+          };
+        }
+        // oasis_render_png
+        const res = await runOasisAction(convId, 'screenshot', nextArgs, oasisCfg);
+        if (res.isError || typeof res.output.pngBase64 !== 'string') return res;
+        const pngBuf = Buffer.from(res.output.pngBase64, 'base64');
+        const rawName =
+          typeof args.fileName === 'string' && args.fileName.trim()
+            ? args.fileName.trim()
+            : `oasis-render-${Date.now()}.png`;
+        const safeName = rawName.toLowerCase().endsWith('.png') ? rawName : `${rawName}.png`;
+        const dims = readImageDimensions(pngBuf);
+        const caption = typeof args.caption === 'string' && args.caption.trim() ? args.caption.trim() : undefined;
+        const att = this.saveImageAttachment(convId, userId, safeName, pngBuf, 'image/png', dims?.width ?? 0, dims?.height ?? 0, caption);
+        const sendToChat = args.sendToChat !== false;
+        return {
+          output: { ok: true, engine: 'oasis', path: att.path, fileName: att.fileName, width: att.width, height: att.height, sizeBytes: att.sizeBytes, sentToChat: sendToChat },
+          ...(sendToChat ? { imageAttachment: att } : {}),
+        };
+      } catch (err) {
+        return { output: { ok: false, error: err instanceof Error ? err.message : String(err) }, isError: true };
+      }
+    }
+
     if (
       toolName === 'box_browser_navigate' ||
       toolName === 'box_browser_snapshot' ||
       toolName === 'box_browser_act' ||
-      toolName === 'box_browser_eval'
+      toolName === 'box_browser_eval' ||
+      toolName === 'box_browser_tabs' ||
+      toolName === 'box_browser_console'
     ) {
       if (toolName === 'box_browser_navigate' && String(args.action ?? 'goto').toLowerCase() === 'goto') {
         try {
@@ -3815,9 +4123,23 @@ export class ToolRunner {
           return { output: { ok: false, error: err instanceof Error ? err.message : String(err) }, isError: true };
         }
       }
+      if (toolName === 'box_browser_tabs' && String(args.action ?? 'list').toLowerCase() === 'new' && typeof args.url === 'string' && args.url.trim()) {
+        try {
+          validateBrowserUrl(args.url);
+        } catch (err) {
+          return { output: { ok: false, error: err instanceof Error ? err.message : String(err) }, isError: true };
+        }
+      }
+      if (toolName === 'box_browser_act' && String(args.action ?? '').toLowerCase() === 'upload') {
+        try {
+          validateUploadPaths(args.files);
+        } catch (err) {
+          return { output: { ok: false, error: err instanceof Error ? err.message : String(err) }, isError: true };
+        }
+      }
       const boxClient = this.boxManager.getClientForAgent(convId, userId);
       if (!boxClient) return { output: { error: BOX_UNCONFIGURED_MSG }, isError: true };
-      const op = toolName.replace('box_browser_', '') as 'navigate' | 'snapshot' | 'act' | 'eval';
+      const op = toolName.replace('box_browser_', '') as 'navigate' | 'snapshot' | 'act' | 'eval' | 'tabs' | 'console';
       try {
         return await runBoxBrowserAction(boxClient, op, args);
       } catch (err) {

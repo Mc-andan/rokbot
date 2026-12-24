@@ -56,7 +56,7 @@ import {
   type SummarizableEntry,
   type TurnSteerHandle,
 } from './engine/index.js';
-import { GroupOrchestrator } from './group-orchestrator.js';
+import { GroupOrchestrator, isSilentGroupReply, planWaveBatches, runOrderedWave } from './group-orchestrator.js';
 import { ProactiveEngine } from './proactive.js';
 import { PromptAssembler, type PromptRole } from './prompt-assembler.js';
 import { isInputTokenLimitError, ProviderError } from './providers/index.js';
@@ -1575,31 +1575,59 @@ export class AgentKernel {
       return this.runBotLoop(group, group, userId, requestId, signal, true, regeneratedFromEntryId, turnOpts);
     }
 
-    const queue: Array<{ speaker: AgentRecord; hop: number }> = initialSpeakers.map((speaker) => ({ speaker, hop: 1 }));
+    let currentWave: Array<{ speaker: AgentRecord; hop: number }> = initialSpeakers.map((speaker) => ({ speaker, hop: 1 }));
     const spokenIds = new Set<string>();
     const agg: Usage = { input: 0, output: 0, cacheRead: 0, reasoning: 0 };
+    let totalPosts = 0;
 
-    while (queue.length > 0) {
+    while (currentWave.length > 0 && totalPosts < this.groupOrchestrator.maxPostsPerTurn) {
       if (signal.aborted) break;
-      const { speaker, hop } = queue.shift()!;
-      if (spokenIds.has(speaker.id)) continue;
-      spokenIds.add(speaker.id);
+      const eligible = currentWave.filter((item) => !spokenIds.has(item.speaker.id));
+      if (eligible.length === 0) break;
+      for (const item of eligible) spokenIds.add(item.speaker.id);
 
-      const u = await this.runBotLoop(group, speaker, userId, requestId, signal, true, regeneratedFromEntryId, turnOpts);
-      agg.input += u.input;
-      agg.output += u.output;
-      agg.cacheRead = (agg.cacheRead ?? 0) + (u.cacheRead ?? 0);
-      agg.reasoning = (agg.reasoning ?? 0) + (u.reasoning ?? 0);
+      const nextWave: Array<{ speaker: AgentRecord; hop: number }> = [];
+      for (const batch of planWaveBatches(eligible)) {
+        if (signal.aborted || totalPosts >= this.groupOrchestrator.maxPostsPerTurn) break;
+        const remainingBudget = this.groupOrchestrator.maxPostsPerTurn - totalPosts;
+        const sliced = batch.slice(0, remainingBudget);
+        const waveStartMs = Date.now();
 
-      const latestTail = this.db.getTranscriptTail(group.id, undefined, 8).entries;
-      const latestSpeakerMsg = [...latestTail]
-        .reverse()
-        .find((e) => e.kind === 'send-message' && (e as { author?: { id?: string } }).author?.id === speaker.id);
-      const replyTxt = String((latestSpeakerMsg as { message?: { content?: string } } | undefined)?.message?.content ?? '');
-      const followUps = this.groupOrchestrator.extractFollowUpMentions(group, speaker.id, replyTxt, spokenIds, hop);
-      for (const nextSpeaker of followUps) {
-        queue.push({ speaker: nextSpeaker, hop: hop + 1 });
+        const results = await runOrderedWave(sliced, ({ speaker }) =>
+          this.runBotLoop(group, speaker, userId, requestId, signal, true, regeneratedFromEntryId, turnOpts),
+        );
+
+        for (const res of results) {
+          const { speaker, hop } = res.speaker;
+          if (!res.ok) continue;
+          const u = res.value;
+          agg.input += u.input;
+          agg.output += u.output;
+          agg.cacheRead = (agg.cacheRead ?? 0) + (u.cacheRead ?? 0);
+          agg.reasoning = (agg.reasoning ?? 0) + (u.reasoning ?? 0);
+
+          const latestTail = this.db.getTranscriptTail(group.id, undefined, 16).entries;
+          const latestSpeakerMsg = [...latestTail]
+            .reverse()
+            .find(
+              (e) =>
+                e.kind === 'send-message' &&
+                (e as { author?: { id?: string } }).author?.id === speaker.id &&
+                Number((e as { timestampMs?: number }).timestampMs ?? 0) >= waveStartMs - 10,
+            );
+          const replyTxt = String((latestSpeakerMsg as { message?: { content?: string } } | undefined)?.message?.content ?? '');
+          if (!replyTxt || isSilentGroupReply(replyTxt)) continue;
+          totalPosts += 1;
+
+          const followUps = this.groupOrchestrator.extractFollowUpMentions(group, speaker.id, replyTxt, spokenIds, hop);
+          for (const nextSpeaker of followUps) {
+            if (!nextWave.some((n) => n.speaker.id === nextSpeaker.id)) {
+              nextWave.push({ speaker: nextSpeaker, hop: hop + 1 });
+            }
+          }
+        }
       }
+      currentWave = nextWave;
     }
     return agg;
   }
@@ -3256,13 +3284,22 @@ export class AgentKernel {
             meta.approvalType === 'local-tool-permission' || meta.approvalType === 'connector-grant'
               ? 'ask'
               : 'approval';
-          const cardEntry = this.db.appendTranscriptEntry(convId, {
+          // In group chats, route approval cards to the member's 1:1 DM (never let group approve risky actions)
+          const routeToMemberDm = isGroup && speaker.id !== convId;
+          const approvalTargetId = routeToMemberDm ? speaker.id : convId;
+          const approvalTargetRec = routeToMemberDm
+            ? (this.db.getAgentRecord(speaker.id) ?? conversation)
+            : conversation;
+          const rawSubtitle = String(meta.tc.arguments.subtitle ?? 'Requires approval');
+          const scopedSubtitle = routeToMemberDm ? `[群聊「${conversation.name}」] ${rawSubtitle}` : rawSubtitle;
+
+          const cardEntry = this.db.appendTranscriptEntry(approvalTargetId, {
             kind: 'send-message',
             id: meta.cardId,
             streaming: false,
             requestId,
-            ...(regeneratedFromEntryId ? { regeneratedFromEntryId } : {}),
-            ...(author ? { author } : {}),
+            ...(regeneratedFromEntryId && !routeToMemberDm ? { regeneratedFromEntryId } : {}),
+            ...(author && !routeToMemberDm ? { author } : {}),
             message: {
               type: meta.approvalType,
               title: String(meta.tc.arguments.title ?? `Approve ${meta.tc.name}`),
@@ -3270,11 +3307,12 @@ export class AgentKernel {
                 requestId: meta.tc.id,
                 toolName: String(meta.tc.arguments.toolName ?? meta.tc.name),
                 title: String(meta.tc.arguments.title ?? `Approve ${meta.tc.name}`),
-                subtitle: String(meta.tc.arguments.subtitle ?? 'Requires approval'),
+                subtitle: scopedSubtitle,
                 command: String(meta.tc.arguments.command ?? JSON.stringify(meta.tc.arguments)),
                 reason: meta.reason,
                 status: 'pending',
                 expiresAtMs: meta.expiresAtMs,
+                ...(routeToMemberDm ? { groupRoomId: convId, groupRoomName: conversation.name } : {}),
                 ...(meta.blockedEffect ? { blockedEffect: meta.blockedEffect } : {}),
                 ...(meta.actionDescription ? { actionDescription: meta.actionDescription } : {}),
                 ...(meta.proposedAllowRule ? { proposedAllowRule: meta.proposedAllowRule } : {}),
@@ -3300,7 +3338,7 @@ export class AgentKernel {
                 })
               : null;
           if (parkedBatch) {
-            this.pendingBatches.park(convId, meta.cardId, parkedBatch);
+            this.pendingBatches.park(approvalTargetId, meta.cardId, parkedBatch);
           }
           this.db.db
             .prepare(
@@ -3309,7 +3347,7 @@ export class AgentKernel {
             )
             .run(
               uuid(),
-              convId,
+              approvalTargetId,
               meta.cardId,
               meta.approvalType,
               meta.tc.name,
@@ -3322,21 +3360,41 @@ export class AgentKernel {
                 journalTurnId,
                 userId,
                 speakerId: speaker.id,
+                ...(routeToMemberDm ? { groupRoomId: convId, groupRoomName: conversation.name } : {}),
                 ...(parkedBatch ? { parkedBatch: serializeParkedBatch(parkedBatch) } : {}),
               }),
               meta.expiresAtMs,
               meta.now,
             );
-          this.db.updateAgentFields(convId, {
+          this.db.updateAgentFields(approvalTargetId, {
             awaitingUserResponse: { kind: 'approval', entryId: meta.cardId },
           });
           this.bus.publish(
             'transcript',
-            { type: 'appended', agentId: convId, entry: cardEntry },
-            { ownerUserId: conversation.ownerUserId, agentId: convId },
+            { type: 'appended', agentId: approvalTargetId, entry: cardEntry },
+            { ownerUserId: approvalTargetRec.ownerUserId, agentId: approvalTargetId },
           );
-          this.emitWebhookEvent(convId, 'approval.requested', {
-            agentId: convId,
+          if (routeToMemberDm) {
+            const noticeEntry = this.db.appendTranscriptEntry(convId, {
+              kind: 'send-message',
+              id: `apr-notice-${uuid().slice(0, 10)}`,
+              streaming: false,
+              requestId,
+              ...(author ? { author } : {}),
+              message: {
+                type: 'text',
+                content: '需要先获得你的批准才能继续（审批卡片已发送到我的 1:1 私聊窗口，批准后我会自动回到本群继续）。',
+              },
+              timestampMs: Date.now(),
+            });
+            this.bus.publish(
+              'transcript',
+              { type: 'appended', agentId: convId, entry: noticeEntry },
+              { ownerUserId: conversation.ownerUserId, agentId: convId },
+            );
+          }
+          this.emitWebhookEvent(approvalTargetId, 'approval.requested', {
+            agentId: approvalTargetId,
             entryId: meta.cardId,
             requestId,
             approvalType: meta.approvalType,
@@ -3344,29 +3402,30 @@ export class AgentKernel {
             reason: meta.reason,
             expiresAtMs: meta.expiresAtMs,
             timestampMs: meta.now,
+            ...(routeToMemberDm ? { groupRoomId: convId, groupRoomName: conversation.name } : {}),
           });
           const aprAct = this.db.createActivityItem({
-            userId: conversation.ownerUserId,
-            agentId: convId,
+            userId: approvalTargetRec.ownerUserId,
+            agentId: approvalTargetId,
             kind: 'approval-needed',
             title: String(meta.tc.arguments.title ?? `Approval needed: ${meta.tc.name}`),
             body: meta.reason || meta.tc.name,
-            payload: { entryId: meta.cardId, requestId, approvalType: meta.approvalType, toolName: meta.tc.name },
+            payload: { entryId: meta.cardId, requestId, approvalType: meta.approvalType, toolName: meta.tc.name, ...(routeToMemberDm ? { groupRoomId: convId } : {}) },
           });
           this.bus.publish(
             'activity-inbox',
-            { action: 'created', itemId: aprAct.id, agentId: convId },
-            { ownerUserId: conversation.ownerUserId, agentId: convId },
+            { action: 'created', itemId: aprAct.id, agentId: approvalTargetId },
+            { ownerUserId: approvalTargetRec.ownerUserId, agentId: approvalTargetId },
           );
           const aprNotifId = uuid();
           const aprCreatedAt = new Date(meta.now).toISOString();
-          const aprTitle = String(meta.tc.arguments.title ?? `${conversation.name}: Approval needed`);
+          const aprTitle = String(meta.tc.arguments.title ?? `${approvalTargetRec.name}: Approval needed`);
           const aprBody = meta.reason || meta.tc.name;
-          const aprDeepLink = `rokbot-local://agent/${convId}`;
-          const hostNotifSettingsAppr = this.db.getHostSettings(conversation.ownerUserId) as {
+          const aprDeepLink = `rokbot-local://agent/${approvalTargetId}`;
+          const hostNotifSettingsAppr = this.db.getHostSettings(approvalTargetRec.ownerUserId) as {
             notifications?: { isEnabled?: boolean };
           };
-          if (hostNotifSettingsAppr?.notifications?.isEnabled !== false && conversation.notifyOnUpdatesEnabled) {
+          if (hostNotifSettingsAppr?.notifications?.isEnabled !== false && approvalTargetRec.notifyOnUpdatesEnabled) {
             this.db.db
               .prepare(
                 `INSERT INTO notifications (id, user_id, agent_id, type, title, body, deep_link, created_at_iso, created_at_ms)
@@ -3374,28 +3433,28 @@ export class AgentKernel {
               )
               .run(
                 aprNotifId,
-                conversation.ownerUserId,
-                convId,
+                approvalTargetRec.ownerUserId,
+                approvalTargetId,
                 aprTitle,
                 aprBody,
                 aprDeepLink,
                 aprCreatedAt,
                 meta.now,
               );
-            this.bus.publishNotification(conversation.ownerUserId, {
+            this.bus.publishNotification(approvalTargetRec.ownerUserId, {
               id: aprNotifId,
               type: 'attention',
-              agentId: convId,
+              agentId: approvalTargetId,
               title: aprTitle,
               body: aprBody,
               createdAt: aprCreatedAt,
               deepLink: aprDeepLink,
             });
             void this.push
-              ?.dispatchToUserDevices(conversation.ownerUserId, {
+              ?.dispatchToUserDevices(approvalTargetRec.ownerUserId, {
                 title: aprTitle,
                 body: aprBody,
-                agentId: convId,
+                agentId: approvalTargetId,
                 deepLink: aprDeepLink,
                 notificationId: aprNotifId,
                 type: 'attention',
@@ -3756,6 +3815,8 @@ export class AgentKernel {
           journalTurnId?: string;
           userId?: string;
           speakerId?: string;
+          groupRoomId?: string;
+          groupRoomName?: string;
           parkedBatch?: unknown;
         })
       : null;
@@ -4039,7 +4100,21 @@ export class AgentKernel {
         { ownerUserId: latestAgent.ownerUserId, agentId: params.agentId },
       );
       if (shouldResumeTurn && !this.activeAborts.has(params.agentId) && !this.queues.has(params.agentId)) {
-        this.runFollowUpTurn(params.agentId, userId, '');
+        const originGroupId = stored?.groupRoomId;
+        const originGroup = originGroupId ? this.db.getAgentRecord(originGroupId) : null;
+        const memberRec = this.db.getAgentRecord(speakerId);
+        if (originGroup && originGroup.isGroup && memberRec) {
+          const decisionLabel = params.decision === 'deny' ? 'denied' : 'approved';
+          const resumeHint = `[Group room resume after 1:1 approval] Your pending action (${realToolName ?? 'tool'}) was ${decisionLabel} by the user in your 1:1 DM. Continue and post the outcome directly in this group chat "${originGroup.name}".`;
+          const resumeReqId = `req-${uuid().slice(0, 12)}`;
+          const ctrl = new AbortController();
+          void this.runBotLoop(originGroup, memberRec, userId, resumeReqId, ctrl.signal, true, undefined, {
+            hiddenPrompt: resumeHint,
+            role: 'parent',
+          }).catch(() => {});
+        } else {
+          this.runFollowUpTurn(params.agentId, userId, '');
+        }
       }
     }
   }

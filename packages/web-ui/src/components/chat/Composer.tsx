@@ -537,7 +537,11 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
     if (!isDesktopFocusEnvironment() || hasBlockingModalOpen()) return;
     const raf = requestAnimationFrame(() => {
       if (!hasBlockingModalOpen()) {
+        suppressNextFocusRestoreRef.current = true;
         focusInputElement(textareaRef.current, { moveCaretToEnd: true });
+        queueMicrotask(() => {
+          suppressNextFocusRestoreRef.current = false;
+        });
       }
     });
     return () => cancelAnimationFrame(raf);
@@ -548,7 +552,11 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
       if (!isDesktopFocusEnvironment() || hasBlockingModalOpen()) return;
       requestAnimationFrame(() => {
         if (!hasBlockingModalOpen()) {
+          suppressNextFocusRestoreRef.current = true;
           focusInputElement(textareaRef.current, { moveCaretToEnd: true });
+          queueMicrotask(() => {
+            suppressNextFocusRestoreRef.current = false;
+          });
         }
       });
     };

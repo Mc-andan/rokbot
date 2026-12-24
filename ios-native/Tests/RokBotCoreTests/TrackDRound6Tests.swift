@@ -102,12 +102,12 @@ struct TrackDRound6Tests {
         ])) == nil)
         #expect(AppSessionViewModel.parseDiskPressureWarning(.object([
             "level": .string("ok"),
-            "freeBytes": .number(1024 * 1024 * 500),
+            "freeBytes": .number(1024.0 * 1024.0 * 500.0),
         ])) == nil)
         #expect(AppSessionViewModel.parseDiskPressureWarning(.object([
             "level": .string("warn"),
             "active": .bool(false),
-            "freeBytes": .number(1024 * 1024 * 500),
+            "freeBytes": .number(1024.0 * 1024.0 * 500.0),
         ])) == nil)
         let valid = AppSessionViewModel.parseDiskPressureWarning(.object([
             "level": .string("critical"),

@@ -265,6 +265,7 @@ public class ComputerViewerActivity extends Activity {
     private volatile String mVncTicket = null;
     private volatile String mVncSlot = "desktop";
     private volatile String mCachedBridgeAsset = null;
+    private static final VncAssetCache VNC_ASSETS = new VncAssetCache();
     private final String mLoopbackSecret = generateLoopbackSecret();
     private final Runnable mConnectWatchdogRunnable = this::runConnectWatchdog;
 
@@ -1291,7 +1292,7 @@ public class ComputerViewerActivity extends Activity {
     private void updateStageAndChrome() {
         boolean hasError = mStatusError != null && !mStatusError.isEmpty();
         boolean isConnected = "connected".equals(mVncPhase) || "reconnected".equals(mVncPhase);
-        boolean isReconnecting = mBoxReady && !hasError && ("reconnecting".equals(mVncPhase) || "disconnected".equals(mVncPhase) || mHasHoldFrame);
+        boolean isReconnecting = mBoxReady && !hasError && ("reconnecting".equals(mVncPhase) || mHasHoldFrame);
         boolean isLive = mBoxReady && !hasError;
 
         if (mCenterErrorView != null) {
@@ -2005,6 +2006,14 @@ public class ComputerViewerActivity extends Activity {
         } catch (Throwable ignored) {}
     }
 
+    /**
+     * The bridge says "disconnected" only until the page's first connection; a lost one is
+     * "reconnecting". The first is ordinary loading and must not offer Retry, which restarts it.
+     */
+    public static String viewerPhase(String bridgePhase) {
+        return "disconnected".equals(bridgePhase) ? "connecting" : bridgePhase;
+    }
+
     private void recoverBox() {
         mHasHoldFrame = false;
         mStatusError = null;
@@ -2096,7 +2105,7 @@ public class ComputerViewerActivity extends Activity {
                     onHaptic(obj.optString("kind", obj.optString("haptic", "tap")));
                     return;
                 }
-                String phase = obj.optString("phase", "");
+                String phase = viewerPhase(obj.optString("phase", ""));
                 if ("reconnecting".equalsIgnoreCase(eventName)) phase = "reconnecting";
                 else if ("reconnected".equalsIgnoreCase(eventName)) phase = "reconnected";
 
@@ -2843,12 +2852,15 @@ public class ComputerViewerActivity extends Activity {
 
             boolean isHtmlGet = !isUpgrade && "GET".equals(method)
                     && rawPath.toLowerCase(Locale.US).endsWith(".html");
+            boolean isAssetGet = !isUpgrade && "GET".equals(method) && VncAssetCache.isAssetPath(rawPath);
+            if (isHtmlGet) VNC_ASSETS.onPageLoad(System.currentTimeMillis());
             StringBuilder cleanedOtherHeaders = new StringBuilder();
             for (String hLine : otherHeaders.toString().split("\r\n")) {
                 if (hLine.isEmpty()) continue;
                 if (isHtmlGet && hLine.toLowerCase(Locale.US).startsWith("accept-encoding:")) continue;
-                if (isHtmlGet && hLine.toLowerCase(Locale.US).startsWith("if-none-match:")) continue;
-                if (isHtmlGet && hLine.toLowerCase(Locale.US).startsWith("if-modified-since:")) continue;
+                if ((isHtmlGet || isAssetGet) && hLine.toLowerCase(Locale.US).startsWith("if-none-match:")) continue;
+                if ((isHtmlGet || isAssetGet) && hLine.toLowerCase(Locale.US).startsWith("if-modified-since:")) continue;
+                if (isAssetGet && hLine.toLowerCase(Locale.US).startsWith("range:")) continue;
                 cleanedOtherHeaders.append(hLine).append("\r\n");
             }
             if (isHtmlGet) {
@@ -2895,21 +2907,28 @@ public class ComputerViewerActivity extends Activity {
             }
             rebuilt.append("\r\n");
 
+            byte[] upstreamRequest = rebuilt.toString().getBytes(StandardCharsets.ISO_8859_1);
+            if (isAssetGet) {
+                VncAssetCache.Response asset;
+                try {
+                    asset = VNC_ASSETS.get(server + "|" + target,
+                            () -> fetchVncAsset(targetUri.getHost(), port, tls, upstreamRequest));
+                } catch (Throwable fetchErr) {
+                    if (Storage.isTailcatEnabled(this)) {
+                        try { TailcatManager.get().onRequestFailure(this); } catch (Throwable ignored) {}
+                    }
+                    sendSimpleResponse(out, 502, "Bad Gateway", null);
+                    return;
+                }
+                out.write(asset.head);
+                out.write(asset.body);
+                out.flush();
+                return;
+            }
+
             Socket upstream;
             try {
-                Socket rawSock = new Socket();
-                rawSock.connect(new java.net.InetSocketAddress(targetUri.getHost(), port), 15000);
-                if (tls) {
-                    SSLSocket ssl = (SSLSocket) ((SSLSocketFactory) SSLSocketFactory.getDefault())
-                            .createSocket(rawSock, targetUri.getHost(), port, true);
-                    SSLParameters params = ssl.getSSLParameters();
-                    params.setEndpointIdentificationAlgorithm("HTTPS");
-                    ssl.setSSLParameters(params);
-                    ssl.startHandshake();
-                    upstream = ssl;
-                } else {
-                    upstream = rawSock;
-                }
+                upstream = openUpstream(targetUri.getHost(), port, tls, 15000);
             } catch (Throwable connectErr) {
                 if (Storage.isTailcatEnabled(this)) {
                     try { TailcatManager.get().onRequestFailure(this); } catch (Throwable ignored) {}
@@ -2919,10 +2938,10 @@ public class ComputerViewerActivity extends Activity {
             }
             boolean sentResponseHeaders = false;
             try (upstream) {
-                if (isUpgrade) upstream.setSoTimeout(0);
+                upstream.setSoTimeout(isUpgrade ? 0 : 15000);
                 OutputStream upOut = upstream.getOutputStream();
                 InputStream upIn = upstream.getInputStream();
-                upOut.write(rebuilt.toString().getBytes(StandardCharsets.ISO_8859_1));
+                upOut.write(upstreamRequest);
                 upOut.flush();
 
                 byte[] upHeaders = readHttpHeaderBlock(upIn, 65536);
@@ -2966,7 +2985,44 @@ public class ComputerViewerActivity extends Activity {
         } catch (Throwable ignored) {}
     }
 
-    private static byte[] readHttpHeaderBlock(InputStream in, int maxBytes) throws Exception {
+    private static Socket openUpstream(String host, int port, boolean tls, int timeoutMs) throws Exception {
+        Socket rawSock = new Socket();
+        try {
+            rawSock.connect(new java.net.InetSocketAddress(host, port), timeoutMs);
+            if (!tls) return rawSock;
+            rawSock.setSoTimeout(timeoutMs);
+            SSLSocket ssl = (SSLSocket) ((SSLSocketFactory) SSLSocketFactory.getDefault())
+                    .createSocket(rawSock, host, port, true);
+            SSLParameters params = ssl.getSSLParameters();
+            params.setEndpointIdentificationAlgorithm("HTTPS");
+            ssl.setSSLParameters(params);
+            ssl.startHandshake();
+            return ssl;
+        } catch (Throwable t) {
+            try { rawSock.close(); } catch (Throwable ignored) {}
+            throw t;
+        }
+    }
+
+    /** One file over its own connection; a tunnel stream that stalls gets a second try on a new one. */
+    private static VncAssetCache.Response fetchVncAsset(String host, int port, boolean tls, byte[] request) throws Exception {
+        try {
+            return fetchVncAssetOnce(host, port, tls, request);
+        } catch (java.io.IOException stalled) {
+            return fetchVncAssetOnce(host, port, tls, request);
+        }
+    }
+
+    private static VncAssetCache.Response fetchVncAssetOnce(String host, int port, boolean tls, byte[] request) throws Exception {
+        try (Socket upstream = openUpstream(host, port, tls, 5000)) {
+            upstream.setSoTimeout(5000);
+            upstream.getOutputStream().write(request);
+            upstream.getOutputStream().flush();
+            return VncAssetCache.read(upstream.getInputStream());
+        }
+    }
+
+    static byte[] readHttpHeaderBlock(InputStream in, int maxBytes) throws Exception {
         ByteArrayOutputStream buf = new ByteArrayOutputStream();
         int state = 0;
         while (buf.size() < maxBytes) {
@@ -3026,13 +3082,13 @@ public class ComputerViewerActivity extends Activity {
         return out.toByteArray();
     }
 
-    private static byte[] readChunkedBody(InputStream in) throws Exception {
+    static byte[] readChunkedBody(InputStream in) throws Exception {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         while (true) {
             StringBuilder lineBuf = new StringBuilder();
             while (true) {
                 int c = in.read();
-                if (c == -1) return out.toByteArray();
+                if (c == -1) throw new java.io.EOFException("Chunked body ended early");
                 if (c == '\n') break;
                 if (c != '\r') lineBuf.append((char) c);
             }
@@ -3045,7 +3101,7 @@ public class ComputerViewerActivity extends Activity {
             int read = 0;
             while (read < size) {
                 int r = in.read(chunk, read, size - read);
-                if (r == -1) break;
+                if (r == -1) throw new java.io.EOFException("Chunked body ended early");
                 read += r;
             }
             out.write(chunk, 0, read);

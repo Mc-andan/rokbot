@@ -35,6 +35,7 @@ export interface MarkdownDocumentEditorProps {
   entries?: Array<BotMemoryEntry & { date?: string; title?: string }>;
   defaultMode?: 'edit' | 'preview';
   minHeightClass?: string;
+  autoFocus?: boolean;
 }
 
 interface ToolbarSnippet {
@@ -78,6 +79,7 @@ export const MarkdownDocumentEditor: React.FC<MarkdownDocumentEditorProps> = ({
   entries = [],
   defaultMode = 'edit',
   minHeightClass = 'min-h-[140px]',
+  autoFocus = false,
 }) => {
   const lang = useSessionStore((s) => s.lang);
   const [mode, setMode] = useState<'edit' | 'preview'>(readOnly ? 'preview' : defaultMode);
@@ -243,6 +245,7 @@ export const MarkdownDocumentEditor: React.FC<MarkdownDocumentEditorProps> = ({
         <textarea
           ref={textareaRef}
           rows={rows}
+          autoFocus={autoFocus}
           data-testid={textareaTestId}
           value={value}
           onChange={(e) => {

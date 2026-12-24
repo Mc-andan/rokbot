@@ -28,6 +28,12 @@ import {
 } from 'lucide-react';
 import type { AgentSummary, SuggestionsResponse } from '@rokbot/protocol';
 import { bi } from '@/lib/i18n';
+import {
+  COMPOSER_FOCUS_EVENT,
+  focusInputElement,
+  hasBlockingModalOpen,
+  isDesktopFocusEnvironment,
+} from '@/lib/desktop-focus';
 import { EMOJI_CATALOG } from '@/lib/reactions';
 import { generateNonce, useChatStore } from '@/stores/chat-store';
 import { useRosterStore } from '@/stores/roster-store';
@@ -360,6 +366,8 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
   const pushToast = useUiStore((s) => s.pushToast);
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const fullscreenTextareaRef = useRef<HTMLTextAreaElement>(null);
+  const prevFullscreenOpenRef = useRef<boolean>(false);
   useEffect(() => {
     if (!pendingComposerQuote) return;
     const merged = draft.text ? `${draft.text}\n${pendingComposerQuote}` : pendingComposerQuote;
@@ -521,6 +529,50 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
   useEffect(() => {
     lastTextareaHeightRef.current = null;
   }, [agent.id]);
+
+  // Desktop-only: auto-focus composer when switching Bots or clicking a Bot name,
+  // unless a blocking modal/overlay is currently open.
+  useEffect(() => {
+    if (!isDesktopFocusEnvironment() || hasBlockingModalOpen()) return;
+    const raf = requestAnimationFrame(() => {
+      if (!hasBlockingModalOpen()) {
+        focusInputElement(textareaRef.current, { moveCaretToEnd: true });
+      }
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [agent.id]);
+
+  useEffect(() => {
+    const onFocusComposer = () => {
+      if (!isDesktopFocusEnvironment() || hasBlockingModalOpen()) return;
+      requestAnimationFrame(() => {
+        if (!hasBlockingModalOpen()) {
+          focusInputElement(textareaRef.current, { moveCaretToEnd: true });
+        }
+      });
+    };
+    window.addEventListener(COMPOSER_FOCUS_EVENT, onFocusComposer);
+    return () => window.removeEventListener(COMPOSER_FOCUS_EVENT, onFocusComposer);
+  }, []);
+
+  useEffect(() => {
+    const wasOpen = prevFullscreenOpenRef.current;
+    prevFullscreenOpenRef.current = fullscreenEditorOpen;
+    if (fullscreenEditorOpen) {
+      const raf = requestAnimationFrame(() => {
+        focusInputElement(fullscreenTextareaRef.current, { moveCaretToEnd: true });
+      });
+      return () => cancelAnimationFrame(raf);
+    }
+    if (wasOpen && isDesktopFocusEnvironment() && !hasBlockingModalOpen()) {
+      const raf = requestAnimationFrame(() => {
+        if (!hasBlockingModalOpen()) {
+          focusInputElement(textareaRef.current, { moveCaretToEnd: true });
+        }
+      });
+      return () => cancelAnimationFrame(raf);
+    }
+  }, [fullscreenEditorOpen]);
 
   const prevTextMetricsRef = useRef<{ len: number; newlines: number }>({ len: 0, newlines: 0 });
   // Auto-grow textarea up to 240px without forcing synchronous reflow on every single-line keystroke
@@ -2540,7 +2592,9 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
       >
         <div className="p-4 space-y-3">
           <textarea
+            ref={fullscreenTextareaRef}
             data-testid="composer-fullscreen-input"
+            autoFocus
             rows={12}
             value={draft.text}
             onChange={(e) => setDraftText(agent.id, e.target.value)}

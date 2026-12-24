@@ -31,6 +31,7 @@ import {
 } from 'lucide-react';
 import type { ToolCallTranscriptEntry, ToolResultTranscriptEntry } from '@rokbot/protocol';
 import { bi } from '@/lib/i18n';
+import { requestComposerFocus } from '@/lib/desktop-focus';
 import { extractEntryAttachments } from '@/lib/entry-attachments';
 import { applyChatFindHighlights, clearChatFindHighlights } from '@/lib/css-highlight';
 import { useTtsStore } from '@/lib/tts-player';
@@ -233,6 +234,7 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
     setFindHits([]);
     setFindIndex(0);
     setFindError(null);
+    requestComposerFocus();
   }, []);
 
   const openDetailTab = useCallback(
@@ -716,7 +718,11 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
                 if (isCompact) {
                   setMobileView('detail');
                 } else {
+                  const wasOpen = rightPanelOpen;
                   toggleRightPanel();
+                  if (wasOpen) {
+                    requestComposerFocus();
+                  }
                 }
               }}
               className="group/pill h-9 pl-1.5 pr-3 rounded-full rok-header-pill flex items-center gap-2 min-w-0 hover:bg-[var(--rok-bg-card)] transition cursor-pointer"

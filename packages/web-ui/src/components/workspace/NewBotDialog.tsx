@@ -1,7 +1,8 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { BOT_AVATAR_STYLES, DEFAULT_BOT_AVATAR_STYLE } from '@rokbot/design-tokens';
 import { bi } from '@/lib/i18n';
 import { CANONICAL_SWATCH_LIST, PICKER_AVATAR_SHAPES, type AvatarShapeId } from '@/lib/avatar-shapes';
+import { focusInputElement } from '@/lib/desktop-focus';
 import { useRosterStore } from '@/stores/roster-store';
 import { useSessionStore } from '@/stores/session-store';
 import { useUiStore } from '@/stores/ui-store';
@@ -73,6 +74,15 @@ export const NewBotDialog: React.FC = () => {
   const [avatarShape, setAvatarShape] = useState<AvatarShapeId>('blob');
   const [avatarColor, setAvatarColor] = useState<string>('#2563EB');
   const [saving, setSaving] = useState(false);
+  const nameInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const raf = requestAnimationFrame(() => {
+      focusInputElement(nameInputRef.current);
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [open]);
 
   const reset = () => {
     setName('');
@@ -145,8 +155,10 @@ export const NewBotDialog: React.FC = () => {
         <div>
           <label className={labelCls}>{bi('名称 *', 'Name *', lang)}</label>
           <input
+            ref={nameInputRef}
             data-testid="new-bot-name-input"
             type="text"
+            autoFocus
             required
             value={name}
             onChange={(e) => setName(e.target.value)}

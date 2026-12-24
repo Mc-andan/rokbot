@@ -3376,6 +3376,10 @@ private struct CreateBotSheet: View {
         .task {
             templates = await home.loadBotTemplates()
         }
+        .task {
+            try? await Task.sleep(for: .milliseconds(250))
+            nameFocused = true
+        }
     }
 
     private func create() async {

@@ -41,6 +41,7 @@ import {
 import type { AgentSummary, SidebarSection } from '@rokbot/protocol';
 import { getDesktopBridge, isMacDesktopFrameless } from '@/transport/desktop-bridge';
 import { bi, normalizeInlineRichPreview, parseInlineRichSegments } from '@/lib/i18n';
+import { focusInputElement, requestComposerFocus } from '@/lib/desktop-focus';
 import { resolveToolActivityLabel } from '@/components/chat/BotActivityRow';
 import {
   buildOfficialBotSections,
@@ -315,6 +316,14 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
   const [moveGroupOpen, setMoveGroupOpen] = useState(false);
   const [confirmDeleteAgent, setConfirmDeleteAgent] = useState<AgentSummary | null>(null);
   const [newSectionOpen, setNewSectionOpen] = useState(false);
+  const newSectionInputRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (!newSectionOpen) return;
+    const raf = requestAnimationFrame(() => {
+      focusInputElement(newSectionInputRef.current);
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [newSectionOpen]);
   const [newSectionName, setNewSectionName] = useState('');
   const [newSectionAgentIds, setNewSectionAgentIds] = useState<string[]>([]);
   const [savingSection, setSavingSection] = useState(false);
@@ -803,6 +812,7 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
             return;
           }
           selectAgent(agent.id);
+          requestComposerFocus();
         }}
         onKeyDown={(e) => {
           if (e.key === 'Enter' || e.key === ' ') {
@@ -812,6 +822,7 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
               return;
             }
             selectAgent(agent.id);
+            requestComposerFocus();
           }
         }}
         onContextMenu={(e) => {
@@ -929,6 +940,7 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
             return;
           }
           selectAgent(agent.id);
+          requestComposerFocus();
         }}
         onKeyDown={(e) => {
           if (e.key === 'Enter' || e.key === ' ') {
@@ -938,6 +950,7 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
               return;
             }
             selectAgent(agent.id);
+            requestComposerFocus();
           }
         }}
         onContextMenu={(e) => {
@@ -1090,7 +1103,10 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
                 key={agent.id}
                 type="button"
                 data-testid={`sidebar-agent-${agent.id}`}
-                onClick={() => selectAgent(agent.id)}
+                onClick={() => {
+                  selectAgent(agent.id);
+                  requestComposerFocus();
+                }}
                 onContextMenu={(e) => {
                   e.preventDefault();
                   openContextMenu(agent, e.clientX, e.clientY);
@@ -2655,8 +2671,10 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
               {bi('分组名称 *', 'Section name *', lang)}
             </label>
             <input
+              ref={newSectionInputRef}
               data-testid="new-section-name-input"
               type="text"
+              autoFocus
               required
               maxLength={MAX_SECTION_TITLE_LEN}
               value={newSectionName}

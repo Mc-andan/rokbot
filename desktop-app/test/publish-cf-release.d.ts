@@ -38,6 +38,20 @@ declare module '*publish-cf-release.mjs' {
       replaceBytes: number;
     };
   };
+  export function runWithConcurrency<T, R>(
+    items: T[],
+    concurrency: number,
+    worker: (item: T, index: number) => Promise<R>,
+  ): Promise<R[]>;
+  export function mergeNewerManifest(
+    remoteManifest: Record<string, unknown> | null | undefined,
+    localStateManifest: Record<string, unknown> | null | undefined,
+  ): Record<string, unknown> | null;
+  export function withManifestLock<T>(
+    lockDir: string,
+    fn: () => Promise<T>,
+    opts?: { retryMs?: number; staleMs?: number; timeoutMs?: number },
+  ): Promise<T>;
   export function renderLandingHtml(params: {
     domain: string;
     publishedAt: string;

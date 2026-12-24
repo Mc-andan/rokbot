@@ -35,6 +35,7 @@ import type {
   WorkflowSummary,
 } from '@rokbot/protocol';
 import { CANONICAL_SWATCH_LIST, PICKER_AVATAR_SHAPES, resolveAvatarShape } from '@/lib/avatar-shapes';
+import { focusInputElement } from '@/lib/desktop-focus';
 import {
   USAGE_COMPOSITION_COLORS,
   contextHealthColor,
@@ -257,6 +258,14 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
   const [usageTrendMode, setUsageTrendMode] = useState<UsageTrendMode>('type');
   const [contextChartMode, setContextChartMode] = useState<'treemap' | 'grid'>('treemap');
   const [editOpen, setEditOpen] = useState(false);
+  const editNameInputRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (!editOpen) return;
+    const raf = requestAnimationFrame(() => {
+      focusInputElement(editNameInputRef.current, { moveCaretToEnd: true });
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [editOpen]);
   const [editName, setEditName] = useState('');
   const [editTitle, setEditTitle] = useState('');
   const [editDesc, setEditDesc] = useState('');
@@ -2293,6 +2302,7 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
             rows={12}
             maxLength={8000}
             defaultMode="edit"
+            autoFocus
             minHeightClass="min-h-[260px]"
             saveLabel={bi('保存指令', 'Save Instructions', lang)}
             placeholder={bi('使用 Markdown 编写 Bot 的人设、工作规范与约束…', 'Write Bot instructions in Markdown…', lang)}
@@ -2332,7 +2342,9 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
                 {bi('名称', 'Name', lang)}
               </label>
               <input
+                ref={editNameInputRef}
                 type="text"
+                autoFocus
                 required
                 value={editName}
                 onChange={(e) => setEditName(e.target.value)}

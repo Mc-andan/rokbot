@@ -1,6 +1,7 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, Search, X } from 'lucide-react';
 import { bi } from '@/lib/i18n';
+import { focusInputElement } from '@/lib/desktop-focus';
 import { useRosterStore } from '@/stores/roster-store';
 import { useSessionStore } from '@/stores/session-store';
 import { useUiStore } from '@/stores/ui-store';
@@ -23,6 +24,15 @@ export const NewGroupDialog: React.FC = () => {
   const [memberQuery, setMemberQuery] = useState('');
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [saving, setSaving] = useState(false);
+  const groupNameInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (!open || step !== 'name') return;
+    const raf = requestAnimationFrame(() => {
+      focusInputElement(groupNameInputRef.current, { moveCaretToEnd: true });
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [open, step]);
 
   useEffect(() => {
     if (!open) {
@@ -253,6 +263,7 @@ export const NewGroupDialog: React.FC = () => {
                 {bi('群名称（可选，留空将跳过并使用成员名）', 'Group name (optional)', lang)}
               </label>
               <input
+                ref={groupNameInputRef}
                 data-testid="new-group-name-input"
                 type="text"
                 autoFocus

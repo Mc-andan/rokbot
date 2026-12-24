@@ -148,6 +148,7 @@ export const AccountSwitcherModal: React.FC = () => {
               type="text"
               inputMode="url"
               required
+              autoFocus
               data-testid="switcher-add-host-input"
               value={hostUrl}
               onChange={(e) => {

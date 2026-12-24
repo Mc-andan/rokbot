@@ -979,6 +979,7 @@ export const AccountSettingsPanel: React.FC = () => {
             <div className="flex gap-2">
               <input
                 type="text"
+                autoFocus
                 data-testid="account-display-name-input"
                 value={displayName}
                 onChange={(e) => setDisplayName(e.target.value)}
@@ -1166,6 +1167,7 @@ export const AccountSettingsPanel: React.FC = () => {
           <div className="relative">
             <input
               type={showCurPw ? 'text' : 'password'}
+              autoFocus
               data-testid="change-pw-current-input"
               value={curPw}
               onChange={(e) => setCurPw(e.target.value)}
@@ -1349,6 +1351,7 @@ export const AccountSettingsPanel: React.FC = () => {
             <input
               type="url"
               required
+              autoFocus
               data-testid="add-account-url-input"
               value={addHostUrl}
               onChange={(e) => setAddHostUrl(e.target.value)}

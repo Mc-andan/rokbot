@@ -151,6 +151,7 @@ export const VaultSecretsPanel: React.FC = () => {
             <input
               type="text"
               required
+              autoFocus
               data-testid="vault-name-input"
               value={name}
               onChange={(e) => setName(e.target.value)}

@@ -511,6 +511,7 @@ export const RoutinesSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
       <input
         type="text"
         required
+        autoFocus
         data-testid="routine-name-input"
         value={name}
         onChange={(e) => setName(e.target.value)}

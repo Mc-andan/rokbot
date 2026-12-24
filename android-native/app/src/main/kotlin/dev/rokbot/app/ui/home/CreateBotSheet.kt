@@ -34,6 +34,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -58,6 +60,7 @@ import androidx.compose.ui.window.DialogWindowProvider
 import dev.rokbot.app.data.model.BotTemplateItem
 import dev.rokbot.app.data.repo.ChatRepository
 import dev.rokbot.app.ui.components.RokBotLivingAvatar
+import kotlinx.coroutines.delay
 import dev.rokbot.app.ui.components.buildCanonicalShapePath
 import dev.rokbot.app.ui.components.rememberRokBotHaptics
 import dev.rokbot.app.ui.components.rokBotPressScale
@@ -192,6 +195,12 @@ fun CreateBotSheet(
     val defaultBlueIndex = remember { CreateBotSwatches.indexOfFirst { it.id == "blue" }.coerceAtLeast(0) }
     var colorIndex by remember { mutableIntStateOf(defaultBlueIndex) }
     var creating by remember { mutableStateOf(false) }
+    val nameFocusRequester = remember { FocusRequester() }
+
+    LaunchedEffect(Unit) {
+        delay(180)
+        runCatching { nameFocusRequester.requestFocus() }
+    }
 
     LaunchedEffect(Unit) {
         savedTemplates = runCatching { repository.api.listBotTemplates() }.getOrDefault(emptyList())
@@ -399,7 +408,9 @@ fun CreateBotSheet(
                             keyboardActions = KeyboardActions(
                                 onDone = { if (canSubmit) submit() else focusManager.clearFocus() }
                             ),
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .focusRequester(nameFocusRequester)
                         )
                     }
 

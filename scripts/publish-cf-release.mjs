@@ -14,8 +14,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
+import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
+
+const execFileAsync = promisify(execFile);
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(SCRIPT_DIR, '..');
@@ -743,7 +746,9 @@ function urlBasename(rawUrl) {
 
 async function fetchExistingManifest(url) {
   try {
-    const res = await fetch(url, {
+    const sep = url.includes('?') ? '&' : '?';
+    const res = await fetch(`${url}${sep}t=${Date.now()}`, {
+      cache: 'no-store',
       headers: {
         Accept: 'application/json',
         'User-Agent': 'RokBot-Updater/1.0',
@@ -755,6 +760,118 @@ async function fetchExistingManifest(url) {
   } catch {
     return null;
   }
+}
+
+export async function runWithConcurrency(items, concurrency, worker) {
+  const limit = Math.max(1, Math.min(12, Math.floor(Number(concurrency) || 6)));
+  const results = new Array(items.length);
+  let nextIdx = 0;
+  let firstError = null;
+  const runWorker = async () => {
+    while (nextIdx < items.length && !firstError) {
+      const idx = nextIdx++;
+      try {
+        results[idx] = await worker(items[idx], idx);
+      } catch (err) {
+        if (!firstError) firstError = err;
+        throw err;
+      }
+    }
+  };
+  const workers = Array.from({ length: Math.min(limit, items.length) }, () => runWorker());
+  await Promise.all(workers);
+  return results;
+}
+
+function manifestTimestampMs(manifest) {
+  if (!manifest || typeof manifest !== 'object') return -1;
+  const raw = manifest.publishedAt || manifest.pubDate || '';
+  if (typeof raw === 'number' && Number.isFinite(raw)) return raw;
+  if (typeof raw === 'string' && raw.trim()) {
+    const parsed = Date.parse(raw);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return 0;
+}
+
+export function mergeNewerManifest(remoteManifest, localStateManifest) {
+  const hasRemote = remoteManifest && typeof remoteManifest === 'object';
+  const hasLocal = localStateManifest && typeof localStateManifest === 'object';
+  if (!hasRemote && !hasLocal) return null;
+  if (!hasRemote) return localStateManifest;
+  if (!hasLocal) return remoteManifest;
+  const remoteTs = manifestTimestampMs(remoteManifest);
+  const localTs = manifestTimestampMs(localStateManifest);
+  return localTs > remoteTs ? localStateManifest : remoteManifest;
+}
+
+function isPidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err && err.code === 'EPERM';
+  }
+}
+
+export async function withManifestLock(lockDir, fn, opts = {}) {
+  const retryMs = opts.retryMs ?? 200;
+  const staleMs = opts.staleMs ?? 180_000;
+  const timeoutMs = opts.timeoutMs ?? 240_000;
+  const ownerFile = path.join(lockDir, 'owner.json');
+  const start = Date.now();
+  let acquired = false;
+  while (!acquired) {
+    try {
+      fs.mkdirSync(lockDir);
+      fs.writeFileSync(ownerFile, JSON.stringify({ pid: process.pid, createdAt: Date.now() }));
+      acquired = true;
+    } catch (err) {
+      if (!err || err.code !== 'EEXIST') throw err;
+      try {
+        const stat = fs.statSync(lockDir);
+        let ownerPid = 0;
+        let createdAt = stat.mtimeMs;
+        if (fs.existsSync(ownerFile)) {
+          const owner = JSON.parse(fs.readFileSync(ownerFile, 'utf8'));
+          ownerPid = Number(owner?.pid) || 0;
+          createdAt = Number(owner?.createdAt) || createdAt;
+        }
+        if (Date.now() - createdAt > staleMs && !isPidAlive(ownerPid)) {
+          fs.rmSync(lockDir, { recursive: true, force: true });
+          continue;
+        }
+      } catch {
+        // Race while lock is being released; retry cleanly.
+      }
+      if (Date.now() - start > timeoutMs) {
+        throw new Error(`Timed out waiting for manifest lock: ${lockDir}`);
+      }
+      await new Promise((resolve) => setTimeout(resolve, retryMs));
+    }
+  }
+  try {
+    return await fn();
+  } finally {
+    fs.rmSync(lockDir, { recursive: true, force: true });
+  }
+}
+
+function readLocalPublishState(statePath) {
+  try {
+    if (!fs.existsSync(statePath)) return {};
+    const parsed = JSON.parse(fs.readFileSync(statePath, 'utf8'));
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeLocalPublishStateAtomic(statePath, state) {
+  const tmpPath = `${statePath}.${process.pid}.${Date.now()}.tmp`;
+  fs.writeFileSync(tmpPath, JSON.stringify(state, null, 2) + '\n');
+  fs.renameSync(tmpPath, statePath);
 }
 
 function renderOtaManifestPlist({ ipaUrl, bundleId, versionName, title = 'RokBot' }) {
@@ -830,6 +947,8 @@ function parseArgs(argv) {
     hostWebDist: '',
     hostOnline: false,
     assetsDir: '',
+    skipSiteAssets: false,
+    concurrency: 6,
     bucket: 'rokbot-updates',
     domain: 'https://updates.rokbot.cosfoc.com',
     channel: 'update',
@@ -960,6 +1079,12 @@ function parseArgs(argv) {
         break;
       case '--assets-dir':
         args.assetsDir = next();
+        break;
+      case '--skip-site-assets':
+        args.skipSiteAssets = true;
+        break;
+      case '--concurrency':
+        args.concurrency = Math.max(1, Math.min(12, Math.floor(Number(next()) || 6)));
         break;
       case '--bucket':
         args.bucket = next();
@@ -2128,6 +2253,48 @@ cd ~/.rokbot-host &amp;&amp; ./start.sh --port 18990 --host 0.0.0.0</pre>
 `;
 }
 
+async function r2PutAsync(bucket, key, filePath, contentType, cacheControl, contentDisposition = '') {
+  const size = fs.statSync(filePath).size;
+  const timeoutMs = size > 50 * 1024 * 1024 ? 300_000 : 120_000;
+  const maxAttempts = 3;
+  const cliArgs = [
+    'r2',
+    'object',
+    'put',
+    `${bucket}/${key}`,
+    '--file',
+    filePath,
+    '--remote',
+    '--content-type',
+    contentType,
+    '--cache-control',
+    cacheControl,
+  ];
+  if (contentDisposition) {
+    cliArgs.push('--content-disposition', contentDisposition);
+  }
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    const t0 = Date.now();
+    if (attempt > 1) {
+      console.log(`[r2 put retry ${attempt}/${maxAttempts}] ${bucket}/${key} (${formatBytes(size)})`);
+    } else {
+      console.log(`[r2 put] ${bucket}/${key} (${formatBytes(size)})`);
+    }
+    try {
+      await execFileAsync('wrangler', cliArgs, {
+        timeout: timeoutMs,
+        maxBuffer: 10 * 1024 * 1024,
+      });
+      console.log(`[r2 put ok] ${bucket}/${key} (${formatBytes(size)}, ${Date.now() - t0}ms)`);
+      return;
+    } catch (err) {
+      if (attempt === maxAttempts) throw err;
+      const msg = err?.stderr?.trim() || err?.message || String(err);
+      console.warn(`[r2 put] failed for ${key} (${msg.slice(0, 240)}), retrying...`);
+    }
+  }
+}
+
 function r2Put(bucket, key, filePath, contentType, cacheControl, contentDisposition = '') {
   const size = fs.statSync(filePath).size;
   const timeoutMs = size > 50 * 1024 * 1024 ? 300_000 : 120_000;
@@ -2208,10 +2375,11 @@ async function main() {
   const deltaDir = path.join(stageDir, 'deltas');
   fs.mkdirSync(deltaDir, { recursive: true });
 
-  const uploads = [];
+  const artifactUploads = [];
   const queuePut = (key, filePath, contentType, cacheControl, contentDisposition = '') => {
-    uploads.push({ key, filePath, contentType, cacheControl, contentDisposition });
+    artifactUploads.push({ key, filePath, contentType, cacheControl, contentDisposition });
   };
+  const updatedPlatforms = new Set();
 
   let androidManifest = null;
   let macManifest = null;
@@ -2223,6 +2391,7 @@ async function main() {
 
   // ---- Android ----
   if (args.apk) {
+    updatedPlatforms.add('android');
     const buildToolsDir = findBuildToolsDir();
     const target = inspectApkMetadata(args.apk, buildToolsDir);
     console.log(`Android Target: ${target.fileName} v${target.versionName} (${target.versionCode}) ${formatBytes(target.size)}`);
@@ -2312,7 +2481,7 @@ async function main() {
     queuePut(apkKey, target.filePath, 'application/vnd.android.package-archive', 'public, max-age=31536000, immutable', apkDisposition);
     queuePut(latestApkKey, target.filePath, 'application/vnd.android.package-archive', 'public, max-age=300', apkDisposition);
   } else {
-    androidManifest = await fetchExistingManifest(`${args.domain}/android.json`);
+    androidManifest = null;
   }
 
   // ---- macOS Desktop ----
@@ -2486,7 +2655,7 @@ async function main() {
       bundleDeltas,
     };
   } else {
-    macManifest = await fetchExistingManifest(`${args.domain}/mac.json`);
+    macManifest = null;
   }
 
   // ---- iOS Native ----
@@ -2592,7 +2761,7 @@ async function main() {
       deltas,
     };
   } else {
-    iosManifest = await fetchExistingManifest(`${args.domain}/ios.json`);
+    iosManifest = null;
   }
 
   // ---- Web UI Bundle ----
@@ -2629,7 +2798,7 @@ async function main() {
       track: args.channel,
     };
   } else {
-    webManifest = await fetchExistingManifest(`${args.domain}/web.json`);
+    webManifest = null;
   }
 
   const desktopVer = macManifest?.version || readPackageVersion('desktop-app/package.json', '0.1.2');
@@ -2847,19 +3016,7 @@ async function main() {
       ...(asarManifest ? { asar: asarManifest } : {}),
     };
   } else {
-    winManifest = (await fetchExistingManifest(`${args.domain}/win.json`)) || {
-      ok: true,
-      platform: 'win',
-      version: desktopVer,
-      versionName: desktopVer,
-      notes: releaseNotes,
-      releaseNotes,
-      url: `${args.domain}/`,
-      downloadUrl: `${args.domain}/`,
-      pubDate: publishedAt,
-      publishedAt,
-      track: args.channel,
-    };
+    winManifest = null;
   }
 
   // ---- Linux Desktop ----
@@ -3032,19 +3189,7 @@ async function main() {
       deltas,
     };
   } else {
-    linuxManifest = (await fetchExistingManifest(`${args.domain}/linux.json`)) || {
-      ok: true,
-      platform: 'linux',
-      version: desktopVer,
-      versionName: desktopVer,
-      notes: releaseNotes,
-      releaseNotes,
-      url: `${args.domain}/`,
-      downloadUrl: `${args.domain}/`,
-      pubDate: publishedAt,
-      publishedAt,
-      track: args.channel,
-    };
+    linuxManifest = null;
   }
 
   // ---- Host Server Bundle ----
@@ -3203,8 +3348,16 @@ async function main() {
       track: args.channel,
     };
   } else {
-    hostManifest = await fetchExistingManifest(`${args.domain}/host.json`);
+    hostManifest = null;
   }
+
+  // Track explicitly updated platforms beyond android (already added above).
+  if (macManifest) updatedPlatforms.add('mac');
+  if (iosManifest) updatedPlatforms.add('ios');
+  if (webManifest) updatedPlatforms.add('web');
+  if (winManifest) updatedPlatforms.add('win');
+  if (linuxManifest) updatedPlatforms.add('linux');
+  if (hostManifest) updatedPlatforms.add('host');
 
   // ---- Site Media Assets ----
   const resolvedAssetsDir = args.assetsDir ? path.resolve(args.assetsDir) : path.join(SCRIPT_DIR, 'site-assets');
@@ -3216,32 +3369,24 @@ async function main() {
       hasSiteAssets = true;
       for (const file of assetFiles) {
         const fullPath = path.join(resolvedAssetsDir, file);
-        const ext = path.extname(file).toLowerCase();
-        const mime =
-          ext === '.png' ? 'image/png'
-            : ext === '.webp' ? 'image/webp'
-              : ext === '.svg' ? 'image/svg+xml'
-                : 'image/jpeg';
         assetHashes[file] = sha256File(fullPath).slice(0, 8);
-        queuePut(`assets/site/${file}`, fullPath, mime, 'public, max-age=604800');
+        if (!args.skipSiteAssets) {
+          const ext = path.extname(file).toLowerCase();
+          const mime =
+            ext === '.png' ? 'image/png'
+              : ext === '.webp' ? 'image/webp'
+                : ext === '.svg' ? 'image/svg+xml'
+                  : 'image/jpeg';
+          queuePut(`assets/site/${file}`, fullPath, mime, 'public, max-age=604800');
+        }
       }
-      console.log(`Site Assets: queued ${assetFiles.length} image(s) from ${resolvedAssetsDir}`);
+      if (args.skipSiteAssets) {
+        console.log(`Site Assets: skipped upload (--skip-site-assets), kept ${assetFiles.length} asset hash(es)`);
+      } else {
+        console.log(`Site Assets: queued ${assetFiles.length} image(s) from ${resolvedAssetsDir}`);
+      }
     }
   }
-
-  const releasesIndex = {
-    ok: true,
-    updatedAt: publishedAt,
-    domain: args.domain,
-    channel: args.channel,
-    android: androidManifest,
-    ios: iosManifest,
-    mac: macManifest,
-    win: winManifest,
-    host: hostManifest,
-    linux: linuxManifest,
-    web: webManifest,
-  };
 
   const writeJson = (name, obj) => {
     const p = path.join(stageDir, name);
@@ -3249,89 +3394,158 @@ async function main() {
     return p;
   };
 
-  if (androidManifest) {
-    const p = writeJson('android.json', androidManifest);
-    for (const k of ['android.json', 'local/updates/android.json', 'updates/android.json']) {
-      queuePut(k, p, 'application/json; charset=utf-8', 'public, max-age=60, must-revalidate');
+  const buildPlatformManifestUploads = (manifests, platformsToWrite) => {
+    const manifestUploads = [];
+    const queueManifestPut = (key, filePath, contentType, cacheControl) => {
+      manifestUploads.push({ key, filePath, contentType, cacheControl, contentDisposition: '' });
+    };
+    const keyMap = {
+      android: ['android.json', 'local/updates/android.json', 'updates/android.json'],
+      ios: ['ios.json', 'local/updates/ios.json', 'updates/ios.json'],
+      mac: ['mac.json', 'local/updates/mac.json', 'updates/mac.json'],
+      web: ['web.json', 'local/updates/web.json'],
+      win: ['win.json', 'local/updates/win.json', 'updates/win.json'],
+      host: ['host.json', 'local/updates/host.json', 'updates/host.json'],
+      linux: ['linux.json', 'local/updates/linux.json', 'updates/linux.json'],
+    };
+    for (const plat of platformsToWrite) {
+      const m = manifests[plat];
+      if (!m) continue;
+      const p = writeJson(`${plat}.json`, m);
+      for (const k of keyMap[plat]) {
+        queueManifestPut(k, p, 'application/json; charset=utf-8', 'public, max-age=60, must-revalidate');
+      }
     }
-  }
-  if (iosManifest) {
-    const p = writeJson('ios.json', iosManifest);
-    for (const k of ['ios.json', 'local/updates/ios.json', 'updates/ios.json']) {
-      queuePut(k, p, 'application/json; charset=utf-8', 'public, max-age=60, must-revalidate');
-    }
-  }
-  if (macManifest) {
-    const p = writeJson('mac.json', macManifest);
-    for (const k of ['mac.json', 'local/updates/mac.json', 'updates/mac.json']) {
-      queuePut(k, p, 'application/json; charset=utf-8', 'public, max-age=60, must-revalidate');
-    }
-  }
-  if (webManifest) {
-    const p = writeJson('web.json', webManifest);
-    for (const k of ['web.json', 'local/updates/web.json']) {
-      queuePut(k, p, 'application/json; charset=utf-8', 'public, max-age=60, must-revalidate');
-    }
-  }
-  if (winManifest) {
-    const p = writeJson('win.json', winManifest);
-    for (const k of ['win.json', 'local/updates/win.json', 'updates/win.json']) {
-      queuePut(k, p, 'application/json; charset=utf-8', 'public, max-age=60, must-revalidate');
-    }
-  }
-  if (hostManifest) {
-    const p = writeJson('host.json', hostManifest);
-    for (const k of ['host.json', 'local/updates/host.json', 'updates/host.json']) {
-      queuePut(k, p, 'application/json; charset=utf-8', 'public, max-age=60, must-revalidate');
-    }
-  }
-  if (linuxManifest) {
-    const p = writeJson('linux.json', linuxManifest);
-    for (const k of ['linux.json', 'local/updates/linux.json', 'updates/linux.json']) {
-      queuePut(k, p, 'application/json; charset=utf-8', 'public, max-age=60, must-revalidate');
-    }
-  }
-  queuePut('releases.json', writeJson('releases.json', releasesIndex), 'application/json; charset=utf-8', 'public, max-age=60, must-revalidate');
-
-  const effectiveReleaseNotes =
-    releaseNotes ||
-    linuxManifest?.releaseNotes ||
-    androidManifest?.releaseNotes ||
-    (!hostManifest?.disabled ? hostManifest?.releaseNotes : '') ||
-    macManifest?.releaseNotes ||
-    iosManifest?.releaseNotes ||
-    '';
-
-  const indexHtmlPath = path.join(stageDir, 'index.html');
-  fs.writeFileSync(
-    indexHtmlPath,
-    renderLandingHtml({
+    const releasesIndex = {
+      ok: true,
+      updatedAt: publishedAt,
       domain: args.domain,
-      publishedAt,
       channel: args.channel,
-      releaseNotes: effectiveReleaseNotes,
+      android: manifests.android,
+      ios: manifests.ios,
+      mac: manifests.mac,
+      win: manifests.win,
+      host: manifests.host,
+      linux: manifests.linux,
+      web: manifests.web,
+    };
+    queueManifestPut(
+      'releases.json',
+      writeJson('releases.json', releasesIndex),
+      'application/json; charset=utf-8',
+      'public, max-age=60, must-revalidate',
+    );
+    const effectiveReleaseNotes =
+      releaseNotes ||
+      manifests.linux?.releaseNotes ||
+      manifests.android?.releaseNotes ||
+      (!manifests.host?.disabled ? manifests.host?.releaseNotes : '') ||
+      manifests.mac?.releaseNotes ||
+      manifests.ios?.releaseNotes ||
+      '';
+    const indexHtmlPath = path.join(stageDir, 'index.html');
+    fs.writeFileSync(
+      indexHtmlPath,
+      renderLandingHtml({
+        domain: args.domain,
+        publishedAt,
+        channel: args.channel,
+        releaseNotes: effectiveReleaseNotes,
+        android: manifests.android,
+        mac: manifests.mac,
+        win: manifests.win,
+        linux: manifests.linux,
+        ios: manifests.ios,
+        host: manifests.host,
+        web: manifests.web,
+        hasSiteAssets,
+        assetHashes,
+      }),
+    );
+    queueManifestPut('index.html', indexHtmlPath, 'text/html; charset=utf-8', 'public, max-age=60, must-revalidate');
+    return manifestUploads;
+  };
+
+  const makeStubManifest = (platform) => ({
+    ok: true,
+    platform,
+    version: desktopVer,
+    versionName: desktopVer,
+    notes: releaseNotes,
+    releaseNotes,
+    url: `${args.domain}/`,
+    downloadUrl: `${args.domain}/`,
+    pubDate: publishedAt,
+    publishedAt,
+    track: args.channel,
+  });
+
+  if (args.dryRun) {
+    const allPlats = ['android', 'mac', 'ios', 'web', 'win', 'linux', 'host'];
+    const current = {
       android: androidManifest,
       mac: macManifest,
+      ios: iosManifest,
+      web: webManifest,
       win: winManifest,
       linux: linuxManifest,
-      ios: iosManifest,
       host: hostManifest,
-      web: webManifest,
-      hasSiteAssets,
-      assetHashes,
-    }),
-  );
-  queuePut('index.html', indexHtmlPath, 'text/html; charset=utf-8', 'public, max-age=60, must-revalidate');
-
-  console.log(`Staged ${uploads.length} object(s) in ${stageDir}.`);
-  if (args.dryRun) {
+    };
+    await Promise.all(
+      allPlats
+        .filter((plat) => !current[plat])
+        .map(async (plat) => {
+          const remote = await fetchExistingManifest(`${args.domain}/${plat}.json`);
+          current[plat] = remote || (plat === 'win' || plat === 'linux' ? makeStubManifest(plat) : null);
+        }),
+    );
+    const manifestUploads = buildPlatformManifestUploads(current, allPlats);
+    console.log(`Staged ${artifactUploads.length + manifestUploads.length} object(s) in ${stageDir}.`);
     console.log('[dry-run] Skipping R2 uploads.');
     return;
   }
 
-  for (const u of uploads) {
-    r2Put(args.bucket, u.key, u.filePath, u.contentType, u.cacheControl, u.contentDisposition);
-  }
+  // Phase 1: Lock-free parallel artifact uploads (binaries, deltas, latest/*, OTA plist, site assets).
+  console.log(`[phase 1] Uploading ${artifactUploads.length} artifact(s) with concurrency=${args.concurrency}...`);
+  await runWithConcurrency(artifactUploads, args.concurrency, (u) =>
+    r2PutAsync(args.bucket, u.key, u.filePath, u.contentType, u.cacheControl, u.contentDisposition),
+  );
+
+  // Phase 2: Locked manifest merge & parallel commit (CDN-cache-proof local sidecar state).
+  const lockDir = path.join(os.tmpdir(), `rokbot-cf-publish-${args.bucket}.lock`);
+  const statePath = path.join(os.tmpdir(), `rokbot-cf-publish-state-${args.bucket}-${args.channel}.json`);
+  const allPlats = ['android', 'mac', 'ios', 'web', 'win', 'linux', 'host'];
+  await withManifestLock(lockDir, async () => {
+    const localState = readLocalPublishState(statePath);
+    const merged = {
+      android: androidManifest,
+      mac: macManifest,
+      ios: iosManifest,
+      web: webManifest,
+      win: winManifest,
+      linux: linuxManifest,
+      host: hostManifest,
+    };
+    await Promise.all(
+      allPlats
+        .filter((plat) => !updatedPlatforms.has(plat))
+        .map(async (plat) => {
+          const remote = await fetchExistingManifest(`${args.domain}/${plat}.json`);
+          merged[plat] =
+            mergeNewerManifest(remote, localState[plat]) ||
+            (plat === 'win' || plat === 'linux' ? makeStubManifest(plat) : null);
+        }),
+    );
+    const platformsToWrite = Array.from(updatedPlatforms);
+    const manifestUploads = buildPlatformManifestUploads(merged, platformsToWrite);
+    console.log(
+      `[phase 2] Committing ${manifestUploads.length} manifest/index object(s) for [${platformsToWrite.join(', ')}] with concurrency=${args.concurrency}...`,
+    );
+    await runWithConcurrency(manifestUploads, args.concurrency, (u) =>
+      r2PutAsync(args.bucket, u.key, u.filePath, u.contentType, u.cacheControl, u.contentDisposition),
+    );
+    writeLocalPublishStateAtomic(statePath, merged);
+  });
 
   if (args.deployCdn) {
     const cdnDir = path.join(REPO_ROOT, 'cloudflare/updates-cdn');

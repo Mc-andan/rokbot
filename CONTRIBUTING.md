@@ -20,10 +20,10 @@
 3. 为新增或修复的逻辑补充单元测试：
    ```bash
    pnpm --filter @rokbot/protocol test
-   pnpm --filter @rokbot/host-native test
+   pnpm --filter @rokbot/host test
    pnpm --filter @rokbot/web-ui test
-   pnpm --filter @rokbot/desktop-app test
-   cd android-native && ./gradlew :app:testDebugUnitTest
+   pnpm --filter @rokbot/desktop test
+   cd android && ./gradlew :app:testDebugUnitTest
    ```
 4. 不要提交 `dist/`、`release-artifacts/`、`node_modules/`、本地构建产物或任何签名/密钥文件。
 5. 提交信息建议采用 Conventional Commits 格式（如 `feat:`、`fix:`、`docs:`）。

@@ -18,6 +18,51 @@ export interface ChangelogRelease {
 
 export const BUILTIN_CHANGELOG: ChangelogRelease[] = [
   {
+    version: '0.1.22',
+    date: '2026-12-25',
+    highlightsZh: [
+      '严格插件化改造：Antigravity 远程、编码工作台与本地端口预览仅在安装并启用后显示，隔离多账号插件缓存，修复工作台 404/未启用报错展示与 Windows 标题栏按钮遮挡。',
+      '桌面端内置真实 Plugin SDK（安装、卸载、启用/停用持久化与安全 UI 资源读取），优化旧版 Host 兼容提示。',
+      '恢复原版流体光球星环绕转粒子动效（哑光配色无炫光），桌面端/Web 端切换 Bot 会话秒开无白屏闪烁。',
+      'Android 端 Bot 长按升级为 iOS 同款 Peek & Pop 预览卡片与背景模糊菜单。',
+      '仓库结构精简重构：移除各端 `-native` 后缀，合并备份旧版 `main` 为 `legacy-main`，纯自研版本成为主分支。',
+    ],
+    highlightsEn: [
+      'Strict plugin gating: Antigravity Remote, Coding Workbench, and Local Port Preview only appear when installed & enabled, with per-account plugin cache isolation, friendly workbench error recovery, and Windows titlebar overlay clearance.',
+      'Added full desktop Plugin SDK support (install, uninstall, persisted toggle, and safe UI asset reads) with clearer legacy Host compatibility diagnostics.',
+      'Restored the original matte orbiting satellite particle on the fluid orb avatar, and added instant keep-alive/prefetched Bot switching on Desktop & Web with zero blank-white flash.',
+      'Upgraded Android Bot long-press to iOS-style Peek & Pop preview card with dimmed/blurred action menu.',
+      'Cleaned up repository structure by removing `-native` suffixes, backing up legacy `main` to `legacy-main`, and promoting self-developed RokBot to `main`.',
+    ],
+    items: [
+      {
+        zh: '严格插件化改造：Antigravity 远程、编码工作台与本地端口预览仅在安装并启用后显示，隔离多账号插件缓存并修复工作台 404/未启用报错展示。',
+        en: 'Strict plugin gating: Antigravity Remote, Coding Workbench, and Local Port Preview only appear when installed & enabled, with per-account plugin cache isolation and friendly workbench error recovery.',
+        platforms: ['all'],
+      },
+      {
+        zh: '修复 Windows 标题栏按钮遮挡工作台右上角操作的问题。',
+        en: 'Fixed Windows titlebar window controls overlapping top-right workbench actions.',
+        platforms: ['win'],
+      },
+      {
+        zh: '桌面端内置真实 Plugin SDK（安装、卸载、启用/停用持久化与安全 UI 资源读取），优化旧版 Host 兼容提示。',
+        en: 'Added full desktop Plugin SDK support (install, uninstall, persisted toggle, and safe UI asset reads) with clearer legacy Host compatibility diagnostics.',
+        platforms: ['desktop'],
+      },
+      {
+        zh: '桌面端/Web 端切换 Bot 会话秒开无白屏闪烁，恢复原版流体光球星环绕转粒子动效（哑光配色无炫光）。',
+        en: 'Added instant keep-alive/prefetched Bot switching on Desktop & Web with zero blank-white flash, and restored the original matte orbiting satellite particle on the fluid orb avatar.',
+        platforms: ['desktop', 'web'],
+      },
+      {
+        zh: '仓库结构精简重构：移除各端 `-native` 后缀，纯自研版本成为主分支。',
+        en: 'Cleaned up repository structure by removing `-native` suffixes and promoting self-developed RokBot to `main`.',
+        platforms: ['all'],
+      },
+    ],
+  },
+  {
     version: '0.1.21',
     date: '2026-12-25',
     highlightsZh: [

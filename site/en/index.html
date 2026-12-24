@@ -222,7 +222,7 @@
       <div class="container">
         <div class="section-head reveal">
           <h2>Engineered for Always-On Self-Hosting</h2>
-          <p>Powered by <code>@rokbot/host-native</code>, <code>box-native</code>, and pure native clients — zero legacy patch dependencies.</p>
+          <p>Powered by <code>@rokbot/host</code>, <code>box</code>, and pure native clients — zero legacy patch dependencies.</p>
         </div>
         <div class="bento-grid reveal">
           <article class="bento-card">
@@ -421,8 +421,8 @@
               <button class="copy-btn" type="button" data-copy-target="#codeDocker">Copy</button>
             </div>
             <pre><code id="codeDocker">git clone https://github.com/hongfaqiu/rokbot.git
-cd rokbot/box-native
-docker compose -f docker-compose.native.yml up -d --build</code></pre>
+cd rokbot/box
+docker compose up -d --build</code></pre>
           </div>
           <div class="code-card">
             <div class="code-head">
@@ -431,9 +431,9 @@ docker compose -f docker-compose.native.yml up -d --build</code></pre>
             </div>
             <pre><code id="codeDev">pnpm install
 pnpm --filter @rokbot/protocol build
-pnpm --filter @rokbot/host-native build
+pnpm --filter @rokbot/host build
 pnpm --filter @rokbot/web-ui build
-pnpm --filter @rokbot/desktop-app build</code></pre>
+pnpm --filter @rokbot/desktop build</code></pre>
           </div>
         </div>
         <div class="endpoints-row reveal">
@@ -484,7 +484,7 @@ pnpm --filter @rokbot/desktop-app build</code></pre>
         <div class="faq-list reveal">
           <details class="faq-item" open>
             <summary>What changed in the new native RokBot?</summary>
-            <p>All legacy patching code is removed. RokBot is now built cleanly from <code>@rokbot/protocol</code>, <code>@rokbot/host-native</code>, <code>box-native</code>, <code>@rokbot/web-ui</code>, <code>@rokbot/desktop-app</code>, <code>android-native</code>, and <code>ios-native</code>, allowing complete installers to be published directly to GitHub Releases and Cloudflare R2 CDN.</p>
+            <p>All legacy patching code is removed. RokBot is now built cleanly from <code>@rokbot/protocol</code>, <code>@rokbot/host</code>, <code>box</code>, <code>@rokbot/web-ui</code>, <code>@rokbot/desktop</code>, <code>android</code>, and <code>ios</code>, allowing complete installers to be published directly to GitHub Releases and Cloudflare R2 CDN.</p>
           </details>
           <details class="faq-item">
             <summary>How do I connect remotely without opening ports?</summary>

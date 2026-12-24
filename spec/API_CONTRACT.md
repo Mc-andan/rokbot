@@ -579,7 +579,7 @@ Host ↔ Bot computer. Clients **never** talk to the Box directly; this section 
 | noVNC ports | `6080` (desktop, pinned to display `:1`, no token), `6081` (shared token instance, selects the display via `?token=N`), `16080` / `16081` (alternate desktop / fork) | R |
 | VNC display ports | `5900 + N` | R |
 | Node URL rules | `http(s)` with no credentials, query or hash. `http` only with `privateNetwork:true`. `tailcat:` links are allowed. | R |
-| **Box ports 1337 / 1339 / 14000+** | rokbot-native uses a **new cleanroom boxd protocol**: exec service on 1337, window/GUI service on 1339, fork instances on 14000+N, and a noVNC slot on 6081. The normative definition is `box-native/PROTOCOL.md` (owned by box-native). There is no legacy compatibility requirement. | N (see §12) |
+| **Box ports 1337 / 1339 / 14000+** | rokbot-native uses a **new cleanroom boxd protocol**: exec service on 1337, window/GUI service on 1339, fork instances on 14000+N, and a noVNC slot on 6081. The normative definition is `box/PROTOCOL.md` (owned by box). There is no legacy compatibility requirement. | N (see §12) |
 
 Local execution relay (desktop clients): `POST /local-exec/requests` and `POST /local-exec/responses` (R). Shapes are deferred to the desktop wave.
 
@@ -599,8 +599,8 @@ Settings anchors (case-insensitive), mapped to a native page: `usage` (aliases `
 ## 12. Open items (must be resolved before implementation)
 | ID | Item | Status |
 |---|---|---|
-| OI-1 | Box ports **1337 / 1339 / 14000+**: semantics, auth and framing. | **Resolved** (coordinator decision, board #18): defined fresh in `box-native/PROTOCOL.md`; the Host-side client follows that file. |
-| OI-2 | Exact argument shapes of R-tagged RPCs (`markAgentRead`, `markAgentViewed`, `getAgent`, `searchAgents`, `searchMedia`, `getAgentAutomations`, card resolvers). | **Decided** (board #18): schemas stay `.passthrough()`. host-native's implementation of these shapes becomes the reference for rokbot-native. |
+| OI-1 | Box ports **1337 / 1339 / 14000+**: semantics, auth and framing. | **Resolved** (coordinator decision, board #18): defined fresh in `box/PROTOCOL.md`; the Host-side client follows that file. |
+| OI-2 | Exact argument shapes of R-tagged RPCs (`markAgentRead`, `markAgentViewed`, `getAgent`, `searchAgents`, `searchMedia`, `getAgentAutomations`, card resolvers). | **Decided** (board #18): schemas stay `.passthrough()`. host's implementation of these shapes becomes the reference for rokbot-native. |
 | OI-3 | `transcript.type:"removed"`. | Native extension; Hosts currently send `snapshot` after deletes. |
 | OI-4 | `approval` / `form` / `handoff` / `subagent` as native wire kinds. | Clients must accept both the normalised and the wire forms. |
 

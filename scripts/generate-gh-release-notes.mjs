@@ -40,7 +40,7 @@ export function classifyArtifact(fileName) {
   if (lower.includes('linux') || lower.endsWith('.appimage') || lower.endsWith('.deb')) return 'Linux';
   if (lower.includes('android') || lower.endsWith('.apk')) return 'Android';
   if (lower.includes('ios') || lower.endsWith('.ipa')) return 'iOS';
-  if (lower.includes('web') || lower.includes('host') || lower.includes('box-native')) return 'Web & Host';
+  if (lower.includes('web') || lower.includes('host') || lower.includes('box-native') || lower.includes('rokbot-box-')) return 'Web & Host';
   return 'Other';
 }
 
@@ -127,7 +127,7 @@ export function buildReleaseMarkdown({ tag, notes = '', artifacts = [], repo = '
   lines.push('- **Linux**: Run `chmod +x *.AppImage && ./RokBot-*.AppImage`, or install via `sudo dpkg -i RokBot-*.deb`.');
   lines.push('- **Android**: Install the `.apk` directly. Signed builds support seamless in-place upgrades and `RBDELTA1` delta OTA.');
   lines.push('- **iOS**: Sideload the `.ipa` using AltStore, Sideloadly, TrollStore, or your Apple Developer team signing.');
-  lines.push('- **Web & Host**: Extract `rokbot-host-*.tar.gz` and `rokbot-web-*.tar.gz`, or run `cd box-native && docker compose -f docker-compose.native.yml up -d --build`.');
+  lines.push('- **Web & Host**: Extract `rokbot-host-*.tar.gz` and `rokbot-web-*.tar.gz`, or run `cd box && docker compose up -d --build`.');
   lines.push('');
   lines.push('## Links / 相关链接');
   lines.push('');

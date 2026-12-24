@@ -115,8 +115,8 @@ flowchart LR
   end
 
   subgraph Core["自託管服務端"]
-    Host["@rokbot/host-native<br/>(HTTP / SSE / WS / SQLite)"]
-    Box["box-native (boxd)<br/>(Exec / GUI / noVNC)"]
+    Host["@rokbot/host<br/>(HTTP / SSE / WS / SQLite)"]
+    Box["box (boxd)<br/>(Exec / GUI / noVNC)"]
   end
 
   CDN["Cloudflare R2 + CDN<br/>(RBDELTA1 增量更新)"]
@@ -137,8 +137,8 @@ flowchart LR
 
 ```bash
 # 1. Docker Compose 一鍵部署（Host + Box）
-cd box-native
-docker compose -f docker-compose.native.yml up -d --build
+cd box
+docker compose up -d --build
 ```
 
 預設端點：

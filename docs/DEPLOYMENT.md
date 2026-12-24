@@ -2,7 +2,7 @@
 
 ## 1. Docker Compose 部署（推荐）
 
-`box-native/docker-compose.native.yml` 提供开箱即用的 `host-native` + `box-native` 组合：
+`box/docker-compose.yml` 提供开箱即用的 `host` + `box` 组合：
 
 ```bash
 # 1. 先构建 Host 与 Web UI
@@ -10,11 +10,11 @@ pnpm install
 pnpm --filter @rokbot/protocol build
 pnpm --filter @rokbot/design-tokens build
 pnpm --filter @rokbot/web-ui build
-pnpm --filter @rokbot/host-native build
+pnpm --filter @rokbot/host build
 
 # 2. 启动容器
-cd box-native
-docker compose -f docker-compose.native.yml up -d --build
+cd box
+docker compose up -d --build
 ```
 
 启动完成后访问：
@@ -30,9 +30,9 @@ docker compose -f docker-compose.native.yml up -d --build
 | `ROKBOT_DATA_DIR` | `/data` | SQLite、记忆、附件与插件数据目录 |
 | `ROKBOT_PUBLIC_URL` | - | 对外可访问的 Host 基地址（用于分享链接与 OAuth 回调） |
 | `ROKBOT_ADMIN_PASSWORD` | - | 首次初始化管理员密码 |
-| `ROKBOT_BOX_EXEC_URL` | `http://box-native:1337` | `boxd` 执行服务地址 |
-| `ROKBOT_BOX_WINDOW_URL` | `http://box-native:1339` | `boxd` 窗口/GUI 服务地址 |
-| `ROKBOT_BOX_VNC_URL` | `http://box-native:6081` | noVNC 服务地址 |
+| `ROKBOT_BOX_EXEC_URL` | `http://box:1337` | `boxd` 执行服务地址 |
+| `ROKBOT_BOX_WINDOW_URL` | `http://box:1339` | `boxd` 窗口/GUI 服务地址 |
+| `ROKBOT_BOX_VNC_URL` | `http://box:6081` | noVNC 服务地址 |
 | `ROKBOT_BOX_TOKEN` | - | Host 与 Box 之间的鉴权令牌（生产环境务必修改） |
 | `ROKBOT_TTS_URL` | - | 可选 TTS 语音合成接口 |
 | `ROKBOT_TTS_API_KEY` | - | 可选 TTS API Key |

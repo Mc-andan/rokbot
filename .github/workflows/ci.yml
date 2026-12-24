@@ -24,9 +24,9 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter @rokbot/protocol build && pnpm --filter @rokbot/protocol test
       - run: pnpm --filter @rokbot/design-tokens build
-      - run: pnpm --filter @rokbot/host-native build && pnpm --filter @rokbot/host-native test
+      - run: pnpm --filter @rokbot/host build && pnpm --filter @rokbot/host test
       - run: pnpm --filter @rokbot/web-ui build && pnpm --filter @rokbot/web-ui test
-      - run: pnpm --filter @rokbot/desktop-app build && pnpm --filter @rokbot/desktop-app test
+      - run: pnpm --filter @rokbot/desktop build && pnpm --filter @rokbot/desktop test
 
   scripts-and-site-check:
     runs-on: ubuntu-latest
@@ -52,7 +52,7 @@ jobs:
         with:
           cache-read-only: ${{ github.event_name == 'pull_request' }}
       - name: Run Android unit tests
-        working-directory: android-native
+        working-directory: android
         run: ./gradlew :app:testDebugUnitTest --no-daemon
 
   ios-swift-tests:
@@ -60,5 +60,5 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Run iOS Swift core tests
-        working-directory: ios-native
+        working-directory: ios
         run: swift test

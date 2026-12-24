@@ -123,8 +123,8 @@ flowchart LR
   end
 
   subgraph Core["自托管服务端"]
-    Host["@rokbot/host-native<br/>(HTTP / SSE / WS / SQLite)"]
-    Box["box-native (boxd)<br/>(Exec / GUI / noVNC)"]
+    Host["@rokbot/host<br/>(HTTP / SSE / WS / SQLite)"]
+    Box["box (boxd)<br/>(Exec / GUI / noVNC)"]
   end
 
   CDN["Cloudflare R2 + CDN<br/>(RBDELTA1 增量更新)"]
@@ -146,8 +146,8 @@ flowchart LR
 ### 1. Docker Compose 一键部署（Host + Box）
 
 ```bash
-cd box-native
-docker compose -f docker-compose.native.yml up -d --build
+cd box
+docker compose up -d --build
 ```
 
 默认端口：
@@ -165,15 +165,15 @@ docker compose -f docker-compose.native.yml up -d --build
 pnpm install
 pnpm --filter @rokbot/protocol build && pnpm --filter @rokbot/protocol test
 pnpm --filter @rokbot/design-tokens build
-pnpm --filter @rokbot/host-native build && pnpm --filter @rokbot/host-native test
+pnpm --filter @rokbot/host build && pnpm --filter @rokbot/host test
 pnpm --filter @rokbot/web-ui build && pnpm --filter @rokbot/web-ui test
-pnpm --filter @rokbot/desktop-app build && pnpm --filter @rokbot/desktop-app test
+pnpm --filter @rokbot/desktop build && pnpm --filter @rokbot/desktop test
 ```
 
 ### 3. 移动端构建
 
-- **Android**：`cd android-native && ./gradlew :app:testDebugUnitTest`（发行包：`:app:assembleRelease`）
-- **iOS**：使用 Xcode 打开 `ios-native/` 或运行 `swift test`
+- **Android**：`cd android && ./gradlew :app:testDebugUnitTest`（发行包：`:app:assembleRelease`）
+- **iOS**：使用 Xcode 打开 `ios/` 或运行 `swift test`
 
 完整签名与打包说明见 [docs/CLIENTS.md](docs/CLIENTS.md)。
 

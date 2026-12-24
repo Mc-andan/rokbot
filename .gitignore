@@ -31,13 +31,13 @@ host-data/
 *.key
 
 # Platform build directories
-android-native/.gradle/
-android-native/build/
-android-native/app/build/
-ios-native/.build/
-desktop-app/dist/
-desktop-app/web-dist/
-desktop-app/release/
-desktop-app/release-local/
-desktop-app/assets/bin/
+android/.gradle/
+android/build/
+android/app/build/
+ios/.build/
+desktop/dist/
+desktop/web-dist/
+desktop/release/
+desktop/release-local/
+desktop/assets/bin/
 cloudflare/updates-cdn/.wrangler/

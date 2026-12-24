@@ -15,8 +15,8 @@ RokBot is a private, self-hosted multi-bot AI workspace licensed under PolyForm 
 
 ## Quick Start (Docker Compose)
 ```bash
-cd box-native
-docker compose -f docker-compose.native.yml up -d --build
+cd box
+docker compose up -d --build
 ```
 Default ports:
 - Host Web UI & API: `http://127.0.0.1:18990` (workspace `/web/`, admin console `/admin/`)

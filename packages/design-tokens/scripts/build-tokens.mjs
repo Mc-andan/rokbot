@@ -11,11 +11,11 @@ const repoNativeRoot = path.resolve(pkgRoot, '../..');
 const distDir = path.join(pkgRoot, 'dist');
 const androidTokensPath = path.join(
   repoNativeRoot,
-  'android-native/app/src/main/kotlin/dev/rokbot/design/tokens/RokBotTokens.kt',
+  'android/app/src/main/kotlin/dev/rokbot/design/tokens/RokBotTokens.kt',
 );
 const iosTokensPath = path.join(
   repoNativeRoot,
-  'ios-native/Sources/RokBotCore/RokBotTokens.swift',
+  'ios/Sources/RokBotCore/RokBotTokens.swift',
 );
 const checkMode = process.argv.includes('--check');
 

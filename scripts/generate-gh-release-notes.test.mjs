@@ -36,6 +36,7 @@ test('classifyArtifact maps platforms accurately', () => {
   assert.equal(classifyArtifact('rokbot-web-v0.1.12.tar.gz'), 'Web & Host');
   assert.equal(classifyArtifact('rokbot-host-v0.1.6.tar.gz'), 'Web & Host');
   assert.equal(classifyArtifact('rokbot-box-native-v0.1.6.tar.gz'), 'Web & Host');
+  assert.equal(classifyArtifact('rokbot-box-v0.1.13.tar.gz'), 'Web & Host');
 });
 
 test('scanArtifacts, buildSha256Sums, and buildReleaseMarkdown emit valid outputs', () => {

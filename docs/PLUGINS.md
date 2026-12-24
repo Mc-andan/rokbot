@@ -17,7 +17,7 @@ RokBot 内置插件引擎与插件市场，支持扩展工具、实时事件桥�
 - Host 在每次 `GET /local/plugins/marketplace` 时读取 `plugin_registries` 列表并拉取远程 HTTPS 注册表（8s 超时、60s 内存缓存，单个源失败不影响其他源）。
 - 支持安装内联 `bundle` 或 `bundleUrl` + `sha256` 校验的第三方插件包，文件校验通过后写入 `<dataDir>/plugins/<id>/`（限制最多 40 个文件、总大小不超过 2MB，拒绝绝对路径、`..`、反斜杠与 NUL 字节）。
 - **静态资源托管**：`GET /plugin-ui/:id/...` 仅对 `<dataDir>/plugins/<id>/ui/` 下的静态资源进行路径安全解析与沙箱响应。
-- **不执行服务端第三方代码**：`host-native` 不在服务器端动态 `import()` 第三方插件 JS；需要本机执行的扩展（如 `agy-remote` 桌面控制面板）在桌面端插件宿主机中运行。
+- **不执行服务端第三方代码**：`host` 不在服务器端动态 `import()` 第三方插件 JS；需要本机执行的扩展（如 `agy-remote` 桌面控制面板）在桌面端插件宿主机中运行。
 - 卸载时自动删除对应的 `<dataDir>/plugins/<id>/` 目录。
 
 ## 编写自定义插件

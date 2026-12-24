@@ -115,8 +115,8 @@ flowchart LR
   end
 
   subgraph Core["셀프 호스팅 백엔드"]
-    Host["@rokbot/host-native<br/>(HTTP / SSE / WS / SQLite)"]
-    Box["box-native (boxd)<br/>(Exec / GUI / noVNC)"]
+    Host["@rokbot/host<br/>(HTTP / SSE / WS / SQLite)"]
+    Box["box (boxd)<br/>(Exec / GUI / noVNC)"]
   end
 
   CDN["Cloudflare R2 + CDN<br/>(RBDELTA1 증분 업데이트)"]
@@ -137,8 +137,8 @@ flowchart LR
 
 ```bash
 # Docker Compose로 Host + Box 한 번에 실행
-cd box-native
-docker compose -f docker-compose.native.yml up -d --build
+cd box
+docker compose up -d --build
 ```
 
 기본 엔드포인트:

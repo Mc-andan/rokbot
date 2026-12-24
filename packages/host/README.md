@@ -1,0 +1,17 @@
+# `@rokbot/host`
+
+Self-hosted RokBot Host runtime built with Node.js, TypeScript, and SQLite.
+
+Implements `spec/API_CONTRACT.md`, uses `@rokbot/protocol`, and integrates with `boxd` (`rokbot-box/v1`).
+
+## Commands
+
+```bash
+# From repository root
+pnpm --filter @rokbot/host build
+pnpm --filter @rokbot/host test
+```
+
+## License
+
+[PolyForm Noncommercial License 1.0.0](../../LICENSE) (`PolyForm-Noncommercial-1.0.0`). Commercial use is prohibited.

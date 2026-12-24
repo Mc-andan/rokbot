@@ -6,7 +6,7 @@
  * Web UI (.tar.gz), Windows, and Linux releases hosted on Cloudflare R2.
  *
  * Generates byte-verified RBDELTA1 incremental patches compatible with both
- * android-native DeltaPatcher.java and desktop-app applyRbDeltaBuffer().
+ * android DeltaPatcher.java and desktop applyRbDeltaBuffer().
  */
 
 import crypto from 'node:crypto';
@@ -2486,7 +2486,7 @@ async function main() {
 
   // ---- macOS Desktop ----
   if (args.macDmg || args.macZip) {
-    const macVersion = args.macVersion || readPackageVersion('desktop-app/package.json', '0.1.2');
+    const macVersion = args.macVersion || readPackageVersion('desktop/package.json', '0.1.2');
     const versionPrefix = `releases/mac/v${macVersion}`;
     let dmgUrl = '';
     let dmgSha256 = '';
@@ -2801,7 +2801,7 @@ async function main() {
     webManifest = null;
   }
 
-  const desktopVer = macManifest?.version || readPackageVersion('desktop-app/package.json', '0.1.2');
+  const desktopVer = macManifest?.version || readPackageVersion('desktop/package.json', '0.1.2');
 
   // ---- Windows Desktop ----
   if (args.winExe || args.winPortable || args.winZip) {
@@ -2902,7 +2902,7 @@ async function main() {
     if (args.winZip && fs.existsSync(args.winZip)) {
       try {
         const desktopPkg = JSON.parse(
-          fs.readFileSync(path.join(REPO_ROOT, 'desktop-app', 'package.json'), 'utf8'),
+          fs.readFileSync(path.join(REPO_ROOT, 'desktop', 'package.json'), 'utf8'),
         );
         const electronVersion = String(desktopPkg?.devDependencies?.electron ?? '').replace(/^[\^~]/, '') || undefined;
         const asarBuf = execFileSync('unzip', ['-p', path.resolve(args.winZip), 'resources/app.asar'], {
@@ -3213,7 +3213,7 @@ async function main() {
       track: args.channel,
     };
   } else if (args.hostTar && fs.existsSync(args.hostTar)) {
-    const hostVersion = args.hostVersion || readPackageVersion('packages/host-native/package.json', '0.1.2');
+    const hostVersion = args.hostVersion || readPackageVersion('packages/host/package.json', '0.1.2');
     const tarPath = path.resolve(args.hostTar);
     const tarName = path.basename(tarPath);
     const tarBuf = fs.readFileSync(tarPath);
@@ -3258,7 +3258,7 @@ async function main() {
     const hostVersion = args.hostVersion || hostPkg.version || '0.1.2';
     const cliBundleSrc = path.join(hostDirAbs, 'dist/cli.standalone.mjs');
     if (!fs.existsSync(cliBundleSrc)) {
-      throw new Error(`Host standalone bundle missing: ${cliBundleSrc} (run pnpm --filter @rokbot/host-native build first)`);
+      throw new Error(`Host standalone bundle missing: ${cliBundleSrc} (run pnpm --filter @rokbot/host build first)`);
     }
 
     const bundleName = `rokbot-host-v${hostVersion}`;
@@ -3272,7 +3272,7 @@ async function main() {
       runtimeDeps[dep] = ver;
     }
     const standalonePkg = {
-      name: '@rokbot/host-native',
+      name: '@rokbot/host',
       version: hostVersion,
       private: true,
       type: 'module',

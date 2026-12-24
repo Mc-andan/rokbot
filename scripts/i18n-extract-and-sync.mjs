@@ -174,31 +174,31 @@ function runExtract() {
     webMap,
   );
   collectMatches(
-    path.join(ROOT, 'desktop-app/src/main'),
+    path.join(ROOT, 'desktop/src/main'),
     ['.ts'],
     /\btMain\(\s*(['"])((?:\\.|(?!\1)[^\\\n])*)\1\s*,\s*(['"])((?:\\.|(?!\3)[^\\\n])*)\3/g,
     desktopMap,
   );
   collectMatches(
-    path.join(ROOT, 'packages/host-native/src/server'),
+    path.join(ROOT, 'packages/host/src/server'),
     ['.ts'],
     /(?<![A-Za-z0-9_])t\(\s*(['"])((?:\\.|(?!\1)[^\\\n])*)\1\s*,\s*(['"])((?:\\.|(?!\3)[^\\\n])*)\3\s*\)/g,
     adminMap,
   );
   collectMatches(
-    path.join(ROOT, 'android-native/app/src/main/kotlin'),
+    path.join(ROOT, 'android/app/src/main/kotlin'),
     ['.kt'],
     /\btr(?:Ctx)?\(\s*(?:[^,\n]+,\s*)?(")((?:\\.|[^"\\\n])*)"\s*,\s*(")((?:\\.|[^"\\\n])*)"\s*\)/g,
     androidMap,
   );
   collectMatches(
-    path.join(ROOT, 'android-native/app/src/main/java'),
+    path.join(ROOT, 'android/app/src/main/java'),
     ['.java'],
     /Localize\.t\(\s*[^,\n]+,\s*(")((?:\\.|[^"\\\n])*)"\s*,\s*(")((?:\\.|[^"\\\n])*)"\s*\)/g,
     androidMap,
   );
   collectMatches(
-    path.join(ROOT, 'ios-native'),
+    path.join(ROOT, 'ios'),
     ['.swift'],
     /L10n\.t\(\s*(")((?:\\.|[^"\\\n])*)"\s*,\s*(")((?:\\.|[^"\\\n])*)"\s*\)/g,
     iosMap,
@@ -334,10 +334,10 @@ function runDistribute() {
   const surfaces = JSON.parse(fs.readFileSync(SURFACES_PATH, 'utf8'));
   const targets = [
     { name: 'web', dir: path.join(ROOT, 'packages/web-ui/src/lib/locales') },
-    { name: 'desktop', dir: path.join(ROOT, 'desktop-app/assets/locales') },
-    { name: 'admin', dir: path.join(ROOT, 'packages/host-native/locales') },
-    { name: 'android', dir: path.join(ROOT, 'android-native/app/src/main/assets/locales') },
-    { name: 'ios', dir: path.join(ROOT, 'ios-native/Sources/RokBotCore/Resources/Locales') },
+    { name: 'desktop', dir: path.join(ROOT, 'desktop/assets/locales') },
+    { name: 'admin', dir: path.join(ROOT, 'packages/host/locales') },
+    { name: 'android', dir: path.join(ROOT, 'android/app/src/main/assets/locales') },
+    { name: 'ios', dir: path.join(ROOT, 'ios/Sources/RokBotCore/Resources/Locales') },
   ];
 
   for (const t of targets) {

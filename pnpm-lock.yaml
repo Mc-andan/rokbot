@@ -166,7 +166,7 @@ importers:
 
   .: {}
 
-  desktop-app:
+  desktop:
     devDependencies:
       '@rokbot/design-tokens':
         specifier: workspace:*
@@ -202,7 +202,7 @@ importers:
         specifier: ^5.8.2
         version: 5.9.3
 
-  packages/host-native:
+  packages/host:
     dependencies:
       '@rokbot/protocol':
         specifier: workspace:*

@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: 'Release tag (e.g. v0.1.13). Defaults to v<desktop-app version>.'
+        description: 'Release tag (e.g. v0.1.13). Defaults to v<desktop version>.'
         required: false
         type: string
       platforms:
@@ -81,13 +81,13 @@ jobs:
           INPUT_CREATE: ${{ github.event.inputs.create_release }}
         run: |
           set -euo pipefail
-          DESKTOP_VER="$(node -p "require('./desktop-app/package.json').version")"
+          DESKTOP_VER="$(node -p "require('./desktop/package.json').version")"
           WEB_VER="$(node -p "require('./packages/web-ui/package.json').version")"
-          HOST_VER="$(node -p "require('./packages/host-native/package.json').version")"
-          ANDROID_VER="$(grep -oE 'versionName\s*=\s*"[^"]+"' android-native/app/build.gradle.kts | head -n 1 | sed -E 's/.*"([^"]+)".*/\1/')"
-          ANDROID_CODE="$(grep -oE 'versionCode\s*=\s*[0-9]+' android-native/app/build.gradle.kts | head -n 1 | grep -oE '[0-9]+')"
-          IOS_VER="$(python3 -c "import plistlib; print(plistlib.load(open('ios-native/App/Info.plist','rb'))['CFBundleShortVersionString'])")"
-          IOS_BUILD="$(python3 -c "import plistlib; print(plistlib.load(open('ios-native/App/Info.plist','rb'))['CFBundleVersion'])")"
+          HOST_VER="$(node -p "require('./packages/host/package.json').version")"
+          ANDROID_VER="$(grep -oE 'versionName\s*=\s*"[^"]+"' android/app/build.gradle.kts | head -n 1 | sed -E 's/.*"([^"]+)".*/\1/')"
+          ANDROID_CODE="$(grep -oE 'versionCode\s*=\s*[0-9]+' android/app/build.gradle.kts | head -n 1 | grep -oE '[0-9]+')"
+          IOS_VER="$(python3 -c "import plistlib; print(plistlib.load(open('ios/App/Info.plist','rb'))['CFBundleShortVersionString'])")"
+          IOS_BUILD="$(python3 -c "import plistlib; print(plistlib.load(open('ios/App/Info.plist','rb'))['CFBundleVersion'])")"
 
           if [ "$EVENT_NAME" = "push" ]; then
             TAG="$REF_NAME"
@@ -143,12 +143,12 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - name: Build & test protocol, tokens, host-native, and web-ui
+      - name: Build & test protocol, tokens, host, and web-ui
         run: |
           set -euo pipefail
           pnpm --filter @rokbot/protocol build && pnpm --filter @rokbot/protocol test
           pnpm --filter @rokbot/design-tokens build
-          pnpm --filter @rokbot/host-native build && pnpm --filter @rokbot/host-native test
+          pnpm --filter @rokbot/host build && pnpm --filter @rokbot/host test
           pnpm --filter @rokbot/web-ui build && pnpm --filter @rokbot/web-ui test
       - name: Package complete Web UI, Host & Box archives
         env:
@@ -161,10 +161,10 @@ jobs:
           tar -czf "out-artifacts/rokbot-host-v${HOST_VER}.tar.gz" \
             --exclude='node_modules' \
             --exclude='.data' \
-            -C packages/host-native package.json dist locales README.md
-          tar -czf "out-artifacts/rokbot-box-native-v${HOST_VER}.tar.gz" \
+            -C packages/host package.json dist locales README.md
+          tar -czf "out-artifacts/rokbot-box-v${HOST_VER}.tar.gz" \
             --exclude='node_modules' \
-            -C box-native .
+            -C box .
           ls -lh out-artifacts/
       - uses: actions/upload-artifact@v4
         with:
@@ -197,7 +197,7 @@ jobs:
           pnpm --filter @rokbot/protocol build
           pnpm --filter @rokbot/design-tokens build
           pnpm --filter @rokbot/web-ui build
-          cd desktop-app
+          cd desktop
           ROKBOT_BUILD_TARGET=win node scripts/build.mjs --release
       - name: Package Windows NSIS installer & portable ZIP
         shell: bash
@@ -207,7 +207,7 @@ jobs:
           DESKTOP_VER: ${{ needs.prepare.outputs.desktop_version }}
         run: |
           set -euo pipefail
-          cd desktop-app
+          cd desktop
           EXTRA=()
           if [ -z "${CSC_LINK:-}" ]; then
             echo "No WIN_CSC_LINK secret configured; packaging unsigned Windows installers with embedded icon."
@@ -285,10 +285,10 @@ jobs:
               ARGS+=(--skip-notarize)
             fi
             ROKBOT_MAC_OUT_ZIP="$PWD/out-artifacts/RokBot-mac-${ARCH}-v${DESKTOP_VER}-signed.zip" \
-              bash desktop-app/scripts/sign-notarize-mac.sh "${ARGS[@]}"
+              bash desktop/scripts/sign-notarize-mac.sh "${ARGS[@]}"
           else
             echo "No Apple Developer ID certificate configured; packaging unsigned macOS (${ARCH}) DMG + ZIP."
-            cd desktop-app
+            cd desktop
             ROKBOT_BUILD_TARGET=mac node scripts/build.mjs --release
             CSC_IDENTITY_AUTO_DISCOVERY=false npx electron-builder --config electron-builder.yml --mac dmg zip --"$ARCH" -c.mac.identity=null
             FOUND_DMG="$(ls -t release/*.dmg 2>/dev/null | head -n 1 || true)"
@@ -336,7 +336,7 @@ jobs:
           ARCH: ${{ matrix.arch }}
         run: |
           set -euo pipefail
-          bash desktop-app/scripts/build-linux.sh --arch "$ARCH"
+          bash desktop/scripts/build-linux.sh --arch "$ARCH"
           mkdir -p out-artifacts
           cp -f dist/RokBot-linux-"${ARCH}"-v*.AppImage dist/RokBot-linux-"${ARCH}"-v*.deb out-artifacts/ 2>/dev/null || true
           ls -lh out-artifacts/
@@ -366,7 +366,7 @@ jobs:
           java-version: '17'
       - uses: gradle/actions/setup-gradle@v4
       - name: Test & build Android release APK
-        working-directory: android-native
+        working-directory: android
         env:
           ANDROID_SIGNING_JSON: ${{ secrets.ANDROID_SIGNING_JSON }}
           ANDROID_VER: ${{ needs.prepare.outputs.android_version }}
@@ -408,7 +408,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Run Swift package unit tests
-        working-directory: ios-native
+        working-directory: ios
         run: swift test
       - name: Build iOS IPA (signed if Apple API key present, else unsigned)
         shell: bash
@@ -424,13 +424,13 @@ jobs:
           if [ -n "${APPLE_API_PRIVATE_KEY:-}" ]; then
             ROKBOT_IOS_OUT_IPA="$PWD/out-artifacts/RokBot-ios-v${IOS_VER}-signed.ipa" \
             ROKBOT_IOS_OUT_DEVSIGNED_IPA="$PWD/out-artifacts/RokBot-ios-v${IOS_VER}-devsigned.ipa" \
-              bash ios-native/scripts/build-signed-ios.sh
+              bash ios/scripts/build-signed-ios.sh
           else
             echo "No APPLE_API_PRIVATE_KEY secret configured; building unsigned iphoneos IPA."
             ARCHIVE="$RUNNER_TEMP/RokBot.xcarchive"
             PAYLOAD="$RUNNER_TEMP/ipa-stage/Payload"
             xcodebuild archive \
-              -project ios-native/RokBot.xcodeproj \
+              -project ios/RokBot.xcodeproj \
               -scheme RokBot \
               -configuration Release \
               -sdk iphoneos \

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Captures genuine localized screenshots & hero banners for all 5 README languages
- * (en, zh-CN, zh-TW, ja, ko) plus site/og.png directly from live @rokbot/host-native + @rokbot/web-ui.
+ * (en, zh-CN, zh-TW, ja, ko) plus site/og.png directly from live @rokbot/host + @rokbot/web-ui.
  */
 import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(SCRIPT_DIR, '..');
 const CHROME = process.env.CHROME_BIN || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
-const HOST_CLI = path.join(REPO, 'packages/host-native/dist/cli.standalone.mjs');
+const HOST_CLI = path.join(REPO, 'packages/host/dist/cli.standalone.mjs');
 const WEB_DIST = path.join(REPO, 'packages/web-ui/dist');
 const LOGO_PNG = path.join(REPO, 'packages/design-tokens/assets/logo/rokbot-icon-512.png');
 const OUT_ROOT = path.join(REPO, 'docs/assets/screenshots');
@@ -77,8 +77,8 @@ const LOCALE_CONTENT = {
         reply: `Host and Box containers are healthy. Deploy with one command:
 
 \`\`\`bash
-cd box-native
-docker compose -f docker-compose.native.yml up -d --build
+cd box
+docker compose up -d --build
 \`\`\`
 
 1. **Canary rollout** — ship desktop and mobile manifests independently.
@@ -169,8 +169,8 @@ docker compose -f docker-compose.native.yml up -d --build
         reply: `服务状态健康，使用以下命令一键启动：
 
 \`\`\`bash
-cd box-native
-docker compose -f docker-compose.native.yml up -d --build
+cd box
+docker compose up -d --build
 \`\`\`
 
 1. **分端发布**：桌面端与移动端清单独立更新。
@@ -261,8 +261,8 @@ docker compose -f docker-compose.native.yml up -d --build
         reply: `服務狀態健康，使用以下指令一鍵啟動：
 
 \`\`\`bash
-cd box-native
-docker compose -f docker-compose.native.yml up -d --build
+cd box
+docker compose up -d --build
 \`\`\`
 
 1. **分端發佈**：桌面端與行動端清單獨立更新。
@@ -353,8 +353,8 @@ docker compose -f docker-compose.native.yml up -d --build
         reply: `全コンテナは正常です。次のコマンドで起動できます：
 
 \`\`\`bash
-cd box-native
-docker compose -f docker-compose.native.yml up -d --build
+cd box
+docker compose up -d --build
 \`\`\`
 
 1. **段階リリース**：デスクトップとモバイルを個別に配信。
@@ -445,8 +445,8 @@ docker compose -f docker-compose.native.yml up -d --build
         reply: `컨테이너 상태가 정상입니다. 아래 명령어로 한 번에 시작합니다:
 
 \`\`\`bash
-cd box-native
-docker compose -f docker-compose.native.yml up -d --build
+cd box
+docker compose up -d --build
 \`\`\`
 
 1. **독립 배포**: 데스크톱과 모바일 매니페스트를 개별 게시.
@@ -1160,7 +1160,7 @@ async function captureLocale(locale, idx) {
 
 async function main() {
   if (!fs.existsSync(HOST_CLI)) {
-    throw new Error(`Missing ${HOST_CLI}; build @rokbot/host-native first.`);
+    throw new Error(`Missing ${HOST_CLI}; build @rokbot/host first.`);
   }
   if (!fs.existsSync(path.join(WEB_DIST, 'index.html'))) {
     throw new Error(`Missing ${WEB_DIST}/index.html; build @rokbot/web-ui first.`);

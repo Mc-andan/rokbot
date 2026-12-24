@@ -123,8 +123,8 @@ flowchart LR
   end
 
   subgraph Core["Self-Hosted Backend"]
-    Host["@rokbot/host-native<br/>(HTTP / SSE / WS / SQLite)"]
-    Box["box-native (boxd)<br/>(Exec / GUI / noVNC)"]
+    Host["@rokbot/host<br/>(HTTP / SSE / WS / SQLite)"]
+    Box["box (boxd)<br/>(Exec / GUI / noVNC)"]
   end
 
   CDN["Cloudflare R2 + CDN<br/>(RBDELTA1 Delta OTA)"]
@@ -146,8 +146,8 @@ flowchart LR
 ### 1. Docker Compose (Host + Box)
 
 ```bash
-cd box-native
-docker compose -f docker-compose.native.yml up -d --build
+cd box
+docker compose up -d --build
 ```
 
 Default endpoints:
@@ -165,15 +165,15 @@ Requirements: **Node.js ≥ 24.22.1**, **pnpm ≥ 12.16.1**
 pnpm install
 pnpm --filter @rokbot/protocol build && pnpm --filter @rokbot/protocol test
 pnpm --filter @rokbot/design-tokens build
-pnpm --filter @rokbot/host-native build && pnpm --filter @rokbot/host-native test
+pnpm --filter @rokbot/host build && pnpm --filter @rokbot/host test
 pnpm --filter @rokbot/web-ui build && pnpm --filter @rokbot/web-ui test
-pnpm --filter @rokbot/desktop-app build && pnpm --filter @rokbot/desktop-app test
+pnpm --filter @rokbot/desktop build && pnpm --filter @rokbot/desktop test
 ```
 
 ### 3. Mobile Clients
 
-- **Android**: `cd android-native && ./gradlew :app:testDebugUnitTest` (release APK: `:app:assembleRelease`)
-- **iOS**: Open `ios-native/` with Xcode or run `swift test`
+- **Android**: `cd android && ./gradlew :app:testDebugUnitTest` (release APK: `:app:assembleRelease`)
+- **iOS**: Open `ios/` with Xcode or run `swift test`
 
 Full packaging and code-signing instructions live in [docs/CLIENTS.md](docs/CLIENTS.md).
 

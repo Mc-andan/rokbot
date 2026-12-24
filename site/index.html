@@ -222,7 +222,7 @@
       <div class="container">
         <div class="section-head reveal">
           <h2>为长期运行与全端协同而生</h2>
-          <p>全新自研 <code>@rokbot/host-native</code> + <code>box-native</code> + 原生多端体系，无任何遗留补丁依赖。</p>
+          <p>全新自研 <code>@rokbot/host</code> + <code>box</code> + 原生多端体系，无任何遗留补丁依赖。</p>
         </div>
         <div class="bento-grid reveal">
           <article class="bento-card">
@@ -421,8 +421,8 @@
               <button class="copy-btn" type="button" data-copy-target="#codeDocker">复制</button>
             </div>
             <pre><code id="codeDocker">git clone https://github.com/hongfaqiu/rokbot.git
-cd rokbot/box-native
-docker compose -f docker-compose.native.yml up -d --build</code></pre>
+cd rokbot/box
+docker compose up -d --build</code></pre>
           </div>
           <div class="code-card">
             <div class="code-head">
@@ -431,9 +431,9 @@ docker compose -f docker-compose.native.yml up -d --build</code></pre>
             </div>
             <pre><code id="codeDev">pnpm install
 pnpm --filter @rokbot/protocol build
-pnpm --filter @rokbot/host-native build
+pnpm --filter @rokbot/host build
 pnpm --filter @rokbot/web-ui build
-pnpm --filter @rokbot/desktop-app build</code></pre>
+pnpm --filter @rokbot/desktop build</code></pre>
           </div>
         </div>
         <div class="endpoints-row reveal">
@@ -484,7 +484,7 @@ pnpm --filter @rokbot/desktop-app build</code></pre>
         <div class="faq-list reveal">
           <details class="faq-item" open>
             <summary>全新自研版本和早期版本有什么区别？</summary>
-            <p>当前仓库已完全移除所有旧版补丁代码，由 <code>@rokbot/protocol</code>、<code>@rokbot/host-native</code>、<code>box-native</code>、<code>@rokbot/web-ui</code>、<code>@rokbot/desktop-app</code>、<code>android-native</code> 与 <code>ios-native</code> 全新构建，可合法直接分发完整安装包至 GitHub Releases 与 Cloudflare R2 CDN。</p>
+            <p>当前仓库已完全移除所有旧版补丁代码，由 <code>@rokbot/protocol</code>、<code>@rokbot/host</code>、<code>box</code>、<code>@rokbot/web-ui</code>、<code>@rokbot/desktop</code>、<code>android</code> 与 <code>ios</code> 全新构建，可合法直接分发完整安装包至 GitHub Releases 与 Cloudflare R2 CDN。</p>
           </details>
           <details class="faq-item">
             <summary>没有公网 IP 如何从手机远程连接家里电脑？</summary>

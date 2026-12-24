@@ -35,6 +35,8 @@ mac:
   notarize: false
   entitlements: build/entitlements.mac.plist
   entitlementsInherit: build/entitlements.mac.plist
+  signIgnore:
+    - '\.(pak|dat|bin|nib|icns|wav|asar|car|png|jpg|jpeg|webp|gif|ico|svg|ttf|otf|woff|woff2)$'
   extendInfo:
     NSMicrophoneUsageDescription: RokBot uses the microphone for live voice calls and voice input.
     NSCameraUsageDescription: RokBot uses the camera when attaching photos or video.

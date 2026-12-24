@@ -232,6 +232,7 @@ async function run() {
     await fs.rm(destWinBinPath, { force: true }).catch(() => {});
     const tailcatCandidates = [
       process.env.ROKBOT_TAILCAT_BIN || '',
+      path.join(root, 'build', 'tailcat-mac', 'rokbot-tailcat'),
       '/Applications/RokBot.app/Contents/Resources/rokbot-tailcat',
     ].filter(Boolean);
     for (const candidate of tailcatCandidates) {

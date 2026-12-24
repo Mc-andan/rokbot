@@ -111,6 +111,20 @@ if [ ! -d "$APP_BUNDLE" ] || [ ! -f "$DMG_PATH" ]; then
   exit 1
 fi
 
+# Verify macOS bundle ships rokbot-tailcat when available and never leaks rokbot-tailcat.exe
+BUNDLE_BIN_DIR="$APP_BUNDLE/Contents/Resources/app.asar.unpacked/assets/bin"
+if [ -e "$BUNDLE_BIN_DIR/rokbot-tailcat.exe" ]; then
+  echo "ERROR: Windows rokbot-tailcat.exe leaked into macOS RokBot.app!" >&2
+  exit 1
+fi
+if [ "$ARCH" = "arm64" ] && { [ -n "${ROKBOT_TAILCAT_BIN:-}" ] || [ -f "$DESKTOP_DIR/build/tailcat-mac/rokbot-tailcat" ]; }; then
+  if [ ! -s "$BUNDLE_BIN_DIR/rokbot-tailcat" ] || [ ! -x "$BUNDLE_BIN_DIR/rokbot-tailcat" ]; then
+    echo "ERROR: macOS RokBot.app is missing executable rokbot-tailcat at $BUNDLE_BIN_DIR/rokbot-tailcat!" >&2
+    exit 1
+  fi
+  echo "Verified: RokBot.app includes rokbot-tailcat"
+fi
+
 verify_dev_id() {
   local target="$1"
   local info
